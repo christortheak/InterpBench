@@ -1277,10 +1277,10 @@ struct ClusterCLIRunnerTests {
         await harness.shell.on(
             "bootstrap", exit: 0,
             lines: [#"{"ok":true,"steps":{"condaDetect":"planned"},"envFile":"/e","prefix":"/p"}"#])
-        // WP5 Step 7: every apply pushes the rendered environment first — twice
-        // here, because resuming a queued job re-installs the same bytes rather
-        // than assuming the earlier push survived. Matched on the push heredoc's
-        // delimiter; see the note in the case above.
+        // WP5 Step 7: an apply that submits pushes the rendered environment
+        // first. Once here: a resume pushes nothing, because the job it
+        // follows was handed its render when it was submitted. Matched on the
+        // push heredoc's delimiter; see the note in the case above.
         await harness.shell.on("STEERLAB_RENDERED_ENV_EOF", exit: 0)
         let planned = await harness.runner.run(invocation(harness, .bootstrapPlan))
         let planHash = try #require(planned.envelope.planHash)
@@ -1308,6 +1308,9 @@ struct ClusterCLIRunnerTests {
 
         let submitsAfterFirst = await harness.shell.callCount(
             containing: "submit-bootstrap-job.sh --bootstrap-script")
+        let pushesAfterFirst = await harness.shell.callCount(
+            containing: "STEERLAB_RENDERED_ENV_EOF")
+        #expect(pushesAfterFirst == 1)
         await harness.shell.on(
             "--status", exit: 0,
             lines: [

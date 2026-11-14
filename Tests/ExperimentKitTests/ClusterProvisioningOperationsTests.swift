@@ -1890,17 +1890,123 @@ struct ClusterProvisioningOperationsTests {
         #expect(await shell.environmentFileReads().isEmpty)
         #expect(journal.finished.isEmpty)
 
-        // The same job under its own plan's hash is followed.
+        // The same job under its own plan's hash is followed: one status
+        // probe, and no push (a resume pushes nothing).
         journal.pending?.planHash = hash
-        let own = RecordingShell([
-            ClusterShellResult(exitCode: 0), completedResult(jobID: "4242", exitCode: 0),
-        ])
+        let own = RecordingShell([completedResult(jobID: "4242", exitCode: 0)])
         let applied = try await pollingOperations(shell: own).bootstrapApply(
             site: site(), configuration: configuration, reviewedPlanHash: hash,
             journal: journal, siteID: "site-1")
         #expect(applied.outcome.succeeded)
         #expect(!applied.adoptedFromSite)
+        #expect(!applied.followedEarlierPlan)
         #expect(!applied.outcome.message.contains("ADOPTED"))
+        #expect(await own.callCount() == 1)
+    }
+
+    /// **Second review 3.** A resume pushes nothing, whichever job it
+    /// follows: its own plan's, or one adopted from the site (a record with
+    /// no plan hash). The job was handed a render's digest when it was
+    /// submitted and checks the staged file against it, so the current
+    /// render pushed under an adopted job makes that job fail its own
+    /// check. And what an adopted job installed is not called this profile's
+    /// render unless its report names the current render: a report that
+    /// names none used to be read as `identical`.
+    @Test func aResumePushesNothingAndAnAdoptedJobIsNotDescribedAsThisPlans() async throws {
+        let configuration = materializing()
+        let hash = try #require(
+            ClusterProvisioningOperations.bootstrapPlanHash(
+                site: site(), configuration: configuration))
+        func finished(_ jobID: String, render: String? = nil) -> ClusterShellResult {
+            ClusterShellResult(
+                exitCode: 0,
+                lines: [
+                    "STEERLAB_BOOTSTRAP_STATUS=completed-ok job=\(jobID) exit=0",
+                    #"{"ok":true,"steps":{"envFile":"ok"},"envFile":"/e","prefix":"/p","#
+                        + #""envFileOutcome":"installed""#
+                        + (render.map { #","envFileRenderSha256":"\#($0)""# } ?? "") + "}",
+                ])
+        }
+        func pushes(_ shell: RecordingShell) async -> Int {
+            await shell.recordedCalls().filter {
+                $0.joined(separator: " ").contains("STEERLAB_RENDERED_ENV_EOF")
+            }.count
+        }
+        let current = ClusterEnvironmentRenderer.envFileDigest(site())
+
+        // Its own plan's job, still pending on this Mac's record.
+        let own = FakeBootstrapJournal()
+        own.pending = ClusterPendingBootstrapJob(
+            siteID: "site-1", jobID: "4242", statusFile: "/s", planHash: hash)
+        let ownShell = RecordingShell([finished("4242")])
+        let resumed = try await pollingOperations(shell: ownShell).bootstrapApply(
+            site: site(), configuration: configuration, reviewedPlanHash: hash,
+            journal: own, siteID: "site-1")
+        #expect(resumed.outcome.succeeded)
+        #expect(await ownShell.callCount() == 1)
+        #expect(await pushes(ownShell) == 0)
+        // This plan submitted it, so a report that names no render stands
+        // for this plan's render.
+        #expect(resumed.environmentFile?.state == .identical)
+        #expect(resumed.outcome.message.contains("was installed from the profile's render"))
+
+        // A job adopted from the site, recorded under no plan.
+        let adopted = FakeBootstrapJournal()
+        adopted.pending = ClusterPendingBootstrapJob(
+            siteID: "site-1", jobID: "5150", statusFile: "/s")
+        let adoptedShell = RecordingShell([finished("5150")])
+        let followed = try await pollingOperations(shell: adoptedShell).bootstrapApply(
+            site: site(), configuration: configuration, reviewedPlanHash: hash,
+            journal: adopted, siteID: "site-1")
+        #expect(followed.outcome.succeeded)
+        #expect(followed.adoptedFromSite)
+        #expect(await adoptedShell.callCount() == 1)
+        #expect(await pushes(adoptedShell) == 0)
+        #expect(followed.environmentFile?.state == .unknown)
+        #expect(followed.environmentFile?.disposition == .installed)
+        #expect(
+            followed.outcome.message.contains(
+                "was installed by that run — but the run is not known to have been "
+                    + "submitted for this plan, and it does not say which render it was "
+                    + "handed, so the file is not known to be this profile's current "
+                    + "render"))
+        #expect(!followed.outcome.message.contains("was installed from the profile's render"))
+
+        // The same adopted job, with a report that names the current render:
+        // then the file IS this profile's render, and is said to be.
+        adopted.pending = ClusterPendingBootstrapJob(
+            siteID: "site-1", jobID: "5150", statusFile: "/s")
+        let named = try await pollingOperations(
+            shell: RecordingShell([finished("5150", render: current)])
+        ).bootstrapApply(
+            site: site(), configuration: configuration, reviewedPlanHash: hash,
+            journal: adopted, siteID: "site-1")
+        #expect(named.environmentFile?.state == .identical)
+
+        // A job the HELPER adopted at the submit (no record here): the push
+        // came first, since nothing said a job was in flight, and the job is
+        // still not described as this plan's.
+        let atSubmit = RecordingShell([
+            ClusterShellResult(exitCode: 0),
+            submitResult(jobID: "5151", adopted: true),
+            finished("5151"),
+        ])
+        let helperAdopted = try await pollingOperations(shell: atSubmit).bootstrapApply(
+            site: site(), configuration: configuration, reviewedPlanHash: hash,
+            journal: FakeBootstrapJournal(), siteID: "site-1")
+        #expect(helperAdopted.adoptedFromSite)
+        #expect(await pushes(atSubmit) == 1)
+        #expect(helperAdopted.environmentFile?.state == .unknown)
+
+        // A job this apply submits itself: pushed once, and its own.
+        let fresh = RecordingShell([
+            ClusterShellResult(exitCode: 0), submitResult(jobID: "5152"), finished("5152"),
+        ])
+        let submitted = try await pollingOperations(shell: fresh).bootstrapApply(
+            site: site(), configuration: configuration, reviewedPlanHash: hash,
+            journal: FakeBootstrapJournal(), siteID: "site-1")
+        #expect(await pushes(fresh) == 1)
+        #expect(submitted.environmentFile?.state == .identical)
     }
 
     /// **Final review 1.** A pending job outlives the plan it was submitted
@@ -2065,8 +2171,9 @@ struct ClusterProvisioningOperationsTests {
         #expect(followed.environmentFile?.state == .unknown)
         #expect(
             followed.outcome.message.contains(
-                "was installed by that run — but the run was submitted for an earlier "
-                    + "plan and does not say which render it was handed"))
+                "was installed by that run — but the run is not known to have been "
+                    + "submitted for this plan, and it does not say which render it was "
+                    + "handed"))
         #expect(!followed.outcome.message.contains("was installed from the profile's render"))
 
         // An adopted job has no plan of its own to be followed under: a stale
@@ -2119,8 +2226,9 @@ struct ClusterProvisioningOperationsTests {
         #expect(waiting.outcome.message.contains("submitted earlier"))
         #expect(journal.recorded.map(\.planHash) == [nil], "recorded under no plan")
 
-        // A later apply resumes it, and still says whose result this is.
-        let later = RecordingShell([ClusterShellResult(exitCode: 0), done])
+        // A later apply resumes it, and still says whose result this is. A
+        // resume pushes nothing, so the one command is the status probe.
+        let later = RecordingShell([done])
         await later.installEnvironmentFiles([Self.handKeptEnvironment])
         let applied = try await pollingOperations(shell: later).bootstrapApply(
             site: site(), configuration: configuration, reviewedPlanHash: hash,
@@ -2217,8 +2325,8 @@ struct ClusterProvisioningOperationsTests {
         var configuration = materializing()
         configuration.replaceEnvironmentFile = true
         let previous = "/home/me/steerlab-cluster.env.previous-\(planned.prefix(8))"
+        // The one command is the status probe: a resume pushes nothing.
         let shell = RecordingShell([
-            ClusterShellResult(exitCode: 0),   // the push
             ClusterShellResult(
                 exitCode: 0,
                 lines: [
@@ -2228,20 +2336,27 @@ struct ClusterProvisioningOperationsTests {
         ])
         // The file is already the render: the job replaced it.
         await shell.installEnvironmentFiles([ClusterEnvironmentRenderer.renderEnvFile(site())])
-        let journal = FakeBootstrapJournal()
-        journal.pending = ClusterPendingBootstrapJob(
-            siteID: "site-1", jobID: "4242", statusFile: "/scratch/me/ws/b.status")
         let hash = try #require(
             ClusterProvisioningOperations.bootstrapPlanHash(
                 site: site(), configuration: configuration,
                 expectedInstalledEnvironment: planned))
+        // The record names the plan the job was submitted for, as every
+        // record this client writes for its own job does. (One with no plan
+        // hash is a job adopted from the site, and what such a job replaced
+        // the file with is not called this profile's render.)
+        let journal = FakeBootstrapJournal()
+        journal.pending = ClusterPendingBootstrapJob(
+            siteID: "site-1", jobID: "4242", statusFile: "/scratch/me/ws/b.status",
+            planHash: hash)
         let applied = try await pollingOperations(shell: shell).bootstrapApply(
             site: site(), configuration: configuration, reviewedPlanHash: hash,
             expectedInstalledEnvironment: planned, journal: journal, siteID: "site-1")
         #expect(applied.outcome.succeeded)
         #expect(applied.adopted)
+        #expect(!applied.adoptedFromSite)
         #expect(applied.environmentFile?.disposition == .replaced)
         #expect(await shell.environmentFileReads().isEmpty, "a resumed job is not re-checked")
+        #expect(await shell.callCount() == 1, "and nothing is pushed under it")
         let finished = try #require(journal.finished.first)
         #expect(finished.succeeded)
         #expect(finished.message == applied.outcome.message)
