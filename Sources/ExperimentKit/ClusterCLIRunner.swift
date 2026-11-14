@@ -240,11 +240,16 @@ public struct ClusterCLIRunner: Sendable {
         case .environmentFileChanged:
             ClusterLifecycleError.environmentFileChangedRepair
         case .bootstrapJobForAnotherPlan(let siteID, let jobID, let jobPlanHash):
+            // True as written: the operation follows a pending job under its
+            // own plan's hash before it applies the current-plan gate, so
+            // this command is accepted even after the profile has changed.
             "either follow that job to its end, then apply this plan: "
                 + "`steerlab-cli cluster bootstrap apply --site \(siteID) --plan-hash "
-                + "\(jobPlanHash)` resumes job \(jobID) and reports its result; or "
-                + "cancel it on the site (`scancel \(jobID)`), run that same command "
-                + "once so that its end is recorded here, and then apply this plan"
+                + "\(jobPlanHash)` resumes job \(jobID) and reports its result, and "
+                + "it is accepted even if the profile has changed since that plan was "
+                + "made; or cancel it on the site (`scancel \(jobID)`), run that same "
+                + "command once so that its end is recorded here, and then apply this "
+                + "plan"
         }
     }
 
@@ -1089,7 +1094,11 @@ public struct ClusterCLIRunner: Sendable {
         }
         // Throws `bootstrapPlanMismatch` / `bootstrapPlanMissing` /
         // `environmentFileChanged` BEFORE any command changes anything — the
-        // gates are in the operation, not in this layer.
+        // gates are in the operation, not in this layer. The operation looks
+        // at the pending job first: a hash that is that job's own follows it
+        // to its result even when the profile has changed since, and the
+        // plan's terms read above are then not used, because a resume
+        // submits and replaces nothing.
         // The journal is how a submitted job survives this process exiting:
         // apply persists the pending job before it polls, and a later apply
         // RESUMES that job rather than queueing a second one.

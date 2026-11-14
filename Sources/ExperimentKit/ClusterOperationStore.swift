@@ -301,16 +301,30 @@ extension ClusterOperationStore: ClusterBootstrapJobJournal {
         forSite siteID: String
     ) -> ClusterPendingBootstrapJob? {
         let all = records(forSite: siteID)
-        guard let record = all.first(where: {
-            !$0.isTerminal && ($0.bootstrapJobID?.isEmpty == false)
-        }), let jobID = record.bootstrapJobID else { return nil }
+        // A record names a PENDING job when it is still open and its
+        // bootstrap step has no verdict. The second half matters for
+        // `ensure`: its record names the job it followed and usually ends in
+        // a state that is not terminal (`planned`, when the rung is still
+        // not satisfied), so a job that had FINISHED was read as pending,
+        // and every later apply followed it again instead of submitting.
+        func namesAPendingJob(_ record: ClusterOperationRecord) -> Bool {
+            !record.isTerminal && (record.bootstrapJobID?.isEmpty == false)
+                && !record.steps.contains {
+                    $0.step == .bootstrapApply
+                        && ($0.status == .succeeded || $0.status == .failed)
+                }
+        }
+        guard let record = all.first(where: namesAPendingJob),
+            let jobID = record.bootstrapJobID
+        else { return nil }
         // One job can be named by more than one open record (the journal's
         // own, and the step record of the verb that submitted it). The plan
         // it was submitted for is whichever of them states one: no record
         // stating a plan means none is known — a job adopted from the site.
         let planHash = record.bootstrapPlanHash
             ?? all.first(where: {
-                !$0.isTerminal && $0.bootstrapJobID == jobID && $0.bootstrapPlanHash != nil
+                namesAPendingJob($0) && $0.bootstrapJobID == jobID
+                    && $0.bootstrapPlanHash != nil
             })?.bootstrapPlanHash
         return ClusterPendingBootstrapJob(
             siteID: siteID, jobID: jobID, statusFile: record.bootstrapStatusFile,

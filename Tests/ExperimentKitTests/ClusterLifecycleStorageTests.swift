@@ -372,6 +372,34 @@ struct ClusterLifecycleStorageTests {
         #expect(reader.records(forSite: "s").count == 2)
     }
 
+    /// A job that has its verdict is not pending, whatever state the record
+    /// that names it is in. `ensure` leaves such a record: it names the job
+    /// it followed, and ends `planned` when the rung is still not satisfied.
+    /// A record whose bootstrap step is still awaiting the scheduler is
+    /// pending, as before.
+    @Test func aJobWhoseBootstrapStepHasAVerdictIsNotPending() throws {
+        let store = ClusterOperationStore(
+            rootDirectory: try temporaryDirectory("pending-concluded"))
+        for (status, pending) in [
+            (ClusterOperationStepRecord.Status.failed, false), (.succeeded, false),
+            (.awaitingScheduler, true), (.running, true),
+        ] {
+            var record = ClusterOperationRecord(
+                operationID: "op-ensure", siteID: "s", siteProfileHash: "h",
+                target: .bootstrapped, state: .planned,
+                startedAt: Date(timeIntervalSince1970: 1_000))
+            record.bootstrapJobID = "4242"
+            record.bootstrapPlanHash = "abc123"
+            record.note(step: .bootstrapApply, status: status, message: "m")
+            try store.save(record)
+            #expect(
+                (store.pendingBootstrapJob(forSite: "s") != nil) == pending, "\(status)")
+            if pending {
+                #expect(store.pendingBootstrapJob(forSite: "s")?.planHash == "abc123")
+            }
+        }
+    }
+
     @Test func recordWritesAreAtomicAndNeverLeaveAPartialFile() throws {
         let directory = try temporaryDirectory("atomic")
         let store = ClusterOperationStore(rootDirectory: directory)

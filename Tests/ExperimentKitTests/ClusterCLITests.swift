@@ -1947,6 +1947,119 @@ struct ClusterCLIRunnerTests {
         #expect(!followed.envelope.message.contains("ADOPTED"))
     }
 
+    /// **Final review 1.** A pending bootstrap job never locks a site out.
+    /// The job waits in the queue under plan H1, and one field of the profile
+    /// then changes, so the current plan is H2. `apply --plan-hash H2` is
+    /// refused by name, and the command its repair prints is accepted:
+    /// `apply --plan-hash H1` follows the job to its result and closes the
+    /// record, submitting and pushing nothing. `apply --plan-hash H2` then
+    /// proceeds. What the followed job installed is not called this
+    /// profile's render, because the profile has changed since.
+    @Test func aPendingJobIsFollowedUnderItsOwnHashAfterTheProfileChanges() async throws {
+        let harness = try makeHarness("env-profile-changed-while-pending")
+        await scriptHealthySite(harness)
+        await installEnvironmentFile(harness, nil)
+        await harness.shell.on("STEERLAB_RENDERED_ENV_EOF", exit: 0)
+        let submits = "submit-bootstrap-job.sh --bootstrap-script"
+
+        // Plan H1, apply it: the job waits in the queue.
+        await scriptDryRun(harness, outcome: "installed", installed: "absent")
+        let earlier = try #require(
+            await harness.runner.run(invocation(harness, .bootstrapPlan)).envelope.planHash)
+        let earlierRender = ClusterEnvironmentRenderer.envFileDigest(slurmProfile())
+        await harness.shell.on(
+            "submit-bootstrap-job.sh", exit: 0,
+            lines: [
+                "STEERLAB_BOOTSTRAP_JOB_ID=4245",
+                "STEERLAB_BOOTSTRAP_STATUS_FILE=/scratch/me/ws/b.status",
+            ])
+        await harness.shell.on(
+            "--status", exit: 0, lines: ["STEERLAB_BOOTSTRAP_STATUS=pending job=4245"])
+        let waiting = await harness.runner.run(
+            invocation(harness, .bootstrapApply, planHash: earlier))
+        #expect(waiting.envelope.state == ClusterLifecycleState.pending.rawValue)
+        #expect(
+            harness.operationStore.pendingBootstrapJob(forSite: "test-cluster")?.planHash
+                == earlier)
+
+        // One field of the profile changes, and a new plan is made: H2.
+        var edited = slurmProfile()
+        edited.constraints.storageRoots["hfCache"] = "/work/examplelab/hf"
+        _ = try harness.repository.upsert(profile: edited)
+        await scriptDryRun(
+            harness, outcome: "installed", installed: "absent", needle: "--dry-run")
+        let current = try #require(
+            await harness.runner.run(invocation(harness, .bootstrapPlan)).envelope.planHash)
+        #expect(current != earlier)
+
+        // H2 is refused while the job is pending, and the repair names H1.
+        let callsBefore = await harness.shell.joinedCalls().count
+        let refused = await harness.runner.run(
+            invocation(harness, .bootstrapApply, planHash: current))
+        #expect(refused.envelope.error?.code == "bootstrapJobForAnotherPlan")
+        let repair = try #require(refused.envelope.error?.repairAction)
+        #expect(
+            repair.contains(
+                "`steerlab-cli cluster bootstrap apply --site test-cluster --plan-hash "
+                    + "\(earlier)` resumes job 4245"))
+        #expect(repair.contains("accepted even if the profile has changed"))
+        #expect(await harness.shell.joinedCalls().count == callsBefore, "nothing ran")
+
+        // The printed repair, as written: the job is followed and the record
+        // is closed. Nothing is submitted and nothing is pushed.
+        await harness.shell.on(
+            "--status", exit: 0,
+            lines: [
+                "STEERLAB_BOOTSTRAP_STATUS=completed-ok job=4245 exit=0",
+                #"{"ok":true,"steps":{"envFile":"ok"},"envFile":"/e","prefix":"/p","#
+                    + #""envFileOutcome":"installed","envFileRenderSha256":"\#(earlierRender)"}"#,
+            ])
+        let submitsBefore = await harness.shell.callCount(containing: submits)
+        let pushesBefore = await harness.shell.callCount(
+            containing: "STEERLAB_RENDERED_ENV_EOF")
+        let followed = await harness.runner.run(
+            invocation(harness, .bootstrapApply, planHash: earlier))
+        #expect(followed.envelope.error == nil, "\(followed.envelope.message)")
+        #expect(followed.exitCode == 0)
+        #expect(followed.envelope.schedulerJobID == "4245")
+        #expect(await harness.shell.callCount(containing: submits) == submitsBefore)
+        #expect(
+            await harness.shell.callCount(containing: "STEERLAB_RENDERED_ENV_EOF")
+                == pushesBefore)
+        #expect(harness.operationStore.pendingBootstrapJob(forSite: "test-cluster") == nil)
+        #expect(
+            followed.envelope.message.contains(
+                "job 4245 was submitted for the reviewed plan \(earlier.prefix(12))"))
+        #expect(followed.envelope.environmentFile?.state == .unknown)
+        #expect(followed.envelope.environmentFile?.disposition == .installed)
+        #expect(
+            followed.envelope.message.contains(
+                "the run installed a render that is not this profile's current one"))
+        #expect(!followed.envelope.message.contains("installed from the profile's render"))
+
+        // With the record closed, the current plan applies.
+        await harness.shell.on(
+            "submit-bootstrap-job.sh", exit: 0,
+            lines: [
+                "STEERLAB_BOOTSTRAP_JOB_ID=4246",
+                "STEERLAB_BOOTSTRAP_STATUS_FILE=/scratch/me/ws/b.status",
+            ])
+        await harness.shell.on(
+            "--status", exit: 0,
+            lines: [
+                "STEERLAB_BOOTSTRAP_STATUS=completed-ok job=4246 exit=0",
+                #"{"ok":true,"steps":{"envFile":"ok"},"envFile":"/e","prefix":"/p","#
+                    + #""envFileOutcome":"installed"}"#,
+            ])
+        let applied = await harness.runner.run(
+            invocation(harness, .bootstrapApply, planHash: current))
+        #expect(applied.exitCode == 0, "\(applied.envelope.message)")
+        #expect(applied.envelope.schedulerJobID == "4246")
+        #expect(await harness.shell.callCount(containing: submits) == submitsBefore + 1)
+        #expect(!applied.envelope.message.contains("was submitted for the reviewed plan"))
+        #expect(harness.operationStore.pendingBootstrapJob(forSite: "test-cluster") == nil)
+    }
+
     /// **AF12.** A file that is installed and does not source is not "no
     /// bootstrapped environment — apply the reviewed plan": an apply keeps
     /// it. `bootstrap status` and `plan` say that a file is there and does
