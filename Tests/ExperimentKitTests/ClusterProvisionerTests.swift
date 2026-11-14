@@ -728,6 +728,42 @@ struct ClusterProvisionerTests {
         #expect(note.contains("STEERLAB_AUTH_TOKEN"))  // FAIL lines verbatim
     }
 
+    @Test func theWizardsChecksNameTheSiteWhereTheEngineWroteAPlaceholder() async {
+        // The engine words a repair with `--site <id>`: it does not know
+        // which saved site it is. The wizard's list of checks and the step's
+        // transcript used to show that placeholder to a person; the
+        // envelopes already filled it in.
+        let report =
+            #"{"checks":[{"name":"quotaCommand","status":"warn","message":"none declared","#
+            + #""repair":"Set the field. On the Mac, run `steerlab-cli cluster sites export "#
+            + #"--site <id> --out <file>`.","repairRoute":"On the Mac, run `steerlab-cli "#
+            + #"cluster sites export --site <id> --out <file>`."}],"ok":true}"#
+        let runner = ScriptedProvisionRunner([.init(lines: [report], exit: 0)])
+        let provisioner = ClusterProvisioner(runner: runner, site: slurmSite())
+        await provisioner.runValidate(siteID: "example-cluster")
+        let shown = provisioner.validateLines.map(\.text)
+            + provisioner.record(for: .validate).transcript
+        #expect(!shown.contains { $0.contains("<id>") })
+        #expect(provisioner.validateLines.map(\.text) == [
+            "WARN quotaCommand: none declared",
+            "     repair: Set the field.",
+            "On the Mac, run `steerlab-cli cluster sites export --site example-cluster "
+                + "--out <file>`.",
+            "0 failure(s), 1 warning(s)",
+        ])
+        #expect(provisioner.record(for: .validate).transcript.contains(
+            "On the Mac, run `steerlab-cli cluster sites export --site example-cluster "
+                + "--out <file>`."))
+
+        // A caller that does not know the id gets the engine's words as they
+        // are; nothing is invented.
+        let unnamed = ClusterProvisioner(
+            runner: ScriptedProvisionRunner([.init(lines: [report], exit: 0)]),
+            site: slurmSite())
+        await unnamed.runValidate()
+        #expect(unnamed.validateLines.contains { $0.text.contains("--site <id>") })
+    }
+
     // MARK: Controller job (daemon-in-a-job only)
 
     @Test func controllerJobSkipsLoudlyForOtherTopologies() async {

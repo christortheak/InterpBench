@@ -104,12 +104,15 @@ public struct ClusterProfileValidationFinding: Sendable, Equatable {
     public func addressed(toSite siteID: String?) -> ClusterProfileValidationFinding {
         guard let siteID, !siteID.isEmpty else { return self }
         var copy = self
-        let fill: (String) -> String = {
-            $0.replacingOccurrences(of: "--site <id>", with: "--site \(siteID)")
-        }
+        let fill: (String) -> String = { Self.fillSite($0, siteID: siteID) }
         copy.repairAction = repairAction.map(fill)
         copy.repairRoute = repairRoute.map(fill)
         return copy
+    }
+
+    /// One string with the placeholder filled in.
+    static func fillSite(_ text: String, siteID: String) -> String {
+        text.replacingOccurrences(of: "--site <id>", with: "--site \(siteID)")
     }
 
     /// One sentence for a person: which check, what it found, and the repair
@@ -121,6 +124,13 @@ public struct ClusterProfileValidationFinding: Sendable, Equatable {
         }
         return sentence
     }
+
+    /// Said once after findings that carry no repair, wherever they are
+    /// reported. A repair is the engine's or it is absent, and an engine
+    /// older than repairs sends none; this client does not make one up.
+    static let noRepairsNote =
+        "These profile-validation findings carry no repair: the engine on this "
+        + "site names none, and a current engine names one for each."
 
     /// The sentences to print for a set of findings: one for each, then each
     /// shared route once.
@@ -175,29 +185,76 @@ public struct ProfileValidateReport: Decodable, Sendable, Equatable {
 
     public var findings: [ClusterProfileValidationFinding] { checks.compactMap(\.finding) }
 
+    /// Where the report was found among a shell's lines.
+    public struct Located: Sendable, Equatable {
+        public var report: ProfileValidateReport
+        /// The run of lines that held the document, first to last.
+        public var lines: Range<Int>
+        /// Lines inside that run that are not the document's: something else
+        /// printed while the engine was printing. They are kept, so that a
+        /// transcript still shows everything the shell said.
+        public var interleaved: [String]
+    }
+
     /// Find and decode the report among the lines a login shell printed.
     ///
     /// The command runs under `bash -lc`, so a site's login banner or a module
-    /// message can come before the document, and a shell's parting line after
-    /// it. The engine prints the document indented, on lines of its own: it
-    /// begins at the first line that is `{` and ends at the last that is `}`.
-    /// A document on one line is read too. Returns the report and which lines
-    /// held it, or nil when no line run decodes as one.
-    public static func find(
-        inLines lines: [String]
-    ) -> (report: ProfileValidateReport, lines: Range<Int>)? {
+    /// message can come before the document, a shell's parting line after it,
+    /// and a line from another stream among its lines. The engine prints the
+    /// document indented, on lines of its own, between a line that is `{` and
+    /// a line that is `}`.
+    ///
+    /// The first `{` line and the last `}` line are not assumed to be the
+    /// document's: a banner can be either. Each line that is `{` is tried as
+    /// the start against each later line that is `}`, and the run that
+    /// decodes as a report is the report. Only the document's own two braces
+    /// can: a run that starts or ends anywhere else is not JSON, or is an
+    /// object with no `checks`.
+    ///
+    /// When no run decodes as it stands, each is tried once more without the
+    /// lines in it that begin in the first column. Every line of the document
+    /// between its two braces is indented, and a line from the shell that
+    /// landed among them usually is not; such lines are returned as
+    /// `interleaved`. (Latest start first and nearest end first, so that the
+    /// document's own braces are found before a banner's.)
+    ///
+    /// A document on one line is read too. Returns nil when nothing decodes:
+    /// a document cut short, or one that something was written into.
+    public static func find(inLines lines: [String]) -> Located? {
         let trimmed = lines.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        if let start = trimmed.firstIndex(of: "{"), let end = trimmed.lastIndex(of: "}"),
-            start < end,
-            let report = decode(lines[start...end].joined(separator: "\n"))
-        {
-            return (report, start..<(end + 1))
+        let starts = trimmed.indices.filter { trimmed[$0] == "{" }
+        let ends = trimmed.indices.filter { trimmed[$0] == "}" }
+        for start in starts {
+            for end in ends.reversed() where end > start {
+                if let report = decode(lines[start...end].joined(separator: "\n")) {
+                    return Located(report: report, lines: start..<(end + 1), interleaved: [])
+                }
+            }
+        }
+        for start in starts.reversed() {
+            for end in ends where end > start {
+                let inside = lines[(start + 1)..<end]
+                let foreign = inside.filter { !Self.isIndented($0) }
+                guard !foreign.isEmpty else { continue }
+                let kept = [lines[start]] + inside.filter(Self.isIndented) + [lines[end]]
+                if let report = decode(kept.joined(separator: "\n")) {
+                    return Located(
+                        report: report, lines: start..<(end + 1), interleaved: foreign)
+                }
+            }
         }
         for index in trimmed.indices.reversed()
-        where trimmed[index].hasPrefix("{") && trimmed[index].hasSuffix("}") {
-            if let report = decode(trimmed[index]) { return (report, index..<(index + 1)) }
+        where trimmed[index].hasPrefix("{") && trimmed[index].hasSuffix("}")
+            && trimmed[index].count > 1 {
+            if let report = decode(trimmed[index]) {
+                return Located(report: report, lines: index..<(index + 1), interleaved: [])
+            }
         }
         return nil
+    }
+
+    private static func isIndented(_ line: String) -> Bool {
+        line.first == " " || line.first == "\t"
     }
 
     private static func decode(_ text: String) -> ProfileValidateReport? {
@@ -256,9 +313,11 @@ struct ProfileValidationReading: Sendable, Equatable {
             source = .report
             findings = found.report.findings
             // Whatever the shell printed around the document stays where it
-            // was; only the document itself is put into words.
+            // was, and what it printed among the document's lines is put
+            // before it; only the document itself is put into words.
             displayLines =
                 Array(outputLines[..<found.lines.lowerBound])
+                + found.interleaved
                 + found.report.textLines
                 + Array(outputLines[found.lines.upperBound...])
         } else {
@@ -266,6 +325,34 @@ struct ProfileValidationReading: Sendable, Equatable {
             findings = outputLines.compactMap(Self.finding(fromTextLine:))
             displayLines = outputLines
         }
+    }
+
+    /// Whether anything the engine said about its checks was read: its report
+    /// decoded, or at least one line of its text form was a check line (`OK`,
+    /// `WARN`, or `FAIL`). When neither, nothing is known about what the
+    /// validation found, whatever the command's exit code was, and the caller
+    /// must not call it a pass.
+    var wasRead: Bool {
+        switch source {
+        case .report: return true
+        case .textLines:
+            return displayLines.contains { ProfileValidateLine.classify($0).kind != .other }
+        }
+    }
+
+    /// The same reading with the engine's `--site <id>` placeholder filled in,
+    /// in the findings and in the lines a person reads. The wizard's list of
+    /// checks and an operation's transcript are made from those lines, so a
+    /// command printed there can be run as it is printed, as it can in an
+    /// envelope.
+    func addressed(toSite siteID: String?) -> ProfileValidationReading {
+        guard let siteID, !siteID.isEmpty else { return self }
+        var copy = self
+        copy.findings = findings.map { $0.addressed(toSite: siteID) }
+        copy.displayLines = displayLines.map {
+            ClusterProfileValidationFinding.fillSite($0, siteID: siteID)
+        }
+        return copy
     }
 
     /// A finding from one of the engine's text lines, `WARN name: message`.
@@ -305,30 +392,97 @@ struct ProfileValidationReading: Sendable, Equatable {
         }
     }
 
-    /// The finding for a validation that ended without a failure of its own
-    /// to point at: the command did not run to a report. This is the client's
-    /// own finding, so its repair is written here. `--site <id>` is filled in
-    /// where the finding is reported (`addressed(toSite:)`).
+    // MARK: The client's own findings
+    //
+    // Three things can be true of a run that the engine's checks do not say,
+    // and each is this client's finding, with a repair written here because
+    // the client is the one that knows what it ran. `--site <id>` is filled
+    // in where a finding is reported (`addressed(toSite:)`). `readOnSite` is
+    // the command that prints the engine's text form in a shell on the site:
+    // one check to a line, with nothing for a banner to break.
+
+    /// The command ended with an error and nothing it printed could be read:
+    /// most often it never ran to a report (no session, no environment file,
+    /// no engine), and sometimes the report was there and something was
+    /// written into it. The message says only what is known, which is that it
+    /// could not be read.
     static func didNotReport(
-        exitCode: Int32, outputLines: [String]
+        exitCode: Int32, outputLines: [String], readOnSite: String
     ) -> ClusterProfileValidationFinding {
-        let tail = outputLines
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .suffix(3)
-        var message = "profile validate exited \(exitCode) and reported no failed check"
-        if !tail.isEmpty {
-            message += "; its output ended: " + tail.joined(separator: " | ")
-        }
-        return ClusterProfileValidationFinding(
-            code: didNotReportCode, severity: .failure, message: message,
+        ClusterProfileValidationFinding(
+            code: didNotReportCode, severity: .failure,
+            message: "profile validate exited \(exitCode), and "
+                + unreadable(outputLines),
             repairAction: "Run `steerlab-cli cluster status --site <id>` and repair the "
                 + "first layer it reports as not ready (authentication, deployed "
                 + "code, or bootstrap), then run `steerlab-cli cluster validate "
-                + "--site <id>` again.")
+                + "--site <id>` again. If every layer is ready and the answer is "
+                + "the same, read the validation on the site itself: in a shell "
+                + "there, run `\(readOnSite)`, which prints each check on a line "
+                + "of its own (and, from a current engine, its repair under it).")
+    }
+
+    /// The command ended without an error, so the engine found no failed
+    /// check, and nothing it printed could be read. That is not a pass: the
+    /// engine may have named warnings, and which ones is not known. It is a
+    /// warning, because the one thing that is known is that nothing failed.
+    static func unreadableReport(
+        outputLines: [String], readOnSite: String
+    ) -> ClusterProfileValidationFinding {
+        ClusterProfileValidationFinding(
+            code: unreadableCode, severity: .warning,
+            message: "profile validate exited 0, so no check failed, but "
+                + unreadable(outputLines)
+                + ", so its warnings, if it had any, are not known",
+            repairAction: "Run `steerlab-cli cluster validate --site <id>` again. If "
+                + "the answer is the same, something the site's login shell "
+                + "prints is landing among the report's lines: read the "
+                + "validation on the site itself, where each check is printed "
+                + "on a line of its own (and, from a current engine, its repair "
+                + "under it). In a shell there, run `\(readOnSite)`.")
+    }
+
+    /// The report was read and lists no failed check, and the command still
+    /// ended with an error. The report is the engine's word on its checks, so
+    /// no check is blamed; what ended the command is something else in that
+    /// shell, and it is not a pass.
+    static func exitedNonzero(
+        exitCode: Int32, outputLines: [String], readOnSite: String
+    ) -> ClusterProfileValidationFinding {
+        var message = "profile validate exited \(exitCode), although the report it "
+            + "printed lists no failed check"
+        let tail = lastLines(outputLines)
+        if !tail.isEmpty { message += "; its output ended: " + tail }
+        return ClusterProfileValidationFinding(
+            code: exitedNonzeroCode, severity: .failure, message: message,
+            repairAction: "Run `steerlab-cli cluster validate --site <id>` again. If "
+                + "the answer is the same, the error comes from something other "
+                + "than the engine's checks in the shell the command runs in. In "
+                + "a shell on the site, run `\(readOnSite); echo $?`: the number "
+                + "on the last line is the command's exit code, and what is "
+                + "printed between the last check and it is what to read.")
+    }
+
+    /// "its output could not be read as a report", with how the output ended,
+    /// or that there was none.
+    private static func unreadable(_ outputLines: [String]) -> String {
+        let tail = lastLines(outputLines)
+        return tail.isEmpty
+            ? "it printed nothing"
+            : "its output could not be read as a report (its output ended: \(tail))"
+    }
+
+    private static func lastLines(_ outputLines: [String]) -> String {
+        outputLines
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .suffix(3)
+            .joined(separator: " | ")
     }
 
     static let didNotReportCode = "profileValidateDidNotReport"
+    static let unreadableCode = "profileValidateUnreadable"
+    static let exitedNonzeroCode = "profileValidateExitedNonzero"
 }
 
 // MARK: - Envelope projection
@@ -368,9 +522,14 @@ extension ClusterCLIEnvelope {
     ) {
         let findings = validation.findings.map { $0.addressed(toSite: siteID) }
         guard !findings.isEmpty else { return }
-        advisories =
-            (advisories ?? [])
-            + ClusterProfileValidationFinding.advisorySentences(findings)
+        var sentences = ClusterProfileValidationFinding.advisorySentences(findings)
+        // Findings with no repair at all came from an engine that names
+        // none. Said here, on every verb that reports the layer, so that a
+        // reader of any of them knows where the repairs went.
+        if findings.allSatisfy({ $0.repairAction == nil }) {
+            sentences.append(ClusterProfileValidationFinding.noRepairsNote)
+        }
+        advisories = (advisories ?? []) + sentences
         advisoryDetails =
             (advisoryDetails ?? [])
             + findings.map { finding in

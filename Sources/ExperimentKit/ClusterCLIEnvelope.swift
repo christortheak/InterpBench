@@ -201,6 +201,10 @@ public struct ClusterCLIEnvelope: Encodable, Sendable, Equatable {
     /// given as the text output gives them.
     public var logLines: [String]?
     public var logLineCount: Int?
+    /// Whether the log holds lines before the ones in `logLines`. It is known,
+    /// not inferred from a full count: the verb reads one line more than it
+    /// carries, and this is true only when that line came back.
+    public var logTruncated: Bool?
     /// A file this verb wrote locally (`sites export`).
     public var outputPath: String?
     public var operations: [Operation]?
@@ -503,6 +507,12 @@ public enum ClusterCLIRedaction {
 
     /// `/home/someone/x` → `/home/<user>/x`, leaving the rest of the path
     /// intact so the report still says WHERE something is.
+    ///
+    /// The name ends where a path component can end in a sentence or a
+    /// command: at a slash, at white space, or at punctuation that no account
+    /// name holds. It used to end only at the first two, so "(`mkdir -p
+    /// /scratch/someone`). If the path" lost its backtick, its parenthesis,
+    /// and its full stop to the name.
     private static func redactFirstPathComponent(
         after root: String, in text: String
     ) -> String {
@@ -511,11 +521,132 @@ public enum ClusterCLIRedaction {
         while let range = remainder.range(of: root) {
             out += remainder[..<range.upperBound]
             let tail = remainder[range.upperBound...]
-            let end = tail.firstIndex { $0 == "/" || $0.isWhitespace } ?? tail.endIndex
+            var end = tail.firstIndex {
+                $0.isWhitespace || nameTerminators.contains($0)
+            } ?? tail.endIndex
+            // A full stop can be inside a name (`first.last`) and cannot end
+            // one, so one that ends the component is the sentence's.
+            while end > tail.startIndex, tail[tail.index(before: end)] == "." {
+                end = tail.index(before: end)
+            }
             if end > tail.startIndex { out += "<user>" }
             remainder = tail[end...]
         }
         out += remainder
         return out
+    }
+
+    /// What ends an account name in running text, besides white space.
+    private static let nameTerminators: Set<Character> = [
+        "/", "`", ")", "(", "\"", "'", ",", ";", ":", "]", "}", "|", "&", "<", ">",
+    ]
+
+    // MARK: The site's own paths
+
+    /// A path on the site that a report names, and what stands in its place.
+    ///
+    /// The four roots above are where a home folder usually is. A site's
+    /// storage is usually somewhere else (`/project/<account>/…`,
+    /// `/lustre/<lab>/<account>/…`), and a profile-validation finding quotes
+    /// those paths in its message and in its repair (public issue #19). The
+    /// client knows which paths they are: the finding carries its own, and
+    /// the site's profile declares its storage roots. Each is replaced whole
+    /// by a placeholder that says which path it was.
+    public struct SitePath: Sendable, Equatable {
+        /// The path as it reads after the general rule has run.
+        public var key: String
+        public var placeholder: String
+    }
+
+    /// The site paths to replace, longest first, so that a folder inside a
+    /// root is replaced before the root is.
+    ///
+    /// - Parameters:
+    ///   - storageRoots: `constraints.storageRoots` of the site's profile.
+    ///     Only a path written out in full can be found in a report; one
+    ///     that begins with `$HOME` or `~` reaches the report expanded, where
+    ///     the general rule or a finding's own path answers for it.
+    ///   - findings: each finding's code and the path it is about.
+    public static func sitePaths(
+        storageRoots: [String: String], findings: [(code: String, path: String)]
+    ) -> [SitePath] {
+        var paths: [SitePath] = []
+        func add(_ raw: String, placeholder: String) {
+            var path = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            while path.count > 1, path.hasSuffix("/") { path.removeLast() }
+            guard path.hasPrefix("/"), path != "/" else { return }
+            let key = redact(path)
+            // A path that the general rule has reduced to a root and a name
+            // (`/home/<user>`) is no longer this site's own: left alone, so
+            // that another account's path is not given this one's label.
+            guard !key.hasSuffix("<user>"), !key.hasSuffix("<home>") else { return }
+            guard !paths.contains(where: { $0.key == key }) else { return }
+            paths.append(SitePath(key: key, placeholder: placeholder))
+        }
+        for role in storageRoots.keys.sorted() {
+            add(storageRoots[role] ?? "", placeholder: "<storageRoots.\(role)>")
+        }
+        for finding in findings {
+            add(finding.path, placeholder: "<\(finding.code) path>")
+        }
+        return paths.sorted {
+            $0.key.count != $1.key.count ? $0.key.count > $1.key.count : $0.key < $1.key
+        }
+    }
+
+    /// `redact`, and then each of the site's own paths replaced by its
+    /// placeholder.
+    ///
+    /// The general rule runs first, on the whole string, and the site's
+    /// paths are then looked for as they read after it. In that order a
+    /// replacement can only take more away: it never removes a `/home/` or a
+    /// `/scratch/` that the general rule needed in order to find a name.
+    public static func redact(_ text: String, sitePaths: [SitePath]) -> String {
+        var out = redact(text)
+        for entry in sitePaths {
+            out = replaceWholePath(entry.key, with: entry.placeholder, in: out)
+        }
+        return out
+    }
+
+    /// Replace `path` where it stands as a whole path or as the folder a
+    /// longer path is inside, and not where it is the beginning of another
+    /// name (`/project/lab` in `/project/lab2`) or the end of another path.
+    private static func replaceWholePath(
+        _ path: String, with placeholder: String, in text: String
+    ) -> String {
+        guard !path.isEmpty else { return text }
+        var out = ""
+        var remainder = Substring(text)
+        while let range = remainder.range(of: path) {
+            let before = range.lowerBound > text.startIndex
+                ? text[text.index(before: range.lowerBound)] : nil
+            let after = range.upperBound < text.endIndex ? text[range.upperBound] : nil
+            let afterNext: Character? = {
+                guard range.upperBound < text.endIndex else { return nil }
+                let next = text.index(after: range.upperBound)
+                return next < text.endIndex ? text[next] : nil
+            }()
+            let startsAPath = before.map { !isPathCharacter($0) && $0 != ">" } ?? true
+            let endsAComponent: Bool
+            switch after {
+            case nil, "/": endsAComponent = true
+            case ".": endsAComponent = afterNext.map { !isNameCharacter($0) } ?? true
+            case let character?: endsAComponent = !isNameCharacter(character)
+            }
+            out += remainder[..<range.lowerBound]
+            out += startsAPath && endsAComponent ? placeholder : String(remainder[range])
+            remainder = remainder[range.upperBound...]
+        }
+        out += remainder
+        return out
+    }
+
+    private static func isNameCharacter(_ character: Character) -> Bool {
+        character.isLetter || character.isNumber || character == "_" || character == "-"
+    }
+
+    private static func isPathCharacter(_ character: Character) -> Bool {
+        isNameCharacter(character) || character == "/" || character == "."
     }
 }

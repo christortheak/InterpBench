@@ -576,7 +576,7 @@ public struct ClusterCLIRunner: Sendable {
             validation = await operations.validate(
                 site: site.profile,
                 envFile: ClusterLifecycleInspector.envFile(for: configuration),
-                prefix: prefix
+                prefix: prefix, siteID: site.id
             ).observation
         }
         let observed = await observe(
@@ -625,7 +625,10 @@ public struct ClusterCLIRunner: Sendable {
                         failureCode: record.failureCode,
                         repairAction: record.repairAction)
                 }
-            if invocation.redact { envelope = envelope.redacted() }
+            if invocation.redact {
+                envelope = envelope.redacted(
+                    storageRoots: site.profile.constraints.storageRoots)
+            }
         }
         return envelope
     }
@@ -1094,7 +1097,7 @@ public struct ClusterCLIRunner: Sendable {
         let outcome = await operations.validate(
             site: site.profile,
             envFile: ClusterLifecycleInspector.envFile(for: configuration),
-            prefix: prefix)
+            prefix: prefix, siteID: site.id)
         var envelope = operationEnvelope(
             invocation, site: site, step: .validate, target: .validated,
             outcome: outcome.outcome)
@@ -1302,29 +1305,42 @@ public struct ClusterCLIRunner: Sendable {
         }
         let path = ClusterProvisioner.controllerLogHint(jobID: jobID, site: site.profile)
         let limit = Self.controllerLogTailLines
+        // One line more than is carried, when the log is read once: a tail
+        // of exactly `limit` lines says nothing about whether the log holds
+        // more, and the extra line is what says so. A log that is followed
+        // has no end to count from, and reads `limit` as before.
         let argv = ClusterProvisioner.sshRemoteArgv(
             site: site.profile,
             remoteWords: invocation.follow
                 ? ["tail", "-n", String(limit), "-f", path]
-                : ["tail", "-n", String(limit), path])
+                : ["tail", "-n", String(limit + 1), path])
         guard !argv.isEmpty else {
             return envelope(
                 invocation, site: site, state: .blocked,
                 message: "direct transport — read the controller log on the box itself")
         }
         let result: ClusterShellResult
+        var lines: [String] = []
+        var truncated = false
         if invocation.follow {
             result = await logStreamer.stream(argv, onLine: emit)
+            lines = result.lines
         } else {
             result = await shell.run(argv)
-            for line in result.lines { emit(line) }
+            lines = result.lines
+            if result.succeeded, lines.count > limit {
+                // The extra line came back, so there are earlier lines. It
+                // is dropped: the verb carries the last `limit`.
+                truncated = true
+                lines.removeFirst(lines.count - limit)
+            }
+            // What is printed is what the envelope carries, line for line.
+            for line in lines { emit(line) }
         }
         var message: String
         if result.succeeded {
-            message = "tailed \(result.lines.count) line(s) of controller job \(jobID)"
-            if !invocation.follow, result.lines.count >= limit {
-                // A full tail is the end of a longer log, and the reader
-                // should know there is more above it.
+            message = "tailed \(lines.count) line(s) of controller job \(jobID)"
+            if truncated {
                 message += " (the last \(limit); earlier lines are in the file at logPath)"
             }
         } else {
@@ -1347,8 +1363,9 @@ public struct ClusterCLIRunner: Sendable {
             // The lines themselves (public issue #20). They were printed in
             // text mode and left out of the envelope, so an agent reading
             // `--json` got a path it could not read and a count.
-            envelope.logLines = result.lines
-            envelope.logLineCount = result.lines.count
+            envelope.logLines = lines
+            envelope.logLineCount = lines.count
+            envelope.logTruncated = truncated
         }
         if !result.succeeded { envelope.retryAfterSeconds = 15 }
         return envelope
@@ -1671,9 +1688,21 @@ extension ClusterCLIEnvelope {
     /// A shareable copy: usernames and home paths removed from every string
     /// field (plan §6.1). Structure and codes are untouched — a redacted report
     /// must still be diagnosable.
-    func redacted() -> ClusterCLIEnvelope {
+    ///
+    /// `storageRoots` is `constraints.storageRoots` of the site's profile.
+    /// Those folders, and the path each finding is about, are replaced whole
+    /// wherever they occur: a site's storage is rarely under one of the four
+    /// roots the general rule knows, and a validation finding quotes it.
+    func redacted(storageRoots: [String: String] = [:]) -> ClusterCLIEnvelope {
         var copy = self
-        let redact = ClusterCLIRedaction.redact
+        let sitePaths = ClusterCLIRedaction.sitePaths(
+            storageRoots: storageRoots,
+            findings: (advisoryDetails ?? []).compactMap { advisory in
+                advisory.path.map { (code: advisory.code, path: $0) }
+            })
+        let redact: (String) -> String = {
+            ClusterCLIRedaction.redact($0, sitePaths: sitePaths)
+        }
         copy.message = redact(message)
         copy.siteName = siteName.map(redact)
         copy.endpoint = endpoint.map(redact)

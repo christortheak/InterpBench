@@ -39,10 +39,14 @@ struct ClusterControllerLogsTests {
         // line included.
         #expect(document["logLines"] as? [String] == log)
         #expect(document["logLineCount"] as? Int == 4)
+        // Four lines came back where 201 were asked for: this is the whole log.
+        #expect(document["logTruncated"] as? Bool == false)
         #expect((document["logPath"] as? String)?.hasSuffix("steerlab-serverd.4242.out") == true)
         #expect(document["schedulerJobID"] as? String == "4242")
         #expect(document["message"] as? String == "tailed 4 line(s) of controller job 4242")
-        #expect((document["command"] as? [String])?.last?.hasPrefix("tail -n 200 ") == true)
+        // One line more than is carried is asked for, which is how the verb
+        // knows whether there are earlier lines.
+        #expect((document["command"] as? [String])?.last?.hasPrefix("tail -n 201 ") == true)
 
         // The same lines are still what the text output prints, through the
         // sink the binary gives the runner.
@@ -53,20 +57,46 @@ struct ClusterControllerLogsTests {
         #expect(text.contains("  log: "))
     }
 
-    @Test func aFullTailSaysThereIsMoreAboveIt() async throws {
-        let harness = try ClusterJSONHarness.make("logs-full")
+    @Test func aLogLongerThanTheTailSaysSoAndDropsTheOldestLine() async throws {
+        let harness = try ClusterJSONHarness.make("logs-longer")
         try harness.recordControllerJob()
-        let log = (1...200).map { "line \($0)" }
+        // The log holds more than 200 lines, so all 201 that were asked for
+        // came back.
+        let log = (1...201).map { "line \($0)" }
         await harness.shell.on("tail", exit: 0, lines: log)
-        let outcome = await harness.runner.run(harness.invocation(.controllerLogs, json: true))
-        #expect(outcome.envelope.logLines?.count == 200)
+        let emitted = EmittedLines()
+        let outcome = await harness.runner.run(
+            harness.invocation(.controllerLogs, json: true)) { emitted.record($0) }
+        // The last 200 are carried; the extra line, the oldest, is dropped.
+        #expect(outcome.envelope.logLines == Array(log.dropFirst()))
         #expect(outcome.envelope.logLineCount == 200)
+        #expect(outcome.envelope.logTruncated == true)
         #expect(outcome.envelope.message
             == "tailed 200 line(s) of controller job 4242 (the last 200; earlier "
             + "lines are in the file at logPath)")
-        // The bound in the sentence is the bound in the command.
+        // The text output prints the lines the envelope carries, and no other.
+        #expect(emitted.lines == Array(log.dropFirst()))
         let calls = await harness.shell.joinedCalls()
-        #expect(calls.contains { $0.contains("tail -n 200 ") })
+        #expect(calls.contains { $0.contains("tail -n 201 ") })
+        #expect(!calls.contains { $0.contains("tail -n 200 ") })
+    }
+
+    @Test func aLogOfExactlyTheTailsLengthDoesNotClaimEarlierLines() async throws {
+        // 200 lines came back where 201 were asked for, so the log holds 200
+        // and no more. The message used to say "earlier lines are in the
+        // file at logPath" of any full tail, which for this log was not so.
+        let harness = try ClusterJSONHarness.make("logs-exact")
+        try harness.recordControllerJob()
+        let log = (1...200).map { "line \($0)" }
+        await harness.shell.on("tail", exit: 0, lines: log)
+        let emitted = EmittedLines()
+        let outcome = await harness.runner.run(
+            harness.invocation(.controllerLogs, json: true)) { emitted.record($0) }
+        #expect(outcome.envelope.logLines == log)
+        #expect(outcome.envelope.logLineCount == 200)
+        #expect(outcome.envelope.logTruncated == false)
+        #expect(outcome.envelope.message == "tailed 200 line(s) of controller job 4242")
+        #expect(emitted.lines == log)
     }
 
     @Test func anEmptyLogIsAnEmptyArrayNotAMissingOne() async throws {
@@ -77,6 +107,7 @@ struct ClusterControllerLogsTests {
         let document = try ClusterJSONHarness.document(outcome.envelope)
         #expect(document["logLines"] as? [String] == [])
         #expect(document["logLineCount"] as? Int == 0)
+        #expect(document["logTruncated"] as? Bool == false)
     }
 
     @Test func aLogThatCannotBeReadSaysWhyAndCarriesNoLines() async throws {
@@ -95,6 +126,7 @@ struct ClusterControllerLogsTests {
         // What `tail` printed is not the log.
         #expect(document["logLines"] == nil)
         #expect(document["logLineCount"] == nil)
+        #expect(document["logTruncated"] == nil)
         #expect(document["retryAfterSeconds"] as? Int == 15)
     }
 

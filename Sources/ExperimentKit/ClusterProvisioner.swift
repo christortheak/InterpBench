@@ -1954,7 +1954,10 @@ public final class ClusterProvisioner {
 
     // MARK: Step 5 — profile validate
 
-    public func runValidate() async {
+    /// `siteID` is the saved site's id, where the caller knows it. The engine
+    /// words its repairs with `--site <id>`, and the lines shown under this
+    /// step name the site instead when one is given.
+    public func runValidate(siteID: String? = nil) async {
         guard let site else { return }
         guard case .ssh = site.transport else {
             records[.validate]?.status = .skipped(
@@ -1965,7 +1968,9 @@ public final class ClusterProvisioner {
         let buffer = ProvisionLineBuffer()
         let flusher = startTranscriptFlush(.validate, buffer: buffer)
         let outcome = await headlessOperations(streamingInto: buffer)
-            .validate(site: site, envFile: bootstrapEnvFile, prefix: bootstrapPrefix)
+            .validate(
+                site: site, envFile: bootstrapEnvFile, prefix: bootstrapPrefix,
+                siteID: siteID)
         flusher.cancel()
         records[.validate]?.transcript = outcome.outcome.transcript
         validateLines = outcome.lines
@@ -2719,11 +2724,19 @@ public final class ClusterProvisioner {
     nonisolated static func validateArgv(
         site: ClusterSiteProfile, envFile: String, prefix: String?
     ) -> [String] {
+        let payload = validateCommand(envFile: envFile, prefix: prefix) + " --json"
+        return sshRemoteArgv(site: site, remoteWords: ["bash", "-lc", payload])
+    }
+
+    /// The validation as a person runs it in a shell on the site: the same
+    /// command without `--json`, which prints the engine's text form. A
+    /// repair that sends a reader to the site quotes this, so that what they
+    /// are told to run is what this client ran.
+    nonisolated static func validateCommand(envFile: String, prefix: String?) -> String {
         let binary =
             prefix.map { "\($0)/bin/steerlab-server" }
             ?? "${STEERLAB_PREFIX:+$STEERLAB_PREFIX/bin/}steerlab-server"
-        let payload = ". \(envFile) && \(binary) profile validate --json"
-        return sshRemoteArgv(site: site, remoteWords: ["bash", "-lc", payload])
+        return ". \(envFile) && \(binary) profile validate"
     }
 
     /// The controller job runs a CPU-only daemon: prefer the first partition

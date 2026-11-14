@@ -319,7 +319,7 @@ public actor ClusterLifecycleCoordinator {
             let outcome = await operations.validate(
                 site: site.profile,
                 envFile: ClusterLifecycleInspector.envFile(for: configuration),
-                prefix: bootstrapPrefix)
+                prefix: bootstrapPrefix, siteID: site.id)
             recordedValidation = outcome.observation
             recordedValidationProfileHash = site.profileHash
             record.note(
