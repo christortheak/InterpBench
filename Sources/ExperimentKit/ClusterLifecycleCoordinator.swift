@@ -135,6 +135,10 @@ public actor ClusterLifecycleCoordinator {
         var plan = ClusterLifecyclePlanner.plan(
             site: currentSite.profile, observed: observed, target: target,
             permissions: permissions)
+        // What the `bootstrapApply` step has to put in front of the caller:
+        // its failure, or whose job it followed. See `result`.
+        var bootstrapFailure: StepFailure?
+        var followedJobNote: String?
 
         while let next = plan.next {
             // Boundaries: stop cleanly, with the state that names what the
@@ -170,7 +174,15 @@ public actor ClusterLifecycleCoordinator {
             lastStep = next.step
             if let updated = outcome.site { currentSite = updated }
             try? operationStore.save(record)
+            if let note = outcome.followedJobNote { followedJobNote = note }
             if !outcome.succeeded {
+                // A bootstrap apply that ran and failed ends the invocation as
+                // a failure, with the step's own words. The plan alone would
+                // answer `planned`, "apply the reviewed plan", next action
+                // `cluster ensure`: and a caller that did as it was told
+                // would submit one more bootstrap job on every repeat, since
+                // a job that has finished is no longer pending.
+                if next.step == .bootstrapApply { bootstrapFailure = outcome.failure }
                 // A validation that ran and did not pass is a fact about the
                 // site, and the result has to carry it (public issue #19).
                 // Without this the result kept the observation made BEFORE
@@ -198,7 +210,14 @@ public actor ClusterLifecycleCoordinator {
         let final = result(
             operationID: record.operationID, site: currentSite, target: target,
             observed: observed, plan: plan, permissions: permissions,
-            changed: changed, step: lastStep)
+            changed: changed, step: lastStep,
+            failure: bootstrapFailure.map {
+                $0.asResultFailure(
+                    site: currentSite, target: target, permissions: permissions,
+                    submitsAJob: ClusterProvisioningOperations
+                        .looksForAPendingBootstrapJob(configuration))
+            },
+            followedJobNote: followedJobNote)
         record.state = final.state
         record.controllerJobID = observed.controller.jobID ?? record.controllerJobID
         record.lastDaemonHost = observed.daemonHost.host
@@ -208,8 +227,10 @@ public actor ClusterLifecycleCoordinator {
         record.tokenSource = observed.bearerToken.isAvailable ? "keychain" : nil
         record.updatedAt = now()
         if final.state == .failed || final.state == .blocked {
-            record.failureCode = final.state.rawValue
-            record.repairAction = final.nextAction?.detail ?? final.message
+            // A step's own failure keeps its own code and its own repair.
+            record.failureCode = final.failure?.code ?? final.state.rawValue
+            record.repairAction =
+                final.failure?.repairAction ?? final.nextAction?.detail ?? final.message
         }
         try? operationStore.save(record)
         return final
@@ -221,6 +242,64 @@ public actor ClusterLifecycleCoordinator {
         var succeeded: Bool
         var changed: Bool
         var site: ClusterSiteRecord?
+        /// The `bootstrapApply` step ran and reached a failure. Nil for a job
+        /// that is still pending, which is a wait and not a failure.
+        var failure: StepFailure?
+        /// The `bootstrapApply` step followed, to success, a job this
+        /// invocation's plan did not submit: the step's own message, which
+        /// says whose result it is.
+        var followedJobNote: String?
+    }
+
+    /// The code of a bootstrap apply that failed without a code of its own,
+    /// the same one `cluster bootstrap apply` gives it.
+    static let bootstrapApplyFailedCode = "\(ClusterLifecycleStep.bootstrapApply.rawValue)Failed"
+
+    /// A step's failure as the step itself gave it. The repair is finished
+    /// where the site, the target, and the permissions are known.
+    private struct StepFailure {
+        var code: String
+        var message: String
+        /// The step's own repair, when it has one. `<id>` in it is the site.
+        var repair: String?
+        var jobID: String?
+        var statusFile: String?
+
+        /// The failure as a result carries it, with a repair that names this
+        /// site, can be carried out, and says what a repeat does.
+        func asResultFailure(
+            site: ClusterSiteRecord, target: ClusterLifecycleTarget,
+            permissions: ClusterLifecyclePermissions, submitsAJob: Bool
+        ) -> ClusterLifecycleResult.Failure {
+            let again = (["steerlab-cli cluster ensure --site \(site.id)",
+                "--target \(target.cliName)"] + permissions.flags)
+                .joined(separator: " ")
+            let repeats = submitsAJob
+                ? "submits a new bootstrap job" : "runs the bootstrap again"
+            var first: String
+            if let repair, !repair.isEmpty {
+                first = repair.replacingOccurrences(of: "<id>", with: site.id)
+                if let initial = first.first { first = initial.uppercased() + first.dropFirst() }
+            } else if let jobID {
+                // The helper names the job's log after its status file.
+                let log = statusFile.flatMap {
+                    $0.hasSuffix(".status") ? String($0.dropLast(".status".count)) + ".log" : nil
+                }
+                first = "Find the cause first: the message names what failed, and the "
+                    + "log of bootstrap job \(jobID) is on the site"
+                    + (log.map { " (`\($0)`)" } ?? ", in the site's workspace folder")
+                    + ". Correct it on the site or in the site profile"
+            } else {
+                first = "Find the cause first: the message says what failed. Correct it "
+                    + "on the site or in the site profile"
+            }
+            while first.hasSuffix(".") { first.removeLast() }
+            return ClusterLifecycleResult.Failure(
+                code: code, reason: message,
+                repairAction: "\(first). Then run `\(again)` again, which \(repeats) "
+                    + "where the site still has no bootstrapped environment. A repeat "
+                    + "before the cause is corrected fails the same way.")
+        }
     }
 
     private func execute(
@@ -328,16 +407,38 @@ public actor ClusterLifecycleCoordinator {
                     message: outcome.outcome.message, now: now())
                 record.transcript += ClusterEnvironmentFileReport.recordable(
                     outcome.outcome.transcript, environmentFile: outcome.environmentFile)
+                // A job that is still pending is a wait. Anything else that
+                // did not succeed is a failure the caller has to see: a job
+                // that ended in a failed verdict, a refusal the run reported,
+                // or the apply's own failure (a push or a submission).
+                let failed = !outcome.outcome.succeeded && !outcome.stillPending
+                record.failureCode = failed
+                    ? (outcome.outcome.failureCode ?? Self.bootstrapApplyFailedCode) : nil
+                let followedAnothersJob =
+                    outcome.outcome.succeeded
+                    && (outcome.adoptedFromSite || outcome.followedEarlierPlan)
                 return ExecutionOutcome(
-                    succeeded: outcome.outcome.succeeded, changed: true, site: nil)
+                    succeeded: outcome.outcome.succeeded, changed: true, site: nil,
+                    failure: failed
+                        ? StepFailure(
+                            code: outcome.outcome.failureCode ?? Self.bootstrapApplyFailedCode,
+                            message: outcome.outcome.message,
+                            repair: outcome.outcome.repairAction,
+                            jobID: outcome.jobID, statusFile: outcome.statusFile)
+                        : nil,
+                    followedJobNote: followedAnothersJob ? outcome.outcome.message : nil)
             } catch {
-                record.note(
-                    step: step, status: .failed,
-                    message: (error as? ClusterLifecycleError)?.errorDescription
-                        ?? error.localizedDescription,
-                    now: now())
-                record.failureCode = (error as? ClusterLifecycleError)?.code
-                return ExecutionOutcome(succeeded: false, changed: false, site: nil)
+                let refusal = error as? ClusterLifecycleError
+                let message = refusal?.errorDescription ?? error.localizedDescription
+                record.note(step: step, status: .failed, message: message, now: now())
+                record.failureCode = refusal?.code
+                return ExecutionOutcome(
+                    succeeded: false, changed: false, site: nil,
+                    failure: StepFailure(
+                        code: refusal?.code ?? Self.bootstrapApplyFailedCode,
+                        message: message,
+                        repair: refusal.map(ClusterCLIRunner.repairAction(for:)),
+                        jobID: nil, statusFile: nil))
             }
 
         case .validate:
@@ -531,9 +632,14 @@ public actor ClusterLifecycleCoordinator {
         plan: ClusterLifecyclePlan,
         permissions: ClusterLifecyclePermissions,
         changed: Bool,
-        step: ClusterLifecycleStep? = nil
+        step: ClusterLifecycleStep? = nil,
+        failure: ClusterLifecycleResult.Failure? = nil,
+        followedJobNote: String? = nil
     ) -> ClusterLifecycleResult {
-        let state = plan.state(permissions: permissions)
+        // A step that ran and failed outranks what the plan alone implies:
+        // the plan would say `planned` and point at a repeat.
+        let state: ClusterLifecycleState =
+            failure == nil ? plan.state(permissions: permissions) : .failed
         let endpoint = ClusterLifecycleInspector.baseURL(
             for: site, tunnel: observed.tunnel)?.absoluteString
         var message: String
@@ -572,11 +678,25 @@ public actor ClusterLifecycleCoordinator {
             message = plan.next?.reason ?? "work remains"
             nextAction = .init(verb: "cluster ensure", detail: plan.next?.reason)
         }
-        // Every failure names the failing LAYER, not just the step.
-        if state != .ready, let failing = observed.layerSummaries.first(where: {
+        if let failure {
+            // The step's own sentence, and no next action: what to do is the
+            // failure's repair, and it is not "run this again".
+            message = failure.reason
+            nextAction = nil
+            retryAfter = nil
+        } else if state != .ready, let failing = observed.layerSummaries.first(where: {
             $0.layer == failingLayer(for: plan.next?.step)
         }) {
+            // Every failure names the failing LAYER, not just the step.
             message += " [\(failing.layer): \(failing.state)]"
+        }
+        // The bootstrap step followed, to success, a job this invocation's
+        // plan did not submit (an earlier plan's, or one adopted from the
+        // site). The environment the rest of the ladder now stands on is
+        // that job's, and the answer says so, in the step's own words.
+        if let followedJobNote, failure == nil {
+            message += "; the bootstrap step followed a job that this invocation "
+                + "did not submit, and this is that job's result: \(followedJobNote)"
         }
 
         return ClusterLifecycleResult(
@@ -598,7 +718,8 @@ public actor ClusterLifecycleCoordinator {
             schedulerJobID: observed.controller.jobID,
             schedulerState: observed.controller.schedulerState,
             observed: observed,
-            plan: plan)
+            plan: plan,
+            failure: failure)
     }
 
     /// Step → the observation layer that explains it.

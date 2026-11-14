@@ -292,6 +292,11 @@ public struct ClusterCLIEnvelope: Encodable, Sendable, Equatable {
         envelope.schedulerState = result.schedulerState
         envelope.attach(observed: result.observed)
         envelope.attach(plan: result.plan)
+        // A step that ran and failed: its own code, its own sentence, and a
+        // repair, as every other refusal of this command line carries them.
+        envelope.error = result.failure.map {
+            Failure(code: $0.code, reason: $0.reason, repairAction: $0.repairAction)
+        }
         return envelope
     }
 

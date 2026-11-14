@@ -18,23 +18,32 @@ import Testing
 private actor FakeCLIShell: ClusterShellRunner {
     private struct Rule {
         var match: @Sendable ([String]) -> Bool
-        var result: ClusterShellResult
+        /// The answer, given the commands that ran before this one.
+        var answer: @Sendable ([String]) -> ClusterShellResult
     }
 
     private var rules: [Rule] = []
     private var calls: [[String]] = []
 
     func on(_ needle: String, exit: Int32 = 0, lines: [String] = []) {
+        let result = ClusterShellResult(exitCode: exit, lines: lines)
+        on(needle) { _ in result }
+    }
+
+    /// A rule whose answer depends on what ran before it (each earlier
+    /// command as one string).
+    func on(
+        _ needle: String, answer: @escaping @Sendable (_ earlier: [String]) -> ClusterShellResult
+    ) {
         rules.insert(
-            Rule(
-                match: { $0.joined(separator: " ").contains(needle) },
-                result: ClusterShellResult(exitCode: exit, lines: lines)),
+            Rule(match: { $0.joined(separator: " ").contains(needle) }, answer: answer),
             at: 0)
     }
 
     func run(_ argv: [String]) async -> ClusterShellResult {
+        let earlier = calls.map { $0.joined(separator: " ") }
         calls.append(argv)
-        for rule in rules where rule.match(argv) { return rule.result }
+        for rule in rules where rule.match(argv) { return rule.answer(earlier) }
         return ClusterShellResult(exitCode: 1)
     }
 
@@ -1321,12 +1330,257 @@ struct ClusterCLIRunnerTests {
             invocation(harness, .bootstrapApply, planHash: planHash))
         #expect(resumed.exitCode == 0)
         #expect(resumed.envelope.schedulerJobID == "4242")
-        // NOTHING was submitted the second time.
+        // NOTHING was submitted the second time, and nothing was pushed.
         #expect(
             await harness.shell.callCount(
                 containing: "submit-bootstrap-job.sh --bootstrap-script")
                 == submitsAfterFirst)
+        #expect(
+            await harness.shell.callCount(containing: "STEERLAB_RENDERED_ENV_EOF")
+                == pushesAfterFirst)
         #expect(harness.operationStore.pendingBootstrapJob(forSite: "test-cluster") == nil)
+    }
+
+    // MARK: ensure, when its bootstrap step fails or follows another's job
+
+    /// A site that is not bootstrapped yet: the source test fails, the
+    /// render can be pushed, and no environment file is installed. With
+    /// `sourcesAfterTheJob`, the source test passes once a bootstrap job has
+    /// been followed (a job that succeeded).
+    private func scriptUnbootstrappedSite(
+        _ harness: Harness, sourcesAfterTheJob: Bool = false
+    ) async {
+        await scriptHealthySite(harness)
+        await installEnvironmentFile(harness, nil)
+        await harness.shell.on("STEERLAB_RENDERED_ENV_EOF", exit: 0)
+        await harness.shell.on("STEERLAB_PREFIX") { earlier in
+            sourcesAfterTheJob && earlier.contains { $0.contains("--status") }
+                ? ClusterShellResult(exitCode: 0, lines: ["/home/me/envs/steerlab"])
+                : ClusterShellResult(exitCode: 1)
+        }
+    }
+
+    /// The submit and the status answers of one bootstrap job, with the dry
+    /// run's answer registered last so that it keeps it (all three go
+    /// through the same helper).
+    private func scriptBootstrapJob(
+        _ harness: Harness, jobID: String, status: [String], submits: Bool = true
+    ) async {
+        if submits {
+            await harness.shell.on(
+                "submit-bootstrap-job.sh --bootstrap-script", exit: 0,
+                lines: [
+                    "STEERLAB_BOOTSTRAP_JOB_ID=\(jobID)",
+                    "STEERLAB_BOOTSTRAP_STATUS_FILE=/scratch/me/ws/b.status",
+                ])
+        }
+        await harness.shell.on("--status", exit: 0, lines: status)
+        await harness.shell.on(
+            "--dry-run", exit: 0,
+            lines: [
+                "bootstrap.sh plan (dry run — nothing executed):",
+                #"{"ok":true,"steps":{"condaDetect":"planned","envFile":"planned"},"#
+                    + #""envFile":"/home/me/steerlab-cluster.env","prefix":"/p","#
+                    + #""envFileOutcome":"installed","envFileInstalledSha256":"absent"}"#,
+            ])
+    }
+
+    private func submitCount(_ harness: Harness) async -> Int {
+        await harness.shell.joinedCalls().filter {
+            $0.contains("submit-bootstrap-job.sh --bootstrap-script")
+                && !$0.contains("--dry-run")
+        }.count
+    }
+
+    /// **Second review 1.** `ensure --allow-bootstrap` whose bootstrap job
+    /// FAILED answers `failed`, exit 70, with the step's own message, an
+    /// `error` under the step's code, and a repair that names this site and
+    /// says what a repeat does. It used to answer `planned`, exit 0, "apply
+    /// the reviewed plan", with the next action `cluster ensure`, and a
+    /// caller that did as it was told submitted one more job on every
+    /// repeat. A repeat still submits: that is now the caller's decision.
+    @Test func ensureWhoseBootstrapJobFailedSaysSoAndDoesNotPointAtARepeat() async throws {
+        let harness = try makeHarness("ensure-bootstrap-failed")
+        await scriptUnbootstrappedSite(harness)
+        await scriptBootstrapJob(
+            harness, jobID: "4242",
+            status: [
+                "STEERLAB_BOOTSTRAP_STATUS=completed-code-1 job=4242 exit=1",
+                #"{"ok":false,"steps":{"condaDetect":"failed"},"envFile":"/e","prefix":"/p"}"#,
+            ])
+
+        let failed = await harness.runner.run(
+            invocation(harness, .ensure, permissions: [.bootstrap]))
+        #expect(failed.exitCode == 70)
+        #expect(failed.envelope.state == ClusterLifecycleState.failed.rawValue)
+        #expect(failed.envelope.step == "bootstrapApply")
+        #expect(failed.envelope.message == "bootstrap step(s) failed: condaDetect")
+        #expect(failed.envelope.nextAction == nil)
+        #expect(failed.envelope.retryAfterSeconds == nil)
+        let error = try #require(failed.envelope.error)
+        #expect(error.code == "bootstrapApplyFailed")
+        #expect(error.reason == failed.envelope.message)
+        #expect(
+            error.repairAction
+                == "Find the cause first: the message names what failed, and the log of "
+                + "bootstrap job 4242 is on the site (`/scratch/me/ws/b.log`). Correct it "
+                + "on the site or in the site profile. Then run `steerlab-cli cluster "
+                + "ensure --site test-cluster --target connected --allow-bootstrap` again, "
+                + "which submits a new bootstrap job where the site still has no "
+                + "bootstrapped environment. A repeat before the cause is corrected fails "
+                + "the same way.")
+        // The command the repair names parses, and is this invocation.
+        let again = try ClusterCLIParser.parse([
+            "ensure", "--site", "test-cluster", "--target", "connected", "--allow-bootstrap",
+        ])
+        #expect(again.verb == .ensure)
+        #expect(again.permissions == [.bootstrap])
+        // The document and the text both carry the error and its repair.
+        let document = try #require(
+            try JSONSerialization.jsonObject(with: Data(try failed.envelope.jsonText().utf8))
+                as? [String: Any])
+        #expect(document["state"] as? String == "failed")
+        #expect((document["error"] as? [String: Any])?["code"] as? String == "bootstrapApplyFailed")
+        #expect(document["nextAction"] == nil)
+        let text = ClusterCLIRenderer.humanText(failed.envelope)
+        #expect(text.contains("  error [bootstrapApplyFailed]: bootstrap step(s) failed: condaDetect"))
+        #expect(text.contains("  repair: Find the cause first"))
+        #expect(await submitCount(harness) == 1)
+        #expect(harness.operationStore.pendingBootstrapJob(forSite: "test-cluster") == nil)
+
+        // A second ensure submits a new job, with the failure already said.
+        let second = await harness.runner.run(
+            invocation(harness, .ensure, permissions: [.bootstrap]))
+        #expect(await submitCount(harness) == 2)
+        #expect(second.exitCode == 70)
+
+        // A job that is still PENDING when the poll ends is a wait, as it
+        // was: not a failure, and no error.
+        let waiting = try makeHarness("ensure-bootstrap-pending")
+        await scriptUnbootstrappedSite(waiting)
+        await scriptBootstrapJob(
+            waiting, jobID: "4300",
+            status: ["STEERLAB_BOOTSTRAP_STATUS=pending job=4300 state=PENDING"])
+        let queued = await waiting.runner.run(
+            invocation(waiting, .ensure, permissions: [.bootstrap]))
+        #expect(queued.envelope.state == ClusterLifecycleState.planned.rawValue)
+        #expect(queued.exitCode == 0)
+        #expect(queued.envelope.error == nil)
+        #expect(queued.envelope.nextAction?.verb == "cluster ensure")
+        #expect(waiting.operationStore.pendingBootstrapJob(forSite: "test-cluster")?.jobID == "4300")
+    }
+
+    /// **Second review 1.** A refusal the followed job reported ends `ensure`
+    /// as a failure under the refusal's own code, with its own repair, in
+    /// which the site is named. The job here was submitted for an earlier
+    /// plan that replaced the environment file, and the file had changed by
+    /// the time the job reached it.
+    @Test func ensureWhoseFollowedJobWasRefusedCarriesTheRefusalsOwnCode() async throws {
+        let harness = try makeHarness("ensure-bootstrap-refused")
+        await scriptUnbootstrappedSite(harness)
+        try harness.operationStore.recordPendingBootstrapJob(
+            ClusterPendingBootstrapJob(
+                siteID: "test-cluster", jobID: "4243",
+                statusFile: "/scratch/me/ws/b.status", planHash: "the-earlier-plan",
+                submittedAt: Date(timeIntervalSince1970: 900)))
+        let found = String(repeating: "c", count: 64)
+        await scriptBootstrapJob(
+            harness, jobID: "4243",
+            status: [
+                "STEERLAB_BOOTSTRAP_STATUS=completed-code-1 job=4243 exit=1",
+                #"{"ok":false,"steps":{"envFile":"failed"},"#
+                    + #""envFile":"/home/me/steerlab-cluster.env","prefix":"/p","#
+                    + #""envFileOutcome":"changed","envFileInstalledSha256":"\#(found)"}"#,
+            ],
+            submits: false)
+
+        let refused = await harness.runner.run(
+            invocation(harness, .ensure, permissions: [.bootstrap]))
+        #expect(refused.exitCode == 70)
+        #expect(refused.envelope.state == ClusterLifecycleState.failed.rawValue)
+        #expect(refused.envelope.nextAction == nil)
+        let error = try #require(refused.envelope.error)
+        #expect(error.code == "environmentFileChanged")
+        #expect(error.reason == refused.envelope.message)
+        #expect(
+            refused.envelope.message.hasPrefix(
+                "the environment file /home/me/steerlab-cluster.env is not the file the "
+                    + "reviewed plan saw (it is now sha256 cccccccccccc), so it was not "
+                    + "replaced and the file is as it was (job 4243 was submitted for the "
+                    + "reviewed plan the-earlier-"))
+        #expect(
+            error.repairAction.hasPrefix(
+                "Plan again: `steerlab-cli cluster bootstrap plan --site test-cluster "
+                    + "--replace-env-file` shows the difference against the file as it is "
+                    + "now, and prints the plan hash to apply. Then run `steerlab-cli "
+                    + "cluster ensure --site test-cluster --target connected "
+                    + "--allow-bootstrap` again, which submits a new bootstrap job"))
+        #expect(!error.repairAction.contains("<id>"))
+        #expect(await submitCount(harness) == 0)
+        // `diagnose` lists the operation under the refusal's own code.
+        let diagnosed = await harness.runner.run(invocation(harness, .diagnose))
+        #expect(
+            diagnosed.envelope.operations?.contains {
+                $0.failureCode == "environmentFileChanged"
+                    && $0.repairAction == error.repairAction
+            } == true)
+
+        // A second ensure submits a job for its own plan.
+        await scriptBootstrapJob(
+            harness, jobID: "4250",
+            status: [
+                "STEERLAB_BOOTSTRAP_STATUS=completed-code-1 job=4250 exit=1",
+                #"{"ok":false,"steps":{"condaDetect":"failed"},"envFile":"/e","prefix":"/p"}"#,
+            ])
+        _ = await harness.runner.run(invocation(harness, .ensure, permissions: [.bootstrap]))
+        #expect(await submitCount(harness) == 1)
+    }
+
+    /// **Second review 4.** `ensure` that follows an earlier plan's job to
+    /// success goes on up the ladder on the environment that job built, and
+    /// its answer says whose result that is. A job it submits itself adds
+    /// nothing to the answer.
+    @Test func ensureThatFollowedAnEarlierPlansJobToSuccessSaysWhoseResultItIs() async throws {
+        let done = [
+            "STEERLAB_BOOTSTRAP_STATUS=completed-ok job=4242 exit=0",
+            #"{"ok":true,"steps":{"envFile":"ok"},"envFile":"/e","prefix":"/p","#
+                + #""envFileOutcome":"installed"}"#,
+        ]
+        let harness = try makeHarness("ensure-followed-earlier")
+        await scriptUnbootstrappedSite(harness, sourcesAfterTheJob: true)
+        try harness.operationStore.recordPendingBootstrapJob(
+            ClusterPendingBootstrapJob(
+                siteID: "test-cluster", jobID: "4242",
+                statusFile: "/scratch/me/ws/b.status", planHash: "the-earlier-plan",
+                submittedAt: Date(timeIntervalSince1970: 900)))
+        await scriptBootstrapJob(harness, jobID: "4242", status: done, submits: false)
+
+        let followed = await harness.runner.run(
+            invocation(harness, .ensure, permissions: [.bootstrap]))
+        #expect(followed.envelope.error == nil)
+        #expect(followed.envelope.state != ClusterLifecycleState.failed.rawValue)
+        #expect(await submitCount(harness) == 0)
+        #expect(await harness.shell.callCount(containing: "STEERLAB_RENDERED_ENV_EOF") == 0)
+        let sentence =
+            "; the bootstrap step followed a job that this invocation did not submit, and "
+            + "this is that job's result: bootstrap ok — job 4242 — env /p (job 4242 was "
+            + "submitted for the reviewed plan the-earlier-, and that is not the plan this "
+            + "site's profile and settings give now"
+        #expect(followed.envelope.message.contains(sentence), "\(followed.envelope.message)")
+        // The bootstrap rung is satisfied by that job's environment, and the
+        // ladder went on past it.
+        #expect(followed.envelope.step != "bootstrapPlan")
+        #expect(
+            followed.envelope.plan?.first { $0.step == "bootstrapApply" }?.satisfied == true)
+
+        // A job this invocation submitted: nothing is added.
+        let own = try makeHarness("ensure-own-job")
+        await scriptUnbootstrappedSite(own, sourcesAfterTheJob: true)
+        await scriptBootstrapJob(own, jobID: "4242", status: done)
+        let submitted = await own.runner.run(
+            invocation(own, .ensure, permissions: [.bootstrap]))
+        #expect(await submitCount(own) == 1)
+        #expect(!submitted.envelope.message.contains("did not submit"))
     }
 
     // MARK: the installed environment file (public issue #18)
