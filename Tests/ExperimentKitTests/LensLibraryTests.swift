@@ -1653,7 +1653,9 @@ import Testing
             root: URL(filePath: "/workspace"), directory: directory)
         #expect(review == [
             "workspaceRoot": .string("/workspace"), "lensID": .string(Self.lensID),
-            "fromWorkspace": .string("/somewhere/first"),
+            // Two dots are handed on as typed: through a symbolic link only
+            // the operating system knows which folder they name.
+            "fromWorkspace": .string("/somewhere/current/../first"),
         ])
         let write = DiagnosticWorkspaceCLI.lensCopyPayload(
             try DiagnosticArguments(

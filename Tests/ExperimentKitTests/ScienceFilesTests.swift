@@ -81,20 +81,43 @@ import Testing
         #expect(ScienceFiles.notFoundCode == (try Self.text(fixture["codes"], "notFound")))
         #expect(ScienceFiles.unreadableCode == (try Self.text(fixture["codes"], "unreadable")))
         #expect(ScienceFiles.codes == [ScienceFiles.notFoundCode, ScienceFiles.unreadableCode])
+        // A file that is not there is `notFound`, 66: the state a missing
+        // file has everywhere else on this command line.
+        let state = try #require(SteerLabCLIState(rawValue: try Self.text(.object(fixture), "state")))
+        #expect(state == .notFound && fixture["exit"] == .number(66))
+        let refusal = ScienceFiles.refusal(ScienceFiles.notFoundCode, "a reason", ScienceFiles.request)
+        #expect(refusal.state == state)
         #expect(fixture["pathRule"] == .string(ScienceFiles.pathRule))
+        #expect(fixture["unknownCause"] == .string(ScienceFiles.unknownCause))
+        #expect(ScienceFiles.cause(of: ExperimentError(reason: "no words from the system")) == ScienceFiles.unknownCause)
         let roles = try Self.object(fixture["roles"])
         #expect(Set(roles.keys) == Set(Self.roles.keys))
         for (name, role) in Self.roles {
             #expect(role.noun == (try Self.text(roles[name], "noun")), "\(name)")
             #expect(role.repair == (try Self.text(roles[name], "repairAction")), "\(name)")
             #expect(role.repair.hasSuffix(ScienceFiles.pathRule) && role.repair != Self.custody)
+            // What a caller with no current directory is told. The Python
+            // client says it; the two are the same words.
+            #expect(role.fullPathRepair == (try Self.text(roles[name], "fullPathRepairAction")), "\(name)")
+            #expect(!role.fullPathRepair.contains("current directory"))
         }
         for item in try Self.array(fixture["paths"]) {
+            let fields = try Self.object(item)
+            let home: String = if case .string(let text)? = fields["home"] { text } else { "/unused/home" }
             let made = ScienceFiles.absolute(
-                try Self.text(item, "typed"), directory: URL(filePath: try Self.text(item, "directory")))
+                try Self.text(item, "typed"), directory: URL(filePath: try Self.text(item, "directory")), home: home)
             let note = try Self.text(item, "note")
             #expect(made == (try Self.text(item, "absolute")), "\(note)")
         }
+        // The one sentence only this Mac says: a caller with no current
+        // directory sent a relative path.
+        let relative = fixture["relativePath"]
+        #expect(ScienceFiles.helperPathFields == (try Self.texts(try Self.object(relative)["fields"])))
+        #expect(ScienceFiles.relativePathReason(
+            field: try Self.text(relative, "field"), value: try Self.text(relative, "value"))
+            == (try Self.text(relative, "reason")))
+        #expect(ScienceFiles.relativePathRepair(field: try Self.text(relative, "field"))
+            == (try Self.text(relative, "repairAction")))
         var kinds: Set<String> = []
         for item in try Self.array(fixture["sentences"]) {
             let kind = try Self.text(item, "kind")
@@ -107,6 +130,7 @@ import Testing
             case "notFound": reason = ScienceFiles.notFoundReason(role.noun, typed: typed, absolute: absolute)
             case "empty": reason = ScienceFiles.emptyReason(role.noun)
             case "folder": reason = ScienceFiles.folderReason(role.noun, typed: typed, absolute: absolute)
+            case "notRegular": reason = ScienceFiles.notRegularReason(role.noun, typed: typed, absolute: absolute)
             case "unreadable":
                 reason = ScienceFiles.unreadableReason(
                     role.noun, typed: typed, absolute: absolute, cause: try Self.text(item, "cause"))
@@ -115,7 +139,7 @@ import Testing
             }
             #expect(reason == (try Self.text(item, "reason")), "\(kind)")
         }
-        #expect(kinds == ["notFound", "empty", "folder", "unreadable", "notText"])
+        #expect(kinds == ["notFound", "empty", "folder", "notRegular", "unreadable", "notText"])
 
         var sources: [String: String] = [:]
         for (verb, source) in try Self.object(fixture["planSources"]) {
@@ -191,10 +215,12 @@ import Testing
             Self.arguments(["input-plan", "requests/pilot/request.json"]), root: root, directory: here)
         #expect(planned == ["workspaceRoot": .string("/workspace"), "requestFile": .string(request)])
         // From inside the folder, and by a path that climbs out and back.
+        // The two dots are handed on as typed, for the system to resolve.
         let nested = try DiagnosticWorkspaceCLI.payload(
             Self.arguments(["input-plan", "../pilot/./request.json"]), root: root,
             directory: here.appending(path: "requests/pilot"))
-        #expect(nested["requestFile"] == .string(request))
+        #expect(nested["requestFile"]
+            == .string(here.appending(path: "requests/pilot").path + "/../pilot/request.json"))
         // An absolute path is unchanged.
         let absolute = try DiagnosticWorkspaceCLI.payload(
             Self.arguments(["input-plan", request]), root: root, directory: URL(filePath: "/somewhere/else"))
@@ -248,7 +274,7 @@ import Testing
                 _ = try DiagnosticWorkspaceCLI.payload(Self.arguments(words), root: root, directory: elsewhere)
                 Issue.record("\(words[0]) read a file that is not there")
             } catch let refusal as DiagnosticWorkspace.Refusal {
-                #expect(refusal.code == "inputFileNotFound" && refusal.state == .blocked, "\(words[0])")
+                #expect(refusal.code == "inputFileNotFound" && refusal.state == .notFound, "\(words[0])")
                 #expect(refusal.reason.hasSuffix(
                     " was found at inputs/given.json (looked for at /nowhere/at/all/inputs/given.json)."))
             }
@@ -279,7 +305,7 @@ import Testing
             do {
                 _ = try DiagnosticWorkspaceCLI.payload(Self.arguments(words), root: root, directory: here)
             } catch let refusal as DiagnosticWorkspace.Refusal {
-                #expect(refusal.state == .blocked && !refusal.reason.contains("Errno"))
+                #expect(refusal.state == .notFound && !refusal.reason.contains("Errno"))
                 return refusal
             }
             throw ExperimentError(reason: "\(words) was not refused")
@@ -327,26 +353,27 @@ import Testing
         }
     }
 
-    /// `blocked`, 64 in JSON mode, with its own code; human mode keeps exit 1.
-    @Test func theCommandLineAnswersAMissingFileWith64AndItsOwnCode() {
+    /// `notFound`, 66 in JSON mode, with its own code; human mode keeps exit 1.
+    @Test func theCommandLineAnswersAMissingFileWith66AndItsOwnCode() {
         let refusal = ScienceFiles.refusal(
             ScienceFiles.notFoundCode, "No request file was found at /nowhere/request.json.", ScienceFiles.request)
         let outcome = ExperimentCLIRunner(sink: .discarding).outcome(
             for: refusal, namespace: "science", verb: "science input-plan")
-        #expect(outcome.envelope.state == .blocked)
-        #expect(outcome.exitCode(json: true) == 64)
+        #expect(outcome.envelope.state == .notFound)
+        #expect(outcome.exitCode(json: true) == 66)
         #expect(outcome.exitCode(json: false) == 1)
         #expect(outcome.envelope.error?.code == "inputFileNotFound")
         #expect(outcome.envelope.error?.reason == "No request file was found at /nowhere/request.json.")
         #expect(outcome.envelope.error?.repairAction == ScienceFiles.request.repair)
     }
 
-    /// This Mac's local web service answers it as a bad request, as it
-    /// answers every other request in the wrong shape; a refusal stays a 409.
-    @Test func theLocalWebServiceAnswersAMissingFileAsABadRequest() throws {
+    /// This Mac's local web service answers it as not found, as it answers
+    /// a missing study or input file; a refusal stays a 409, and a request
+    /// in the wrong shape a 400.
+    @Test func theLocalWebServiceAnswersAMissingFileAsNotFound() throws {
         let missing = StudyAuthoringHTTP.failure(ScienceFiles.refusal(
             ScienceFiles.notFoundCode, "No request file was found at /nowhere/request.json.", ScienceFiles.request))
-        #expect(missing.status == "400 Bad Request")
+        #expect(missing.status == "404 Not Found")
         let body = try JSONDecoder().decode([String: JSONValue].self, from: missing.body)
         #expect(body["code"] == .string("inputFileNotFound"))
         #expect(body["error"] == .string("No request file was found at /nowhere/request.json."))
@@ -354,6 +381,11 @@ import Testing
         let refused = StudyAuthoringHTTP.failure(DiagnosticWorkspace.Refusal(
             code: "reportRefused", reason: "This folder holds no report.", repairAction: "Give a run folder."))
         #expect(refused.status == "409 Conflict")
+        var relative: (any Error)?
+        do { try ScienceFiles.requireFullPaths(["archivePath": .string("out/request.tar.gz")]) } catch { relative = error }
+        let malformed = StudyAuthoringHTTP.failure(try #require(relative))
+        #expect(malformed.status == "400 Bad Request")
+        #expect(try JSONDecoder().decode([String: JSONValue].self, from: malformed.body)["code"] == .string("usage"))
     }
 
     /// When the Python client finds the file missing (the app, or the local
@@ -361,14 +393,21 @@ import Testing
     @Test func aMissingFileThePythonClientFindsKeepsItsCode() throws {
         for code in [ScienceFiles.notFoundCode, ScienceFiles.unreadableCode] {
             let error = DiagnosticWorkspace.failure(from: [
-                "ok": .bool(false), "state": .string("blocked"), "code": .string(code),
+                "ok": .bool(false), "state": .string("notFound"), "code": .string(code),
                 "reason": .string("No request file was found at /nowhere/request.json."),
-                "repairAction": .string(ScienceFiles.request.repair),
+                "repairAction": .string(ScienceFiles.request.fullPathRepair),
             ])
             let refusal = try #require(error as? DiagnosticWorkspace.Refusal)
-            #expect(refusal.code == code && refusal.state == .blocked)
-            #expect(refusal.repairAction == ScienceFiles.request.repair)
+            #expect(refusal.code == code && refusal.state == .notFound)
+            #expect(refusal.repairAction == ScienceFiles.request.fullPathRepair)
         }
+        // `notFound` is for the two file codes only: any other code under it
+        // is the malformed invocation an unknown state has always been.
+        let other = DiagnosticWorkspace.failure(from: [
+            "ok": .bool(false), "state": .string("notFound"), "code": .string("somethingElse"),
+            "reason": .string("A reason."), "repairAction": .string("A repair."),
+        ])
+        #expect((other as? ExperimentError)?.malformedInvocation != nil)
         // Every other request in the wrong shape is the malformed invocation it was.
         let usage = DiagnosticWorkspace.failure(from: [
             "ok": .bool(false), "state": .string("blocked"), "code": .string("usage"),
@@ -416,11 +455,224 @@ import Testing
             ["package", "request.json", "--archive", "a.tar.gz", "--archive", "b.tar.gz", "--plan-sha256", "abc"])
         #expect(twice.reason == "--archive was given more than once.")
         #expect(twice.malformedInvocation?.repairAction == "`science package --help` shows everything the command takes.")
+        // Several faults are said at once, as the Python client says them:
+        // the reading no longer stops at the first flag given twice.
+        let several = try malformed(["package", "--plan-sha256", "a", "--plan-sha256", "b"])
+        #expect(several.reason == "science package takes one <request.json>, and none was given. "
+            + "science package needs --archive. --plan-sha256 was given more than once.")
+        #expect(several.malformedInvocation?.repairAction == "`science package --help` shows everything the command takes.")
+        // A flag given twice keeps its value out of the positionals.
+        let counted = try malformed(
+            ["package", "request.json", "--archive", "a.tar.gz", "--archive", "b.tar.gz", "--lens-reference",
+             "--lens-reference"])
+        #expect(counted.reason == "science package needs --plan-sha256. --archive was given more than once. "
+            + "--lens-reference was given more than once.")
         // The same words serve the `remote` verbs this parser also reads.
         let cleanup = try malformed(
             ["cleanup-apply", "example-job", "--receipt-sha256", "a", "--plan-sha256", "b"], namespace: "remote")
         #expect(cleanup.reason == "remote cleanup-apply needs --confirm-removal.")
         #expect(cleanup.malformedInvocation?.repairAction == "`remote cleanup-apply --help` shows everything the command takes.")
+    }
+
+    // MARK: - Two dots, a pipe, a byte-order mark, and a caller with no directory
+
+    /// `link/../file` is the file beside the folder the link points at.
+    /// Folding the two dots as text names another file, in the caller's own
+    /// directory.
+    @Test func aPathThroughASymbolicLinkNamesTheFileTheSystemResolves() throws {
+        let here = try Self.scratch()
+        let elsewhere = try Self.scratch()
+        defer {
+            try? FileManager.default.removeItem(at: here)
+            try? FileManager.default.removeItem(at: elsewhere)
+        }
+        let root = URL(filePath: "/workspace")
+        try FileManager.default.createDirectory(at: elsewhere.appending(component: "inside"), withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: elsewhere.appending(component: "beside.json"))
+        try FileManager.default.createSymbolicLink(
+            at: here.appending(component: "link"), withDestinationURL: elsewhere.appending(component: "inside"))
+        #expect(!FileManager.default.fileExists(atPath: here.appending(component: "beside.json").path))
+
+        let planned = try DiagnosticWorkspaceCLI.payload(
+            Self.arguments(["input-plan", "link/../beside.json"]), root: root, directory: here)
+        let handed = try #require({ () -> String? in
+            if case .string(let path)? = planned["requestFile"] { return path } else { return nil }
+        }())
+        #expect(handed == here.path + "/link/../beside.json")
+        // What was handed on is the file the system shows.
+        #expect(try Data(contentsOf: URL(filePath: handed)) == Data("{}".utf8))
+        // An absolute path with the same two dots in it is used as typed.
+        let absolute = try DiagnosticWorkspaceCLI.payload(
+            Self.arguments(["input-plan", handed]), root: root, directory: URL(filePath: "/somewhere/else"))
+        #expect(absolute["requestFile"] == .string(handed))
+        // And the archive to write is named where the system resolves it.
+        let packaged = try DiagnosticWorkspaceCLI.payload(
+            Self.arguments(["package", handed, "--archive", "link/../packed.tar.gz", "--plan-sha256", "abc"]),
+            root: root, directory: here)
+        #expect(packaged["archivePath"] == .string(here.path + "/link/../packed.tar.gz"))
+        try Data("x".utf8).write(to: URL(filePath: here.path + "/link/../packed.tar.gz"))
+        #expect(FileManager.default.fileExists(atPath: elsewhere.appending(component: "packed.tar.gz").path))
+        #expect(!FileManager.default.fileExists(atPath: here.appending(component: "packed.tar.gz").path))
+    }
+
+    /// Opening a named pipe to read it waits for a writer, for ever. Nothing
+    /// that is not a regular file is opened at all.
+    @Test func aPipeIsRefusedWithoutBeingOpened() throws {
+        let here = try Self.scratch()
+        defer { try? FileManager.default.removeItem(at: here) }
+        let pipe = here.appending(component: "evidence.tar.gz").path
+        #expect(mkfifo(pipe, 0o600) == 0)
+        // Let go of a reader that is waiting, so that it does not outlive the test.
+        defer {
+            let writer = open(pipe, O_WRONLY | O_NONBLOCK)
+            if writer >= 0 { close(writer) }
+        }
+        let finished = DispatchSemaphore(value: 0)
+        let answer = Answer()
+        Thread.detachNewThread {
+            do {
+                _ = try ScienceFiles.locate("evidence.tar.gz", role: ScienceFiles.archive, directory: here)
+            } catch { answer.set(error) }
+            finished.signal()
+        }
+        try #require(
+            finished.wait(timeout: .now() + 20) == .success, "locate opened the pipe and is waiting for a writer")
+        let refusal = try #require(answer.error as? DiagnosticWorkspace.Refusal)
+        #expect(refusal.code == "inputFileUnreadable" && refusal.state == .notFound)
+        #expect(refusal.reason == "The evidence archive must be a file, and evidence.tar.gz (looked for at "
+            + pipe + ") is a pipe, a socket, or a device.")
+        #expect(refusal.repairAction == ScienceFiles.archive.repair)
+    }
+
+    /// What a thread found, for the one test that must not wait on it.
+    private final class Answer: @unchecked Sendable {
+        private let lock = NSLock()
+        private var found: (any Error)?
+        var error: (any Error)? { lock.withLock { found } }
+        func set(_ error: any Error) { lock.withLock { found = error } }
+    }
+
+    /// A byte-order mark at the start is not part of the text, as it is not
+    /// for the Python client (`utf-8-sig`).
+    @Test func aByteOrderMarkIsNotPartOfTheText() throws {
+        let here = try Self.scratch()
+        defer { try? FileManager.default.removeItem(at: here) }
+        try (Data([0xEF, 0xBB, 0xBF]) + Data(#"{"marked": true}"#.utf8)).write(to: here.appending(component: "marked.json"))
+        let text = try ScienceFiles.readText("marked.json", role: ScienceFiles.corpusSpec, directory: here)
+        #expect(text == #"{"marked": true}"# && text.unicodeScalars.first != "\u{FEFF}")
+        let payload = try DiagnosticWorkspaceCLI.payload(
+            Self.arguments(["corpus-preview", "marked.json"]), root: URL(filePath: "/workspace"), directory: here)
+        #expect(payload["specText"] == .string(#"{"marked": true}"#))
+    }
+
+    /// `~` follows `HOME` when it is set, as it does for the Python client.
+    @Test func aTildeFollowsHome() {
+        let here = URL(filePath: "/work/study")
+        #expect(ScienceFiles.absolute("~/request.json", directory: here, home: "/elsewhere/home/")
+            == "/elsewhere/home/request.json")
+        #expect(ScienceFiles.absolute("~", directory: here, home: "/") == "/")
+        #expect(ScienceFiles.absolute("~/x", directory: here, home: "") == "/x")
+        // With no `HOME`, and for `~name`, the account's own answer.
+        #expect(ScienceFiles.absolute("~/request.json", directory: here, home: nil)
+            == NSString(string: "~/request.json").expandingTildeInPath)
+        #expect(ScienceFiles.absolute("~no-such-account-here/x", directory: here, home: "/elsewhere/home")
+            == "/work/study/~no-such-account-here/x")
+        // And the process's own `HOME` is what the default reads.
+        if let home = ProcessInfo.processInfo.environment["HOME"], home.hasPrefix("/"), !home.hasSuffix("/") {
+            #expect(ScienceFiles.absolute("~/request.json", directory: here) == home + "/request.json")
+        }
+    }
+
+    /// A relative path from a caller that is not the command line can never
+    /// be right: the Python client runs in a scratch folder this Mac removes.
+    /// It is refused before that client runs, as a request in the wrong
+    /// shape, naming the field. (The local web service's `package` used to
+    /// write the archive into that folder and answer success.)
+    @Test func aRelativePathFromACallerWithNoDirectoryIsRefusedBeforeTheClientRuns() async throws {
+        for (action, field, value) in [
+            ("package", "archivePath", "out/request.tar.gz"), ("input-plan", "requestFile", "requests/request.json"),
+            ("import", "archivePath", "evidence.tar.gz"), ("lens-copy", "fromWorkspace", "../other"),
+            ("input-plan", "requestFile", "~/request.json"),
+        ] {
+            // No interpreter and no payload are given: the refusal comes
+            // before either is looked for.
+            var error: ExperimentError?
+            do {
+                _ = try await DiagnosticWorkspace.perform(
+                    action, payload: ["workspaceRoot": .string("/workspace"), field: .string(value)],
+                    python: URL(filePath: "/no/such/python"), source: URL(filePath: "/no/such/payload"))
+            } catch let refused as ExperimentError { error = refused }
+            #expect(error?.reason == "\(field) is a relative path (\(value)), and only a command line has a "
+                + "current directory to read one from.", "\(action)")
+            #expect(error?.malformedInvocation?.repairAction == "Give \(field) as a full path, starting with /.")
+        }
+        // A full path, an empty value (which the Python client names), and
+        // every other field pass.
+        try ScienceFiles.requireFullPaths([
+            "requestFile": .string("/work/request.json"), "archivePath": .string(""), "path": .string("runs/a-run"),
+            "destination": .string("requests/new"),
+        ])
+        // The command line's own requests always pass.
+        let here = try Self.scratch()
+        defer { try? FileManager.default.removeItem(at: here) }
+        try Data("{}".utf8).write(to: here.appending(component: "request.json"))
+        try ScienceFiles.requireFullPaths(try DiagnosticWorkspaceCLI.payload(
+            Self.arguments(["package", "request.json", "--archive", "out.tar.gz", "--plan-sha256", "abc"]),
+            root: URL(filePath: "/workspace"), directory: here))
+        try ScienceFiles.requireFullPaths(DiagnosticWorkspaceCLI.lensCopyPayload(
+            Self.arguments(["lens-copy", "a-lens", "--from", "../other"]),
+            root: URL(filePath: "/workspace"), directory: here))
+        // Through the local web service: a bad request, and nothing ran.
+        let response = await DiagnosticWorkspace.http(
+            "package",
+            body: try JSONEncoder().encode(JSONValue.object([
+                "workspaceRoot": .string(here.path), "requestFile": .string(here.appending(component: "request.json").path),
+                "archivePath": .string("out.tar.gz"), "planSHA256": .string("abc"),
+            ])),
+            root: here)
+        #expect(response.status == "400 Bad Request")
+        let body = try JSONDecoder().decode([String: JSONValue].self, from: response.body)
+        #expect(body["code"] == .string("usage"))
+        #expect(body["error"] == .string("archivePath is a relative path (out.tar.gz), and only a command line has a "
+            + "current directory to read one from."))
+    }
+
+    /// The command of public issue #21, held where `run` builds its request:
+    /// the directory the process is in is the directory `payload` is given.
+    /// The process's current directory is changed for this one test and put
+    /// back; the suite is serialized.
+    @Test func theProcessCurrentDirectoryIsTheDirectoryARequestIsBuiltFrom() throws {
+        let here = try Self.scratch()
+        defer { try? FileManager.default.removeItem(at: here) }
+        try FileManager.default.createDirectory(
+            at: here.appending(path: "requests/pilot"), withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: here.appending(path: "requests/pilot/request.json"))
+        let before = FileManager.default.currentDirectoryPath
+        #expect(FileManager.default.changeCurrentDirectoryPath(here.path))
+        defer { _ = FileManager.default.changeCurrentDirectoryPath(before) }
+
+        #expect(DiagnosticWorkspaceCLI.callerDirectory().resolvingSymlinksInPath().path == here.path)
+        let root = URL(filePath: "/workspace")
+        let planned = try DiagnosticWorkspaceCLI.request(
+            for: Self.arguments(["input-plan", "requests/pilot/request.json"]), root: root)
+        #expect(planned["requestFile"] == .string(
+            DiagnosticWorkspaceCLI.callerDirectory().path + "/requests/pilot/request.json"))
+        let packaged = try DiagnosticWorkspaceCLI.request(
+            for: Self.arguments(["package", "requests/pilot/request.json", "--archive", "out/request.tar.gz",
+                                 "--plan-sha256", "abc"]), root: root)
+        #expect(packaged["archivePath"] == .string(
+            DiagnosticWorkspaceCLI.callerDirectory().path + "/out/request.tar.gz"))
+        let copied = try DiagnosticWorkspaceCLI.request(
+            for: Self.arguments(["lens-copy", "a-lens", "--from", "other"]), root: root)
+        #expect(copied["fromWorkspace"] == .string(DiagnosticWorkspaceCLI.callerDirectory().path + "/other"))
+        // And a file that is not there is looked for in that directory.
+        do {
+            _ = try DiagnosticWorkspaceCLI.request(for: Self.arguments(["input-plan", "none.json"]), root: root)
+            Issue.record("a file that is not there was located")
+        } catch let refusal as DiagnosticWorkspace.Refusal {
+            #expect(refusal.reason == "No request file was found at none.json (looked for at "
+                + DiagnosticWorkspaceCLI.callerDirectory().path + "/none.json).")
+        }
     }
 
     // MARK: - Through the real Python client
@@ -543,9 +795,11 @@ import Testing
         let missing = try #require(try await declined("input-plan", [
             "requestFile": .string("/nowhere/request.json"),
         ]) as? DiagnosticWorkspace.Refusal)
-        #expect(missing.code == "inputFileNotFound" && missing.state == .blocked)
+        #expect(missing.code == "inputFileNotFound" && missing.state == .notFound)
         #expect(missing.reason == "No request file was found at /nowhere/request.json.")
-        #expect(missing.repairAction == ScienceFiles.request.repair)
+        // The Python client found it missing, for a caller that is not a
+        // command line: the repair asks for the full path.
+        #expect(missing.repairAction == ScienceFiles.request.fullPathRepair)
 
         // A request that is read and is not one: repaired in the request.
         try Data(#"{"operation": "no-such-operation", "parameters": {}}"#.utf8).write(to: request)
@@ -568,12 +822,31 @@ import Testing
         ]) as? DiagnosticWorkspace.Refusal)
         #expect(interview.repairAction.hasPrefix("Name one of the operations that has an interview: "))
 
+        // A roster that does not validate, and the local note of a staged
+        // request: the answers the Python client's own verbs now give too.
+        try FileManager.default.createDirectory(at: root.appending(component: "prompts"), withIntermediateDirectories: true)
+        try Data(#"{"schemaVersion": 1, "surprise": true}"#.utf8).write(to: root.appending(path: "prompts/roster.json"))
+        let roster = try #require(try await declined("sae-check", [
+            "path": .string("prompts/roster.json"),
+        ]) as? DiagnosticWorkspace.Refusal)
+        #expect(roster.code == "diagnosticTransportRefused" && roster.state == .refused)
+        #expect(roster.reason.hasPrefix("the candidate manifest has unknown key(s) surprise"))
+        #expect(roster.repairAction.hasPrefix("Correct what the reason names in the roster, then run `science sae-check"))
+        try FileManager.default.createDirectory(at: root.appending(component: ".steerlab"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: root.appending(path: ".steerlab/diagnostic-requests"), withDestinationURL: root.appending(component: "prompts"))
+        let note = try #require(try await declined("staged-request", [
+            "bundleSHA256": .string(String(repeating: "c", count: 64)),
+        ]) as? DiagnosticWorkspace.Refusal)
+        #expect(note.reason.hasPrefix("Transport and custody refuse symlinks or non-directory ancestors: "))
+        #expect(note.repairAction.hasPrefix("Put the file or folder the reason names in the workspace"))
+
         // Custody stays custody's.
         let receipt = try #require(try await declined("verify-custody", [
             "receiptSHA256": .string(String(repeating: "b", count: 64)),
         ]) as? DiagnosticWorkspace.Refusal)
         #expect(receipt.code == "diagnosticTransportRefused" && receipt.repairAction == Self.custody)
-        for refusal in [stale, missing, shape, broken, interview] {
+        for refusal in [stale, missing, shape, broken, interview, roster, note] {
             #expect(refusal.repairAction != Self.custody && !refusal.reason.contains("Errno"))
         }
     }
