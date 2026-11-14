@@ -477,7 +477,7 @@ def test_the_bridge_action_and_the_workbench_route_share_the_owner(workspace):
     again = science_report.render('runs/jlens-assessment-example', workspace)
     assert again['changed'] is False and {key: value for key, value in again.items() if key not in ('changed', 'message')} == {
         key: value for key, value in direct.items() if key not in ('changed', 'message')}
-    with pytest.raises(archives.Refusal, match='exactly the declared action fields'):
+    with pytest.raises(archives.MalformedRequest, match='science report does not take extra'):
         workspace_action('report', {'workspaceRoot': str(workspace), 'path': 'runs/jlens-assessment-example', 'extra': 'x'})
     with pytest.raises(archives.Refusal, match='needs a file name'):
         workspace_action('report', {'workspaceRoot': str(workspace), 'path': 'runs/jlens-assessment-example', 'out': ''})

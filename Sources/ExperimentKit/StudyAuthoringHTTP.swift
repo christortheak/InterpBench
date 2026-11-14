@@ -47,8 +47,10 @@ enum StudyAuthoringHTTP {
 
     static func failure(_ error: Error) -> Response {
         if let refusal = error as? DiagnosticWorkspace.Refusal {
+            // A file that is not there, or cannot be read, is not found, as
+            // a missing study or input file below is.
             return .failure(refusal.code, refusal.reason, repair: refusal.repairAction,
-                            status: "409 Conflict")
+                            status: refusal.state == .notFound ? "404 Not Found" : "409 Conflict")
         }
         if let error = error as? ExperimentError {
             if let refusal = error.lifecycleRefusal {

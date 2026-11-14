@@ -1607,25 +1607,33 @@ import Testing
 
     @Test func theLensReferenceFlagIsSentOnlyWhenItIsTyped() throws {
         let root = URL(filePath: "/workspace")
+        // The request file is read from the caller's current directory, and
+        // is handed to the Python client by its full path (`ScienceFiles`).
+        let directory = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
+            .resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try Data("{}".utf8).write(to: directory.appending(component: "request.json"))
+        let requestFile = directory.appending(component: "request.json").path
         let carried = try DiagnosticWorkspaceCLI.payload(
             DiagnosticArguments(["input-plan", "request.json"], namespace: "science", takesValue: true),
-            root: root)
+            root: root, directory: directory)
         // Carry mode: the request the Python client received before the flag existed.
-        #expect(carried == ["workspaceRoot": .string("/workspace"), "requestFile": .string("request.json")])
+        #expect(carried == ["workspaceRoot": .string("/workspace"), "requestFile": .string(requestFile)])
         let referred = try DiagnosticWorkspaceCLI.payload(
             DiagnosticArguments(
                 ["input-plan", "request.json", "--lens-reference"], namespace: "science", takesValue: true),
-            root: root)
+            root: root, directory: directory)
         #expect(referred == carried.merging(["lensReference": .bool(true)]) { _, new in new })
         let packaged = try DiagnosticWorkspaceCLI.payload(
             DiagnosticArguments(
                 ["package", "request.json", "--archive", "out.tar.gz", "--plan-sha256", "abc",
                  "--lens-reference"], namespace: "science", takesValue: true),
-            root: root)
+            root: root, directory: directory)
         #expect(packaged == [
-            "workspaceRoot": .string("/workspace"), "requestFile": .string("request.json"),
-            "archivePath": .string("out.tar.gz"), "planSHA256": .string("abc"),
-            "lensReference": .bool(true),
+            "workspaceRoot": .string("/workspace"), "requestFile": .string(requestFile),
+            "archivePath": .string(directory.appending(component: "out.tar.gz").path),
+            "planSHA256": .string("abc"), "lensReference": .bool(true),
         ])
         // No other verb takes the flag.
         #expect(throws: (any Error).self) {
@@ -1645,7 +1653,9 @@ import Testing
             root: URL(filePath: "/workspace"), directory: directory)
         #expect(review == [
             "workspaceRoot": .string("/workspace"), "lensID": .string(Self.lensID),
-            "fromWorkspace": .string("/somewhere/first"),
+            // Two dots are handed on as typed: through a symbolic link only
+            // the operating system knows which folder they name.
+            "fromWorkspace": .string("/somewhere/current/../first"),
         ])
         let write = DiagnosticWorkspaceCLI.lensCopyPayload(
             try DiagnosticArguments(
@@ -2028,7 +2038,7 @@ import Testing
         func planned(_ flags: [String]) async throws -> [String: JSONValue] {
             try await perform("input-plan", try DiagnosticWorkspaceCLI.payload(
                 DiagnosticArguments(["input-plan", requestFile.path] + flags, namespace: "science", takesValue: true),
-                root: root))
+                root: root, directory: directory))
         }
         func packaged(_ name: String, _ plan: [String: JSONValue], _ flags: [String]) async throws -> URL {
             guard case .string(let reviewed)? = plan["planSHA256"] else {
@@ -2039,7 +2049,7 @@ import Testing
                 DiagnosticArguments(
                     ["package", requestFile.path, "--archive", archive.path, "--plan-sha256", reviewed] + flags,
                     namespace: "science", takesValue: true),
-                root: root))
+                root: root, directory: directory))
             #expect(answer["bundlePath"] == .string(archive.path))
             return archive
         }

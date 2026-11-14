@@ -3370,15 +3370,15 @@ steerlab-cli science report <run-folder-or-report.json> [--out <file>]
 | `science evidence-analyze` | Compare retained probe readings and requested/applied policy actions in a run. |
 | `science policy-list` | List saved intervention policies. |
 | `science policy-inspect` | Inspect a policy and its exact input bindings. |
-| `science policy-review` | Review policy settings and embed their exact input bytes. Addition strengths are in residual-norm units unless an action chooses a raw multiplier. A span policy acts only while the model reads a declared part of the prompt; settings that name one in controlOf derive its matched control. |
-| `science policy-publish` | Publish the reviewed policy, with the strength units its review recorded, as an immutable artifact. |
-| `science policy-attach-review` | Review a new agent version with the selected policies. Its static vectors and adapters are kept unless the settings set staticSteering to remove. |
-| `science policy-attach` | Create the reviewed agent version without editing its source. |
-| `science measurements-review` | Review probe measurement settings and pinned inputs for a draft study. |
-| `science measurements-save` | Save reviewed probe measurement settings to the unchanged draft. |
+| `science policy-review` | Review policy settings and embed their exact input bytes. Addition strengths are in residual-norm units unless an action chooses a raw multiplier. A span policy acts only while the model reads a declared part of the prompt; settings that name one in controlOf derive its matched control. <settings.json> is a path relative to the current directory, or absolute. |
+| `science policy-publish` | Publish the reviewed policy, with the strength units its review recorded, as an immutable artifact. <settings.json> is a path relative to the current directory, or absolute. |
+| `science policy-attach-review` | Review a new agent version with the selected policies. Its static vectors and adapters are kept unless the settings set staticSteering to remove. <settings.json> is a path relative to the current directory, or absolute. |
+| `science policy-attach` | Create the reviewed agent version without editing its source. <settings.json> is a path relative to the current directory, or absolute. |
+| `science measurements-review` | Review probe measurement settings and pinned inputs for a draft study. --settings is a path relative to the current directory, or absolute. |
+| `science measurements-save` | Save reviewed probe measurement settings to the unchanged draft. --settings is a path relative to the current directory, or absolute. |
 | `science probe-list` | List portable and legacy probes in the local workspace without changing artifacts. |
 | `science probe-inspect` | Inspect exact probe bytes, score meaning, and provenance limitations. |
-| `science corpus-preview` | Read chosen data sources and capture a fitting corpus preview; public dataset files may download. |
+| `science corpus-preview` | Read chosen data sources and capture a fitting corpus preview; public dataset files may download. <spec.json> is a path relative to the current directory, or absolute. |
 | `science corpus-publish` | Save the reviewed fitting corpus and provenance in a new directory. |
 | `science artifact-plan` | Inspect a custom lens or SAE decoder and hash its source files without publishing. |
 | `science artifact-import` | Import the reviewed instrument into the workspace. A lens is named from its reviewed files, so importing the same files again finds the same lens, and puts its converted file back if it is missing. |
@@ -3387,12 +3387,12 @@ steerlab-cli science report <run-folder-or-report.json> [--out <file>]
 | `science sae-pin-plan` | Review roster and draft bytes before pinning. |
 | `science sae-pin` | Pin the reviewed roster to the unchanged draft. |
 | `science interview` | Read the shared method interview and exact form fields. |
-| `science draft` | Review conceptual answers, a machine request and its input hashes. |
-| `science publish` | Publish the reviewed request and rationale in a new requests directory. |
-| `science input-plan` | Discover and hash local diagnostic inputs using the portable archive owner. With --lens-reference, a request that names a lens refers to the copy in the site's lens library and leaves the lens file out; send the lens once with lens-push first. |
-| `science package` | Package exactly the reviewed diagnostic inputs for permitted transfer. Inputs that carry custom code need each SHA-256 the input plan shows, in --custom-code-sha256. With --lens-reference, a request that names a lens refers to the copy in the site's lens library and leaves the lens file out; send the lens once with lens-push first. |
-| `science lens-copy` | Copy a lens from another workspace on this machine into this one, under the same name and record. Reviews by default and writes nothing; repeat with the --plan-sha256 the review shows to copy it. Each file is checked before and after, and on macOS the copy is a clone that uses no extra disk space where the filesystem allows. A lens already here under that name is not copied again; its converted file is put back if it is missing. The answer lists any other names under which this workspace holds the same lens. |
-| `science import` | Verify and import diagnostic evidence into this workspace without replacing outputs. |
+| `science draft` | Review conceptual answers, a machine request and its input hashes. --answers is a path relative to the current directory, or absolute. |
+| `science publish` | Publish the reviewed request and rationale in a new requests directory. --answers is a path relative to the current directory, or absolute. |
+| `science input-plan` | Discover and hash local diagnostic inputs using the portable archive owner. <request.json> is a path relative to the current directory, or absolute. With --lens-reference, a request that names a lens refers to the copy in the site's lens library and leaves the lens file out; send the lens once with lens-push first. |
+| `science package` | Package exactly the reviewed diagnostic inputs for permitted transfer. Inputs that carry custom code need each SHA-256 the input plan shows, in --custom-code-sha256. <request.json> and --archive are paths relative to the current directory, or absolute. With --lens-reference, a request that names a lens refers to the copy in the site's lens library and leaves the lens file out; send the lens once with lens-push first. |
+| `science lens-copy` | Copy a lens from another workspace on this machine into this one, under the same name and record. Reviews by default and writes nothing; repeat with the --plan-sha256 the review shows to copy it. Each file is checked before and after, and on macOS the copy is a clone that uses no extra disk space where the filesystem allows. A lens already here under that name is not copied again; its converted file is put back if it is missing. The answer lists any other names under which this workspace holds the same lens. --from is a path relative to the current directory, or absolute. |
+| `science import` | Verify and import diagnostic evidence into this workspace without replacing outputs. <archive.tar.gz> is a path relative to the current directory, or absolute. |
 | `science custody` | Reverify and list local diagnostic evidence receipts for offline inspection. |
 | `science verify-custody` | Verify the retained diagnostic archive and every expanded output file. |
 | `science report` | Turn a stored J-lens assessment report into one self-contained HTML page a person can read. Give the run folder or its assessment-report.json. A run folder is never written to: the page goes to reports/ in the workspace, or to --out (read from the workspace unless absolute). |

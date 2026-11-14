@@ -7,10 +7,23 @@ import tempfile
 from . import diagnostic_archives as archives, science_catalog, managed_methods, managed_inputs
 
 
+class AuthoringRefusal(archives.Refusal):
+    """An authoring step declined, with a repair about the step. The family's
+    code, as before."""
+
+    def __init__(self, message, repair_action):
+        super().__init__(message)
+        self.repair_action = repair_action
+
+
 def interview(operation):
     source = json.loads(science_catalog.resource('workflows.json'))
     item = next((item for item in source['operations'] if item['id'] == operation), None)
-    if item is None: raise archives.Refusal('Choose a method with a shipped authoring interview.')
+    if item is None:
+        names = [item['id'] for item in source['operations']]
+        raise AuthoringRefusal(
+            'Choose a method with a shipped authoring interview.',
+            'Name one of the operations that has an interview: ' + ', '.join(names[:-1]) + ', and ' + names[-1] + '.')
     return {**item, 'changed': False, 'answerSchema': source['answerSchema'], 'interviewSHA256': archives.digest(item)}
 
 
@@ -110,11 +123,20 @@ def draft(operation, answers, root):
 
 def publish(operation, answers, root, destination, expected):
     result = draft(operation, answers, root)
-    if result['planSHA256'] != expected: raise archives.Refusal('The answers, input bytes, or review information changed (including cached model details). Review a fresh draft before publication.')
+    if result['planSHA256'] != expected:
+        raise AuthoringRefusal(
+            'The answers, input bytes, or review information changed (including cached model details). Review a fresh draft before publication.',
+            'Run `science draft <operation> --answers <answers.json>` again, review it, and pass its planSHA256 to '
+            '`science publish`.')
     if len(archives.parts(destination)) < 2 or archives.parts(destination)[0] != 'requests':
-        raise archives.Refusal('Publish under requests/<new-name>, separate from studies and immutable runs.')
+        raise AuthoringRefusal(
+            'Publish under requests/<new-name>, separate from studies and immutable runs.',
+            'Give --destination as requests/<new-name>: a folder in the workspace that does not exist yet.')
     target = archives.ordinary(root, destination, missing=True)
-    if target.exists() or target.is_symlink(): raise archives.Refusal('Request destination exists; publish a new version.')
+    if target.exists() or target.is_symlink():
+        raise AuthoringRefusal(
+            'Request destination exists; publish a new version.',
+            'Give --destination a new name under requests/. The request already published there was not changed.')
     # Keep the conceptual rationale beside the exact machine request, outside
     # all frozen scientific documents. Publish directory + two files together.
     target.parent.mkdir(parents=True, exist_ok=True)

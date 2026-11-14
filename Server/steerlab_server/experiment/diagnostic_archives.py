@@ -230,7 +230,11 @@ def package(root, paths, destination, *, kind, context, expected_entries=None):
     if len(data) > MAX_METADATA:
         raise Refusal('Diagnostic metadata exceeds the transport bound.')
     destination.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=destination.parent) as staging:
+    # The staging folder is made beside the destination, in the folder the
+    # operating system resolves. The standard library names a new temporary
+    # folder by folding `..` as text, and through a symbolic link
+    # (`link/../archive.tar.gz`) that names a folder the archive is not in.
+    with tempfile.TemporaryDirectory(dir=os.path.realpath(destination.parent)) as staging:
         output = Path(staging) / 'archive.tar.gz'
         with tarfile.open(output, 'w:gz') as archive:
             for entry in entries:
