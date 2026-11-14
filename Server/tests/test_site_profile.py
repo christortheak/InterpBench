@@ -48,7 +48,7 @@ FIXTURE_DIR = (
 
 #: The committed cross-engine fixtures, same list as the Swift twin.
 FIXTURES = ("v1-maximal", "v2-maximal", "v2-neutral", "example-slurm-site",
-            "v2-lens-library")
+            "v2-lens-library", "v2-extra-exports")
 
 
 def load_fixture(name: str) -> ClusterSiteProfile:
@@ -136,6 +136,118 @@ def test_the_lens_library_role_renders_only_when_declared():
             profile = load_fixture(fixture)
             assert "STEERLAB_LENS_LIBRARY_ROOT" not in env.resolved_environment(profile)
             assert "LENS_LIBRARY" not in env.render_env_file(profile)
+
+
+# --- environment.extraExports (public issue #18) ------------------------------
+
+
+def test_extra_exports_render_after_the_profiles_own_variables():
+    """A site's own variables render AFTER the profile's, under a comment, in
+    the order listed — and only when declared. ``v2-extra-exports`` is
+    ``v2-neutral`` plus the field, so the two renders differ by exactly that
+    block. Swift twin:
+    ``extraExportsRenderAfterTheProfilesOwnVariablesAndOnlyWhenDeclared``."""
+    declared, neutral = load_fixture("v2-extra-exports"), load_fixture("v2-neutral")
+    block = "\n".join([
+        "# Variables this site declares in environment.extraExports. SteerLab",
+        "# does not interpret them: each is exported as the profile states it.",
+        'export STEERLAB_MAX_LOADED_MODELS="2"',
+        'export EXAMPLE_LAB_SCRATCH="$HOME/scratch/example-lab"',
+        "export EXAMPLE_LAB_JOB_TAG='lab'\\''s-$SLURM_JOB_ID'",
+        'export EXAMPLE_LAB_NOTE="the lab\'s \\"shared\\" queue, not anyone\'s own"',
+    ]) + "\n"
+    rendered = env.render_env_file(declared)
+    assert rendered.endswith(block)
+    assert (rendered[:-len(block)].replace(declared.name, neutral.name)
+            == env.render_env_file(neutral))
+    resolved = env.resolved_environment(declared)
+    assert resolved["STEERLAB_MAX_LOADED_MODELS"] == "2"
+    assert resolved["EXAMPLE_LAB_JOB_TAG"] == "lab's-$SLURM_JOB_ID"
+    exports = declared.environment.extra_exports
+    assert [export.name for export in exports] == [
+        "STEERLAB_MAX_LOADED_MODELS", "EXAMPLE_LAB_SCRATCH", "EXAMPLE_LAB_JOB_TAG",
+        "EXAMPLE_LAB_NOTE"]
+    assert exports[2].literal is True and exports[0].literal is None
+    for fixture in FIXTURES:
+        if fixture != "v2-extra-exports":
+            profile = load_fixture(fixture)
+            assert profile.environment.extra_exports is None
+            assert "extraExports" not in env.render_env_file(profile)
+
+
+def test_refused_extra_exports_never_decode():
+    """A list that names a variable another field declares, a secret, a
+    malformed or repeated name, or a multi-line value never becomes a site, and
+    the refusal's code, sentence, and repair are the ones the committed fixture
+    pins for BOTH engines. Swift twin: ``aRefusedExtraExportsListNeverDecodes``."""
+    from steerlab_server.api.site_profile import ExtraExport, ExtraExportRefused
+
+    cases = json.loads(
+        (FIXTURE_DIR / "extra-exports.refused.json").read_text(encoding="utf-8"))["cases"]
+    assert len(cases) >= 9
+    base = json.loads((FIXTURE_DIR / "v2-neutral.json").read_text(encoding="utf-8"))
+    for case in cases:
+        document = dict(base, environment={"extraExports": case["exports"]})
+        with pytest.raises(ExtraExportRefused) as raised:
+            ClusterSiteProfile.decode(document)
+        refusal = raised.value
+        assert refusal.code == case["code"]
+        assert refusal.reason == case["reason"]
+        assert refusal.repair_action == case["repairAction"]
+        assert str(refusal) == f"{case['reason']} {case['repairAction']}"
+        assert isinstance(refusal, SiteProfileError)
+
+        # The second fence: a profile BUILT IN CODE with the same list renders
+        # none of it, and says so.
+        built = load_fixture("v2-neutral")
+        built.environment.extra_exports = [
+            ExtraExport(name=item["name"], value=item["value"])
+            for item in case["exports"]]
+        assert env.render_env_file(built) == env.render_env_file(load_fixture("v2-neutral"))
+        fact = env.unresolved_facts(built)[-1]
+        assert fact.key == "environment.extraExports"
+        assert fact.detail == f"not rendered — {case['reason']} {case['repairAction']}"
+
+
+def test_every_rendered_variable_has_a_declaring_field():
+    """The field map is complete, and it is the Swift engine's: every variable a
+    committed fixture renders from the profile's own fields has a declaring
+    field, and the map equals the committed golden the Swift renderer writes.
+    Swift twin: ``everyRenderedVariableHasADeclaringField``."""
+    from steerlab_server.api import site_profile
+
+    for fixture in FIXTURES:
+        profile = load_fixture(fixture)
+        extras = {export.name for export in profile.environment.extra_exports or []}
+        for entry in env.environment_entries(profile):
+            if entry.is_note or entry.key in extras:
+                continue
+            assert site_profile.declaring_field(entry.key) is not None, (
+                f"{entry.key} (rendered for {fixture}) has no declaring field")
+    table = site_profile.DECLARED_VARIABLES
+    assert len({variable for variable, _ in table}) == len(table)
+    assert "".join(f"{variable}\t{field}\n" for variable, field in table) == golden(
+        "declared-variables.golden.txt")
+    assert site_profile.declaring_field("STEERLAB_MAX_LOADED_MODELS") is None
+
+
+def test_extra_export_decode_is_strict_about_shape():
+    base = json.loads((FIXTURE_DIR / "v2-neutral.json").read_text(encoding="utf-8"))
+    for exports, needle in [
+        ({"name": "A"}, "environment.extraExports must be an array"),
+        ([{"name": "A"}], "environment.extraExports[0].value is required"),
+        ([{"value": "1"}], "environment.extraExports[0].name is required"),
+        ([{"name": "A", "value": "1", "literal": "yes"}],
+         "environment.extraExports[0].literal must be a boolean"),
+        (["A=1"], "environment.extraExports[0] must be a JSON object"),
+    ]:
+        document = dict(base, environment={"extraExports": exports})
+        with pytest.raises(SiteProfileError) as raised:
+            ClusterSiteProfile.decode(document)
+        assert needle in str(raised.value)
+    # An explicit null is absent, as for every other optional key.
+    document = dict(base, environment={"extraExports": None})
+    assert ClusterSiteProfile.decode(document).environment.extra_exports is None
 
 
 def test_rendering_is_deterministic_and_timestamp_free():

@@ -153,6 +153,15 @@ public struct ClusterCLIRunner: Sendable {
                 siteID: invocation.siteReference)
             envelope.message = error.reason
             return ClusterCLIOutcome(envelope: envelope)
+        } catch let refusal as ClusterSiteProfile.ExtraExportRefusal {
+            // A profile whose `environment.extraExports` cannot be rendered
+            // (public issue #18): a document in the wrong shape, refused with
+            // its own code and a repair, never an "unexpected failure".
+            return ClusterCLIOutcome(
+                envelope: .failure(
+                    verb: invocation.verb.displayName, code: refusal.code,
+                    reason: refusal.reason, repairAction: refusal.repairAction,
+                    state: .blocked, siteID: invocation.siteReference))
         } catch {
             return ClusterCLIOutcome(
                 envelope: .failure(

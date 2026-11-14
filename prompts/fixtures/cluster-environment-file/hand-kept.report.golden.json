@@ -1,0 +1,193 @@
+{
+  "changed" : [
+    {
+      "masked" : false,
+      "name" : "STEERLAB_SLURM_MEMORY",
+      "profileField" : "scheduler.slurm.jobDefaults.memory",
+      "profileValue" : "\"80G\"",
+      "siteValue" : "\"64G\""
+    },
+    {
+      "masked" : false,
+      "name" : "STEERLAB_SLURM_GPU_TYPES",
+      "profileField" : "scheduler.slurm.gpus",
+      "profileValue" : "\"A100,H100,L4\"",
+      "siteValue" : "\"L4,A100,H100\""
+    },
+    {
+      "masked" : false,
+      "name" : "STEERLAB_SLURM_GPU_VRAM",
+      "profileField" : "scheduler.slurm.gpus",
+      "profileValue" : "\"A100:80,H100:80,L4:24\"",
+      "siteValue" : "\"L4:24,A100:80,H100:80\""
+    },
+    {
+      "masked" : false,
+      "name" : "HF_HOME",
+      "profileField" : "constraints.storageRoots.hfCache",
+      "profileValue" : "\"/work/examplelab/hf-cache\"",
+      "siteValue" : "\"/work/examplelab/models\""
+    },
+    {
+      "masked" : false,
+      "name" : "STEERLAB_NODE_STAGE_DIR",
+      "profileField" : "constraints.storage.nodeStageDirTemplate",
+      "profileValue" : "'/lscratch/$SLURM_JOB_ID'",
+      "siteValue" : "\"/lscratch/$SLURM_JOB_ID\""
+    },
+    {
+      "masked" : true,
+      "name" : "STEERLAB_AUTH_TOKEN",
+      "profileField" : "environment.tokenFilePath",
+      "profileValue" : "<masked>",
+      "siteValue" : "<masked>"
+    }
+  ],
+  "installedSHA256" : "f1d821365d268c9c4f63c7f130bf5e4711f67b632e26860db2e73e17cf0e127c",
+  "onlyInProfile" : [
+    {
+      "masked" : false,
+      "name" : "STEERLAB_METADATA_REQUIRES_LOCAL_FS",
+      "profileField" : "constraints.storage.metadataRequiresLocalFilesystem",
+      "value" : "1"
+    },
+    {
+      "masked" : false,
+      "name" : "STEERLAB_SLURM_SCRATCH_GRES",
+      "profileField" : "constraints.storage.nodeScratchGres",
+      "value" : "\"lscratch:100\""
+    },
+    {
+      "masked" : false,
+      "name" : "STEERLAB_SLURM_REQUIRED_HEADERS",
+      "profileField" : "scheduler.slurm.requiredHeaders",
+      "value" : "\"partition,mem,ntasks\""
+    },
+    {
+      "masked" : false,
+      "name" : "STEERLAB_COMPUTE_EGRESS",
+      "profileField" : "constraints.computeEgress",
+      "value" : "yes"
+    },
+    {
+      "masked" : false,
+      "name" : "STEERLAB_PRESTAGE_MIN_FREE_GB",
+      "profileField" : "constraints.storage.prestageMinFreeGB",
+      "value" : "8"
+    },
+    {
+      "masked" : false,
+      "name" : "STEERLAB_MODULES",
+      "profileField" : "environment.modules",
+      "value" : "\"Miniforge3\""
+    },
+    {
+      "masked" : false,
+      "name" : "STEERLAB_MAINTENANCE_CALENDAR",
+      "profileField" : "policy.maintenance.calendarPath",
+      "value" : "\"$HOME/.steerlab/maintenance.json\""
+    },
+    {
+      "masked" : false,
+      "name" : "STEERLAB_EXTERNAL_SERVICE_EGRESS",
+      "profileField" : "policy.externalServiceEgress",
+      "value" : "no"
+    },
+    {
+      "masked" : false,
+      "name" : "STEERLAB_LOGIN_NODE_PATTERNS",
+      "profileField" : "policy.loginNodes.hostnamePatterns",
+      "value" : "'^login ^submit'"
+    },
+    {
+      "masked" : false,
+      "name" : "STEERLAB_LOGIN_NODE_ALLOW_COMPUTE",
+      "profileField" : "policy.loginNodes.allowCompute",
+      "value" : "0"
+    },
+    {
+      "masked" : false,
+      "name" : "STEERLAB_LOGIN_NODE_REQUIRE_ALLOCATION",
+      "profileField" : "policy.loginNodes.requireAllocation",
+      "value" : "1"
+    },
+    {
+      "masked" : false,
+      "name" : "STEERLAB_CONTROLLER_PORT",
+      "profileField" : "scheduler.slurm.controllerJob.port",
+      "value" : "8080"
+    },
+    {
+      "masked" : false,
+      "name" : "STEERLAB_SETUP_CPUS",
+      "profileField" : "scheduler.slurm.setupJob.cpusPerTask",
+      "value" : "4"
+    },
+    {
+      "masked" : false,
+      "name" : "STEERLAB_SETUP_MEMORY",
+      "profileField" : "scheduler.slurm.setupJob.memory",
+      "value" : "\"16G\""
+    },
+    {
+      "masked" : false,
+      "name" : "STEERLAB_SETUP_WALLTIME",
+      "profileField" : "scheduler.slurm.setupJob.walltime",
+      "value" : "\"02:00:00\""
+    },
+    {
+      "masked" : false,
+      "name" : "STEERLAB_SESSION_CPUS",
+      "profileField" : "scheduler.slurm.gpuSession.cpusPerTask",
+      "value" : "8"
+    },
+    {
+      "masked" : false,
+      "name" : "STEERLAB_SESSION_MEMORY",
+      "profileField" : "scheduler.slurm.gpuSession.memory",
+      "value" : "\"64G\""
+    },
+    {
+      "masked" : false,
+      "name" : "STEERLAB_SESSION_WALLTIME",
+      "profileField" : "scheduler.slurm.gpuSession.walltime",
+      "value" : "\"02:00:00\""
+    },
+    {
+      "masked" : false,
+      "name" : "STEERLAB_SESSION_GRES",
+      "profileField" : "scheduler.slurm.gpuSession.gres",
+      "value" : "\"gpu:A100:1\""
+    },
+    {
+      "masked" : false,
+      "name" : "STEERLAB_SESSION_IDLE_MINUTES",
+      "profileField" : "scheduler.slurm.gpuSession.idleMinutes",
+      "value" : "30"
+    }
+  ],
+  "onlyOnSite" : [
+    {
+      "masked" : false,
+      "name" : "STEERLAB_MAX_LOADED_MODELS",
+      "profileField" : "environment.extraExports",
+      "value" : "3"
+    },
+    {
+      "masked" : false,
+      "name" : "STEERLAB_LENS_LIBRARY_ROOT",
+      "profileField" : "constraints.storageRoots.lensLibrary",
+      "value" : "\"/work/examplelab/lenses\""
+    },
+    {
+      "masked" : true,
+      "name" : "EXAMPLE_PROVIDER_API_KEY",
+      "profileField" : "environment.extraExports",
+      "value" : "<masked>"
+    }
+  ],
+  "path" : "~/steerlab-cluster.env",
+  "renderSHA256" : "b8661fad43e80e993f0086759806d4849b63c40721ac91446dc4010f64b1fd2f",
+  "state" : "differs",
+  "uncomparedLineCount" : 4
+}

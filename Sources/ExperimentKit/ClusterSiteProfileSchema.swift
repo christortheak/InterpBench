@@ -310,6 +310,16 @@ extension ClusterSiteProfile {
         /// `ControlPersist` value for the multiplexed SSH control master.
         public var sshControlPersist: String
 
+        /// Variables this site exports that no other field declares, in the
+        /// order they are written (public issue #18). Rendered after the
+        /// profile's own variables, under a comment. A name another field
+        /// declares, a secret-like name, and a repeated name are refused; see
+        /// `ClusterSiteProfile.extraExportRefusal`.
+        ///
+        /// Declare-or-omit: absent (nil) renders byte for byte what it did
+        /// before the field existed, and encodes no key.
+        public var extraExports: [ExtraExport]?
+
         public init(
             moduleSystem: ModuleSystem = .none,
             moduleInitScript: String? = nil,
@@ -329,7 +339,8 @@ extension ClusterSiteProfile {
             remoteRepoPath: String = "~/steerlab",
             interactiveAllocationCommand: String? = nil,
             transferHost: String? = nil,
-            sshControlPersist: String = "8h"
+            sshControlPersist: String = "8h",
+            extraExports: [ExtraExport]? = nil
         ) {
             self.moduleSystem = moduleSystem
             self.moduleInitScript = moduleInitScript
@@ -350,6 +361,7 @@ extension ClusterSiteProfile {
             self.interactiveAllocationCommand = interactiveAllocationCommand
             self.transferHost = transferHost
             self.sshControlPersist = sshControlPersist
+            self.extraExports = extraExports
         }
 
         public init(from decoder: any Decoder) throws {
@@ -395,6 +407,16 @@ extension ClusterSiteProfile {
             transferHost = try container.decodeIfPresent(String.self, forKey: .transferHost)
             if let value = try container.decodeIfPresent(String.self, forKey: .sshControlPersist) {
                 sshControlPersist = value
+            }
+            // Refused HERE, so a profile that names a variable another field
+            // declares, or a secret, never becomes a site. The refusal is
+            // thrown as itself (not wrapped in a DecodingError): its sentence
+            // and its repair are what an importer shows.
+            if let exports = try container.decodeIfPresent(
+                [ExtraExport].self, forKey: .extraExports)
+            {
+                if let refusal = ClusterSiteProfile.extraExportRefusal(exports) { throw refusal }
+                extraExports = exports
             }
         }
     }

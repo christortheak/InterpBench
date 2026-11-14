@@ -1,0 +1,62 @@
+{
+  "about": "environment.extraExports lists that both engines refuse, with the code, the sentence, and the repair each must give. Both engines decode a profile carrying each list and are held to these words, so a researcher is told the same thing by the Mac and by the Python client. Every name here is fictional.",
+  "cases": [
+    {
+      "exports": [{"name": "HF_HOME", "value": "/work/example-lab/models"}],
+      "code": "extraExportNameDeclared",
+      "reason": "environment.extraExports names 'HF_HOME', which the profile already declares as constraints.storageRoots.hfCache.",
+      "repairAction": "Set constraints.storageRoots.hfCache instead, and remove the entry."
+    },
+    {
+      "exports": [{"name": "HF_HUB_OFFLINE", "value": "1"}],
+      "code": "extraExportNameDeclared",
+      "reason": "environment.extraExports names 'HF_HUB_OFFLINE', which the profile already declares as constraints.storage.hubOfflineMode.",
+      "repairAction": "Set constraints.storage.hubOfflineMode instead, and remove the entry."
+    },
+    {
+      "exports": [{"name": "STEERLAB_AUTH_TOKEN", "value": "abc"}],
+      "code": "extraExportNameDeclared",
+      "reason": "environment.extraExports names 'STEERLAB_AUTH_TOKEN', which the profile already declares as environment.tokenFilePath.",
+      "repairAction": "Set environment.tokenFilePath instead, and remove the entry."
+    },
+    {
+      "exports": [{"name": "EXAMPLE_API_KEY", "value": "abc"}],
+      "code": "extraExportNameSecret",
+      "reason": "environment.extraExports names 'EXAMPLE_API_KEY', which looks like a secret (the name contains KEY). A secret never goes in the profile or in the environment file.",
+      "repairAction": "Remove the entry, and keep the value in a file on the site that only your account can read."
+    },
+    {
+      "exports": [{"name": "example_password", "value": "abc"}],
+      "code": "extraExportNameSecret",
+      "reason": "environment.extraExports names 'example_password', which looks like a secret (the name contains PASSWORD). A secret never goes in the profile or in the environment file.",
+      "repairAction": "Remove the entry, and keep the value in a file on the site that only your account can read."
+    },
+    {
+      "exports": [{"name": "2FAST", "value": "1"}],
+      "code": "extraExportNameInvalid",
+      "reason": "environment.extraExports names '2FAST', which is not a shell variable name.",
+      "repairAction": "Rename it using letters, digits, and underscores only, not starting with a digit."
+    },
+    {
+      "exports": [{"name": "EXAMPLE-LAB", "value": "1"}],
+      "code": "extraExportNameInvalid",
+      "reason": "environment.extraExports names 'EXAMPLE-LAB', which is not a shell variable name.",
+      "repairAction": "Rename it using letters, digits, and underscores only, not starting with a digit."
+    },
+    {
+      "exports": [
+        {"name": "EXAMPLE_LAB_MODE", "value": "a"},
+        {"name": "EXAMPLE_LAB_MODE", "value": "b"}
+      ],
+      "code": "extraExportNameRepeated",
+      "reason": "environment.extraExports names 'EXAMPLE_LAB_MODE' more than once.",
+      "repairAction": "Keep one entry for it."
+    },
+    {
+      "exports": [{"name": "EXAMPLE_LAB_MODE", "value": "a\nexport HF_HOME=/elsewhere"}],
+      "code": "extraExportValueInvalid",
+      "reason": "environment.extraExports gives 'EXAMPLE_LAB_MODE' a value with a line break or a control character, which an environment file cannot carry.",
+      "repairAction": "Write the value on one line."
+    }
+  ]
+}

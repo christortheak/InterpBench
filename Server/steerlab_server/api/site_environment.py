@@ -47,7 +47,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from .. import node_scratch
-from .site_profile import ClusterSiteProfile, LoginNodePolicy, SlurmSiteData
+from .site_profile import (
+    EXTRA_EXPORTS_FIELD,
+    ClusterSiteProfile,
+    LoginNodePolicy,
+    SlurmSiteData,
+    extra_export_refusal,
+)
 
 
 # --- default sets -------------------------------------------------------------
@@ -1033,7 +1039,34 @@ def environment_entries(profile: ClusterSiteProfile) -> list[EnvEntry]:
                 "value (the durable-artifact secret rule).",
             ],
         ))
+
+    # --- environment.extraExports, AFTER the profile's own variables
+    #     (public issue #18) ---
+    entries += _extra_export_entries(profile)
     return entries
+
+
+def _extra_export_entries(profile: ClusterSiteProfile) -> list[EnvEntry]:
+    """The site's own variables, in the order the profile lists them. A list the
+    validator refuses renders NOTHING — a name another field declares would
+    otherwise override the profile's own line further up the file — and
+    ``unresolved_facts`` says so. Decoding refuses such a list outright; this is
+    the second fence, for a profile built in code."""
+    exports = profile.environment.extra_exports
+    if not exports or extra_export_refusal(exports) is not None:
+        return []
+    return [
+        EnvEntry(
+            key=export.name,
+            value=export.value,
+            quoting=LITERAL if export.literal else EXPANDING,
+            comments=[
+                "Variables this site declares in environment.extraExports. SteerLab",
+                "does not interpret them: each is exported as the profile states it.",
+            ] if index == 0 else [],
+        )
+        for index, export in enumerate(exports)
+    ]
 
 
 def resolved_environment(profile: ClusterSiteProfile) -> dict[str, str]:
@@ -1175,6 +1208,14 @@ def unresolved_facts(profile: ClusterSiteProfile) -> list[UnresolvedFact]:
         detail = ("no storage.prestageMinFreeGB — bootstrap.sh's built-in pre-stage "
                   "floor applies, and its refusal names one institution's filesystem")
         note("STEERLAB_PRESTAGE_MIN_FREE_GB", detail, detail)
+    # A refused environment.extraExports list renders nothing (public issue
+    # #18). Decoding already refuses one, so this is reached only by a profile
+    # built in code — and then it must not be silent.
+    exports = profile.environment.extra_exports
+    refusal = extra_export_refusal(exports) if exports else None
+    if refusal is not None:
+        detail = f"not rendered — {refusal.reason} {refusal.repair_action}"
+        note(EXTRA_EXPORTS_FIELD, detail, detail)
     return facts
 
 

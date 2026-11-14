@@ -1556,6 +1556,37 @@ def test_the_manual_path_keeps_force_and_its_dry_run_is_true_too(tmp_path):
     assert "FALLBACK" in over_file.read_text(encoding="utf-8")
 
 
+def test_a_render_with_extra_exports_installs_and_sources_as_written(tmp_path):
+    """environment.extraExports end to end (public issue #18): the committed
+    render that carries a site's own variables passes the script's shape
+    check, installs verbatim, and means what the profile says when sourced —
+    the double-quoted value expands `$HOME`, the literal one keeps its `$`."""
+    golden = (pathlib.Path(__file__).resolve().parent.parent.parent
+              / "prompts" / "fixtures" / "cluster-site-profile"
+              / "v2-extra-exports.env.golden.txt").read_text(encoding="utf-8")
+    proc, env_file, _ = _materialized_run(
+        tmp_path, source_text=golden, sha256=_sha(golden))
+    assert proc.returncode == 0, proc.stderr
+    assert _report(proc)["envFileOutcome"] == "installed"
+    assert env_file.read_text(encoding="utf-8") == golden
+
+    home = tmp_path / "home"
+    (home / ".steerlab-token").write_text("not-a-real-token\n", encoding="utf-8")
+    sourced = subprocess.run(
+        [bash, "-c",
+         f'. "{env_file}" && printf "%s\\n" "$STEERLAB_MAX_LOADED_MODELS" '
+         '"$EXAMPLE_LAB_SCRATCH" "$EXAMPLE_LAB_JOB_TAG" "$EXAMPLE_LAB_NOTE"'],
+        text=True, capture_output=True, check=False,
+        env={"PATH": "/usr/bin:/bin", "HOME": str(home), "SLURM_JOB_ID": "77"})
+    assert sourced.returncode == 0, sourced.stderr
+    assert sourced.stdout.splitlines() == [
+        "2",
+        f"{home}/scratch/example-lab",
+        "lab's-$SLURM_JOB_ID",
+        'the lab\'s "shared" queue, not anyone\'s own',
+    ]
+
+
 def test_env_file_sha256_without_a_source_is_a_usage_error():
     """A digest with nothing to hash would silently disable the integrity
     check, so it refuses instead of being ignored."""

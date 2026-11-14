@@ -1,0 +1,35 @@
+  installed sha256 f1d821365d268c9c4f63c7f130bf5e4711f67b632e26860db2e73e17cf0e127c
+  render    sha256 b8661fad43e80e993f0086759806d4849b63c40721ac91446dc4010f64b1fd2f
+  set on the site, not declared by the profile (3):
+    STEERLAB_MAX_LOADED_MODELS=3 — declare it in environment.extraExports
+    STEERLAB_LENS_LIBRARY_ROOT="/work/examplelab/lenses" — declare it as constraints.storageRoots.lensLibrary
+    EXAMPLE_PROVIDER_API_KEY=<masked> — declare it in environment.extraExports
+  set by the profile's render, not on the site (20):
+    STEERLAB_METADATA_REQUIRES_LOCAL_FS=1 (constraints.storage.metadataRequiresLocalFilesystem)
+    STEERLAB_SLURM_SCRATCH_GRES="lscratch:100" (constraints.storage.nodeScratchGres)
+    STEERLAB_SLURM_REQUIRED_HEADERS="partition,mem,ntasks" (scheduler.slurm.requiredHeaders)
+    STEERLAB_COMPUTE_EGRESS=yes (constraints.computeEgress)
+    STEERLAB_PRESTAGE_MIN_FREE_GB=8 (constraints.storage.prestageMinFreeGB)
+    STEERLAB_MODULES="Miniforge3" (environment.modules)
+    STEERLAB_MAINTENANCE_CALENDAR="$HOME/.steerlab/maintenance.json" (policy.maintenance.calendarPath)
+    STEERLAB_EXTERNAL_SERVICE_EGRESS=no (policy.externalServiceEgress)
+    STEERLAB_LOGIN_NODE_PATTERNS='^login ^submit' (policy.loginNodes.hostnamePatterns)
+    STEERLAB_LOGIN_NODE_ALLOW_COMPUTE=0 (policy.loginNodes.allowCompute)
+    STEERLAB_LOGIN_NODE_REQUIRE_ALLOCATION=1 (policy.loginNodes.requireAllocation)
+    STEERLAB_CONTROLLER_PORT=8080 (scheduler.slurm.controllerJob.port)
+    STEERLAB_SETUP_CPUS=4 (scheduler.slurm.setupJob.cpusPerTask)
+    STEERLAB_SETUP_MEMORY="16G" (scheduler.slurm.setupJob.memory)
+    STEERLAB_SETUP_WALLTIME="02:00:00" (scheduler.slurm.setupJob.walltime)
+    STEERLAB_SESSION_CPUS=8 (scheduler.slurm.gpuSession.cpusPerTask)
+    STEERLAB_SESSION_MEMORY="64G" (scheduler.slurm.gpuSession.memory)
+    STEERLAB_SESSION_WALLTIME="02:00:00" (scheduler.slurm.gpuSession.walltime)
+    STEERLAB_SESSION_GRES="gpu:A100:1" (scheduler.slurm.gpuSession.gres)
+    STEERLAB_SESSION_IDLE_MINUTES=30 (scheduler.slurm.gpuSession.idleMinutes)
+  set by both, with different values (6):
+    STEERLAB_SLURM_MEMORY: site "64G", profile "80G" (scheduler.slurm.jobDefaults.memory)
+    STEERLAB_SLURM_GPU_TYPES: site "L4,A100,H100", profile "A100,H100,L4" (scheduler.slurm.gpus)
+    STEERLAB_SLURM_GPU_VRAM: site "L4:24,A100:80,H100:80", profile "A100:80,H100:80,L4:24" (scheduler.slurm.gpus)
+    HF_HOME: site "/work/examplelab/models", profile "/work/examplelab/hf-cache" (constraints.storageRoots.hfCache)
+    STEERLAB_NODE_STAGE_DIR: site "/lscratch/$SLURM_JOB_ID", profile '/lscratch/$SLURM_JOB_ID' (constraints.storage.nodeStageDirTemplate)
+    STEERLAB_AUTH_TOKEN: site <masked>, profile <masked> (environment.tokenFilePath)
+  4 line(s) of the installed file are not blank, a comment, or a plain `export NAME=value`, and were not compared

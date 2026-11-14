@@ -812,6 +812,63 @@ struct ClusterCLIRunnerTests {
                 == harness.repository.fileURL(forSite: "test-cluster").path)
     }
 
+    /// `environment.extraExports` (public issue #18): a profile that names a
+    /// variable another field declares, or a secret, is refused at import with
+    /// its own code and a repair — a document in the wrong shape (64), never
+    /// "unexpected failure" — and nothing is saved. A valid list imports and
+    /// reaches the render the preview shows.
+    @Test func importRefusesAnExtraExportTheProfileAlreadyDeclares() async throws {
+        let harness = try makeHarness("sites-import-extra-exports")
+        func profileFile(_ name: String, exports: [[String: Any]]) throws -> String {
+            let document: [String: Any] = [
+                "schemaVersion": 2, "name": name,
+                "transport": ["kind": "ssh", "host": "other.test", "remotePort": 8080],
+                "environment": ["extraExports": exports],
+            ]
+            let url = harness.root.appending(component: "\(name).json")
+            try JSONSerialization.data(withJSONObject: document).write(to: url)
+            return url.path
+        }
+
+        let declared = await harness.runner.run(
+            ClusterCLIInvocation(
+                verb: .sitesImport,
+                positional: try profileFile(
+                    "Declared", exports: [["name": "HF_HOME", "value": "/work/models"]])))
+        #expect(declared.exitCode == 64)
+        #expect(declared.envelope.state == "blocked")
+        #expect(declared.envelope.error?.code == "extraExportNameDeclared")
+        #expect(
+            declared.envelope.error?.reason
+                == "environment.extraExports names 'HF_HOME', which the profile already "
+                + "declares as constraints.storageRoots.hfCache.")
+        #expect(
+            declared.envelope.error?.repairAction
+                == "Set constraints.storageRoots.hfCache instead, and remove the entry.")
+
+        let secret = await harness.runner.run(
+            ClusterCLIInvocation(
+                verb: .sitesImport,
+                positional: try profileFile(
+                    "Secret", exports: [["name": "EXAMPLE_API_KEY", "value": "abc"]])))
+        #expect(secret.exitCode == 64)
+        #expect(secret.envelope.error?.code == "extraExportNameSecret")
+        #expect(try harness.repository.sites().count == 1, "neither refused profile was saved")
+
+        let valid = await harness.runner.run(
+            ClusterCLIInvocation(
+                verb: .sitesImport,
+                positional: try profileFile(
+                    "Valid", exports: [["name": "STEERLAB_MAX_LOADED_MODELS", "value": "2"]])))
+        #expect(valid.exitCode == 0)
+        let siteID = try #require(valid.envelope.siteID)
+        let preview = await harness.runner.run(
+            ClusterCLIInvocation(verb: .preview, siteReference: siteID))
+        #expect(
+            preview.envelope.preview?.envFile
+                .contains(#"export STEERLAB_MAX_LOADED_MODELS="2""#) == true)
+    }
+
     // MARK: preview (WP5 §3.3 — the surface that makes the rest reviewable)
 
     /// The agent path (WP0): a stable JSON document carrying the complete

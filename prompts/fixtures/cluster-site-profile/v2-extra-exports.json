@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 2,
+  "name": "Example HPC (v2 extra exports)",
+  "notes": "FICTIONAL site that declares four variables of its own in environment.extraExports and almost nothing else. The render must state them after the profile's own variables, under a comment, in the order listed: double-quoted by default (so $HOME expands when the site sources the file), single-quoted where literal is true, with quotes inside a value escaped. v2-neutral is the same site without the field, and renders none of these lines.",
+  "transport": {
+    "kind": "ssh",
+    "host": "slurm.example.edu",
+    "remotePort": 8080,
+    "vpnExpected": false
+  },
+  "topology": "daemonInJob",
+  "scheduler": {
+    "kind": "slurm",
+    "slurm": {}
+  },
+  "constraints": {
+    "computeEgress": "unknown"
+  },
+  "environment": {
+    "extraExports": [
+      {
+        "name": "STEERLAB_MAX_LOADED_MODELS",
+        "value": "2"
+      },
+      {
+        "name": "EXAMPLE_LAB_SCRATCH",
+        "value": "$HOME/scratch/example-lab"
+      },
+      {
+        "name": "EXAMPLE_LAB_JOB_TAG",
+        "value": "lab's-$SLURM_JOB_ID",
+        "literal": true
+      },
+      {
+        "name": "EXAMPLE_LAB_NOTE",
+        "value": "the lab's \"shared\" queue, not anyone's own"
+      }
+    ]
+  }
+}
