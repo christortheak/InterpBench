@@ -275,9 +275,14 @@ public actor ClusterLifecycleCoordinator {
                 record.bootstrapJobID = outcome.jobID ?? record.bootstrapJobID
                 record.bootstrapStatusFile =
                     outcome.statusFile ?? record.bootstrapStatusFile
-                // A job adopted from the site was not submitted for this plan
-                // (or not knowably): it is not recorded under this plan's hash.
-                if outcome.adoptedFromSite { record.bootstrapPlanHash = nil }
+                // The record names the plan the job was submitted for — the one
+                // this apply ran under — so a later apply can tell whose job
+                // it is. A job adopted from the site was not submitted for
+                // this plan (or not knowably), and is recorded under none.
+                if outcome.jobID != nil {
+                    record.bootstrapPlanHash =
+                        outcome.adoptedFromSite ? nil : (record.bootstrapPlanHash ?? reviewed)
+                }
                 record.note(
                     step: step,
                     status: outcome.outcome.succeeded

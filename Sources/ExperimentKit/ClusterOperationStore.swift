@@ -300,12 +300,21 @@ extension ClusterOperationStore: ClusterBootstrapJobJournal {
     public func pendingBootstrapJob(
         forSite siteID: String
     ) -> ClusterPendingBootstrapJob? {
-        guard let record = records(forSite: siteID).first(where: {
+        let all = records(forSite: siteID)
+        guard let record = all.first(where: {
             !$0.isTerminal && ($0.bootstrapJobID?.isEmpty == false)
         }), let jobID = record.bootstrapJobID else { return nil }
+        // One job can be named by more than one open record (the journal's
+        // own, and the step record of the verb that submitted it). The plan
+        // it was submitted for is whichever of them states one: no record
+        // stating a plan means none is known — a job adopted from the site.
+        let planHash = record.bootstrapPlanHash
+            ?? all.first(where: {
+                !$0.isTerminal && $0.bootstrapJobID == jobID && $0.bootstrapPlanHash != nil
+            })?.bootstrapPlanHash
         return ClusterPendingBootstrapJob(
             siteID: siteID, jobID: jobID, statusFile: record.bootstrapStatusFile,
-            planHash: record.bootstrapPlanHash, submittedAt: record.startedAt)
+            planHash: planHash, submittedAt: record.startedAt)
     }
 
     public func recordPendingBootstrapJob(_ job: ClusterPendingBootstrapJob) throws {
