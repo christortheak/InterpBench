@@ -562,7 +562,37 @@ public enum ClusterEnvironmentRenderer {
                     "Bearer token for command-bearing routes: a PATH indirection, never a",
                     "value (the durable-artifact secret rule).",
                 ]))
+
+        // --- environment.extraExports, AFTER the profile's own variables
+        //     (public issue #18) ---
+        entries += extraExportEntries(profile)
         return entries
+    }
+
+    /// The site's own variables, in the order the profile lists them. A list
+    /// the validator refuses renders NOTHING — a name another field declares
+    /// would otherwise override the profile's own line further up the file —
+    /// and `unresolvedFacts` says so. Decoding refuses such a list outright;
+    /// this is the second fence, for a profile built in code.
+    private static func extraExportEntries(_ profile: ClusterSiteProfile) -> [EnvEntry] {
+        guard let exports = profile.environment.extraExports, !exports.isEmpty,
+            ClusterSiteProfile.extraExportRefusal(exports) == nil
+        else { return [] }
+        return exports.enumerated().map { index, export in
+            EnvEntry(
+                key: export.name,
+                // An expanding value's leading `~/` is written `$HOME/`, as
+                // the renderer does for its own paths: a tilde does not
+                // expand inside the double quotes the value is written in. A
+                // literal value is exported exactly as stated.
+                value: export.literal == true ? export.value : shellExpanded(export.value),
+                quoting: export.literal == true ? .literal : .expanding,
+                comments: index == 0
+                    ? [
+                        "Variables this site declares in environment.extraExports. SteerLab",
+                        "does not interpret them: each is exported as the profile states it.",
+                    ] : [])
+        }
     }
 
     private static func schedulerEntries(
@@ -1175,6 +1205,15 @@ public enum ClusterEnvironmentRenderer {
             let detail = "no storage.prestageMinFreeGB — bootstrap.sh's built-in pre-stage "
                 + "floor applies, and its refusal names one institution's filesystem"
             note("STEERLAB_PRESTAGE_MIN_FREE_GB", legacyDetail: detail, neutralDetail: detail)
+        }
+        // A refused `environment.extraExports` list renders nothing (public
+        // issue #18). Decoding already refuses one, so this is reached only by
+        // a profile built in code — and then it must not be silent.
+        if let exports = profile.environment.extraExports,
+            let refusal = ClusterSiteProfile.extraExportRefusal(exports)
+        {
+            let detail = "not rendered — \(refusal.reason) \(refusal.repairAction)"
+            note(extraExportsField, legacyDetail: detail, neutralDetail: detail)
         }
         return facts
     }

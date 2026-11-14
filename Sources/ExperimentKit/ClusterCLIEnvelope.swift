@@ -117,6 +117,14 @@ public struct ClusterCLIEnvelope: Encodable, Sendable, Equatable {
         public var catalogRuns: Int?
     }
 
+    /// One step of `bootstrap.sh`'s own report, in the script's order: the
+    /// step's name and the state the script gave it (`ok`, `skipped`,
+    /// `failed`, `planned`, `pending`).
+    public struct BootstrapStep: Encodable, Sendable, Equatable {
+        public var step: String
+        public var state: String
+    }
+
     /// A typed refusal: stable code, plain-language reason, concrete repair.
     public struct Failure: Encodable, Sendable, Equatable {
         public var code: String
@@ -192,6 +200,19 @@ public struct ClusterCLIEnvelope: Encodable, Sendable, Equatable {
     /// secret (the token never enters the command). It is printed as is; only
     /// `diagnose --redact` passes envelopes through `redacted()`.
     public var planTranscript: [String]?
+    /// The environment file installed on the site against the one the profile
+    /// renders (public issue #18): which of them holds (`state`), what a plan
+    /// will do or an apply did (`disposition`), both SHA-256 digests, the
+    /// variables only the site sets, only the profile sets, and both set
+    /// differently — each with the profile field that declares it — and the
+    /// count of lines that were not compared. A value under a secret-like
+    /// name is `<masked>`; nothing else of the installed file is here.
+    /// Carried by `bootstrap plan`, `bootstrap apply`, `bootstrap status`,
+    /// `status`, `diagnose`, `plan`, and `ensure`.
+    public var environmentFile: ClusterEnvironmentFileReport?
+    /// `bootstrap plan` / `bootstrap apply`: each step's state from the
+    /// script's own report, so a caller sees what ran rather than a summary.
+    public var bootstrapSteps: [BootstrapStep]?
     /// Where a log lives on the far side.
     public var logPath: String?
     /// `cluster controller logs`: the lines that were read from `logPath`,
@@ -283,6 +304,19 @@ public struct ClusterCLIEnvelope: Encodable, Sendable, Equatable {
         // Wherever the `profileValidation` layer is reported, what it found
         // is named beside it.
         attach(validation: observed.profileValidation, siteID: observed.siteID)
+        // The comparison behind the `environmentFile` layer, as data: the
+        // layer's one line names counts, and an agent needs the variables.
+        if observed.environmentFile.state != .notApplicable {
+            environmentFile = observed.environmentFile
+        }
+    }
+
+    /// Attach `bootstrap.sh`'s own step ledger, in the script's order.
+    public mutating func attach(bootstrapReport report: BootstrapReport?) {
+        guard let report, !report.steps.isEmpty else { return }
+        bootstrapSteps = report.orderedSteps.map {
+            BootstrapStep(step: $0.name, state: $0.status)
+        }
     }
 
     public mutating func attach(plan lifecyclePlan: ClusterLifecyclePlan) {
@@ -388,6 +422,37 @@ public enum ClusterCLIRenderer {
                     line += "  [\(step.gating.joined(separator: ","))]"
                 }
                 lines.append(line)
+            }
+        }
+        // `bootstrap plan` already printed both of these above, in the dry run
+        // it shows verbatim (the difference under its preamble, the steps as
+        // the script's own lines); every other verb prints them here, so the
+        // text says what the JSON says.
+        if envelope.planTranscript == nil {
+            if let steps = envelope.bootstrapSteps, !steps.isEmpty {
+                lines.append("  bootstrap steps:")
+                for step in steps { lines.append("    \(step.step): \(step.state)") }
+            }
+            if let file = envelope.environmentFile {
+                // What was done to the file, and where the old one is, in
+                // EVERY state — a run that replaced the file and then failed
+                // a later step says so here too, not only in the JSON.
+                if let disposition = file.disposition {
+                    var line = "  environment file \(file.path): \(disposition.rawValue)"
+                    if let previous = file.previousFile {
+                        line += " — the old file is kept as \(previous)"
+                    }
+                    lines.append(line)
+                }
+                if let linkTarget = file.linkTarget {
+                    lines.append(
+                        "  environment file \(file.path) is a symbolic link to \(linkTarget)")
+                }
+                if file.state == .differs {
+                    lines.append(
+                        "  environment file \(file.path) differs from the profile's render:")
+                    lines += file.differenceLines.map { "  " + $0 }
+                }
             }
         }
         for blocker in envelope.blockers ?? [] {

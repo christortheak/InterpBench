@@ -76,6 +76,85 @@ struct ClusterLifecyclePlannerTests {
         #expect(allSatisfied)
     }
 
+    /// Public issue #18. "The site's environment file sources cleanly" used to
+    /// satisfy `bootstrapApply` whatever the file held. It still satisfies it —
+    /// a site kept by hand keeps working, so a differing file blocks nothing —
+    /// but the reason now says whether the file is the profile's render, and
+    /// says so when that could not be checked.
+    @Test func aDifferingEnvironmentFileSatisfiesTheRungButNeverInSilence() {
+        let site = sshSite()
+        func bootstrapApply(_ file: ClusterEnvironmentFileReport) -> ClusterLifecycleTransition? {
+            var observed = connectedState(site: site)
+            observed.environmentFile = file
+            let result = plan(observed)
+            // Whatever the file holds, the ladder is satisfied and ready.
+            #expect(result.isSatisfied)
+            #expect(result.state(permissions: []) == .ready)
+            return result.transitions.first { $0.step == .bootstrapApply }
+        }
+        let path = "~/steerlab-cluster.env"
+
+        let identical = bootstrapApply(.init(state: .identical, path: path))
+        #expect(identical?.reason == "the site's environment file sources cleanly")
+        #expect(identical?.isSatisfied == true)
+
+        let differs = bootstrapApply(
+            .init(
+                state: .differs, path: path,
+                onlyOnSite: [
+                    .init(
+                        name: "STEERLAB_MAX_LOADED_MODELS", value: "2", masked: false,
+                        profileField: "environment.extraExports")
+                ],
+                changed: [
+                    .init(
+                        name: "HF_HOME", siteValue: "/a", profileValue: "/b", masked: false,
+                        profileField: "constraints.storageRoots.hfCache")
+                ]))
+        #expect(differs?.isSatisfied == true)
+        #expect(
+            differs?.reason
+                == "the site's environment file sources cleanly, but it DIFFERS from the "
+                + "profile's render (1 set only on the site and 1 with different values), "
+                + "so the profile's values are not in it — not blocking; see the "
+                + "environmentFileDrift advisory")
+
+        let unknown = bootstrapApply(
+            .init(state: .unknown, path: path, detail: "the SSH connection failed"))
+        #expect(unknown?.isSatisfied == true)
+        #expect(
+            unknown?.reason
+                == "the site's environment file sources cleanly; whether it matches the "
+                + "profile's render could not be checked (the SSH connection failed)")
+
+        let notCompared = bootstrapApply(
+            .init(state: .notCompared, path: path, detail: "environment materialization is off"))
+        #expect(
+            notCompared?.reason
+                == "the site's environment file sources cleanly; it was not compared with "
+                + "the profile (environment materialization is off)")
+
+        // The observation itself: a differing file is an advisory, and only a
+        // differing file is.
+        var observed = connectedState(site: site)
+        observed.environmentFile = .init(
+            state: .differs, path: path,
+            onlyOnSite: [
+                .init(
+                    name: "STEERLAB_MAX_LOADED_MODELS", value: "2", masked: false,
+                    profileField: "environment.extraExports")
+            ])
+        #expect(observed.advisories.count == 1)
+        #expect(observed.advisories.first?.hasPrefix("environmentFileDrift: ") == true)
+        #expect(
+            observed.layerSummaries.first { $0.layer == "environmentFile" }?.state
+                == "warn (differs from the profile's render: 1 set only on the site)")
+        observed.environmentFile = .init(state: .unknown, path: path, detail: "not read")
+        #expect(observed.advisories.isEmpty)
+        observed.environmentFile = .init(state: .identical, path: path)
+        #expect(observed.advisories.isEmpty)
+    }
+
     @Test func aLowerTargetIgnoresTheRungsAboveIt() {
         let site = sshSite()
         var observed = connectedState(site: site)

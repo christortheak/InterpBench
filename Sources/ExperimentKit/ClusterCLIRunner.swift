@@ -158,11 +158,17 @@ public struct ClusterCLIRunner: Sendable {
         do {
             return ClusterCLIOutcome(envelope: try await dispatch(invocation, emit: emit))
         } catch let error as ClusterLifecycleError {
+            var repairAction = Self.repairAction(for: error)
+            // `environmentFileChanged`'s repair is a command to run as
+            // written, so it names this site rather than `<id>`.
+            if case .environmentFileChanged = error, let siteID = invocation.siteReference {
+                repairAction = repairAction.replacingOccurrences(of: "<id>", with: siteID)
+            }
             return ClusterCLIOutcome(
                 envelope: .failure(
                     verb: invocation.verb.displayName, code: error.code,
                     reason: error.errorDescription ?? error.code,
-                    repairAction: Self.repairAction(for: error),
+                    repairAction: repairAction,
                     siteID: invocation.siteReference))
         } catch let error as ClusterCLIError {
             var envelope = ClusterCLIEnvelope.failure(
@@ -172,6 +178,15 @@ public struct ClusterCLIRunner: Sendable {
                 siteID: invocation.siteReference)
             envelope.message = error.reason
             return ClusterCLIOutcome(envelope: envelope)
+        } catch let refusal as ClusterSiteProfile.ExtraExportRefusal {
+            // A profile whose `environment.extraExports` cannot be rendered
+            // (public issue #18): a document in the wrong shape, refused with
+            // its own code and a repair, never an "unexpected failure".
+            return ClusterCLIOutcome(
+                envelope: .failure(
+                    verb: invocation.verb.displayName, code: refusal.code,
+                    reason: refusal.reason, repairAction: refusal.repairAction,
+                    state: .blocked, siteID: invocation.siteReference))
         } catch {
             return ClusterCLIOutcome(
                 envelope: .failure(
@@ -222,6 +237,14 @@ public struct ClusterCLIRunner: Sendable {
                 + "delete the stored site first (app → cluster settings, or "
                 + "remove its file from the Sites registry) and import the "
                 + "login-less profile as a new one"
+        case .environmentFileChanged:
+            ClusterLifecycleError.environmentFileChangedRepair
+        case .bootstrapJobForAnotherPlan(let siteID, let jobID, let jobPlanHash):
+            "either follow that job to its end, then apply this plan: "
+                + "`steerlab-cli cluster bootstrap apply --site \(siteID) --plan-hash "
+                + "\(jobPlanHash)` resumes job \(jobID) and reports its result; or "
+                + "cancel it on the site (`scancel \(jobID)`), run that same command "
+                + "once so that its end is recorded here, and then apply this plan"
         }
     }
 
@@ -385,8 +408,12 @@ public struct ClusterCLIRunner: Sendable {
         message: String, state: ClusterLifecycleState,
         controllerJobID: String? = nil, bootstrapJobID: String? = nil,
         bootstrapStatusFile: String? = nil,
-        bootstrapPlanHash: String? = nil, localPort: Int? = nil,
-        transcript: [String] = []
+        bootstrapPlanHash: String? = nil,
+        bootstrapReplacesEnvironmentFile: Bool? = nil,
+        bootstrapExpectedInstalledEnvironment: String? = nil,
+        localPort: Int? = nil,
+        transcript: [String] = [],
+        environmentFile: ClusterEnvironmentFileReport? = nil
     ) -> ClusterOperationRecord {
         var record = ClusterOperationRecord(
             operationID: ClusterOperationStore.newOperationID(now: now()),
@@ -397,8 +424,14 @@ public struct ClusterCLIRunner: Sendable {
         record.bootstrapJobID = bootstrapJobID
         record.bootstrapStatusFile = bootstrapStatusFile
         record.bootstrapPlanHash = bootstrapPlanHash
+        record.bootstrapReplacesEnvironmentFile = bootstrapReplacesEnvironmentFile
+        record.bootstrapExpectedInstalledEnvironment = bootstrapExpectedInstalledEnvironment
         record.localPort = localPort
-        record.transcript = transcript
+        // What is written to disk carries a difference by variable name and
+        // profile field only: no value of the site's installed environment
+        // file is kept on this Mac. The person who asked saw the values.
+        record.transcript = ClusterEnvironmentFileReport.recordable(
+            transcript, environmentFile: environmentFile)
         try? operationStore.save(record)
         return record
     }
@@ -981,21 +1014,46 @@ public struct ClusterCLIRunner: Sendable {
         _ invocation: ClusterCLIInvocation
     ) async throws -> ClusterCLIEnvelope {
         let site = try resolveSite(invocation)
+        var configuration = configuration(invocation, site: site)
+        // `--replace-env-file` (public issue #18). Set HERE and nowhere else:
+        // no other verb can ask for a replacement, and `bootstrap apply`
+        // learns of one only from the plan this records.
+        configuration.replaceEnvironmentFile = invocation.replaceEnvironmentFile
         let outcome = await operations.bootstrapPlan(
-            site: site.profile, configuration: configuration(invocation, site: site))
+            site: site.profile, configuration: configuration)
         // The review must survive this process exiting (§7.9): the hash goes to
-        // the durable store, so a later `ensure` honours it too.
+        // the durable store, so a later `ensure` honours it too — and with it
+        // whether the plan replaces the environment file, and which file it
+        // compared (by digest). The recorded transcript names each variable
+        // that differs and its field, and holds no value of the installed
+        // file: `record` converts it.
         if let planHash = outcome.planHash {
             record(
                 site: site, target: .bootstrapped, step: .bootstrapPlan,
                 status: .succeeded, message: outcome.outcome.message, state: .planned,
-                bootstrapPlanHash: planHash, transcript: outcome.outcome.transcript)
+                bootstrapPlanHash: planHash,
+                bootstrapReplacesEnvironmentFile: configuration.replaceEnvironmentFile,
+                bootstrapExpectedInstalledEnvironment: outcome.expectedInstalledEnvironment,
+                transcript: outcome.outcome.transcript,
+                environmentFile: outcome.environmentFile)
         }
         var envelope = operationEnvelope(
             invocation, site: site, step: .bootstrapPlan, target: .bootstrapped,
             outcome: outcome.outcome,
             successState: outcome.planHash == nil ? .ready : .planned)
         envelope.planHash = outcome.planHash
+        envelope.attach(bootstrapReport: outcome.report)
+        if let file = outcome.environmentFile {
+            envelope.environmentFile = file
+            // A file that will be KEPT is the plan working as asked, and it is
+            // also the thing a reader most needs to be told: the profile's
+            // values will not be installed.
+            if outcome.planHash != nil, file.disposition == .keep,
+                let advisory = file.advisory(code: .environmentFileDrift, siteID: site.id)
+            {
+                envelope.advisories = (envelope.advisories ?? []) + [advisory]
+            }
+        }
         // The plan the next step asks the reader to review — and, when the dry
         // run failed, the output that says why.
         let transcript = BootstrapReport.readableLines(
@@ -1014,14 +1072,32 @@ public struct ClusterCLIRunner: Sendable {
         _ invocation: ClusterCLIInvocation
     ) async throws -> ClusterCLIEnvelope {
         let site = try resolveSite(invocation)
-        // Throws `bootstrapPlanMismatch` / `bootstrapPlanMissing` BEFORE any
-        // command runs — the gate is in the operation, not in this layer.
+        var configuration = configuration(invocation, site: site)
+        // Whether this plan REPLACES the environment file is not something an
+        // apply can be told on its own command line (public issue #18): it is
+        // read from the record of the plan whose hash was handed over, with
+        // the digest of the file that plan compared. No record of such a
+        // plan, no replacement — the hash then has to be a keep-plan's, or
+        // the operation refuses it as a mismatch.
+        var expectedInstalledEnvironment: String?
+        if let planHash = invocation.planHash,
+            let reviewed = operationStore.reviewedBootstrapPlan(
+                forSite: site.id, planHash: planHash),
+            reviewed.replacesEnvironmentFile
+        {
+            configuration.replaceEnvironmentFile = true
+            expectedInstalledEnvironment = reviewed.expectedInstalledEnvironment
+        }
+        // Throws `bootstrapPlanMismatch` / `bootstrapPlanMissing` /
+        // `environmentFileChanged` BEFORE any command changes anything — the
+        // gates are in the operation, not in this layer.
         // The journal is how a submitted job survives this process exiting:
         // apply persists the pending job before it polls, and a later apply
         // RESUMES that job rather than queueing a second one.
         let outcome = try await operations.bootstrapApply(
-            site: site.profile, configuration: configuration(invocation, site: site),
+            site: site.profile, configuration: configuration,
             reviewedPlanHash: invocation.planHash,
+            expectedInstalledEnvironment: expectedInstalledEnvironment,
             journal: operationStore, siteID: site.id)
         // A still-pending job is not a terminal outcome: leaving the record
         // non-terminal is what makes the next invocation resume it.
@@ -1034,8 +1110,11 @@ public struct ClusterCLIRunner: Sendable {
                 ? .ready : (outcome.stillPending ? .pending : .failed),
             bootstrapJobID: outcome.jobID,
             bootstrapStatusFile: outcome.statusFile,
-            bootstrapPlanHash: invocation.planHash,
-            transcript: outcome.outcome.transcript)
+            // A job adopted from the site was not submitted for this plan (or
+            // not knowably), so it is not recorded under this plan's hash.
+            bootstrapPlanHash: outcome.adoptedFromSite ? nil : invocation.planHash,
+            transcript: outcome.outcome.transcript,
+            environmentFile: outcome.environmentFile)
         var envelope = operationEnvelope(
             invocation, site: site, step: .bootstrapApply, target: .bootstrapped,
             outcome: outcome.outcome,
@@ -1043,6 +1122,19 @@ public struct ClusterCLIRunner: Sendable {
             failureState: outcome.stillPending ? .pending : .failed)
         envelope.schedulerJobID = outcome.jobID
         envelope.planHash = invocation.planHash
+        // What ran, step by step, from the script's own report — and what
+        // became of the environment file. A file that differs and was kept
+        // leaves the site `ready` and raises `environmentFileKept`, naming
+        // the variables and both repairs: it is never just "bootstrap ok".
+        envelope.attach(bootstrapReport: outcome.report)
+        if let file = outcome.environmentFile {
+            envelope.environmentFile = file
+            if outcome.outcome.succeeded, file.disposition == .kept,
+                let advisory = file.advisory(code: .environmentFileKept, siteID: site.id)
+            {
+                envelope.advisories = (envelope.advisories ?? []) + [advisory]
+            }
+        }
         if outcome.stillPending {
             envelope.nextAction = .init(
                 verb: ClusterCLIVerb.bootstrapApply.displayName,
@@ -1059,7 +1151,7 @@ public struct ClusterCLIRunner: Sendable {
     ) async throws -> ClusterCLIEnvelope {
         let site = try resolveSite(invocation)
         let configuration = configuration(invocation, site: site)
-        let observation = await operations.observeBootstrap(
+        var observation = await operations.observeBootstrap(
             site: site.profile, configuration: configuration,
             envFile: ClusterLifecycleInspector.envFile(for: configuration))
         let state: ClusterLifecycleState
@@ -1070,13 +1162,53 @@ public struct ClusterCLIRunner: Sendable {
         case .absent, .invalid: state = .planned
         case .unknown: state = .degraded
         }
+        // "Valid" means the file SOURCES. Whether it holds what the profile
+        // declares is a second question (public issue #18), answered by
+        // reading it and comparing it with the render. A file that differs is
+        // a warning — the state stays what the environment's own state makes
+        // it — with the `environmentFileDrift` advisory naming the variables.
+        var environmentFile: ClusterEnvironmentFileReport?
+        switch observation {
+        case .valid, .invalid, .absent:
+            environmentFile = await operations.observeEnvironmentFile(
+                site: site.profile, configuration: configuration,
+                envFile: ClusterLifecycleInspector.envFile(for: configuration))
+        case .unknown(let reason):
+            environmentFile = ClusterEnvironmentFileReport(
+                state: .unknown,
+                path: ClusterLifecycleInspector.envFile(for: configuration), detail: reason)
+        case .notApplicable:
+            break
+        }
+        // A file that IS installed and does not source is not "absent", and
+        // an apply — which keeps an installed file — is not what fixes it.
+        var doesNotSourceRepair: String?
+        if let environmentFile {
+            let reconciled = observation.reconciled(with: environmentFile)
+            if reconciled != observation || { if case .invalid = observation { true } else { false } }() {
+                doesNotSourceRepair = environmentFile.doesNotSourceRepair(siteID: site.id)
+            }
+            observation = reconciled
+        }
         var envelope = self.envelope(
             invocation, site: site, state: state,
-            message: "bootstrap environment: \(observation.summary)")
+            message: "bootstrap environment: \(observation.summary)"
+                + (environmentFile.map { "; environment file: \($0.summary)" } ?? ""))
+        envelope.layers = [.init(layer: "bootstrap", state: observation.summary)]
+        if let environmentFile {
+            envelope.environmentFile = environmentFile
+            envelope.layers?.append(
+                .init(layer: "environmentFile", state: environmentFile.summary))
+            if let advisory = environmentFile.advisory(
+                code: .environmentFileDrift, siteID: site.id)
+            {
+                envelope.advisories = [advisory]
+            }
+        }
         if state == .planned {
             envelope.nextAction = .init(
                 verb: ClusterCLIVerb.bootstrapPlan.displayName,
-                detail: "render and review the bootstrap plan first")
+                detail: doesNotSourceRepair ?? "render and review the bootstrap plan first")
         }
         if state == .degraded { envelope.retryAfterSeconds = 15 }
         return envelope
@@ -1665,17 +1797,28 @@ public struct ClusterCLIRunner: Sendable {
         /// the envelope does not report a healthy in-flight job as an error.
         failureState: ClusterLifecycleState = .failed
     ) -> ClusterCLIEnvelope {
+        // A refusal that names itself as a request in the wrong shape (64) is
+        // `blocked`, not `failed`: nothing was attempted.
+        let refusedAsUsage = !outcome.succeeded && outcome.failureCode != nil
+            && outcome.exitCode == 64 && failureState == .failed
         var envelope = self.envelope(
             invocation, site: site,
-            state: outcome.succeeded ? successState : failureState,
+            state: outcome.succeeded
+                ? successState : (refusedAsUsage ? .blocked : failureState),
             message: outcome.message,
             changed: outcome.succeeded && !outcome.wasSkipped)
         envelope.step = step.rawValue
         envelope.target = target.cliName
         if !outcome.succeeded, failureState == .failed {
+            // A refusal with a name of its own keeps it, and its own repair;
+            // any other failure is coded by the step that failed. `<id>` in a
+            // repair written below the CLI is this site.
             envelope.error = .init(
-                code: "\(step.rawValue)Failed", reason: outcome.message,
-                repairAction: "inspect the failing layer with "
+                code: outcome.failureCode ?? "\(step.rawValue)Failed",
+                reason: outcome.message,
+                repairAction: outcome.repairAction?
+                    .replacingOccurrences(of: "<id>", with: site.id)
+                    ?? "inspect the failing layer with "
                     + "`cluster status --site \(site.id)`")
         }
         return envelope
@@ -1724,6 +1867,34 @@ extension ClusterCLIEnvelope {
                 updated.path = advisory.path.map(redact)
                 return updated
             }
+        }
+        // The environment-file findings name remote paths and the site's own
+        // values (a storage root, a cache folder), which are exactly what a
+        // pasted report gives away. Names and digests stay: they are what
+        // makes the report diagnosable.
+        copy.environmentFile = environmentFile.map { file in
+            var updated = file
+            updated.path = redact(file.path)
+            updated.detail = file.detail.map(redact)
+            updated.previousFile = file.previousFile.map(redact)
+            updated.linkTarget = file.linkTarget.map(redact)
+            updated.onlyOnSite = file.onlyOnSite.map {
+                var variable = $0
+                variable.value = redact($0.value)
+                return variable
+            }
+            updated.onlyInProfile = file.onlyInProfile.map {
+                var variable = $0
+                variable.value = redact($0.value)
+                return variable
+            }
+            updated.changed = file.changed.map {
+                var variable = $0
+                variable.siteValue = redact($0.siteValue)
+                variable.profileValue = redact($0.profileValue)
+                return variable
+            }
+            return updated
         }
         copy.layers = layers.map {
             $0.map { Layer(layer: $0.layer, state: redact($0.state)) }

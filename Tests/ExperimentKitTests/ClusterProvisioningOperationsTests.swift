@@ -8,17 +8,73 @@ import Testing
 private actor RecordingShell: ClusterShellRunner {
     private var queued: [ClusterShellResult]
     private var calls: [[String]] = []
+    /// The site's installed environment file, as successive answers to the
+    /// read `bootstrapPlan` / `bootstrapApply` make of it (public issue #18).
+    /// Answered OUT OF BAND — not from the queue, and not counted among the
+    /// commands — so a test scripts and counts the commands it is about. The
+    /// last answer repeats; the default is "no file installed".
+    private var installedFiles: [ClusterShellResult] = [
+        ClusterShellResult(exitCode: 0, lines: ["STEERLAB_ENV_FILE_STATE=absent"])
+    ]
+    private var reads: [[String]] = []
+    private var privateReads = 0
 
     init(_ queued: [ClusterShellResult] = []) { self.queued = queued }
 
+    /// What the read finds, in order: each element is the file's text, or nil
+    /// for "no file installed". The last one repeats.
+    func installEnvironmentFiles(_ texts: [String?]) {
+        installedFiles = texts.map { Self.readAnswer($0) }
+    }
+
+    /// The path is a symbolic link to `target`; `text` is what it points at
+    /// (nil: the target is not there).
+    func installEnvironmentFileLink(to target: String, text: String?) {
+        installedFiles = [Self.readAnswer(text, linkTarget: target)]
+    }
+
+    /// The read answers with exactly these lines.
+    func answerEnvironmentFileRead(lines: [String]) {
+        installedFiles = [ClusterShellResult(exitCode: 0, lines: lines)]
+    }
+
+    /// The read fails outright (exit `code`, no answer).
+    func failEnvironmentFileRead(exit code: Int32) {
+        installedFiles = [ClusterShellResult(exitCode: code)]
+    }
+
+    static func readAnswer(_ text: String?, linkTarget: String? = nil) -> ClusterShellResult {
+        ClusterShellResult(
+            exitCode: 0, lines: environmentFileReadAnswer(text, linkTarget: linkTarget))
+    }
+
+    private func answerRead(_ argv: [String]) -> ClusterShellResult {
+        reads.append(argv)
+        return installedFiles.count > 1 ? installedFiles.removeFirst() : installedFiles[0]
+    }
+
     func run(_ argv: [String]) async -> ClusterShellResult {
+        if argv.last?.contains("STEERLAB_ENV_FILE_STATE") == true { return answerRead(argv) }
         calls.append(argv)
         guard !queued.isEmpty else { return ClusterShellResult(exitCode: 1) }
         return queued.removeFirst()
     }
 
+    /// The read must come through HERE: the installed file's lines are never
+    /// teed into a transcript. A read arriving through `run` is still
+    /// answered (above), and `privateReadCount` then shows the difference.
+    func runPrivately(_ argv: [String]) async -> ClusterShellResult {
+        if argv.last?.contains("STEERLAB_ENV_FILE_STATE") == true {
+            privateReads += 1
+            return answerRead(argv)
+        }
+        return await run(argv)
+    }
+
     func recordedCalls() -> [[String]] { calls }
     func callCount() -> Int { calls.count }
+    func environmentFileReads() -> [[String]] { reads }
+    func privateReadCount() -> Int { privateReads }
 }
 
 private final class RecordingSecretStore: ClusterSecretStore, @unchecked Sendable {
@@ -727,6 +783,1339 @@ struct ClusterProvisioningOperationsTests {
                 reviewedPlanHash: nil)
         }
         #expect(await shell.callCount() == 0)
+    }
+
+    // MARK: The installed environment file (public issue #18)
+    //
+    // `cluster bootstrap apply` kept an existing environment file and reported
+    // "bootstrap ok", while the plan printed "install … verbatim": a profile
+    // change never reached the server and nothing said so. These pin the
+    // contract that replaced it — a plan that compares, a replacement that is
+    // reviewed, and an apply that says what became of the file.
+
+    /// A file of the kind the issue was filed from: kept by hand, with a
+    /// variable the profile does not declare, one it declares differently, a
+    /// value under a secret-like name, and a line that is not an export.
+    private static let handKeptEnvironment = """
+        # written at first setup, then kept by hand
+        export STEERLAB_SERVER_PROFILE=cluster
+        export HF_HOME="/work/lab/models"
+        export STEERLAB_MAX_LOADED_MODELS=2
+        export EXAMPLE_API_TOKEN="never-show-this-value-91"
+        module load CUDA/12.8
+
+        """
+
+    /// The value in that file that must never leave the comparison.
+    private static let handKeptSecret = "never-show-this-value-91"
+
+    private static func digest(_ text: String) -> String {
+        ClusterSupportPaths.sha256Hex(Data(text.utf8))
+    }
+
+    /// Materializing, on the SSH host: the bootstrap is ONE command, so an
+    /// apply's queue is the push and the run and nothing else.
+    private func onSSHHost(replace: Bool = false) -> ClusterProvisioningConfiguration {
+        var configuration = materializing()
+        configuration.bootstrapExecutionTarget = .sshHost
+        configuration.replaceEnvironmentFile = replace
+        return configuration
+    }
+
+    /// `bootstrap.sh`'s report line, with the environment-file keys a current
+    /// script adds (nil: a script that predates them).
+    private func reportLine(
+        step: String, outcome: String?, installed: String? = nil, previous: String? = nil,
+        ok: Bool = true
+    ) -> String {
+        var line = #"{"ok":\#(ok),"steps":{"condaDetect":"ok","envFile":"\#(step)"},"#
+            + #""envFile":"/home/me/steerlab-cluster.env","prefix":"/p""#
+        if let outcome { line += #","envFileOutcome":"\#(outcome)""# }
+        if let installed { line += #","envFileInstalledSha256":"\#(installed)""# }
+        if let previous { line += #","envFilePrevious":"\#(previous)""# }
+        return line + "}"
+    }
+
+    private func planned(
+        installed: String?, replace: Bool = false, dryRun: [String]? = nil
+    ) async -> (ClusterBootstrapPlanOutcome, RecordingShell) {
+        let installedDigest = installed.map(Self.digest) ?? "absent"
+        let renderDigest = ClusterEnvironmentRenderer.envFileDigest(site())
+        let outcome = installed == nil
+            ? "installed"
+            : installedDigest == renderDigest ? "unchanged" : replace ? "replaced" : "kept"
+        let shell = RecordingShell([
+            ClusterShellResult(
+                exitCode: 0,
+                lines: dryRun ?? [
+                    "bootstrap.sh plan (dry run — nothing executed):",
+                    reportLine(
+                        step: outcome == "kept" ? "skipped" : "planned", outcome: outcome,
+                        installed: installedDigest),
+                ])
+        ])
+        await shell.installEnvironmentFiles([installed])
+        let plan = await ClusterProvisioningOperations(
+            shell: shell, secrets: RecordingSecretStore()
+        ).bootstrapPlan(site: site(), configuration: onSSHHost(replace: replace))
+        return (plan, shell)
+    }
+
+    /// **A1.** With no file installed, the plan installs the render — as it
+    /// always has — and says that this is why.
+    @Test func aPlanForASiteWithNoEnvironmentFileInstallsTheRender() async throws {
+        let (plan, shell) = await planned(installed: nil)
+        #expect(plan.outcome.succeeded)
+        let file = try #require(plan.environmentFile)
+        #expect(file.state == .absent)
+        #expect(file.disposition == .install)
+        #expect(file.renderSHA256 == ClusterEnvironmentRenderer.envFileDigest(site()))
+        #expect(
+            plan.outcome.message
+                == "bootstrap plan ready for review — no environment file is installed at "
+                + "~/steerlab-cluster.env yet, so the profile's render will be installed")
+        // The plan's own hash is the one a keep-plan has always had: nothing
+        // about the installed file is in it.
+        #expect(plan.expectedInstalledEnvironment == nil)
+        #expect(
+            plan.planHash
+                == ClusterProvisioningOperations.bootstrapPlanHash(
+                    site: site(), configuration: onSSHHost()))
+        // One read of the installed file, made PRIVATELY, then the dry run.
+        #expect(await shell.environmentFileReads().count == 1)
+        #expect(await shell.privateReadCount() == 1)
+        #expect(await shell.callCount() == 1)
+        // …and it is a read of THIS site's environment file, by exactly the
+        // read command: the whole remote word is the one composed for the
+        // default path, so a read of any other path fails here.
+        let read = try #require(await shell.environmentFileReads().first)
+        #expect(
+            read
+                == ClusterProvisioner.sshRemoteArgv(
+                    site: site(),
+                    remoteWords: [
+                        "bash", "-lc",
+                        ClusterEnvironmentFileComparison.readCommand(
+                            envFile: "~/steerlab-cluster.env"),
+                    ]))
+        #expect(
+            ClusterEnvironmentFileComparison.readCommand(envFile: "~/steerlab-cluster.env")
+                .hasPrefix("f=~/steerlab-cluster.env; "))
+    }
+
+    /// The source test and the read name the SAME file. A path that begins
+    /// `~/` and holds a space is one word the remote shell expands as the
+    /// person meant it, in both — so a file that sources is never reported
+    /// as one that "is installed and does not source".
+    @Test func theSourceTestAndTheReadFindTheSamePath() async throws {
+        #expect(
+            ClusterEnvironmentFileComparison.remotePathWord("~/site files/lab.env")
+                == #""$HOME"/'site files/lab.env'"#)
+        #expect(
+            ClusterEnvironmentFileComparison.remotePathWord("~/it's/lab.env")
+                == #""$HOME"/'it'\''s/lab.env'"#)
+        // What was always passed bare still is: the default path, an
+        // absolute path, and one that names $HOME itself.
+        for path in ["~/steerlab-cluster.env", "/work/lab/site.env", "$HOME/site.env"] {
+            #expect(ClusterEnvironmentFileComparison.remotePathWord(path) == path)
+        }
+        let shell = RecordingShell([ClusterShellResult(exitCode: 0, lines: ["/p"])])
+        let observed = await operations(shell).observeBootstrap(
+            site: site(), configuration: onSSHHost(), envFile: "~/site files/lab.env")
+        #expect(observed == .valid(envFile: "~/site files/lab.env", prefix: "/p"))
+        let sourced = try #require(await shell.recordedCalls().first?.last)
+        #expect(sourced.contains("$HOME"))
+        #expect(sourced.contains("site files/lab.env"))
+        #expect(!sourced.contains("~/site files"), "a quoted tilde is not the home folder")
+    }
+
+    /// The read is made of the path the plan is FOR. With `--env-file`, that
+    /// is the path it names — in the plan, and again in the apply's check —
+    /// and never the default.
+    @Test func theInstalledFileIsReadAtThePathThePlanIsFor() async throws {
+        var configuration = onSSHHost(replace: true)
+        configuration.bootstrapEnvFile = "~/site files/lab.env"
+        let expected = ClusterProvisioner.sshRemoteArgv(
+            site: site(),
+            remoteWords: [
+                "bash", "-lc",
+                ClusterEnvironmentFileComparison.readCommand(envFile: "~/site files/lab.env"),
+            ])
+        let digest = Self.digest(Self.handKeptEnvironment)
+        let shell = RecordingShell([
+            ClusterShellResult(
+                exitCode: 0,
+                lines: [
+                    reportLine(step: "planned", outcome: "replaced", installed: digest)
+                ])
+        ])
+        await shell.installEnvironmentFiles([Self.handKeptEnvironment])
+        let operations = ClusterProvisioningOperations(
+            shell: shell, secrets: RecordingSecretStore())
+        let plan = await operations.bootstrapPlan(site: site(), configuration: configuration)
+        #expect(plan.environmentFile?.path == "~/site files/lab.env")
+        #expect(await shell.environmentFileReads() == [expected])
+        #expect(expected.last?.contains("site files/lab.env") == true)
+        #expect(expected.last?.contains("steerlab-cluster.env") == false)
+
+        _ = try? await operations.bootstrapApply(
+            site: site(), configuration: configuration, reviewedPlanHash: plan.planHash,
+            expectedInstalledEnvironment: plan.expectedInstalledEnvironment)
+        #expect(await shell.environmentFileReads().first == expected)
+        #expect(await shell.environmentFileReads().allSatisfy { $0 == expected })
+        #expect(await shell.environmentFileReads().count >= 2)
+    }
+
+    /// **A1.** A file that IS the render: nothing to install, and the plan
+    /// says `identical` rather than `install`.
+    @Test func aPlanForAnIdenticalEnvironmentFileSaysNothingWillBeInstalled() async throws {
+        let render = ClusterEnvironmentRenderer.renderEnvFile(site())
+        let (plan, _) = await planned(installed: render)
+        #expect(plan.outcome.succeeded)
+        let file = try #require(plan.environmentFile)
+        #expect(file.state == .identical)
+        #expect(file.disposition == .unchanged)
+        #expect(file.installedSHA256 == file.renderSHA256)
+        #expect(
+            plan.outcome.message
+                == "bootstrap plan ready for review — the environment file "
+                + "~/steerlab-cluster.env is identical to the profile's render, so nothing "
+                + "will be installed")
+        #expect(!plan.outcome.transcript.contains { $0.contains("will be KEPT") })
+    }
+
+    /// **A1, A2.** The defect itself. A file that differs is KEPT, and the
+    /// plan says so and shows the difference — it never says `install` — while
+    /// its hash stays the keep-plan's.
+    @Test func aPlanForADifferingEnvironmentFileSaysItWillBeKeptAndShowsTheDifference()
+        async throws
+    {
+        let (plan, shell) = await planned(installed: Self.handKeptEnvironment)
+        #expect(plan.outcome.succeeded)
+        let file = try #require(plan.environmentFile)
+        #expect(file.state == .differs)
+        #expect(file.disposition == .keep)
+        #expect(file.installedSHA256 == Self.digest(Self.handKeptEnvironment))
+        #expect(file.onlyOnSite.map(\.name) == ["STEERLAB_MAX_LOADED_MODELS", "EXAMPLE_API_TOKEN"])
+        // The token's name is a secret's: the profile does not carry it, and
+        // nothing says to declare it.
+        #expect(file.onlyOnSite.map(\.profileField) == ["environment.extraExports", nil])
+        #expect(file.changed.map(\.name) == ["HF_HOME"])
+        #expect(file.changed.first?.profileField == "constraints.storageRoots.hfCache")
+        #expect(file.changed.first?.siteValue == #""/work/lab/models""#)
+        #expect(file.changed.first?.profileValue == #""/work/lab/hf""#)
+        #expect(file.uncomparedLineCount == 1)
+
+        #expect(plan.outcome.message.contains("will be KEPT"))
+        #expect(plan.outcome.message.contains("--replace-env-file"))
+        #expect(!plan.outcome.message.contains("will be installed"))
+        let transcript = plan.outcome.transcript
+        #expect(transcript.contains { $0.hasPrefix("bootstrap: the environment file") })
+        #expect(transcript.contains {
+            $0 == "bootstrap:    STEERLAB_MAX_LOADED_MODELS=2 — declare it in "
+                + "environment.extraExports"
+        })
+        #expect(transcript.contains {
+            $0.contains("HF_HOME: site \"/work/lab/models\", profile \"/work/lab/hf\"")
+        })
+        #expect(transcript.contains { $0.contains("EXAMPLE_API_TOKEN=<masked>") })
+        #expect(transcript.contains { $0.contains("1 line(s) of the installed file") })
+
+        // Kept, so nothing about replacing is composed or hashed.
+        let dryRun = try #require(await shell.recordedCalls().first?.last)
+        #expect(!dryRun.contains("--replace-env-file"))
+        #expect(!dryRun.contains("--expect-installed-env-sha256"))
+        #expect(plan.expectedInstalledEnvironment == nil)
+        #expect(
+            plan.planHash
+                == ClusterProvisioningOperations.bootstrapPlanHash(
+                    site: site(), configuration: onSSHHost()))
+    }
+
+    /// **A2.** The installed file's text is held only long enough to compare.
+    /// A value under a secret-like name is in nothing the plan returns, and no
+    /// line of the file is — not the comment, not the `module load`.
+    @Test func noLineOfTheInstalledFileAndNoMaskedValueLeavesAPlan() async throws {
+        for replace in [false, true] {
+            let (plan, _) = await planned(installed: Self.handKeptEnvironment, replace: replace)
+            #expect(plan.outcome.succeeded)
+            let encoder = JSONEncoder()
+            var everything = plan.outcome.message
+                + plan.outcome.transcript.joined(separator: "\n")
+            everything += String(
+                decoding: try encoder.encode(try #require(plan.environmentFile)), as: UTF8.self)
+            #expect(!everything.contains(Self.handKeptSecret))
+            #expect(!everything.contains("written at first setup"))
+            #expect(!everything.contains("module load"))
+            // The NAME is shown, and so are the other values.
+            #expect(everything.contains("EXAMPLE_API_TOKEN"))
+            #expect(everything.contains("/work/lab/models"))
+        }
+    }
+
+    /// **A3.** `--replace-env-file` plans a replacement: both flags are in the
+    /// composed command with the installed file's digest, the hash covers them
+    /// (so it is not the keep-plan's, and it moves when the installed file
+    /// does), and the plan says where the old file will be kept.
+    @Test func aReplacementPlanCarriesTheInstalledDigestInsideItsHash() async throws {
+        let installedDigest = Self.digest(Self.handKeptEnvironment)
+        let (plan, shell) = await planned(installed: Self.handKeptEnvironment, replace: true)
+        #expect(plan.outcome.succeeded)
+        let file = try #require(plan.environmentFile)
+        #expect(file.state == .differs)
+        #expect(file.disposition == .replace)
+        #expect(
+            file.previousFile
+                == "/home/me/steerlab-cluster.env.previous-\(installedDigest.prefix(8))")
+        #expect(plan.outcome.message.contains("will be REPLACED"))
+        #expect(plan.outcome.message.contains("the old file will be kept as"))
+        #expect(!plan.outcome.message.contains("KEPT,"))
+
+        let dryRun = try #require(await shell.recordedCalls().first?.last)
+        #expect(
+            dryRun.contains(
+                "--replace-env-file --expect-installed-env-sha256 \(installedDigest)"))
+        #expect(plan.expectedInstalledEnvironment == installedDigest)
+
+        let hash = try #require(plan.planHash)
+        #expect(
+            hash
+                == ClusterProvisioningOperations.bootstrapPlanHash(
+                    site: site(), configuration: onSSHHost(replace: true),
+                    expectedInstalledEnvironment: installedDigest))
+        // Not the keep-plan's hash …
+        #expect(
+            hash
+                != ClusterProvisioningOperations.bootstrapPlanHash(
+                    site: site(), configuration: onSSHHost()))
+        // … and a different installed file is a different plan.
+        let (other, _) = await planned(
+            installed: Self.handKeptEnvironment + "export LATER=1\n", replace: true)
+        #expect(other.planHash != nil)
+        #expect(other.planHash != hash)
+        // A keep-plan's hash does not depend on the installed file at all.
+        #expect(
+            ClusterProvisioningOperations.bootstrapPlanHash(
+                site: site(), configuration: onSSHHost(),
+                expectedInstalledEnvironment: installedDigest)
+                == ClusterProvisioningOperations.bootstrapPlanHash(
+                    site: site(), configuration: onSSHHost()))
+
+        // With no file installed there is nothing to replace: the plan says
+        // `absent`, and the hash covers that too.
+        let (absent, absentShell) = await planned(installed: nil, replace: true)
+        #expect(absent.environmentFile?.disposition == .install)
+        #expect(absent.expectedInstalledEnvironment == "absent")
+        let absentDryRun = try #require(await absentShell.recordedCalls().first?.last)
+        #expect(
+            absentDryRun.contains("--replace-env-file --expect-installed-env-sha256 absent"))
+    }
+
+    /// **A3.** A replacement that cannot be planned is refused before the dry
+    /// run: with no render to replace the file with, and with a file that
+    /// could not be read. No plan hash comes back, so nothing can be applied.
+    @Test func aReplacementThatCannotBePlannedIsRefusedWithNoPlanHash() async throws {
+        let shell = RecordingShell()
+        var withoutRender = onSSHHost(replace: true)
+        withoutRender.materializeEnvironmentFile = false
+        let noRender = await ClusterProvisioningOperations(
+            shell: shell, secrets: RecordingSecretStore()
+        ).bootstrapPlan(site: site(), configuration: withoutRender)
+        #expect(!noRender.outcome.succeeded)
+        #expect(noRender.planHash == nil)
+        #expect(noRender.outcome.failureCode == "environmentFileReplaceNeedsRender")
+        #expect(noRender.outcome.exitCode == 64)
+        #expect(noRender.outcome.repairAction == "plan again without --no-materialize-env")
+        #expect(await shell.callCount() == 0)
+        #expect(await shell.environmentFileReads().isEmpty)
+
+        let unreadable = RecordingShell()
+        await unreadable.failEnvironmentFileRead(exit: 255)
+        let noRead = await ClusterProvisioningOperations(
+            shell: unreadable, secrets: RecordingSecretStore()
+        ).bootstrapPlan(site: site(), configuration: onSSHHost(replace: true))
+        #expect(!noRead.outcome.succeeded)
+        #expect(noRead.planHash == nil)
+        #expect(noRead.outcome.failureCode == "environmentFileUnreadable")
+        #expect(noRead.outcome.message.contains("the SSH connection failed"))
+        #expect(noRead.environmentFile?.state == .unknown)
+        #expect(await unreadable.callCount() == 0)   // the dry run never ran
+
+        // The same unreadable file under a plan that KEEPS it is not refused:
+        // the plan says the comparison could not be made, and that an
+        // existing file is kept.
+        let kept = RecordingShell([
+            ClusterShellResult(
+                exitCode: 0, lines: [reportLine(step: "planned", outcome: nil)])
+        ])
+        await kept.failEnvironmentFileRead(exit: 255)
+        let keepPlan = await ClusterProvisioningOperations(
+            shell: kept, secrets: RecordingSecretStore()
+        ).bootstrapPlan(site: site(), configuration: onSSHHost())
+        #expect(keepPlan.outcome.succeeded)
+        #expect(keepPlan.environmentFile?.state == .unknown)
+        #expect(keepPlan.outcome.message.contains("could not be compared"))
+        #expect(keepPlan.outcome.message.contains("it will be kept"))
+    }
+
+    /// The script and the comparison must be talking about the same file. If
+    /// the script found another digest, the difference shown is not the plan.
+    @Test func aPlanIsRefusedWhenTheScriptSawADifferentFile() async throws {
+        let (plan, _) = await planned(
+            installed: Self.handKeptEnvironment, replace: true,
+            dryRun: [
+                reportLine(
+                    step: "failed", outcome: "changed",
+                    installed: String(repeating: "c", count: 64), ok: false)
+            ])
+        #expect(!plan.outcome.succeeded)
+        #expect(plan.planHash == nil)
+        #expect(plan.outcome.failureCode == "environmentFileChanged")
+        #expect(plan.outcome.message.contains("is not the file that was compared"))
+        #expect(plan.outcome.repairAction?.hasPrefix("plan again") == true)
+    }
+
+    /// A site whose deployed script predates the environment-file report still
+    /// gets a true plan: the comparison is the client's, and the script's
+    /// stale `[envFile] install` line is called out above it. Asked to plan a
+    /// replacement, such a script does not know the flag, and the refusal
+    /// names the repair.
+    @Test func aPlanIsTrueEvenWhenTheDeployedScriptPredatesTheReport() async throws {
+        let (plan, _) = await planned(
+            installed: Self.handKeptEnvironment,
+            dryRun: [
+                "  [envFile]         install /home/me/steerlab-cluster.env from …",
+                #"{"ok":true,"steps":{"envFile":"planned"},"envFile":"/e","prefix":"/p"}"#,
+            ])
+        #expect(plan.outcome.succeeded)
+        #expect(plan.environmentFile?.disposition == .keep)
+        #expect(plan.outcome.message.contains("will be KEPT"))
+        let note = try #require(plan.outcome.transcript.first { $0.contains("NOTE") })
+        #expect(note.contains("predates the environment-file report"))
+        #expect(note.contains("cluster push"))
+        // The note is ABOVE the script's line, so it is read first.
+        let noteIndex = try #require(plan.outcome.transcript.firstIndex(of: note))
+        let staleIndex = try #require(
+            plan.outcome.transcript.firstIndex { $0.contains("[envFile]         install") })
+        #expect(noteIndex < staleIndex)
+
+        let (outdated, _) = await planned(
+            installed: Self.handKeptEnvironment, replace: true,
+            dryRun: ["bootstrap.sh: unknown flag: --replace-env-file", "usage: bootstrap.sh"])
+        // (`planned` scripts the dry run as exit 0; the missing report is what
+        // fails it, as a real exit 64 would.)
+        #expect(!outdated.outcome.succeeded)
+        #expect(outdated.planHash == nil)
+        #expect(outdated.outcome.failureCode == "bootstrapScriptOutdated")
+        #expect(outdated.outcome.repairAction?.contains("cluster push") == true)
+    }
+
+    /// **A4.** An apply never says just "bootstrap ok". Each of the four
+    /// outcomes the script reports becomes a sentence about the file, and a
+    /// file that was kept and differs is read once more so the result can name
+    /// what differs — while staying a success.
+    @Test func anApplySaysWhatBecameOfTheEnvironmentFile() async throws {
+        func applied(
+            _ line: String, installed: String?, replace: Bool = false
+        ) async throws -> (ClusterBootstrapApplyOutcome, RecordingShell) {
+            let shell = RecordingShell([
+                ClusterShellResult(exitCode: 0),                       // the push
+                ClusterShellResult(exitCode: 0, lines: ["…", line]),   // the run
+            ])
+            await shell.installEnvironmentFiles([installed])
+            let configuration = onSSHHost(replace: replace)
+            let expected = replace ? (installed.map(Self.digest) ?? "absent") : nil
+            let hash = try #require(
+                ClusterProvisioningOperations.bootstrapPlanHash(
+                    site: site(), configuration: configuration,
+                    expectedInstalledEnvironment: expected))
+            let outcome = try await ClusterProvisioningOperations(
+                shell: shell, secrets: RecordingSecretStore()
+            ).bootstrapApply(
+                site: site(), configuration: configuration, reviewedPlanHash: hash,
+                expectedInstalledEnvironment: expected)
+            return (outcome, shell)
+        }
+        let render = ClusterEnvironmentRenderer.renderEnvFile(site())
+
+        let (installed, installedShell) = try await applied(
+            reportLine(step: "ok", outcome: "installed", installed: "absent"), installed: nil)
+        #expect(installed.outcome.succeeded)
+        #expect(installed.environmentFile?.disposition == .installed)
+        #expect(
+            installed.outcome.message
+                == "bootstrap ok — env /p; the environment file ~/steerlab-cluster.env was "
+                + "installed from the profile's render")
+        // A keep-plan reads nothing before it applies, and an install needs no
+        // reading afterwards either.
+        #expect(await installedShell.environmentFileReads().isEmpty)
+
+        let (unchanged, _) = try await applied(
+            reportLine(step: "ok", outcome: "unchanged"), installed: render)
+        #expect(unchanged.outcome.succeeded)
+        #expect(unchanged.environmentFile?.disposition == .unchanged)
+        #expect(unchanged.outcome.message.hasSuffix("and was left as it is"))
+
+        let (kept, keptShell) = try await applied(
+            reportLine(step: "skipped", outcome: "kept"), installed: Self.handKeptEnvironment)
+        #expect(kept.outcome.succeeded, "a kept file is not a failure")
+        let keptFile = try #require(kept.environmentFile)
+        #expect(keptFile.state == .differs)
+        #expect(keptFile.disposition == .kept)
+        #expect(kept.outcome.message.hasPrefix("bootstrap ok — env /p; the environment file"))
+        #expect(kept.outcome.message.contains("was KEPT"))
+        #expect(kept.outcome.message.contains("so the profile's values are not in it"))
+        #expect(kept.outcome.message.contains("STEERLAB_MAX_LOADED_MODELS"))
+        #expect(kept.outcome.message.contains("HF_HOME"))
+        #expect(!kept.outcome.message.contains(Self.handKeptSecret))
+        #expect(!kept.outcome.transcript.joined().contains(Self.handKeptSecret))
+        // The same difference text the plan shows, where the output is shown.
+        #expect(kept.outcome.transcript.contains {
+            $0.contains("HF_HOME: site \"/work/lab/models\", profile \"/work/lab/hf\"")
+        })
+        #expect(await keptShell.environmentFileReads().count == 1)   // read to name them
+        #expect(await keptShell.privateReadCount() == 1)
+        let advisory = try #require(
+            keptFile.advisory(code: .environmentFileKept, siteID: "test-cluster"))
+        #expect(advisory.hasPrefix("environmentFileKept: "))
+        #expect(advisory.contains("STEERLAB_MAX_LOADED_MODELS"))
+        #expect(advisory.contains("declare the site's variables in the profile"))
+        #expect(
+            advisory.contains(
+                "steerlab-cli cluster bootstrap plan --site test-cluster --replace-env-file"))
+
+        let previous = "/home/me/steerlab-cluster.env.previous-1a2b3c4d"
+        let (replaced, replacedShell) = try await applied(
+            reportLine(step: "ok", outcome: "replaced", previous: previous),
+            installed: Self.handKeptEnvironment, replace: true)
+        #expect(replaced.outcome.succeeded)
+        #expect(replaced.environmentFile?.disposition == .replaced)
+        #expect(replaced.environmentFile?.previousFile == previous)
+        #expect(
+            replaced.outcome.message.contains(
+                "was replaced with the profile's render; the old file is kept as \(previous)"))
+        // "Replaced" is about the FILE. A controller that is already running
+        // has not read it, and the message says so rather than implying it has.
+        #expect(
+            replaced.outcome.message.hasSuffix(
+                "a controller that is already running keeps the environment it started "
+                    + "with, and the new file takes effect when one next starts"))
+        // Both flags reached the real command, with the reviewed digest.
+        let run = try #require(await replacedShell.recordedCalls().last?.last)
+        #expect(
+            run.contains(
+                "--replace-env-file --expect-installed-env-sha256 "
+                    + Self.digest(Self.handKeptEnvironment)))
+        #expect(!run.contains("--dry-run"))
+
+        // A script that predates the report says only "skipped": the client
+        // reads the file itself and reaches the same answer.
+        let (older, _) = try await applied(
+            #"{"ok":true,"steps":{"envFile":"skipped"},"envFile":"/e","prefix":"/p"}"#,
+            installed: Self.handKeptEnvironment)
+        #expect(older.outcome.succeeded)
+        #expect(older.environmentFile?.disposition == .kept)
+        #expect(older.outcome.message.contains("was KEPT"))
+        let (olderSame, _) = try await applied(
+            #"{"ok":true,"steps":{"envFile":"skipped"},"envFile":"/e","prefix":"/p"}"#,
+            installed: render)
+        #expect(olderSame.environmentFile?.disposition == .unchanged)
+        #expect(!olderSame.outcome.message.contains("KEPT"))
+    }
+
+    /// A job whose own report could not be read back (a log that is gone) has
+    /// still succeeded. What it did to the file is not known, but what the
+    /// file IS can be read — so even then the result is not just "bootstrap
+    /// ok", and a file that differs after a successful run is named as kept.
+    @Test func anApplyWhoseReportIsGoneStillSaysWhatTheEnvironmentFileIs() async throws {
+        func applied(_ installed: String?) async throws -> ClusterBootstrapApplyOutcome {
+            let shell = RecordingShell([
+                ClusterShellResult(exitCode: 0),   // the push
+                submitResult(jobID: "31"),
+                ClusterShellResult(
+                    exitCode: 0,
+                    lines: ["STEERLAB_BOOTSTRAP_STATUS=completed-ok job=31 exit=0"]),
+            ])
+            await shell.installEnvironmentFiles([installed])
+            let hash = try #require(
+                ClusterProvisioningOperations.bootstrapPlanHash(
+                    site: site(), configuration: materializing()))
+            return try await pollingOperations(shell: shell).bootstrapApply(
+                site: site(), configuration: materializing(), reviewedPlanHash: hash)
+        }
+        let kept = try await applied(Self.handKeptEnvironment)
+        #expect(kept.outcome.succeeded)
+        #expect(kept.report == nil)
+        #expect(kept.outcome.message.contains("the job's own report could not be read back"))
+        #expect(kept.outcome.message.contains("was KEPT"))
+        #expect(kept.outcome.message.contains("STEERLAB_MAX_LOADED_MODELS"))
+        #expect(kept.environmentFile?.disposition == .kept)
+        #expect(!kept.outcome.message.contains(Self.handKeptSecret))
+
+        let same = try await applied(ClusterEnvironmentRenderer.renderEnvFile(site()))
+        #expect(same.outcome.succeeded)
+        #expect(
+            same.outcome.message.hasSuffix(
+                "; the environment file ~/steerlab-cluster.env is identical to the "
+                    + "profile's render"))
+        #expect(same.environmentFile?.state == .identical)
+        #expect(same.environmentFile?.disposition == nil)
+    }
+
+    /// **A3 — the first of the two checks.** The client reads the file again
+    /// before it applies. If it is no longer the file the plan saw, the apply
+    /// is refused by name and NOTHING has run: no push, no submit.
+    @Test func aReplacementIsRefusedWhenTheInstalledFileIsNotTheOneThePlanSaw()
+        async throws
+    {
+        let planned = Self.digest(Self.handKeptEnvironment)
+        let configuration = onSSHHost(replace: true)
+        let hash = try #require(
+            ClusterProvisioningOperations.bootstrapPlanHash(
+                site: site(), configuration: configuration,
+                expectedInstalledEnvironment: planned))
+
+        let edited = Self.handKeptEnvironment + "export EDITED_SINCE=1\n"
+        let shell = RecordingShell()
+        await shell.installEnvironmentFiles([edited])
+        do {
+            _ = try await ClusterProvisioningOperations(
+                shell: shell, secrets: RecordingSecretStore()
+            ).bootstrapApply(
+                site: site(), configuration: configuration, reviewedPlanHash: hash,
+                expectedInstalledEnvironment: planned)
+            Issue.record("a file the plan did not see must not be replaced")
+        } catch let error as ClusterLifecycleError {
+            #expect(error.code == "environmentFileChanged")
+            #expect(
+                error
+                    == .environmentFileChanged(
+                        path: "~/steerlab-cluster.env", planned: planned,
+                        found: Self.digest(edited)))
+            let reason = try #require(error.errorDescription)
+            #expect(reason.contains("is not the file the reviewed plan saw"))
+            #expect(reason.contains("sha256 \(planned.prefix(12))"))
+            #expect(reason.contains("nothing was changed"))
+            #expect(ClusterCLIRunner.repairAction(for: error).hasPrefix("plan again"))
+        }
+        #expect(await shell.callCount() == 0, "nothing was pushed and nothing ran")
+        #expect(await shell.environmentFileReads().count == 1)
+
+        // A file that could not be read again is not known to be the reviewed
+        // one either.
+        let unreadable = RecordingShell()
+        await unreadable.failEnvironmentFileRead(exit: 255)
+        await #expect(throws: ClusterLifecycleError.self) {
+            _ = try await ClusterProvisioningOperations(
+                shell: unreadable, secrets: RecordingSecretStore()
+            ).bootstrapApply(
+                site: self.site(), configuration: configuration, reviewedPlanHash: hash,
+                expectedInstalledEnvironment: planned)
+        }
+        #expect(await unreadable.callCount() == 0)
+
+        // Nothing that would be OVERWRITTEN unseen: a file that has gone, or
+        // has become the render, replaces nothing, so the apply proceeds.
+        for now in [nil, ClusterEnvironmentRenderer.renderEnvFile(site())] {
+            let proceeding = RecordingShell([
+                ClusterShellResult(exitCode: 0),
+                ClusterShellResult(
+                    exitCode: 0,
+                    lines: [
+                        reportLine(
+                            step: "ok", outcome: now == nil ? "installed" : "unchanged")
+                    ]),
+            ])
+            await proceeding.installEnvironmentFiles([now])
+            let outcome = try await ClusterProvisioningOperations(
+                shell: proceeding, secrets: RecordingSecretStore()
+            ).bootstrapApply(
+                site: site(), configuration: configuration, reviewedPlanHash: hash,
+                expectedInstalledEnvironment: planned)
+            #expect(outcome.outcome.succeeded)
+            #expect(await proceeding.callCount() == 2)
+        }
+    }
+
+    /// **A3.** "There is no option that replaces without the reviewed
+    /// difference": a replacement configuration does not pass the gate with a
+    /// keep-plan's hash, nor with no digest, nor with another file's digest.
+    @Test func noHashButTheReplacementPlansOwnAppliesAReplacement() async throws {
+        let shell = RecordingShell()
+        await shell.installEnvironmentFiles([Self.handKeptEnvironment])
+        let operations = ClusterProvisioningOperations(
+            shell: shell, secrets: RecordingSecretStore())
+        let planned = Self.digest(Self.handKeptEnvironment)
+        let keepHash = try #require(
+            ClusterProvisioningOperations.bootstrapPlanHash(
+                site: site(), configuration: onSSHHost()))
+        let replaceHash = try #require(
+            ClusterProvisioningOperations.bootstrapPlanHash(
+                site: site(), configuration: onSSHHost(replace: true),
+                expectedInstalledEnvironment: planned))
+
+        func refusal(
+            hash: String, replace: Bool, expected: String?
+        ) async -> String {
+            do {
+                _ = try await operations.bootstrapApply(
+                    site: site(), configuration: onSSHHost(replace: replace),
+                    reviewedPlanHash: hash, expectedInstalledEnvironment: expected)
+                return "(applied)"
+            } catch let error as ClusterLifecycleError {
+                return error.code
+            } catch {
+                return "(other)"
+            }
+        }
+        // A keep-plan's hash cannot be spent on a replacement …
+        #expect(
+            await refusal(hash: keepHash, replace: true, expected: planned)
+                == "bootstrapPlanMismatch")
+        // … a replacement's hash cannot be spent with no digest, or another's …
+        #expect(
+            await refusal(hash: replaceHash, replace: true, expected: nil)
+                == "bootstrapPlanMismatch")
+        #expect(
+            await refusal(
+                hash: replaceHash, replace: true, expected: String(repeating: "0", count: 64))
+                == "bootstrapPlanMismatch")
+        // … and a replacement's hash does not unlock a plain apply either.
+        #expect(
+            await refusal(hash: replaceHash, replace: false, expected: nil)
+                == "bootstrapPlanMismatch")
+        // A digest-less replacement has a hash of its own that no plan is ever
+        // issued for; presenting it is still refused, before anything runs.
+        let digestless = try #require(
+            ClusterProvisioningOperations.bootstrapPlanHash(
+                site: site(), configuration: onSSHHost(replace: true)))
+        #expect(
+            await refusal(hash: digestless, replace: true, expected: nil)
+                == "bootstrapPlanMissing")
+        #expect(await shell.callCount() == 0)
+    }
+
+    /// **A3 — the second check, reported.** The script hashes the file again
+    /// immediately before replacing. When it refuses, the apply fails by the
+    /// same name, with the same repair, whatever else the run reported.
+    @Test func aReplacementTheScriptRefusesFailsByName() async throws {
+        let planned = Self.digest(Self.handKeptEnvironment)
+        let configuration = onSSHHost(replace: true)
+        let shell = RecordingShell([
+            ClusterShellResult(exitCode: 0),
+            ClusterShellResult(
+                exitCode: 1,
+                lines: [
+                    "bootstrap.sh: STEP FAILED [envFile]: environmentFileChanged — …",
+                    reportLine(
+                        step: "failed", outcome: "changed",
+                        installed: String(repeating: "d", count: 64), ok: false),
+                ]),
+        ])
+        await shell.installEnvironmentFiles([Self.handKeptEnvironment])
+        let hash = try #require(
+            ClusterProvisioningOperations.bootstrapPlanHash(
+                site: site(), configuration: configuration,
+                expectedInstalledEnvironment: planned))
+        let applied = try await ClusterProvisioningOperations(
+            shell: shell, secrets: RecordingSecretStore()
+        ).bootstrapApply(
+            site: site(), configuration: configuration, reviewedPlanHash: hash,
+            expectedInstalledEnvironment: planned)
+        #expect(!applied.outcome.succeeded)
+        #expect(applied.outcome.failureCode == "environmentFileChanged")
+        #expect(
+            applied.outcome.repairAction == ClusterLifecycleError.environmentFileChangedRepair)
+        #expect(applied.outcome.message.contains("is not the file the reviewed plan saw"))
+        #expect(applied.outcome.message.contains("sha256 dddddddddddd"))
+    }
+
+    // MARK: The fix round (review findings 2, 5, 6, 7, 9, 11, 15)
+
+    private func operations(_ shell: RecordingShell) -> ClusterProvisioningOperations {
+        ClusterProvisioningOperations(shell: shell, secrets: RecordingSecretStore())
+    }
+
+    /// **AF7.** A symbolic link is never replaced: the file is kept by
+    /// something else. A plan that would put a file of its own in the link's
+    /// place is refused by name BEFORE the dry run, saying where the link
+    /// points; a plan that keeps the file says that it is a link.
+    @Test func aPlanNeverReplacesASymbolicLinkAndAKeepPlanSaysItIsOne() async throws {
+        let replace = RecordingShell()
+        await replace.installEnvironmentFileLink(
+            to: "/shared/lab/site.env", text: Self.handKeptEnvironment)
+        let refused = await operations(replace).bootstrapPlan(
+            site: site(), configuration: onSSHHost(replace: true))
+        #expect(refused.planHash == nil)
+        #expect(refused.outcome.failureCode == "environmentFileIsLink")
+        #expect(refused.outcome.exitCode == 64)
+        #expect(
+            refused.outcome.message
+                == "the environment file ~/steerlab-cluster.env is a symbolic link to "
+                + "/shared/lab/site.env, so the file is kept by something else and is "
+                + "never replaced from here; nothing was planned")
+        #expect(refused.outcome.repairAction?.contains("remove the link yourself") == true)
+        #expect(refused.environmentFile?.linkTarget == "/shared/lab/site.env")
+        #expect(await replace.callCount() == 0, "refused before the dry run")
+
+        // A link whose target is gone: installing would replace the link.
+        let dangling = RecordingShell()
+        await dangling.installEnvironmentFileLink(to: "/gone/site.env", text: nil)
+        let gone = await operations(dangling).bootstrapPlan(
+            site: site(), configuration: onSSHHost())
+        #expect(gone.planHash == nil)
+        #expect(gone.outcome.failureCode == "environmentFileIsLink")
+        #expect(await dangling.callCount() == 0)
+
+        // Kept: the plan is issued, and says it is a link — and does not
+        // offer a replacement that would be refused.
+        let digest = Self.digest(Self.handKeptEnvironment)
+        let keep = RecordingShell([
+            ClusterShellResult(
+                exitCode: 0,
+                lines: [
+                    #"{"ok":true,"steps":{"envFile":"skipped"},"envFile":"/home/me/x.env","#
+                        + #""prefix":"/p","envFileOutcome":"kept","#
+                        + #""envFileInstalledSha256":"\#(digest)","#
+                        + #""envFileLinkTarget":"/shared/lab/site.env"}"#
+                ])
+        ])
+        await keep.installEnvironmentFileLink(
+            to: "/shared/lab/site.env", text: Self.handKeptEnvironment)
+        let kept = await operations(keep).bootstrapPlan(
+            site: site(), configuration: onSSHHost())
+        #expect(kept.planHash != nil)
+        #expect(kept.environmentFile?.disposition == .keep)
+        #expect(
+            kept.outcome.message.contains(
+                "~/steerlab-cluster.env (a symbolic link to /shared/lab/site.env) differs"))
+        #expect(kept.outcome.message.contains("a symbolic link is never replaced"))
+        #expect(!kept.outcome.message.contains("--replace-env-file"))
+        let advisory = try #require(
+            kept.environmentFile?.advisory(code: .environmentFileDrift, siteID: "s"))
+        #expect(advisory.contains("is never replaced from here"))
+        #expect(advisory.contains("remove the link yourself"))
+        #expect(!advisory.contains("--replace-env-file"))
+    }
+
+    /// **AF7, AF8.** What the SCRIPT refuses at the env-file step is named,
+    /// each with its own code, sentence, and repair — in a plan's dry run and
+    /// in an apply — and `unverifiable` is not "is not the file the plan saw".
+    @Test func eachRefusalOfTheEnvironmentFileStepHasItsOwnName() async throws {
+        let planned = Self.digest(Self.handKeptEnvironment)
+        let cases: [(outcome: String, code: String, says: String, repair: String)] = [
+            ("isLink", "environmentFileIsLink", "is a symbolic link to /shared/x.env",
+             "remove the link yourself"),
+            ("isDirectory", "environmentFileIsDirectory", "is a directory, not a file",
+             "move the directory aside"),
+            ("unreadable", "environmentFileUnreadable", "cannot read it",
+             "make the file readable"),
+            ("unverifiable", "environmentFileUnverifiable", "no sha256 tool",
+             "make sha256sum, shasum, or openssl available"),
+            ("changed", "environmentFileChanged", "is not the file the reviewed plan saw",
+             "plan again"),
+        ]
+        for refusal in cases {
+            let line =
+                #"{"ok":false,"steps":{"condaDetect":"ok","envFile":"failed"},"#
+                + #""envFile":"/home/me/steerlab-cluster.env","prefix":"/p","#
+                + #""envFileOutcome":"\#(refusal.outcome)","#
+                + #""envFileInstalledSha256":"\#(refusal.outcome == "changed" ? String(repeating: "d", count: 64) : "unreadable")","#
+                + #""envFileLinkTarget":"/shared/x.env"}"#
+            // The apply: the push, then the run that refuses at the step.
+            let configuration = onSSHHost(replace: true)
+            let shell = RecordingShell([
+                ClusterShellResult(exitCode: 0), ClusterShellResult(exitCode: 1, lines: [line]),
+            ])
+            await shell.installEnvironmentFiles([Self.handKeptEnvironment])
+            let hash = try #require(
+                ClusterProvisioningOperations.bootstrapPlanHash(
+                    site: site(), configuration: configuration,
+                    expectedInstalledEnvironment: planned))
+            let applied = try await operations(shell).bootstrapApply(
+                site: site(), configuration: configuration, reviewedPlanHash: hash,
+                expectedInstalledEnvironment: planned)
+            #expect(!applied.outcome.succeeded, "\(refusal.outcome)")
+            #expect(applied.outcome.failureCode == refusal.code, "\(refusal.outcome)")
+            #expect(applied.outcome.message.contains(refusal.says), "\(refusal.outcome)")
+            #expect(
+                applied.outcome.repairAction?.contains(refusal.repair) == true,
+                "\(refusal.outcome)")
+            // At the apply, conda and pip have run: the FILE is as it was.
+            #expect(applied.outcome.message.hasSuffix("the file is as it was"))
+            #expect(!applied.outcome.message.contains("nothing was changed"))
+            if refusal.outcome != "changed" {
+                #expect(!applied.outcome.message.contains("the reviewed plan saw (it is now"))
+            }
+
+            // The plan: the same name, from the dry run, and no plan hash.
+            guard refusal.outcome != "changed" else { continue }
+            let dry = RecordingShell([ClusterShellResult(exitCode: 1, lines: [line])])
+            await dry.installEnvironmentFiles([Self.handKeptEnvironment])
+            let plan = await operations(dry).bootstrapPlan(
+                site: site(), configuration: onSSHHost())
+            #expect(plan.planHash == nil, "\(refusal.outcome)")
+            #expect(plan.outcome.failureCode == refusal.code, "\(refusal.outcome)")
+            #expect(plan.outcome.message.hasSuffix("nothing was planned"))
+        }
+    }
+
+    /// **AF8.** Why the file could not be read decides the repair: it is not
+    /// always "check the SSH session".
+    @Test func theRepairForAFileThatCannotBeReadFollowsFromTheCause() async throws {
+        let present = environmentFileReadAnswer(Self.handKeptEnvironment)
+        let cases: [(lines: [String], exit: Int32, code: String, repair: String)] = [
+            ([], 255, "environmentFileUnreadable", "check the SSH session"),
+            (["STEERLAB_ENV_FILE_STATE=unreadable"], 0, "environmentFileUnreadable",
+             "make the file readable by this account"),
+            (["STEERLAB_ENV_FILE_STATE=directory"], 0, "environmentFileIsDirectory",
+             "move the directory aside"),
+            (present.map {
+                $0.hasPrefix("STEERLAB_ENV_FILE_SHA256=") ? "STEERLAB_ENV_FILE_SHA256=" : $0
+             }, 0, "environmentFileUnverifiable", "make sha256sum, shasum, or openssl available"),
+            (Array(present.dropLast()), 0, "environmentFileUnreadable",
+             "login profile prints nothing"),
+        ]
+        for refusal in cases {
+            let shell = RecordingShell()
+            if refusal.lines.isEmpty {
+                await shell.failEnvironmentFileRead(exit: refusal.exit)
+            } else {
+                await shell.answerEnvironmentFileRead(lines: refusal.lines)
+            }
+            let plan = await operations(shell).bootstrapPlan(
+                site: site(), configuration: onSSHHost(replace: true))
+            #expect(plan.planHash == nil)
+            #expect(plan.outcome.failureCode == refusal.code, "\(refusal.code)")
+            #expect(
+                plan.outcome.repairAction?.contains(refusal.repair) == true,
+                "\(refusal.code): \(plan.outcome.repairAction ?? "")")
+            #expect(await shell.callCount() == 0)
+        }
+    }
+
+    /// **AF9.** The plan and the script agree, or there is no plan. A
+    /// replacement plan is issued only when the dry run's own report says
+    /// `replaced`; a script that accepts the flag and reports nothing, or
+    /// reports something else, gets no plan hash.
+    @Test func aPlanIsIssuedOnlyWhenTheScriptsOwnDryRunAgreesWithIt() async throws {
+        let digest = Self.digest(Self.handKeptEnvironment)
+        // A wrapper that accepts `--replace-env-file` and ignores it: its dry
+        // run says the file will be kept.
+        let (disagrees, _) = await planned(
+            installed: Self.handKeptEnvironment, replace: true,
+            dryRun: [reportLine(step: "skipped", outcome: "kept", installed: digest)])
+        #expect(disagrees.planHash == nil)
+        #expect(disagrees.outcome.failureCode == "bootstrapPlanDisagrees")
+        #expect(disagrees.outcome.exitCode == 64)
+        #expect(
+            disagrees.outcome.message
+                == "this plan says the environment file ~/steerlab-cluster.env will be "
+                + "replaced, and the bootstrap script's own dry run says it will be kept "
+                + "— the two must agree, so nothing was planned")
+        #expect(disagrees.outcome.repairAction?.contains("cluster push --site <id>") == true)
+
+        // …and one that reports nothing about the file at all.
+        let (silent, _) = await planned(
+            installed: Self.handKeptEnvironment, replace: true,
+            dryRun: [reportLine(step: "planned", outcome: nil)])
+        #expect(silent.planHash == nil)
+        #expect(silent.outcome.failureCode == "bootstrapScriptOutdated")
+
+        // A keep-plan against a script that says it would install: refused.
+        let (keepDisagrees, _) = await planned(
+            installed: Self.handKeptEnvironment,
+            dryRun: [reportLine(step: "planned", outcome: "installed", installed: digest)])
+        #expect(keepDisagrees.planHash == nil)
+        #expect(keepDisagrees.outcome.failureCode == "bootstrapPlanDisagrees")
+
+        // Agreeing, both are issued.
+        let (replacing, _) = await planned(installed: Self.handKeptEnvironment, replace: true)
+        #expect(replacing.planHash != nil)
+        let (keeping, _) = await planned(installed: Self.handKeptEnvironment)
+        #expect(keeping.planHash != nil)
+    }
+
+    /// **AF9.** With materialization off the file is not read from here, so
+    /// what will become of it is taken from the dry run's own report — and
+    /// the plan does not say "write" for a file the script will keep.
+    @Test func withMaterializationOffThePlanTakesTheDispositionFromTheDryRun() async throws {
+        var configuration = legacyConfiguration()
+        configuration.bootstrapExecutionTarget = .sshHost
+        func plan(_ outcome: String?) async -> ClusterBootstrapPlanOutcome {
+            let shell = RecordingShell([
+                ClusterShellResult(
+                    exitCode: 0,
+                    lines: [reportLine(step: outcome == "kept" ? "skipped" : "planned",
+                                       outcome: outcome)])
+            ])
+            await shell.installEnvironmentFiles([Self.handKeptEnvironment])
+            let plan = await operations(shell).bootstrapPlan(
+                site: site(), configuration: configuration)
+            #expect(await shell.environmentFileReads().isEmpty, "not read with no render")
+            return plan
+        }
+        let kept = await plan("kept")
+        #expect(kept.planHash != nil)
+        #expect(kept.environmentFile?.state == .notCompared)
+        #expect(kept.environmentFile?.disposition == .keep)
+        let warning = try #require(kept.outcome.transcript.first)
+        #expect(warning.contains("an environment file is already installed, so it will be KEPT"))
+        #expect(warning.contains("bootstrap.sh writes nothing"))
+        #expect(!kept.outcome.transcript.contains { $0.contains("will write its own") })
+        #expect(
+            kept.outcome.message
+                == "bootstrap plan ready for review — an environment file is already "
+                + "installed at ~/steerlab-cluster.env and will be KEPT as it is; it is not "
+                + "compared with the profile (environment materialization is off, so there "
+                + "is no render to compare it with)")
+
+        let installed = await plan("installed")
+        #expect(installed.environmentFile?.disposition == .install)
+        #expect(
+            installed.outcome.transcript.first?.contains(
+                "bootstrap.sh will write its own built-in fallback env file") == true)
+        #expect(installed.outcome.message.contains("will write one from its built-in fallback"))
+
+        // An older script that says nothing: neither claim is made.
+        let silent = await plan(nil)
+        #expect(silent.environmentFile?.disposition == nil)
+        #expect(silent.outcome.message == "bootstrap plan ready for review")
+        #expect(
+            silent.outcome.transcript.first?.contains(
+                "where none is installed, and keeps one that is") == true)
+    }
+
+    /// **AF9.** The render is checked with `bash -n` on the Mac when the
+    /// plan is made. A render that would not source is refused at the plan,
+    /// with its own code and before any command runs — not at the apply's
+    /// fifth step, after conda and pip.
+    @Test func aRenderThatWouldNotSourceIsRefusedAtThePlan() async throws {
+        var broken = site()
+        broken.environment.extraExports = [.init(name: "EXAMPLE_LAB_STAMP", value: "$(date")]
+        #expect(ClusterSiteProfile.extraExportRefusal(broken.environment.extraExports ?? []) == nil)
+        let shell = RecordingShell()
+        await shell.installEnvironmentFiles([Self.handKeptEnvironment])
+        let plan = await operations(shell).bootstrapPlan(
+            site: broken, configuration: onSSHHost())
+        #expect(plan.planHash == nil)
+        #expect(plan.outcome.failureCode == "environmentRenderInvalid")
+        #expect(plan.outcome.exitCode == 64)
+        #expect(plan.outcome.message.hasPrefix(
+            "the profile's rendered environment file is not valid shell, so the site "
+                + "could not source it ("))
+        #expect(plan.outcome.message.hasSuffix(") — nothing was planned"))
+        #expect(plan.outcome.repairAction?.contains("environment.extraExports") == true)
+        #expect(await shell.callCount() == 0)
+        #expect(await shell.environmentFileReads().isEmpty)
+
+        // The check itself: what bash refuses is named, and what it accepts
+        // is not — every committed render among them.
+        #expect(ClusterProvisioningOperations.shellSyntaxProblem(inRender: "export A=\"$(\"\n") != nil)
+        #expect(ClusterProvisioningOperations.shellSyntaxProblem(inRender: "export A='x\n") != nil)
+        #expect(
+            ClusterProvisioningOperations.shellSyntaxProblem(
+                inRender: ClusterEnvironmentRenderer.renderEnvFile(site())) == nil)
+        var declared = site()
+        declared.environment.extraExports = [
+            .init(name: "EXAMPLE_LAB_STAMP", value: "$(date +%s) ${HOME:-x} `id -un`"),
+            .init(name: "EXAMPLE_LAB_QUOTE", value: "it's \"quoted\" (and bracketed)"),
+            .init(name: "EXAMPLE_LAB_LITERAL", value: "$(not run) it's", literal: true),
+        ]
+        #expect(
+            ClusterProvisioningOperations.shellSyntaxProblem(
+                inRender: ClusterEnvironmentRenderer.renderEnvFile(declared)) == nil)
+    }
+
+    /// **AF6.** A bootstrap job recorded for ANOTHER plan is not followed as
+    /// if it were this one's: refused before anything runs, by name, with the
+    /// job and the plan it belongs to. A job recorded for THIS plan is
+    /// followed as before.
+    @Test func aJobSubmittedForAnotherPlanIsNotFollowedAsThisOne() async throws {
+        let configuration = materializing()
+        let hash = try #require(
+            ClusterProvisioningOperations.bootstrapPlanHash(
+                site: site(), configuration: configuration))
+        let shell = RecordingShell()
+        let journal = FakeBootstrapJournal()
+        journal.pending = ClusterPendingBootstrapJob(
+            siteID: "site-1", jobID: "4242", statusFile: "/s", planHash: "another-plan-hash")
+        do {
+            _ = try await pollingOperations(shell: shell).bootstrapApply(
+                site: site(), configuration: configuration, reviewedPlanHash: hash,
+                journal: journal, siteID: "site-1")
+            Issue.record("a job of another plan was followed")
+        } catch let error as ClusterLifecycleError {
+            #expect(error.code == "bootstrapJobForAnotherPlan")
+            #expect(
+                error
+                    == .bootstrapJobForAnotherPlan(
+                        siteID: "site-1", jobID: "4242", jobPlanHash: "another-plan-hash"))
+            #expect(error.errorDescription?.contains("bootstrap job 4242") == true)
+            #expect(error.errorDescription?.hasSuffix("nothing was run") == true)
+            let repair = ClusterCLIRunner.repairAction(for: error)
+            #expect(repair.contains("--site site-1 --plan-hash another-plan-hash"))
+            #expect(repair.contains("`scancel 4242`"))
+        }
+        #expect(await shell.callCount() == 0)
+        #expect(await shell.environmentFileReads().isEmpty)
+        #expect(journal.finished.isEmpty)
+
+        // The same job under its own plan's hash is followed.
+        journal.pending?.planHash = hash
+        let own = RecordingShell([
+            ClusterShellResult(exitCode: 0), completedResult(jobID: "4242", exitCode: 0),
+        ])
+        let applied = try await pollingOperations(shell: own).bootstrapApply(
+            site: site(), configuration: configuration, reviewedPlanHash: hash,
+            journal: journal, siteID: "site-1")
+        #expect(applied.outcome.succeeded)
+        #expect(!applied.adoptedFromSite)
+        #expect(!applied.outcome.message.contains("ADOPTED"))
+    }
+
+    /// **AF6.** A job the SITE had in flight that this Mac has no record of
+    /// is followed — and every sentence about it says it was adopted and was
+    /// submitted earlier, so what is said about the environment file is read
+    /// as that job's run. It is recorded under no plan, so a later apply says
+    /// the same and never reports it as its own.
+    @Test func anAdoptedJobIsSaidToBeAdoptedAndIsRecordedUnderNoPlan() async throws {
+        let configuration = materializing()
+        let hash = try #require(
+            ClusterProvisioningOperations.bootstrapPlanHash(
+                site: site(), configuration: configuration))
+        let done = ClusterShellResult(
+            exitCode: 0,
+            lines: [
+                "STEERLAB_BOOTSTRAP_STATUS=completed-ok job=5150 exit=0",
+                reportLine(step: "skipped", outcome: "kept"),
+            ])
+        let shell = RecordingShell([
+            ClusterShellResult(exitCode: 0),   // the push
+            submitResult(jobID: "5150", adopted: true),
+            statusResult("pending", jobID: "5150"),
+        ])
+        await shell.installEnvironmentFiles([Self.handKeptEnvironment])
+        let journal = FakeBootstrapJournal()
+        let waiting = try await pollingOperations(shell: shell, pollLimit: 1).bootstrapApply(
+            site: site(), configuration: configuration, reviewedPlanHash: hash,
+            journal: journal, siteID: "site-1")
+        #expect(waiting.stillPending)
+        #expect(waiting.adoptedFromSite)
+        #expect(waiting.outcome.message.contains("job 5150 was ADOPTED"))
+        #expect(waiting.outcome.message.contains("submitted earlier"))
+        #expect(journal.recorded.map(\.planHash) == [nil], "recorded under no plan")
+
+        // A later apply resumes it, and still says whose result this is.
+        let later = RecordingShell([ClusterShellResult(exitCode: 0), done])
+        await later.installEnvironmentFiles([Self.handKeptEnvironment])
+        let applied = try await pollingOperations(shell: later).bootstrapApply(
+            site: site(), configuration: configuration, reviewedPlanHash: hash,
+            journal: journal, siteID: "site-1")
+        #expect(applied.outcome.succeeded)
+        #expect(applied.adoptedFromSite)
+        #expect(applied.outcome.message.hasPrefix("bootstrap ok — job 5150 — env /p (job 5150 was ADOPTED"))
+        #expect(
+            applied.outcome.message.contains(
+                "what is said about the environment file describes that job's run"))
+        #expect(applied.outcome.message.contains("was KEPT"))
+        #expect(journal.finished.first?.message == applied.outcome.message)
+    }
+
+    /// **AF6.** What an adopted job installed is the render IT was handed,
+    /// and nothing here says that is this profile's current render.
+    @Test func whatAnAdoptedJobInstalledIsNotCalledThisProfilesRender() async throws {
+        let configuration = materializing()
+        let hash = try #require(
+            ClusterProvisioningOperations.bootstrapPlanHash(
+                site: site(), configuration: configuration))
+        let other = String(repeating: "e", count: 64)
+        let shell = RecordingShell([
+            ClusterShellResult(exitCode: 0),
+            submitResult(jobID: "5151", adopted: true),
+            ClusterShellResult(
+                exitCode: 0,
+                lines: [
+                    "STEERLAB_BOOTSTRAP_STATUS=completed-ok job=5151 exit=0",
+                    #"{"ok":true,"steps":{"envFile":"ok"},"envFile":"/e","prefix":"/p","#
+                        + #""envFileOutcome":"installed","envFileRenderSha256":"\#(other)"}"#,
+                ]),
+        ])
+        let applied = try await pollingOperations(shell: shell).bootstrapApply(
+            site: site(), configuration: configuration, reviewedPlanHash: hash,
+            journal: FakeBootstrapJournal(), siteID: "site-1")
+        #expect(applied.outcome.succeeded)
+        #expect(applied.environmentFile?.state == .unknown)
+        #expect(applied.environmentFile?.installedSHA256 == other)
+        #expect(
+            applied.outcome.message.contains(
+                "was installed by that run — but the run installed a render that is not "
+                    + "this profile's current one (sha256 eeeeeeeeeeee"))
+        #expect(!applied.outcome.message.contains("was installed from the profile's render"))
+    }
+
+    /// **AF12.** `absent` is what a failed source test reports. With the
+    /// environment-file read in hand, a file that exists and does not source
+    /// is `invalid`, saying exactly that — and the planner then says that an
+    /// apply keeps it and what to do, not "apply the reviewed plan".
+    @Test func aFailedSourceTestOnAnInstalledFileIsInvalidNotAbsent() {
+        let differs = ClusterEnvironmentFileReport(
+            state: .differs, path: "~/e", onlyOnSite: [
+                .init(name: "A", value: "1", masked: false, profileField: "environment.extraExports")
+            ])
+        let identical = ClusterEnvironmentFileReport(state: .identical, path: "~/e")
+        let reason = "an environment file is installed at ~/e and does not source cleanly"
+        #expect(ClusterBootstrapObservation.absent.reconciled(with: differs) == .invalid(reason: reason))
+        #expect(
+            ClusterBootstrapObservation.absent.reconciled(with: identical)
+                == .invalid(reason: reason))
+        for file in [
+            ClusterEnvironmentFileReport(state: .absent, path: "~/e"),
+            ClusterEnvironmentFileReport(state: .unknown, path: "~/e", detail: "x"),
+            ClusterEnvironmentFileReport(state: .notCompared, path: "~/e"),
+        ] {
+            #expect(ClusterBootstrapObservation.absent.reconciled(with: file) == .absent)
+        }
+        let valid = ClusterBootstrapObservation.valid(envFile: "~/e", prefix: nil)
+        #expect(valid.reconciled(with: differs) == valid)
+        #expect(
+            ClusterBootstrapObservation.unknown(reason: "r").reconciled(with: differs)
+                == .unknown(reason: "r"))
+
+        #expect(
+            differs.doesNotSourceRepair(siteID: "s")
+                == "an apply keeps the file as it is, so either correct it on the site, or "
+                + "replace it with the profile's render through `steerlab-cli cluster "
+                + "bootstrap plan --site s --replace-env-file` and the plan it prints")
+        #expect(identical.doesNotSourceRepair(siteID: "s")?.contains("changes nothing") == true)
+        #expect(
+            ClusterEnvironmentFileReport(state: .absent, path: "~/e")
+                .doesNotSourceRepair(siteID: "s") == nil)
+    }
+
+    /// On a Slurm site the apply is submit, then poll. A job that is already
+    /// submitted is FOLLOWED: its own run may have replaced the file by now,
+    /// which is the plan having worked, so the file is not re-checked — and
+    /// the sentence about the file reaches the durable journal too.
+    @Test func aResumedReplacementIsFollowedNotReCheckedAndTheJournalSaysWhatHappened()
+        async throws
+    {
+        let planned = Self.digest(Self.handKeptEnvironment)
+        var configuration = materializing()
+        configuration.replaceEnvironmentFile = true
+        let previous = "/home/me/steerlab-cluster.env.previous-\(planned.prefix(8))"
+        let shell = RecordingShell([
+            ClusterShellResult(exitCode: 0),   // the push
+            ClusterShellResult(
+                exitCode: 0,
+                lines: [
+                    "STEERLAB_BOOTSTRAP_STATUS=completed-ok job=4242 exit=0",
+                    reportLine(step: "ok", outcome: "replaced", previous: previous),
+                ]),
+        ])
+        // The file is already the render: the job replaced it.
+        await shell.installEnvironmentFiles([ClusterEnvironmentRenderer.renderEnvFile(site())])
+        let journal = FakeBootstrapJournal()
+        journal.pending = ClusterPendingBootstrapJob(
+            siteID: "site-1", jobID: "4242", statusFile: "/scratch/me/ws/b.status")
+        let hash = try #require(
+            ClusterProvisioningOperations.bootstrapPlanHash(
+                site: site(), configuration: configuration,
+                expectedInstalledEnvironment: planned))
+        let applied = try await pollingOperations(shell: shell).bootstrapApply(
+            site: site(), configuration: configuration, reviewedPlanHash: hash,
+            expectedInstalledEnvironment: planned, journal: journal, siteID: "site-1")
+        #expect(applied.outcome.succeeded)
+        #expect(applied.adopted)
+        #expect(applied.environmentFile?.disposition == .replaced)
+        #expect(await shell.environmentFileReads().isEmpty, "a resumed job is not re-checked")
+        let finished = try #require(journal.finished.first)
+        #expect(finished.succeeded)
+        #expect(finished.message == applied.outcome.message)
+        #expect(finished.message.contains("was replaced with the profile's render"))
+
+        // A NEW submission is checked: the same call with nothing pending and
+        // an edited file is refused before the push.
+        let fresh = RecordingShell()
+        await fresh.installEnvironmentFiles([Self.handKeptEnvironment + "export X=1\n"])
+        await #expect(throws: ClusterLifecycleError.self) {
+            _ = try await self.pollingOperations(shell: fresh).bootstrapApply(
+                site: self.site(), configuration: configuration, reviewedPlanHash: hash,
+                expectedInstalledEnvironment: planned,
+                journal: FakeBootstrapJournal(), siteID: "site-1")
+        }
+        #expect(await fresh.callCount() == 0)
+    }
+
+    /// The comparison a read-only verb makes: total, and never a guess.
+    @Test func theEnvironmentFileObservationCoversEveryState() async throws {
+        func observed(
+            _ shell: RecordingShell, _ configuration: ClusterProvisioningConfiguration,
+            site: ClusterSiteProfile? = nil
+        ) async -> ClusterEnvironmentFileReport {
+            await ClusterProvisioningOperations(shell: shell, secrets: RecordingSecretStore())
+                .observeEnvironmentFile(
+                    site: site ?? self.site(), configuration: configuration,
+                    envFile: "~/steerlab-cluster.env")
+        }
+        let absent = RecordingShell()
+        #expect(await observed(absent, materializing()).state == .absent)
+
+        let same = RecordingShell()
+        await same.installEnvironmentFiles([ClusterEnvironmentRenderer.renderEnvFile(site())])
+        #expect(await observed(same, materializing()).state == .identical)
+
+        let drifted = RecordingShell()
+        await drifted.installEnvironmentFiles([Self.handKeptEnvironment])
+        let report = await observed(drifted, materializing())
+        #expect(report.state == .differs)
+        #expect(report.disposition == nil, "a read-only verb does nothing to the file")
+        #expect(report.summary.hasPrefix("warn (differs from the profile's render: "))
+
+        let unreachable = RecordingShell()
+        await unreachable.failEnvironmentFileRead(exit: 255)
+        let unknown = await observed(unreachable, materializing())
+        #expect(unknown.state == .unknown)
+        #expect(unknown.detail == "the SSH connection failed, so ~/steerlab-cluster.env was not read")
+
+        // With materialization off there is no render to compare with — and
+        // so nothing is read at all.
+        let unread = RecordingShell()
+        let notCompared = await observed(unread, legacyConfiguration())
+        #expect(notCompared.state == .notCompared)
+        #expect(await unread.environmentFileReads().isEmpty)
+
+        // Direct transport: the file is on the box.
+        let direct = ClusterSiteProfile(
+            name: "Box",
+            transport: .direct(baseURL: ClusterSiteProfile.localhostBaseURL(port: 8080)),
+            topology: .externalServer)
+        #expect(
+            await observed(RecordingShell(), materializing(), site: direct).state
+                == .notApplicable)
+    }
+
+    /// The live tee is what a wizard's on-screen transcript is fed from. A
+    /// private run feeds it nothing; an ordinary run feeds it every line.
+    @Test func aPrivateRunIsNeverTeedIntoALiveTranscript() async throws {
+        struct EchoRunner: ProvisionCommandRunner {
+            func run(
+                _ argv: [String], onLine: @escaping @Sendable (String) -> Void
+            ) async throws -> Int32 {
+                onLine("export EXAMPLE_API_TOKEN=\"never-show-this-value-91\"")
+                return 0
+            }
+        }
+        let teed = ProvisionLineBuffer()
+        let shell = ProvisionShellRunner(EchoRunner()) { line in teed.append(line) }
+
+        let quiet = await shell.runPrivately(["read"])
+        #expect(quiet.lines == ["export EXAMPLE_API_TOKEN=\"never-show-this-value-91\""])
+        #expect(teed.snapshot().isEmpty, "the caller gets the lines; the tee gets none")
+
+        let loud = await shell.run(["anything-else"])
+        #expect(loud.lines.count == 1)
+        #expect(teed.snapshot().count == 1)
     }
 
     // MARK: Deployment identity (§7.8)

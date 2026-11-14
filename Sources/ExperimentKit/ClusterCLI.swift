@@ -118,6 +118,11 @@ public enum ClusterCLIVerb: String, CaseIterable, Sendable, Equatable {
         // first, and the copy costs disk the researcher should expect.
         case .importRuns: flags = ["--dry-run", "--reimport-drifted"]
         case .controllerLogs: flags = ["--follow"]
+        // Public issue #18: plan a REPLACEMENT of the environment file
+        // already on the site. On `bootstrap plan` only — the apply takes
+        // nothing but the hash of the plan that showed the difference, so
+        // there is no flag that replaces a file without that review.
+        case .bootstrapPlan: flags = ["--replace-env-file"]
         // `sites import --force`: replace a site the canonical registry
         // already holds. Never the default — see `ClusterSiteRepository.
         // importProfile`.
@@ -239,9 +244,15 @@ public enum ClusterCLIVerb: String, CaseIterable, Sendable, Equatable {
         case .authStatus: "Check whether the shared SSH session is alive."
         case .authClose: "Close SteerLab's own SSH session, and no other."
         case .push: "Deploy the allowlisted server payload and re-stamp its build id."
-        case .bootstrapPlan: "Render the bootstrap dry run and print the plan and its hash."
-        case .bootstrapApply: "Run exactly the reviewed bootstrap plan."
-        case .bootstrapStatus: "Report whether the remote environment is valid."
+        case .bootstrapPlan:
+            "Compare the installed environment file with the profile's render, "
+                + "then print the bootstrap plan and its hash."
+        case .bootstrapApply:
+            "Run exactly the reviewed bootstrap plan, and report what became of "
+                + "the environment file."
+        case .bootstrapStatus:
+            "Report whether the remote environment is valid, and whether its "
+                + "file matches the profile's render."
         case .validate: "Run the remote engine's own profile validation."
         case .controllerStart: "Submit the controller job, then return."
         case .controllerStatus: "Report the controller job's scheduler state and log path."
@@ -473,6 +484,11 @@ public struct ClusterCLIInvocation: Sendable, Equatable {
     /// controller is already running — the artifact goes back into step with
     /// the template, and no second controller joins the queue.
     public var renderOnly: Bool
+    /// `bootstrap plan --replace-env-file`: plan to replace the environment
+    /// file already on the site with the profile's render, instead of keeping
+    /// it (public issue #18). The plan shows the difference, and its hash
+    /// covers the installed file's digest.
+    public var replaceEnvironmentFile: Bool
     public var planHash: String?
     public var draftSHA256: String?
     public var jobID: String?
@@ -505,6 +521,7 @@ public struct ClusterCLIInvocation: Sendable, Equatable {
         follow: Bool = false,
         force: Bool = false,
         renderOnly: Bool = false,
+        replaceEnvironmentFile: Bool = false,
         planHash: String? = nil,
         jobID: String? = nil,
         outPath: String? = nil,
@@ -528,6 +545,7 @@ public struct ClusterCLIInvocation: Sendable, Equatable {
         self.follow = follow
         self.force = force
         self.renderOnly = renderOnly
+        self.replaceEnvironmentFile = replaceEnvironmentFile
         self.planHash = planHash
         self.jobID = jobID
         self.outPath = outPath
@@ -742,6 +760,7 @@ public enum ClusterCLIParser {
                 case "--follow": invocation.follow = true
                 case "--force": invocation.force = true
                 case "--render-only": invocation.renderOnly = true
+                case "--replace-env-file": invocation.replaceEnvironmentFile = true
                 case "--allow-push": invocation.permissions.insert(.push)
                 case "--allow-bootstrap": invocation.permissions.insert(.bootstrap)
                 case "--allow-controller-start":

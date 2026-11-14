@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 2,
+  "name": "Example HPC (v2 extra exports)",
+  "notes": "FICTIONAL site that declares six variables of its own in environment.extraExports and almost nothing else. The render must state them after the profile's own variables, under a comment, in the order listed: double-quoted by default (so $HOME expands when the site sources the file, and a leading ~/ is written $HOME/ because a tilde does not expand inside double quotes), single-quoted where literal is true, with quotes inside a value escaped. Two names hold a secret word without being a secret's (TOKENIZERS_PARALLELISM, EXAMPLE_LAB_TOKEN_PATH) and are accepted. v2-neutral is the same site without the field, and renders none of these lines.",
+  "transport": {
+    "kind": "ssh",
+    "host": "slurm.example.edu",
+    "remotePort": 8080,
+    "vpnExpected": false
+  },
+  "topology": "daemonInJob",
+  "scheduler": {
+    "kind": "slurm",
+    "slurm": {}
+  },
+  "constraints": {
+    "computeEgress": "unknown"
+  },
+  "environment": {
+    "extraExports": [
+      {
+        "name": "STEERLAB_MAX_LOADED_MODELS",
+        "value": "2"
+      },
+      {
+        "name": "EXAMPLE_LAB_SCRATCH",
+        "value": "$HOME/scratch/example-lab"
+      },
+      {
+        "name": "EXAMPLE_LAB_JOB_TAG",
+        "value": "lab's-$SLURM_JOB_ID",
+        "literal": true
+      },
+      {
+        "name": "EXAMPLE_LAB_NOTE",
+        "value": "the lab's \"shared\" queue, not anyone's own"
+      },
+      {
+        "name": "TOKENIZERS_PARALLELISM",
+        "value": "false"
+      },
+      {
+        "name": "EXAMPLE_LAB_TOKEN_PATH",
+        "value": "~/.example-lab/token"
+      }
+    ]
+  }
+}

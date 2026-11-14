@@ -83,6 +83,13 @@ public struct ClusterOperationRecord: Codable, Sendable, Equatable, Identifiable
     /// The reviewed bootstrap plan's hash — the durable half of the
     /// dry-run-before-real gate (§7.9), so the review survives process exit.
     public var bootstrapPlanHash: String?
+    /// Whether that reviewed plan REPLACES the environment file installed on
+    /// the site (public issue #18), and the file's digest (or `absent`) as
+    /// the plan saw it. `bootstrap apply` takes only the plan hash, so these
+    /// are how it learns that the plan it was handed is a replacement, and
+    /// which file that plan compared. A digest, never the file's contents.
+    public var bootstrapReplacesEnvironmentFile: Bool?
+    public var bootstrapExpectedInstalledEnvironment: String?
     public var bootstrapJobID: String?
     /// The cluster-side file the bootstrap job writes its exit code into.
     /// Recorded WITH the job id, because polling a job whose status file we
@@ -186,6 +193,10 @@ public struct ClusterOperationRecord: Codable, Sendable, Equatable, Identifiable
                 [ClusterOperationStepRecord].self, forKey: .steps) ?? []
         bootstrapPlanHash = try container.decodeIfPresent(
             String.self, forKey: .bootstrapPlanHash)
+        bootstrapReplacesEnvironmentFile = try container.decodeIfPresent(
+            Bool.self, forKey: .bootstrapReplacesEnvironmentFile)
+        bootstrapExpectedInstalledEnvironment = try container.decodeIfPresent(
+            String.self, forKey: .bootstrapExpectedInstalledEnvironment)
         bootstrapJobID = try container.decodeIfPresent(String.self, forKey: .bootstrapJobID)
         bootstrapStatusFile = try container.decodeIfPresent(
             String.self, forKey: .bootstrapStatusFile)
@@ -289,12 +300,21 @@ extension ClusterOperationStore: ClusterBootstrapJobJournal {
     public func pendingBootstrapJob(
         forSite siteID: String
     ) -> ClusterPendingBootstrapJob? {
-        guard let record = records(forSite: siteID).first(where: {
+        let all = records(forSite: siteID)
+        guard let record = all.first(where: {
             !$0.isTerminal && ($0.bootstrapJobID?.isEmpty == false)
         }), let jobID = record.bootstrapJobID else { return nil }
+        // One job can be named by more than one open record (the journal's
+        // own, and the step record of the verb that submitted it). The plan
+        // it was submitted for is whichever of them states one: no record
+        // stating a plan means none is known — a job adopted from the site.
+        let planHash = record.bootstrapPlanHash
+            ?? all.first(where: {
+                !$0.isTerminal && $0.bootstrapJobID == jobID && $0.bootstrapPlanHash != nil
+            })?.bootstrapPlanHash
         return ClusterPendingBootstrapJob(
             siteID: siteID, jobID: jobID, statusFile: record.bootstrapStatusFile,
-            planHash: record.bootstrapPlanHash, submittedAt: record.startedAt)
+            planHash: planHash, submittedAt: record.startedAt)
     }
 
     public func recordPendingBootstrapJob(_ job: ClusterPendingBootstrapJob) throws {
@@ -398,6 +418,16 @@ public struct ClusterOperationStore: Sendable {
     /// Write a record atomically. The caller owns the site lock; this method
     /// does not take one, so a single operation can checkpoint repeatedly.
     public func save(_ record: ClusterOperationRecord) throws {
+        // No value of a site's installed environment file is written to disk
+        // on this Mac (public issue #18). A difference is shown to the person
+        // who asked, with values; what is recorded names each variable and
+        // its field (`ClusterEnvironmentFileReport.recordable`). This is the
+        // last fence: a live difference line that reaches the store is
+        // dropped, whoever forgot to convert it.
+        var record = record
+        record.transcript.removeAll {
+            $0.hasPrefix(ClusterEnvironmentFileReport.differenceLinePrefix)
+        }
         let data: Data
         do {
             data = try ClusterSupportPaths.encoder().encode(record)
@@ -450,6 +480,25 @@ public struct ClusterOperationStore: Sendable {
     /// durable half of the dry-run-before-real gate across processes.
     public func lastBootstrapPlanHash(forSite siteID: String) -> String? {
         records(forSite: siteID).compactMap(\.bootstrapPlanHash).first
+    }
+
+    /// What the reviewed plan with this hash said about the environment file
+    /// (public issue #18): whether it replaces the installed one, and the
+    /// digest it was made against. `bootstrap apply` is given only the hash;
+    /// this is the record of the review that hash names. Nil when no PLAN
+    /// with that hash was recorded here — an apply record carries the hash
+    /// too, but not the plan's terms, so it does not answer.
+    public func reviewedBootstrapPlan(
+        forSite siteID: String, planHash: String
+    ) -> (replacesEnvironmentFile: Bool, expectedInstalledEnvironment: String?)? {
+        records(forSite: siteID)
+            .first { $0.bootstrapPlanHash == planHash && $0.bootstrapReplacesEnvironmentFile != nil }
+            .map {
+                (
+                    $0.bootstrapReplacesEnvironmentFile ?? false,
+                    $0.bootstrapExpectedInstalledEnvironment
+                )
+            }
     }
 
     /// The last controller job id this site is known to have submitted.

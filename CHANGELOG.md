@@ -49,118 +49,151 @@ migration that rewrites frozen bytes.
     stale token (401), and an engine failure (5xx) are reported as before, on
     both clients. So is every route outside `/api/science/`.
 
-- **A `science` command reads a path from the folder it was run in, and a
-  refusal's repair is about what went wrong** (public issue #21).
-  - **Paths on the Mac.** `steerlab-cli science input-plan
-    requests/<name>/request.json`, run from the workspace folder where the
-    file was, was refused with "No such file or directory". The Mac command
-    line hands this work to its Python helper, which runs in a temporary
-    folder, and it handed the path over as typed. A path typed on a `science`
-    command line is now read from the folder the command was run in, unless
-    it is absolute, as it always was on the Python client. This covers the
-    request file of `science input-plan` and `science package`, the archive
-    `science import` reads, and the archive `science package --archive`
-    writes (a relative one used to be written into that temporary folder and
-    lost). The files the Mac reads itself were already read from there: the
-    settings file of the policy verbs and of `--settings`, the corpus
-    specification of `science corpus-preview`, and `--answers`. The help of
-    each of these verbs now says that the path is relative to the current
-    directory, or absolute. Every other path a `science` verb takes (a probe,
-    a policy, a roster, a report, a `--destination`) is read from the
-    workspace folder, as before.
-  - **How a path is read.** On both clients a relative path is the current
-    directory joined to what was typed. Two dots are left for the system to
-    resolve, so a path through a symbolic link (`link/../request.json`)
-    names the file `ls` shows, and an archive is written where the system
-    resolves its path. `~` is the home folder, and follows `HOME` when that
-    is set. The Python client now expands `~` in these paths (it used to
-    read a folder named `~`), and reads these files as UTF-8, with or
-    without a byte-order mark (it used the locale's encoding).
-  - **A file that is not there.** On both clients, a file named on a
-    `science` command line that is not there is reported in words, with the
-    path as it was typed and the full path that was looked for: "No request
-    file was found at requests/pilot/request.json (looked for at …)". It
-    answers `notFound` (exit 66), as a missing file does everywhere else on
-    the command line, with the code `inputFileNotFound`, or
-    `inputFileUnreadable` for a folder, a pipe or a device, a file that may
-    not be read, or a file that is not text. The repair says what to give;
-    for a request file, the path `science publish` printed. A pipe or a
-    device is refused without being opened.
-  - **Repairs that fit.** Every refusal in this family that named no repair
-    of its own carried one sentence, about keeping the originals of a remote
-    archive until custody verifies. That sentence now stays on the commands
-    it is about: `science import`, `science verify-custody`, `science
-    custody`, and the commands that stage, export, fetch, and clean up
-    through an engine. Elsewhere the repair is about the command that was
-    asked. A command line that lacks something names it ("science package
-    needs --archive and --plan-sha256."), and a missing or empty plan hash
-    says which review gives it ("Run `science input-plan <request.json>`,
-    review what it shows, and pass its planSHA256 as --plan-sha256."). A
-    request, settings, corpus specification, or answers file that is not
-    valid JSON says which file, and where in it. A reason no longer starts
-    with Python's `[Errno 2]`.
-  - **If a script matches on the code or the exit.**
-    - A file that is not there, or cannot be read. On the Python client it
-      was `diagnosticTransportRefused` with exit 65 (exit 64 for the request
-      document of `runner science-call --request`), and is now
-      `inputFileNotFound` (or `inputFileUnreadable`) with exit 66. On the
-      Mac with `--json`, the request file and the import archive were
-      `diagnosticTransportRefused` with exit 65, and are now
-      `inputFileNotFound` (or `inputFileUnreadable`) with exit 66. The
-      settings, corpus specification, and answers files were `notFound` with
-      exit 66: the exit is the same, and the code is now `inputFileNotFound`
-      (or `inputFileUnreadable`). The Mac without `--json` exits 1, as it
-      did.
-    - A policy settings file that is not valid JSON (`science policy-review`,
-      `policy-publish`, `policy-attach-review`, `policy-attach`) answered
-      `probeArtifactRefused` with a sentence about a probe. It now answers
-      `diagnosticTransportRefused`, as the other files do. The exit was 65
-      and is 65.
-    - On the Python client, a roster or a qualification record that does not
-      validate (`science sae-check`, `sae-show`, `sae-pin-plan`, `sae-pin`)
-      answered `verbFailed` with exit 70. It now answers
-      `diagnosticTransportRefused` with exit 65, as the Mac does.
-    - On the Python client, `runner science-stage`, `science-export`,
-      `science-fetch`, `science-call`, `cleanup-plan`, and `cleanup-apply`
-      given too few arguments or flags answered `diagnosticTransportRefused`.
-      They now answer `usage`. The exit was 64 and is 64.
-    - On the Mac with `--json`, a flag given twice on a `science` verb, or
-      on one of the `setup` and `remote` verbs that read their arguments the
-      same way, answered `verbFailed` with exit 70. It now answers `usage`
-      with exit 64, as the Python client does.
-    - The sentence of a usage error on these verbs changed on both clients:
-      it now names what is missing. A script should match the code `usage`,
-      not the sentence.
-    - The engine's workspace route, `POST /api/science/workspace/{action}`.
-      Its status is 409 for every refusal, as before. A `requestFile` or an
-      `archivePath` that is not there now answers the code
-      `inputFileNotFound` (or `inputFileUnreadable`), where it answered
-      `diagnosticTransportRefused`. Policy settings that are not valid JSON
-      answer `diagnosticTransportRefused`, where they answered
-      `probeArtifactRefused`. A roster or a qualification record that does
-      not validate (`sae-check`, `sae-show`, `sae-pin-plan`, `sae-pin`)
-      answers 409 with `diagnosticTransportRefused` and the action's repair,
-      where it answered `500 Internal Server Error`.
-    - The Mac's local web service, on the same path. A `requestFile` or an
-      `archivePath` that is not there answers `404 Not Found` with the code
-      `inputFileNotFound` (or `inputFileUnreadable`), where it answered
-      `409 Conflict` with `diagnosticTransportRefused`. A relative
-      `requestFile` or `archivePath` answers `400 Bad Request` with `usage`.
-    - Every other refusal keeps its code and its exit.
-  - **The engine's workspace route says what the command lines say.** `POST
-    /api/science/workspace/{action}` runs the same local actions, so it now
-    gives the same sentence and the same repair, chosen by the action that
-    was asked: custody on the custody actions, and the action's own repair
-    elsewhere. A file that is not there is told to give its full path. A
-    relative path there is still read from the engine's working directory.
-    No other route of the engine changed: the routes that stage, plan,
-    submit, export, and clean up send what they sent.
-  - **A caller that is not a command line has no current directory.** The
-    Mac app and the Mac's local web service reach the same actions. A
-    relative `requestFile`, `archivePath`, or `fromWorkspace` from either is
-    now refused before anything runs, naming the field and asking for a full
-    path. Before, the web service's `package` with a relative `archivePath`
-    answered success and the archive was lost.
+- **A site profile change reaches the site, or is reported as not applied**
+  (public issue #18). A site that has been bootstrapped once has an
+  environment file (`~/steerlab-cluster.env`), and the bootstrap script keeps
+  a file that is already there. `steerlab-cli cluster bootstrap plan` printed
+  "install" all the same, `cluster bootstrap apply` reported "bootstrap ok",
+  and `cluster bootstrap status` and `cluster plan` called the environment
+  valid because the file could be sourced. So a profile change, such as a new
+  storage role, never reached the site, and nothing said so.
+  - **The plan compares.** `cluster bootstrap plan` reads the installed file
+    and compares it with the profile's render. It says that no file is
+    installed (the render will be installed), that the file is identical to
+    the render, or that the file differs and will be kept. It no longer says
+    "install" for a file it will keep.
+  - **The difference is shown.** For a file that differs, the plan lists the
+    variables only the site sets, the variables only the profile sets, and the
+    variables both set to different values, with both values and the profile
+    field that declares each. A value is shown as `<masked>` when its
+    variable's name contains `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`,
+    `CREDENTIAL`, `KEY`, `PASS`, `PWD`, or `AUTH`, in any case; when the value
+    itself has the shape of a common credential (an API-token prefix, a
+    private-key header, a user and password inside a URL, or a long run of
+    hexadecimal or base64); and when the value holds a secret-like `NAME=` of
+    its own. Masking is liberal on purpose: a masked value still has its name
+    and its field printed. A line is compared only when it is one plain
+    `export NAME=value` and nothing follows the value; every other line is
+    counted and said to be uncompared, and none of its text is shown. Two
+    values are said to agree only when a shell would give the variable the
+    same value. The JSON envelope carries the same comparison as
+    `environmentFile`.
+  - **No value of the installed file is kept on the Mac.** The file is read
+    into memory, compared, and dropped. The difference, with its values, is
+    shown to the person who asked, in the text and in the `--json` document.
+    What is written to disk (the operation record of a plan and of an apply)
+    names each variable that differs and its profile field, and holds no
+    value from either side.
+  - **A reviewed replacement.** `cluster bootstrap plan --replace-env-file`
+    plans to replace a file that differs. Applying that plan's hash replaces
+    the file and keeps the old one beside it, as `<the file>.previous-<first 8
+    hex of its SHA-256>`, with the old file's mode. If the installed file
+    changed after the plan, the apply is refused as `environmentFileChanged`,
+    the file is left as it was, and the repair is to plan again. Without the
+    flag, no apply replaces a file. A symbolic link is never replaced, because
+    the file is kept by something else: a replacement of one is refused as
+    `environmentFileIsLink`, and a plan that keeps it says that it is a link
+    and where it points. A plan is issued only when the bootstrap script's own
+    dry run reports the same outcome for the file as the plan states. A
+    controller that is already running keeps the environment it started with
+    until it next starts.
+  - **An apply that says what happened.** A finished apply's message says what
+    became of the environment file (installed, unchanged, kept, or replaced),
+    and its envelope carries each step's state from the script's own report as
+    `bootstrapSteps`. A file that differs and was kept leaves the site `ready`
+    with the advisory `environmentFileKept`, which names the variables and
+    gives both repairs. An apply that replaced the file and then failed a
+    later step says that it replaced the file, and where the old file is kept,
+    in its message, in its repair, and in the text output. An apply whose job
+    is still pending says nothing about the file yet.
+  - **One job, one plan.** On a Slurm site an apply follows a job that is
+    already submitted. It now follows only a job submitted for the same plan:
+    a job recorded for another plan is refused as
+    `bootstrapJobForAnotherPlan`, before anything runs, naming the job and how
+    to follow or cancel it. A job the site had in flight that this Mac has no
+    record of is followed, and the message says that it was adopted and was
+    submitted earlier, so what it says about the environment file is that
+    job's run.
+  - **A file that is installed and does not source.** `cluster bootstrap
+    status`, `cluster plan`, and `cluster ensure` no longer call such a site
+    "absent" or say "apply the reviewed plan", since an apply keeps the file.
+    They say that a file is installed and does not source, and that the repair
+    is to correct it on the site or to replace it through `cluster bootstrap
+    plan --replace-env-file`.
+  - **Drift is reported.** `cluster bootstrap status`, `cluster status`,
+    `cluster diagnose`, `cluster plan`, and `cluster ensure` compare the
+    installed file with the render. A file that differs is a warning on a new
+    `environmentFile` layer, with the advisory `environmentFileDrift`. It is
+    not a failure, and it blocks nothing.
+  - **The profile can declare what a site needs.** `environment.extraExports`
+    is an ordered list of name and value for variables no other profile field
+    declares, such as `STEERLAB_MAX_LOADED_MODELS`. They are rendered after the
+    profile's own variables. A name another field declares is refused, and the
+    refusal names the field. A name that is a secret's is refused: one whose
+    `_`-separated components include `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`,
+    `CREDENTIAL`, `KEY`, `PASS`, or `PWD`. A name that ends in `_PATH`,
+    `_FILE`, or `_DIR` says where a secret is kept and is accepted, so
+    `HF_TOKEN_PATH` and `TOKENIZERS_PARALLELISM` can be declared and `HF_TOKEN`
+    cannot. The plan never tells a person to declare a name the profile
+    refuses: it says that the profile does not carry that variable and that a
+    replacement drops it from the file. A leading `~/` in a value is rendered
+    as `$HOME/`, unless the entry is `literal`. The render is checked with
+    `bash -n` when a plan is made, so a value with an unclosed `$(` or quote
+    is refused at the plan (`environmentRenderInvalid`). Both engines decode
+    and render the field, and a profile without it renders and hashes as it
+    did.
+  - **The 0.9.24 lens library on a site that was already bootstrapped.** The
+    0.9.24 upgrade note said that a site has a lens library once its profile
+    declares a `lensLibrary` folder and its engine is started again. On a site
+    that was already bootstrapped that also needed a hand edit of the
+    environment file, because the apply kept the old file. `cluster bootstrap
+    plan --replace-env-file`, then the apply of that plan, is now the reviewed
+    way.
+  - **If a script reads the output.** The `message` of `cluster bootstrap
+    plan` and of `cluster bootstrap apply` changed for every SSH site, in
+    every state: it now ends with a sentence about the environment file
+    ("bootstrap plan ready for review — …", "bootstrap ok — env … ; …"). A
+    script must not test either message for equality: match on `state`,
+    `error.code`, `environmentFile.state`, and `environmentFile.disposition`.
+    A plan made with `--env-file <other path>` is now refused
+    (`environmentFileChanged`) when that file and the file the bootstrap
+    script acts on are not the same file. The new codes, each with its state
+    and exit code:
+    `environmentFileChanged` (`failed`, 70; a plan or an apply),
+    `environmentFileUnreadable` (`failed`, 70),
+    `environmentFileUnverifiable` (`failed`, 70; the site has no sha256 tool),
+    `environmentFileIsLink` (`blocked`, 64 at a plan; `failed`, 70 at an
+    apply), `environmentFileIsDirectory` (the same),
+    `environmentFileReplaceNeedsRender` (`blocked`, 64),
+    `environmentRenderInvalid` (`blocked`, 64),
+    `bootstrapPlanDisagrees` (`blocked`, 64),
+    `bootstrapScriptOutdated` (`blocked`, 64),
+    `bootstrapJobForAnotherPlan` (`failed`, 70, as `operationInProgress` is),
+    and, from `cluster sites import`, `extraExportNameDeclared`,
+    `extraExportNameSecret`, `extraExportNameInvalid`,
+    `extraExportNameRepeated`, and `extraExportValueInvalid` (`blocked`, 64).
+    `bootstrap.sh --force` no longer replaces a file when it is given
+    `--env-file-from`: it is a usage error there (exit 64), and
+    `--replace-env-file` with `--env-file-sha256` and
+    `--expect-installed-env-sha256` replaces it. On
+    the manual path, with no `--env-file-from`, `--force` means what it did.
+    The script's report line gains `envFileOutcome` (`installed`, `unchanged`,
+    `kept`, `replaced`, and, when the step refused or failed, `changed`,
+    `unverifiable`, `unreadable`, `isLink`, `isDirectory`, or `failed`),
+    `envFileInstalledSha256`, `envFileRenderSha256`, `envFilePrevious`, and
+    `envFileLinkTarget`, and a file that is already
+    identical to the render is now reported as `"envFile": "ok"` where it was
+    `"skipped"`. Its dry run reports `"envFile": "skipped"` for a file that
+    will be kept, where it reported `"planned"`, and exits 1 when it is asked
+    to plan a replacement of a file that is not the one named. A directory at
+    the environment-file path is a failure of the step, where the render used
+    to be moved into it. In the Mac
+    app's cluster setup, "Rewrite existing environment
+    file" is now "Replace existing environment file": its dry run shows the
+    difference, and its real run replaces only the file the dry run compared.
+    Deploy the engine to the site (`cluster push`) before planning a
+    replacement: an engine from 0.9.24 or earlier does not know the flag, and
+    the plan says so.
 
 - **`cluster validate` names its warnings, and `cluster controller logs
   --json` carries the lines** (public issues #19 and #20). Both verbs knew
@@ -318,6 +351,120 @@ migration that rewrites frozen bytes.
     and no longer ends with an instruction, which is now its repair; and the
     messages of `slurm:gpuTypes`, `slurm:requiredHeaders`, and `quotaCommand`
     name the profile field by its whole path.
+
+- **A `science` command reads a path from the folder it was run in, and a
+  refusal's repair is about what went wrong** (public issue #21).
+  - **Paths on the Mac.** `steerlab-cli science input-plan
+    requests/<name>/request.json`, run from the workspace folder where the
+    file was, was refused with "No such file or directory". The Mac command
+    line hands this work to its Python helper, which runs in a temporary
+    folder, and it handed the path over as typed. A path typed on a `science`
+    command line is now read from the folder the command was run in, unless
+    it is absolute, as it always was on the Python client. This covers the
+    request file of `science input-plan` and `science package`, the archive
+    `science import` reads, and the archive `science package --archive`
+    writes (a relative one used to be written into that temporary folder and
+    lost). The files the Mac reads itself were already read from there: the
+    settings file of the policy verbs and of `--settings`, the corpus
+    specification of `science corpus-preview`, and `--answers`. The help of
+    each of these verbs now says that the path is relative to the current
+    directory, or absolute. Every other path a `science` verb takes (a probe,
+    a policy, a roster, a report, a `--destination`) is read from the
+    workspace folder, as before.
+  - **How a path is read.** On both clients a relative path is the current
+    directory joined to what was typed. Two dots are left for the system to
+    resolve, so a path through a symbolic link (`link/../request.json`)
+    names the file `ls` shows, and an archive is written where the system
+    resolves its path. `~` is the home folder, and follows `HOME` when that
+    is set. The Python client now expands `~` in these paths (it used to
+    read a folder named `~`), and reads these files as UTF-8, with or
+    without a byte-order mark (it used the locale's encoding).
+  - **A file that is not there.** On both clients, a file named on a
+    `science` command line that is not there is reported in words, with the
+    path as it was typed and the full path that was looked for: "No request
+    file was found at requests/pilot/request.json (looked for at …)". It
+    answers `notFound` (exit 66), as a missing file does everywhere else on
+    the command line, with the code `inputFileNotFound`, or
+    `inputFileUnreadable` for a folder, a pipe or a device, a file that may
+    not be read, or a file that is not text. The repair says what to give;
+    for a request file, the path `science publish` printed. A pipe or a
+    device is refused without being opened.
+  - **Repairs that fit.** Every refusal in this family that named no repair
+    of its own carried one sentence, about keeping the originals of a remote
+    archive until custody verifies. That sentence now stays on the commands
+    it is about: `science import`, `science verify-custody`, `science
+    custody`, and the commands that stage, export, fetch, and clean up
+    through an engine. Elsewhere the repair is about the command that was
+    asked. A command line that lacks something names it ("science package
+    needs --archive and --plan-sha256."), and a missing or empty plan hash
+    says which review gives it ("Run `science input-plan <request.json>`,
+    review what it shows, and pass its planSHA256 as --plan-sha256."). A
+    request, settings, corpus specification, or answers file that is not
+    valid JSON says which file, and where in it. A reason no longer starts
+    with Python's `[Errno 2]`.
+  - **If a script matches on the code or the exit.**
+    - A file that is not there, or cannot be read. On the Python client it
+      was `diagnosticTransportRefused` with exit 65 (exit 64 for the request
+      document of `runner science-call --request`), and is now
+      `inputFileNotFound` (or `inputFileUnreadable`) with exit 66. On the
+      Mac with `--json`, the request file and the import archive were
+      `diagnosticTransportRefused` with exit 65, and are now
+      `inputFileNotFound` (or `inputFileUnreadable`) with exit 66. The
+      settings, corpus specification, and answers files were `notFound` with
+      exit 66: the exit is the same, and the code is now `inputFileNotFound`
+      (or `inputFileUnreadable`). The Mac without `--json` exits 1, as it
+      did.
+    - A policy settings file that is not valid JSON (`science policy-review`,
+      `policy-publish`, `policy-attach-review`, `policy-attach`) answered
+      `probeArtifactRefused` with a sentence about a probe. It now answers
+      `diagnosticTransportRefused`, as the other files do. The exit was 65
+      and is 65.
+    - On the Python client, a roster or a qualification record that does not
+      validate (`science sae-check`, `sae-show`, `sae-pin-plan`, `sae-pin`)
+      answered `verbFailed` with exit 70. It now answers
+      `diagnosticTransportRefused` with exit 65, as the Mac does.
+    - On the Python client, `runner science-stage`, `science-export`,
+      `science-fetch`, `science-call`, `cleanup-plan`, and `cleanup-apply`
+      given too few arguments or flags answered `diagnosticTransportRefused`.
+      They now answer `usage`. The exit was 64 and is 64.
+    - On the Mac with `--json`, a flag given twice on a `science` verb, or
+      on one of the `setup` and `remote` verbs that read their arguments the
+      same way, answered `verbFailed` with exit 70. It now answers `usage`
+      with exit 64, as the Python client does.
+    - The sentence of a usage error on these verbs changed on both clients:
+      it now names what is missing. A script should match the code `usage`,
+      not the sentence.
+    - The engine's workspace route, `POST /api/science/workspace/{action}`.
+      Its status is 409 for every refusal, as before. A `requestFile` or an
+      `archivePath` that is not there now answers the code
+      `inputFileNotFound` (or `inputFileUnreadable`), where it answered
+      `diagnosticTransportRefused`. Policy settings that are not valid JSON
+      answer `diagnosticTransportRefused`, where they answered
+      `probeArtifactRefused`. A roster or a qualification record that does
+      not validate (`sae-check`, `sae-show`, `sae-pin-plan`, `sae-pin`)
+      answers 409 with `diagnosticTransportRefused` and the action's repair,
+      where it answered `500 Internal Server Error`.
+    - The Mac's local web service, on the same path. A `requestFile` or an
+      `archivePath` that is not there answers `404 Not Found` with the code
+      `inputFileNotFound` (or `inputFileUnreadable`), where it answered
+      `409 Conflict` with `diagnosticTransportRefused`. A relative
+      `requestFile` or `archivePath` answers `400 Bad Request` with `usage`.
+    - Every other refusal keeps its code and its exit.
+  - **The engine's workspace route says what the command lines say.** `POST
+    /api/science/workspace/{action}` runs the same local actions, so it now
+    gives the same sentence and the same repair, chosen by the action that
+    was asked: custody on the custody actions, and the action's own repair
+    elsewhere. A file that is not there is told to give its full path. A
+    relative path there is still read from the engine's working directory.
+    No other route of the engine changed: the routes that stage, plan,
+    submit, export, and clean up send what they sent.
+  - **A caller that is not a command line has no current directory.** The
+    Mac app and the Mac's local web service reach the same actions. A
+    relative `requestFile`, `archivePath`, or `fromWorkspace` from either is
+    now refused before anything runs, naming the field and asking for a full
+    path. Before, the web service's `package` with a relative `archivePath`
+    answered success and the archive was lost.
+
 
 ## [0.9.24] — 2026-11-11
 

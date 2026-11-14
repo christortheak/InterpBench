@@ -276,6 +276,48 @@ public enum ClusterBootstrapObservation: Sendable, Equatable {
         case .notApplicable: "notApplicable"
         }
     }
+
+    /// The reason given when a file IS installed and does not source.
+    public static func installedButDoesNotSource(_ path: String) -> String {
+        "an environment file is installed at \(path) and does not source cleanly"
+    }
+
+    /// `absent` is what a failed source test reports, and it is the wrong
+    /// word when a file is there: "the site has no bootstrapped environment —
+    /// apply the reviewed plan" then sends a person to an apply that KEEPS
+    /// that file. With the environment-file read in hand, a file that exists
+    /// and does not source is `invalid`, saying exactly that.
+    public func reconciled(with file: ClusterEnvironmentFileReport) -> Self {
+        guard case .absent = self, file.state == .differs || file.state == .identical
+        else { return self }
+        return .invalid(reason: Self.installedButDoesNotSource(file.path))
+    }
+}
+
+extension ClusterEnvironmentFileReport {
+    /// What to do about a file that is installed and does not source — the
+    /// one thing an apply will NOT do is change it, since an apply keeps an
+    /// installed file. Nil unless a file is there.
+    public func doesNotSourceRepair(siteID: String?) -> String? {
+        let site = siteID.map { " --site \($0)" } ?? ""
+        switch state {
+        case .identical:
+            return "the file is the profile's render, so replacing it changes nothing: "
+                + "correct what it needs on the site (a module, a path, or a file it "
+                + "reads), or the profile field that names it"
+        case .differs:
+            return linkTarget == nil
+                ? "an apply keeps the file as it is, so either correct it on the site, "
+                    + "or replace it with the profile's render through `steerlab-cli "
+                    + "cluster bootstrap plan\(site) --replace-env-file` and the plan it "
+                    + "prints"
+                : "an apply keeps the file as it is, and a symbolic link is never "
+                    + "replaced, so correct the file the link points to "
+                    + "(\(linkTarget ?? ""))"
+        default:
+            return nil
+        }
+    }
 }
 
 /// `steerlab-server profile validate` on the far side.
@@ -549,6 +591,15 @@ public struct ClusterObservedState: Sendable, Equatable {
     public var controlMaster: ClusterControlMasterObservation
     public var payload: ClusterPayloadObservation
     public var bootstrap: ClusterBootstrapObservation
+    /// The installed environment file against the profile's render (public
+    /// issue #18). A layer of its own: `bootstrap: valid` says the file
+    /// SOURCES, and says nothing about whether it holds what the profile
+    /// declares. A differing file is a warning, never a blocker — a site kept
+    /// by hand keeps working — and it raises the `environmentFileDrift`
+    /// advisory.
+    public var environmentFile: ClusterEnvironmentFileReport = .init(
+        state: .unknown, path: ClusterProvisioningConfiguration.defaultEnvFile,
+        detail: "not inspected")
     public var profileValidation: ClusterProfileValidationObservation
     public var controller: ClusterControllerObservation
     /// The rendered controller script vs the deployed template (§1 field
@@ -614,6 +665,7 @@ public struct ClusterObservedState: Sendable, Equatable {
             ("controlMaster", controlMaster.summary),
             ("payload", payload.summary),
             ("bootstrap", bootstrap.summary),
+            ("environmentFile", environmentFile.summary),
             ("profileValidation", profileValidation.summary),
             ("controller", controller.summary),
             ("controllerScript", controllerScript.summary),
@@ -639,7 +691,10 @@ public struct ClusterObservedState: Sendable, Equatable {
     /// anything, it just means the next hand `sbatch` is a chain-less
     /// controller, and the operator has to know that BEFORE the walltime.
     public var advisories: [String] {
-        [controllerScript.advisory(siteID: siteID), controllerBuildAdvisory].compactMap { $0 }
+        [
+            environmentFile.advisory(code: .environmentFileDrift, siteID: siteID),
+            controllerScript.advisory(siteID: siteID), controllerBuildAdvisory,
+        ].compactMap { $0 }
     }
 }
 
@@ -911,6 +966,25 @@ public enum ClusterLifecycleError: Error, LocalizedError, Equatable {
     /// interactive import says it AT IMPORT TIME and waits to be told to
     /// proceed; the CLI says it in the outcome message.
     case sshLoginMissing(host: String, note: String)
+    /// A reviewed plan replaces the installed environment file, and the file
+    /// installed now is not the one that plan compared (public issue #18).
+    /// Refused before anything is pushed or submitted: nothing has changed.
+    /// `planned` and `found` are digests (or `absent`), never file contents.
+    case environmentFileChanged(path: String, planned: String, found: String)
+
+    /// A bootstrap job this Mac submitted for ANOTHER reviewed plan is still
+    /// recorded as pending (public issue #18, review finding 5). Following it
+    /// under this plan's hash would report that job's result — which may have
+    /// kept a file this plan replaces, or the reverse — as this plan's.
+    /// Refused before anything runs. `jobPlanHash` is the plan that job was
+    /// submitted for.
+    case bootstrapJobForAnotherPlan(siteID: String, jobID: String, jobPlanHash: String)
+
+    /// The one repair for `environmentFileChanged`, wherever it is raised.
+    public static let environmentFileChangedRepair =
+        "plan again: `steerlab-cli cluster bootstrap plan --site <id> "
+        + "--replace-env-file` shows the difference against the file as it is now, "
+        + "and prints the plan hash to apply"
 
     public var code: String {
         switch self {
@@ -925,6 +999,8 @@ public enum ClusterLifecycleError: Error, LocalizedError, Equatable {
         case .siteFileExists: "siteFileExists"
         case .siteFileWouldLeak: "siteFileWouldLeak"
         case .sshLoginMissing: "sshLoginMissing"
+        case .environmentFileChanged: "environmentFileChanged"
+        case .bootstrapJobForAnotherPlan: "bootstrapJobForAnotherPlan"
         }
     }
 
@@ -967,7 +1043,23 @@ public enum ClusterLifecycleError: Error, LocalizedError, Equatable {
                 + "runtime cache"
         case .sshLoginMissing(_, let note):
             note
+        case .environmentFileChanged(let path, let planned, let found):
+            "the environment file \(path) is not the file the reviewed plan saw (the "
+                + "plan saw \(Self.digestWords(planned)); it is now "
+                + "\(Self.digestWords(found))), so it was not replaced and nothing was "
+                + "changed"
+        case .bootstrapJobForAnotherPlan(let siteID, let jobID, let jobPlanHash):
+            "bootstrap job \(jobID) is already submitted for site \(siteID) under "
+                + "another reviewed plan (\(jobPlanHash.prefix(12))), and its result "
+                + "would not be this plan's — nothing was run"
         }
+    }
+
+    /// A digest as a reader meets it: `sha256 1a2b3c4d5e6f` for a digest, and
+    /// the word itself (`absent`, `unreadable (…)`) for anything else.
+    static func digestWords(_ value: String) -> String {
+        value.count == 64 && value.allSatisfy(\.isHexDigit)
+            ? "sha256 \(value.prefix(12))" : value
     }
 }
 

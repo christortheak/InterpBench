@@ -233,6 +233,24 @@ struct SiteEditorModelTests {
         #expect(built.controllerJob.idleMinutes == 90)
     }
 
+    /// `environment.extraExports` has no editor (public issue #18: data path
+    /// only), so the form must carry it through an edit of anything else — a
+    /// save that dropped it would quietly take a site's own variables out of
+    /// the next render.
+    @Test func extraExportsSurviveAnEditThatHasNoFieldForThem() throws {
+        var profile = try fullProfile()
+        let exports: [ClusterSiteProfile.ExtraExport] = [
+            .init(name: "STEERLAB_MAX_LOADED_MODELS", value: "2"),
+            .init(name: "EXAMPLE_LAB_JOB_TAG", value: "run-$SLURM_JOB_ID", literal: true),
+        ]
+        profile.environment.extraExports = exports
+        let model = SiteEditorModel(profile: profile)
+        #expect(model.builtProfile() == profile)
+        model.name = "Renamed"
+        model.envPrefix = "$HOME/envs/other"
+        #expect(model.builtProfile().environment.extraExports == exports)
+    }
+
     // MARK: Field → profile mapping per section
 
     @Test func directTransportAndNoSchedulerMapThrough() throws {

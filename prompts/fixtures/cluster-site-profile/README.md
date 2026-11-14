@@ -9,7 +9,7 @@ other's source.
 
 ## Files
 
-Five profiles, each with three goldens:
+Six profiles, each with three goldens:
 
 | Profile | What it exercises |
 |---|---|
@@ -18,6 +18,7 @@ Five profiles, each with three goldens:
 | `v2-neutral.json` | a **v2-stamped** profile that declares almost nothing. The declare-or-omit half of the rule: no legacy constant may leak in through a default. |
 | `example-slurm-site.json` | the **worked example** (WP5 Step 12): a fictional but COHERENT production Slurm site stating what a real profile would state and nothing it would not. `v2-maximal` is a decoder torture test, not a site anyone would run; this is the one to copy. It is also what §4.2's "ship a fully populated but fictional example" means in practice, now that the real preset lives outside the repo. |
 | `v2-lens-library.json` | `v2-neutral` plus one declared storage role, `lensLibrary`: the folder a site keeps lens files in, rendered as `STEERLAB_LENS_LIBRARY_ROOT`. The four profiles above do not declare the role, and their goldens are unchanged by it: an undeclared library renders nothing. |
+| `v2-extra-exports.json` | `v2-neutral` plus `environment.extraExports`: six variables of the site's own, which no other field declares. They render after the profile's own variables, under a comment, in the order listed: double-quoted by default (a leading `~/` is written `$HOME/`), single-quoted where `literal` is true, with quotes inside a value escaped. Two of the names hold a secret word without being a secret's (`TOKENIZERS_PARALLELISM`, `EXAMPLE_LAB_TOKEN_PATH`) and are accepted. The five profiles above do not state the field, and their goldens are unchanged by it. |
 
 - `<profile>.env.golden.txt` — the complete rendered cluster env file (G1/G2/G4).
 - `<profile>.headers.golden.txt` — the `#SBATCH` block for every job class, in
@@ -28,6 +29,33 @@ Five profiles, each with three goldens:
 - `<profile>.unresolved.golden.txt` — the preview's "unresolved facts" pane,
   one `key<TAB>detail` per line (TAB because details contain colons). An empty
   pane is a file containing just a newline.
+
+Two more files pin `environment.extraExports` across the engines:
+
+- `declared-variables.golden.txt` — every variable the renderer can write,
+  with the profile field that declares it, one `VARIABLE<TAB>field` per line.
+  A name in this list is refused in `environment.extraExports`, and the
+  refusal names the field. Written by the Swift engine; the Python engine's
+  copy of the table is held to it.
+
+  **Before adding a name to this table** (in
+  `ClusterEnvironmentRenderer.declaredVariables` and in the Python engine's
+  `DECLARED_VARIABLES`): the refusal happens when a profile is DECODED. A
+  stored profile that already carries the new name in
+  `environment.extraExports` would stop decoding, and its site would appear
+  under `unreadableFiles`. That is exactly what a researcher who followed the
+  documentation has: `STEERLAB_MAX_LOADED_MODELS` is the documented example of
+  an extra export. So the release that gives a variable its own profile field
+  must also migrate such an entry into that field when the profile is read,
+  on both engines, and say so in the changelog. Adding the row alone is not a
+  complete change.
+- `extra-exports.refused.json` — lists both engines refuse, each with the
+  code, the sentence, and the repair it must give, and a list of names both
+  engines must ACCEPT. The refusal of a secret's name is precise: a name is
+  refused when one of its `_`-separated components is a secret word, and a
+  name that ends in `_PATH`, `_FILE`, or `_DIR` is an indirection and is
+  accepted. Not a profile: both test suites put each list into `v2-neutral`
+  and decode that.
 
 ## Renderers pinned to these bytes
 

@@ -490,6 +490,8 @@ public struct ClusterLifecycleInspector: Sendable {
             let reason = "no SSH ControlMaster — authenticate first"
             state.payload = .unknown(reason: reason)
             state.bootstrap = .unknown(reason: reason)
+            state.environmentFile = ClusterEnvironmentFileReport(
+                state: .unknown, path: Self.envFile(for: configuration), detail: reason)
             state.profileValidation = recordedValidation
             state.controller = profile.topology == .daemonInJob
                 ? .unknown(reason: reason) : .notApplicable
@@ -505,6 +507,15 @@ public struct ClusterLifecycleInspector: Sendable {
             state.bootstrap = await operations.observeBootstrap(
                 site: profile, configuration: configuration,
                 envFile: Self.envFile(for: configuration))
+            // 3b. The installed environment file against the profile's render
+            //     (public issue #18). `bootstrap: valid` means the file
+            //     sources; this is what says whether it holds what the profile
+            //     declares. A read and a comparison, never a repair.
+            state.environmentFile = await operations.observeEnvironmentFile(
+                site: profile, configuration: configuration,
+                envFile: Self.envFile(for: configuration))
+            // A file that IS installed and does not source is not "absent".
+            state.bootstrap = state.bootstrap.reconciled(with: state.environmentFile)
             // 4. Profile validation — remembered, scoped by the caller.
             state.profileValidation = profile.isSSHTransport
                 ? recordedValidation : .notApplicable

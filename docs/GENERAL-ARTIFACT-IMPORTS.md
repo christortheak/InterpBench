@@ -282,7 +282,12 @@ Where the library is:
   Do not name scratch storage that the site purges: a purged entry costs
   nothing but another `lens-push`, yet every request that refers to the lens
   is refused until it is sent again. `profile validate` says whether the
-  declared folder can be written.
+  declared folder can be written. On a site that was bootstrapped before the
+  role was declared, the role reaches the site's environment file through
+  `steerlab-cli cluster bootstrap plan --site <site> --replace-env-file` and
+  the apply of that plan: a plain apply keeps the file that is there.
+  `cluster bootstrap status` says whether the installed file is the one the
+  profile renders.
 - **Nothing is guessed.** A profile with no `lensLibrary` role renders no
   variable, and a deployment that runs its work through Slurm, or an engine
   inside a scheduler job, then has no library. An engine never picks a folder

@@ -480,6 +480,251 @@ def _list(obj: dict[str, Any], key: str, path: str) -> list[Any]:
     return value
 
 
+# --- which field declares which variable (public issue #18) -------------------
+#
+# The renderer writes a fixed set of ``export`` lines, each from one profile
+# field. ``environment.extraExports`` is the field for variables no other field
+# declares, so it must refuse a name the renderer already writes and say which
+# field to set instead: two writers of one variable would let the later line
+# override the profile's own. Mirrors
+# ``ClusterEnvironmentRenderer.declaredVariables`` entry for entry, in the
+# renderer's emission order; both are pinned to
+# ``prompts/fixtures/cluster-site-profile/declared-variables.golden.txt``.
+#
+# BEFORE ADDING A NAME HERE: ``environment.extraExports`` refuses, when a
+# profile is decoded, any name in this table. A stored profile that already
+# carries the new name in ``extraExports`` — which is what the documentation
+# tells a researcher to do with a variable that has no field yet — would stop
+# decoding. The release that gives a variable its own field must therefore
+# migrate such an entry into that field when the profile is read, and say so in
+# the changelog. The same holds for the Swift table.
+
+DECLARED_VARIABLES: tuple[tuple[str, str], ...] = (
+    ("STEERLAB_PREFIX", "environment.envPrefix"),
+    ("PATH", "environment.envPrefix"),
+    ("STEERLAB_SERVER_PROFILE", "scheduler.kind"),
+    ("STEERLAB_EXECUTOR", "scheduler.kind"),
+    ("STEERLAB_ROOT", "constraints.storageRoots.workspace"),
+    ("STEERLAB_RUN_ROOT", "constraints.storageRoots.run"),
+    ("STEERLAB_METADATA_ROOT", "constraints.storageRoots.metadata"),
+    ("STEERLAB_METADATA_REQUIRES_LOCAL_FS",
+     "constraints.storage.metadataRequiresLocalFilesystem"),
+    ("STEERLAB_ARCHIVE_ROOT", "constraints.storageRoots.archive"),
+    ("STEERLAB_ASSET_ROOT", "constraints.storageRoots.asset"),
+    ("STEERLAB_NODE_CACHE_ROOT", "constraints.storageRoots.nodeCache"),
+    ("STEERLAB_LENS_LIBRARY_ROOT", "constraints.storageRoots.lensLibrary"),
+    ("STEERLAB_SLURM_PARTITION", "scheduler.slurm.defaultPartition"),
+    ("STEERLAB_SLURM_GRES", "scheduler.slurm.defaultGres"),
+    ("STEERLAB_SLURM_SCRATCH_GRES", "constraints.storage.nodeScratchGres"),
+    ("STEERLAB_SLURM_WALLTIME", "scheduler.slurm.jobDefaults.walltime"),
+    ("STEERLAB_SLURM_MEMORY", "scheduler.slurm.jobDefaults.memory"),
+    ("STEERLAB_SLURM_ACCOUNT", "scheduler.slurm.account"),
+    ("STEERLAB_SLURM_GPU_TYPES", "scheduler.slurm.gpus"),
+    ("STEERLAB_SLURM_GPU_VRAM", "scheduler.slurm.gpus"),
+    ("STEERLAB_SLURM_QOS", "scheduler.slurm.qos"),
+    ("STEERLAB_SLURM_CONSTRAINT", "scheduler.slurm.constraints"),
+    ("STEERLAB_SLURM_RESERVATION", "scheduler.slurm.reservation"),
+    ("STEERLAB_SLURM_EXTRA_SBATCH", "scheduler.slurm.extraSbatch"),
+    ("STEERLAB_SLURM_REQUIRED_HEADERS", "scheduler.slurm.requiredHeaders"),
+    ("STEERLAB_SLURM_CPUS_PER_TASK", "scheduler.slurm.jobDefaults.cpusPerTask"),
+    ("STEERLAB_SLURM_SIGNAL_SECONDS", "scheduler.slurm.interruption.signalSeconds"),
+    ("STEERLAB_SLURM_SIGNAL_TARGET", "scheduler.slurm.interruption.signalTarget"),
+    ("STEERLAB_SLURM_EXPORT_MODE", "scheduler.slurm.interruption.exportMode"),
+    ("STEERLAB_SLURM_SBATCH", "scheduler.slurm.commands.submit"),
+    ("STEERLAB_SLURM_SACCT", "scheduler.slurm.commands.accounting"),
+    ("STEERLAB_SLURM_SQUEUE", "scheduler.slurm.commands.query"),
+    ("STEERLAB_SLURM_SCANCEL", "scheduler.slurm.commands.cancel"),
+    ("STEERLAB_SLURM_REQUEUE", "scheduler.slurm.interruption.requeue"),
+    ("STEERLAB_AUTO_RESUBMIT", "scheduler.slurm.interruption.autoResubmit"),
+    ("STEERLAB_AUTO_RESUBMIT_LIMIT", "scheduler.slurm.interruption.autoResubmitLimit"),
+    ("STEERLAB_PURGE_DAYS", "constraints.purgeDays"),
+    ("STEERLAB_PURGE_WARN_DAYS", "constraints.purgeWarnDays"),
+    ("HF_HOME", "constraints.storageRoots.hfCache"),
+    ("HF_HUB_OFFLINE", "constraints.storage.hubOfflineMode"),
+    ("STEERLAB_COMPUTE_EGRESS", "constraints.computeEgress"),
+    ("STEERLAB_PRESTAGE_MIN_FREE_GB", "constraints.storage.prestageMinFreeGB"),
+    ("STEERLAB_NODE_STAGE_DIR", "constraints.storage.nodeStageDirTemplate"),
+    ("STEERLAB_NODE_SCRATCH_PURGED_BY_SCHEDULER",
+     "constraints.storage.nodeScratchPurgedByScheduler"),
+    ("STEERLAB_MODULES", "environment.modules"),
+    ("STEERLAB_CONDA_SH", "environment.condaProfileScript"),
+    ("STEERLAB_CONDA_ENV", "environment.condaEnvName"),
+    ("STEERLAB_VENV", "environment.venvPath"),
+    ("STEERLAB_PYTHON", "environment.pythonExecutable"),
+    ("STEERLAB_MAINTENANCE_CALENDAR", "policy.maintenance.calendarPath"),
+    ("STEERLAB_TRANSFER_METHOD", "policy.transferMethod"),
+    ("STEERLAB_HOUSEKEEPING_SCAN_CAP", "constraints.storage.scanFileCap"),
+    ("STEERLAB_HOUSEKEEPING_ROLES", "constraints.storage.scannedRoles"),
+    ("STEERLAB_FREE_SPACE_WARN_GB", "constraints.storage.freeSpaceWarnGB"),
+    ("STEERLAB_FREE_SPACE_FAIL_GB", "constraints.storage.freeSpaceFailGB"),
+    ("STEERLAB_CALENDAR_STALE_DAYS", "constraints.storage.calendarStaleDays"),
+    ("STEERLAB_QUOTA_COMMAND", "constraints.storage.quotaCommand"),
+    ("STEERLAB_EXTERNAL_SERVICE_EGRESS", "policy.externalServiceEgress"),
+    ("STEERLAB_LOGIN_NODE_PATTERNS", "policy.loginNodes.hostnamePatterns"),
+    ("STEERLAB_LOGIN_NODE_ALLOW_COMPUTE", "policy.loginNodes.allowCompute"),
+    ("STEERLAB_LOGIN_NODE_REQUIRE_ALLOCATION", "policy.loginNodes.requireAllocation"),
+    ("STEERLAB_CONTROLLER_PORT", "scheduler.slurm.controllerJob.port"),
+    ("STEERLAB_SETUP_PARTITION", "scheduler.slurm.setupJob.partition"),
+    ("STEERLAB_SETUP_CPUS", "scheduler.slurm.setupJob.cpusPerTask"),
+    ("STEERLAB_SETUP_MEMORY", "scheduler.slurm.setupJob.memory"),
+    ("STEERLAB_SETUP_WALLTIME", "scheduler.slurm.setupJob.walltime"),
+    ("STEERLAB_SETUP_EXTRA_SBATCH", "scheduler.slurm.setupJob.extraSbatch"),
+    ("STEERLAB_SESSION_PARTITION", "scheduler.slurm.gpuSession.partition"),
+    ("STEERLAB_SESSION_CPUS", "scheduler.slurm.gpuSession.cpusPerTask"),
+    ("STEERLAB_SESSION_MEMORY", "scheduler.slurm.gpuSession.memory"),
+    ("STEERLAB_SESSION_WALLTIME", "scheduler.slurm.gpuSession.walltime"),
+    ("STEERLAB_SESSION_GRES", "scheduler.slurm.gpuSession.gres"),
+    ("STEERLAB_SESSION_EXTRA_SBATCH", "scheduler.slurm.gpuSession.extraSbatch"),
+    ("STEERLAB_SESSION_DEFAULT_PORT", "scheduler.slurm.gpuSession.port"),
+    ("STEERLAB_SESSION_IDLE_MINUTES", "scheduler.slurm.gpuSession.idleMinutes"),
+    ("STEERLAB_SESSION_VISIBILITY_GRACE_SECONDS",
+     "scheduler.slurm.accountingVisibilityGraceSeconds"),
+    ("STEERLAB_AUTH_TOKEN", "environment.tokenFilePath"),
+)
+
+#: The field for a variable no other field declares.
+EXTRA_EXPORTS_FIELD = "environment.extraExports"
+
+_DECLARING_FIELD_BY_VARIABLE: dict[str, str] = {}
+for _variable, _field in DECLARED_VARIABLES:
+    _DECLARING_FIELD_BY_VARIABLE.setdefault(_variable, _field)
+
+#: The words that make a name a secret's when it is DECLARED in
+#: ``environment.extraExports``: a secret never goes in a profile or in the
+#: file rendered from it. The rule is precise, so that what a bootstrap plan
+#: tells a person to declare can be declared: a name is refused when one of its
+#: ``_``-separated components is one of these words (or its plural), in any
+#: case. ``HF_TOKEN`` and ``MYSQL_PWD`` are refused; ``TOKENIZERS_PARALLELISM``
+#: and ``PYTHON_KEYRING_BACKEND`` are not. Mirrors
+#: ``ClusterEnvironmentRenderer.secretNameWords``.
+SECRET_NAME_WORDS = (
+    "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "KEY", "PASS", "PWD")
+
+#: A name that ends in one of these is an INDIRECTION — it says where a secret
+#: is kept, and is not one — and may be declared: ``HF_TOKEN_PATH``.
+INDIRECTION_NAME_SUFFIXES = ("_PATH", "_FILE", "_DIR")
+
+
+def declaring_field(variable: str) -> str | None:
+    """The profile field that declares ``variable``, or ``None`` when the
+    renderer never writes it (so it belongs in ``environment.extraExports``)."""
+    return _DECLARING_FIELD_BY_VARIABLE.get(variable)
+
+
+def secret_word_in_declared_name(name: str) -> str | None:
+    """The word that makes ``name`` a secret's, by the rule
+    ``environment.extraExports`` refuses by; ``None`` when the profile may
+    declare it. Identical to the Swift twin
+    (``ClusterEnvironmentRenderer.secretWord(inDeclaredName:)``) and pinned by
+    ``extra-exports.refused.json``."""
+    upper = name.upper()
+    if upper.endswith(INDIRECTION_NAME_SUFFIXES):
+        return None
+    components = {part for part in upper.split("_") if part}
+    return next(
+        (word for word in SECRET_NAME_WORDS
+         if word in components or word + "S" in components), None)
+
+
+def is_shell_variable_name(name: str) -> bool:
+    """Whether ``name`` can be the left side of a shell ``export NAME=value``.
+    ASCII only, like the Swift twin: ``str.isalnum`` would admit other
+    alphabets, and no shell does."""
+    if not name:
+        return False
+    letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_"
+    if name[0] not in letters:
+        return False
+    return all(ch in letters or ch in "0123456789" for ch in name)
+
+
+@dataclass
+class ExtraExport:
+    """One variable a site exports that no other profile field declares.
+
+    ``value`` is one line of text. By default it is written inside DOUBLE
+    quotes, like every path the profile declares, so ``$HOME`` and ``$(…)``
+    expand when the site sources the file; ``literal`` writes it inside SINGLE
+    quotes instead, so it reaches its reader exactly as written."""
+
+    name: str
+    value: str
+    literal: bool | None = None
+
+    @classmethod
+    def decode(cls, raw: Any, path: str) -> "ExtraExport":
+        obj = _object(raw, path)
+        literal = obj.get("literal")
+        if literal is not None and not isinstance(literal, bool):
+            raise SiteProfileError(f"{path}.literal must be a boolean")
+        return cls(
+            name=_required_str(obj, "name", path),
+            value=_required_str(obj, "value", path),
+            literal=literal)
+
+
+class ExtraExportRefused(SiteProfileError):
+    """An ``environment.extraExports`` list that cannot be rendered: a stable
+    code, what was found, and a repair that can be carried out as written. The
+    message is the sentence and the repair, as the Swift twin
+    (``ClusterSiteProfile.ExtraExportRefusal``) words them."""
+
+    def __init__(self, code: str, reason: str, repair_action: str):
+        super().__init__(f"{reason} {repair_action}")
+        self.code = code
+        self.reason = reason
+        self.repair_action = repair_action
+
+
+def extra_export_refusal(exports: list[ExtraExport]) -> ExtraExportRefused | None:
+    """The first reason ``exports`` cannot be rendered, or ``None``. Checked on
+    decode (a profile that fails never becomes a site) and again by the
+    renderer, which writes none of a refused list. Per entry, in this order:
+    the name's shape, a name another field declares, a secret-like name, a
+    repeated name, then a value that is not one line."""
+    seen: set[str] = set()
+    for export in exports:
+        name = export.name
+        if not is_shell_variable_name(name):
+            return ExtraExportRefused(
+                "extraExportNameInvalid",
+                f"{EXTRA_EXPORTS_FIELD} names '{name}', which is not a shell "
+                "variable name.",
+                "Rename it using letters, digits, and underscores only, not "
+                "starting with a digit.")
+        declaring = declaring_field(name)
+        if declaring is not None:
+            return ExtraExportRefused(
+                "extraExportNameDeclared",
+                f"{EXTRA_EXPORTS_FIELD} names '{name}', which the profile already "
+                f"declares as {declaring}.",
+                f"Set {declaring} instead, and remove the entry.")
+        word = secret_word_in_declared_name(name)
+        if word is not None:
+            return ExtraExportRefused(
+                "extraExportNameSecret",
+                f"{EXTRA_EXPORTS_FIELD} names '{name}', which looks like a secret "
+                f"(the name contains {word}). A secret never goes in the "
+                "profile or in the environment file.",
+                "Remove the entry, and keep the value in a file on the site that "
+                "only your account can read. A variable that says where that file "
+                "is may be declared: give it a name that ends in _PATH, _FILE, or "
+                "_DIR.")
+        if name in seen:
+            return ExtraExportRefused(
+                "extraExportNameRepeated",
+                f"{EXTRA_EXPORTS_FIELD} names '{name}' more than once.",
+                "Keep one entry for it.")
+        seen.add(name)
+        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in export.value):
+            return ExtraExportRefused(
+                "extraExportValueInvalid",
+                f"{EXTRA_EXPORTS_FIELD} gives '{name}' a value with a line break or "
+                "a control character, which an environment file cannot carry.",
+                "Write the value on one line.")
+    return None
+
+
 # --- storage / environment / policy (WP5 §2.2-§2.4) ---------------------------
 
 
@@ -602,12 +847,29 @@ class SiteEnvironment:
     interactive_allocation_command: str | None = None
     transfer_host: str | None = None
     ssh_control_persist: str = "8h"
+    #: Variables this site exports that no other field declares, in the order
+    #: they are written (public issue #18). Rendered after the profile's own,
+    #: under a comment. ``None`` (the key absent) renders byte for byte what it
+    #: did before the field existed.
+    extra_exports: list[ExtraExport] | None = None
 
     @classmethod
     def decode(cls, raw: Any, path: str = "environment") -> "SiteEnvironment":
         obj = _object(raw, path)
         extras = obj.get("serverExtras")
+        extra_exports = None
+        if obj.get("extraExports") is not None:
+            extra_exports = [
+                ExtraExport.decode(item, f"{path}.extraExports[{index}]")
+                for index, item in enumerate(_list(obj, "extraExports", path))
+            ]
+            # Refused HERE, so a profile that names a variable another field
+            # declares, or a secret, never becomes a site.
+            refusal = extra_export_refusal(extra_exports)
+            if refusal is not None:
+                raise refusal
         return cls(
+            extra_exports=extra_exports,
             module_system=_vocabulary(
                 obj, "moduleSystem", path, MODULE_SYSTEMS, "none"),
             module_init_script=_opt_str(obj, "moduleInitScript", path),

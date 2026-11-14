@@ -152,14 +152,65 @@ public enum ClusterLifecyclePlanner {
                     gating: .satisfied),
             ]
         case .valid:
+            // Satisfied either way — a site kept by hand keeps working, so a
+            // differing file never blocks — but never again satisfied in
+            // SILENCE (public issue #18): "sources cleanly" says nothing about
+            // whether the file holds what the profile declares.
+            let sources = "the site's environment file sources cleanly"
+            let reason: String
+            switch observed.environmentFile.state {
+            case .identical, .notApplicable, .absent:
+                reason = sources
+            case .differs:
+                reason = "\(sources), but it DIFFERS from the profile's render "
+                    + "(\(observed.environmentFile.differenceCounts)), so the "
+                    + "profile's values are not in it — not blocking; see the "
+                    + "environmentFileDrift advisory"
+            case .unknown:
+                reason = "\(sources); whether it matches the profile's render could "
+                    + "not be checked "
+                    + "(\(observed.environmentFile.detail ?? "not read"))"
+            case .notCompared:
+                reason = "\(sources); it was not compared with the profile "
+                    + "(\(observed.environmentFile.detail ?? "no render"))"
+            }
             return [
                 satisfiedPlan,
                 ClusterLifecycleTransition(
-                    step: .bootstrapApply,
-                    reason: "the site's environment file sources cleanly",
-                    gating: .satisfied),
+                    step: .bootstrapApply, reason: reason, gating: .satisfied),
             ]
         case .absent, .invalid, .unknown:
+            // A file that is INSTALLED and does not source (public issue #18,
+            // review finding 16). An apply keeps an installed file, so
+            // "apply the reviewed plan" would send a person round in a
+            // circle: say what is there, that an apply keeps it, and what to
+            // do instead.
+            var checked = true
+            // Not checked is not "does not source".
+            if case .unknown = observed.bootstrap { checked = false }
+            if checked,
+                let repair = observed.environmentFile.doesNotSourceRepair(siteID: nil)
+            {
+                let what = ClusterBootstrapObservation.installedButDoesNotSource(
+                    observed.environmentFile.path)
+                return [
+                    ClusterLifecycleTransition(
+                        step: .bootstrapPlan,
+                        reason: observed.bootstrapPlanReviewed
+                            ? "a bootstrap plan for this exact configuration has been "
+                                + "reviewed — \(what), and \(repair)"
+                            : "\(what) — \(repair)",
+                        gating: observed.bootstrapPlanReviewed
+                            ? .satisfied : ClusterTransitionGating(isReadOnly: true)),
+                    ClusterLifecycleTransition(
+                        step: .bootstrapApply,
+                        reason: "\(what) — \(repair)",
+                        gating: ClusterTransitionGating(
+                            requiredPermission: .bootstrap,
+                            isAsynchronous: true,
+                            isResourceConsuming: true)),
+                ]
+            }
             let why: String
             switch observed.bootstrap {
             case .invalid(let reason): why = "the bootstrapped environment is unusable (\(reason))"

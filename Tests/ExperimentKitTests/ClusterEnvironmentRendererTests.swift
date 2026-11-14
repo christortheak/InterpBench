@@ -950,6 +950,7 @@ struct ClusterEnvironmentRendererTests {
     /// field, not to describe a site anyone would run).
     static let crossEngineFixtures = [
         "v1-maximal", "v2-maximal", "v2-neutral", "example-slurm-site", "v2-lens-library",
+        "v2-extra-exports",
     ]
 
     /// Repo-root-anchored fixture directory (same anchor as
@@ -1081,6 +1082,230 @@ struct ClusterEnvironmentRendererTests {
             #expect(
                 ClusterEnvironmentRenderer.resolvedEnvironment(profile)["STEERLAB_LENS_LIBRARY_ROOT"] == nil)
             #expect(!ClusterEnvironmentRenderer.renderEnvFile(profile).contains("LENS_LIBRARY"))
+        }
+    }
+
+    // MARK: - environment.extraExports (public issue #18)
+
+    /// A site's own variables render AFTER the profile's, under a comment, in
+    /// the order listed — and only when declared. `v2-extra-exports` is
+    /// `v2-neutral` plus the field, so the two renders differ by exactly that
+    /// block, and every other fixture's golden is untouched by the field.
+    /// Python twin: `test_extra_exports_render_after_the_profiles_own_variables`.
+    @Test func extraExportsRenderAfterTheProfilesOwnVariablesAndOnlyWhenDeclared() throws {
+        let declared = try fixtureProfile("v2-extra-exports")
+        let neutral = try fixtureProfile("v2-neutral")
+        let block = [
+            "# Variables this site declares in environment.extraExports. SteerLab",
+            "# does not interpret them: each is exported as the profile states it.",
+            #"export STEERLAB_MAX_LOADED_MODELS="2""#,
+            #"export EXAMPLE_LAB_SCRATCH="$HOME/scratch/example-lab""#,
+            #"export EXAMPLE_LAB_JOB_TAG='lab'\''s-$SLURM_JOB_ID'"#,
+            #"export EXAMPLE_LAB_NOTE="the lab's \"shared\" queue, not anyone's own""#,
+            #"export TOKENIZERS_PARALLELISM="false""#,
+            #"export EXAMPLE_LAB_TOKEN_PATH="$HOME/.example-lab/token""#,
+        ].joined(separator: "\n") + "\n"
+        let rendered = ClusterEnvironmentRenderer.renderEnvFile(declared)
+        #expect(rendered.hasSuffix(block), "the block is the END of the file")
+        #expect(
+            String(rendered.dropLast(block.count))
+                .replacingOccurrences(of: declared.name, with: neutral.name)
+                == ClusterEnvironmentRenderer.renderEnvFile(neutral))
+        let environment = ClusterEnvironmentRenderer.resolvedEnvironment(declared)
+        #expect(environment["STEERLAB_MAX_LOADED_MODELS"] == "2")
+        #expect(environment["EXAMPLE_LAB_JOB_TAG"] == "lab's-$SLURM_JOB_ID")
+        for fixture in Self.crossEngineFixtures where fixture != "v2-extra-exports" {
+            let profile = try fixtureProfile(fixture)
+            #expect(profile.environment.extraExports == nil)
+            #expect(!ClusterEnvironmentRenderer.renderEnvFile(profile).contains("extraExports"))
+        }
+    }
+
+    /// The field is declare-or-omit on the WIRE too: a profile that states
+    /// none encodes no key, so no existing site's profile hash — and with it
+    /// no reviewed plan and no remembered validation — moves because the
+    /// field exists.
+    @Test func aProfileWithoutExtraExportsEncodesNoKey() throws {
+        for fixture in Self.crossEngineFixtures where fixture != "v2-extra-exports" {
+            let encoded = String(
+                decoding: try fixtureProfile(fixture).encoded(), as: UTF8.self)
+            #expect(!encoded.contains("extraExports"), "\(fixture) grew a key")
+        }
+        let declared = try fixtureProfile("v2-extra-exports")
+        let roundTripped = try ClusterSiteProfile.decode(from: declared.encoded())
+        #expect(roundTripped == declared)
+        #expect(roundTripped.environment.extraExports?.map(\.name) == [
+            "STEERLAB_MAX_LOADED_MODELS", "EXAMPLE_LAB_SCRATCH", "EXAMPLE_LAB_JOB_TAG",
+            "EXAMPLE_LAB_NOTE", "TOKENIZERS_PARALLELISM", "EXAMPLE_LAB_TOKEN_PATH",
+        ])
+        #expect(roundTripped.environment.extraExports?[2].literal == true)
+        #expect(roundTripped.environment.extraExports?[0].literal == nil)
+    }
+
+    /// One refused list, as the committed twin fixture states it.
+    private struct RefusedExtraExports: Decodable {
+        struct Export: Decodable {
+            var name: String
+            var value: String
+        }
+        struct Case: Decodable {
+            var exports: [Export]
+            var code: String
+            var reason: String
+            var repairAction: String
+        }
+        var cases: [Case]
+        var accepted: [String]
+    }
+
+    /// The refusal is PRECISE, so that what a bootstrap plan tells a person
+    /// to declare can be declared: a name is a secret's only when one of its
+    /// `_`-separated components is one of the secret words, and a name that
+    /// ends in `_PATH`, `_FILE`, or `_DIR` is an indirection. The committed
+    /// fixture lists names both engines must accept; each decodes and
+    /// renders. Python twin: `test_names_a_plan_says_to_declare_can_be_declared`.
+    @Test func namesAPlanSaysToDeclareCanBeDeclared() throws {
+        let fixture = try JSONDecoder().decode(
+            RefusedExtraExports.self,
+            from: Data(
+                contentsOf: Self.fixtureDirectory.appending(
+                    component: "extra-exports.refused.json")))
+        #expect(fixture.accepted.count >= 8)
+        for name in fixture.accepted {
+            #expect(ClusterEnvironmentRenderer.secretWord(inDeclaredName: name) == nil, "\(name)")
+            var profile = try fixtureProfile("v2-neutral")
+            profile.environment.extraExports = [.init(name: name, value: "1")]
+            let decoded = try ClusterSiteProfile.decode(from: try profile.encoded())
+            #expect(
+                ClusterEnvironmentRenderer.renderEnvFile(decoded)
+                    .contains("export \(name)=\"1\"\n"), "\(name)")
+        }
+        for (name, word) in [
+            ("HF_TOKEN", "TOKEN"), ("hf_token", "TOKEN"), ("EXAMPLE_PROVIDER_API_KEY", "KEY"),
+            ("MYSQL_PWD", "PWD"), ("EXAMPLE_SECRETS", "SECRET"), ("PASSWORD", "PASSWORD"),
+            ("EXAMPLE__KEY", "KEY"), ("EXAMPLE_KEY_PATHS", "KEY"),
+        ] {
+            #expect(ClusterEnvironmentRenderer.secretWord(inDeclaredName: name) == word, "\(name)")
+        }
+    }
+
+    /// A leading `~/` in an expanding extra export is written `$HOME/`, as
+    /// the renderer does for its own paths: a tilde does not expand inside
+    /// the double quotes the value is written in, so the site would otherwise
+    /// get the literal string. A literal value is exported exactly as stated.
+    @Test func anExpandingExtraExportGetsItsHomeExpanded() throws {
+        var profile = try fixtureProfile("v2-neutral")
+        profile.environment.extraExports = [
+            .init(name: "EXAMPLE_LAB_CACHE", value: "~/cache/example-lab"),
+            .init(name: "EXAMPLE_LAB_HOME", value: "~"),
+            .init(name: "EXAMPLE_LAB_TILDE", value: "~/literal", literal: true),
+            .init(name: "EXAMPLE_LAB_MIDDLE", value: "/a/~/b"),
+        ]
+        let rendered = ClusterEnvironmentRenderer.renderEnvFile(profile)
+        #expect(rendered.contains("export EXAMPLE_LAB_CACHE=\"$HOME/cache/example-lab\"\n"))
+        #expect(rendered.contains("export EXAMPLE_LAB_HOME=\"$HOME\"\n"))
+        #expect(rendered.contains("export EXAMPLE_LAB_TILDE='~/literal'\n"))
+        #expect(rendered.contains("export EXAMPLE_LAB_MIDDLE=\"/a/~/b\"\n"))
+    }
+
+    /// A list that names a variable another field declares, a secret, a
+    /// malformed or repeated name, or a multi-line value never becomes a
+    /// site: decoding refuses it, with the code, the sentence, and the repair
+    /// the committed fixture pins for BOTH engines. Python twin:
+    /// `test_refused_extra_exports_never_decode`.
+    @Test func aRefusedExtraExportsListNeverDecodes() throws {
+        let fixture = try JSONDecoder().decode(
+            RefusedExtraExports.self,
+            from: Data(
+                contentsOf: Self.fixtureDirectory.appending(
+                    component: "extra-exports.refused.json")))
+        #expect(fixture.cases.count >= 9)
+        let base = try #require(
+            JSONSerialization.jsonObject(
+                with: Data(
+                    contentsOf: Self.fixtureDirectory.appending(component: "v2-neutral.json")))
+                as? [String: Any])
+        for refused in fixture.cases {
+            var document = base
+            document["environment"] = [
+                "extraExports": refused.exports.map { ["name": $0.name, "value": $0.value] }
+            ]
+            let data = try JSONSerialization.data(withJSONObject: document)
+            do {
+                _ = try ClusterSiteProfile.decode(from: data)
+                Issue.record("\(refused.code): the list decoded")
+            } catch let refusal as ClusterSiteProfile.ExtraExportRefusal {
+                #expect(refusal.code == refused.code)
+                #expect(refusal.reason == refused.reason)
+                #expect(refusal.repairAction == refused.repairAction)
+                // What an importer shows is the sentence and the repair.
+                #expect(
+                    refusal.localizedDescription
+                        == "\(refused.reason) \(refused.repairAction)")
+            }
+
+            // The second fence: a profile BUILT IN CODE with the same list
+            // renders none of it, and says so, rather than writing a second
+            // `export HF_HOME=…` under the profile's own.
+            var built = try fixtureProfile("v2-neutral")
+            built.environment.extraExports = refused.exports.map {
+                .init(name: $0.name, value: $0.value)
+            }
+            #expect(
+                ClusterEnvironmentRenderer.renderEnvFile(built)
+                    == ClusterEnvironmentRenderer.renderEnvFile(try fixtureProfile("v2-neutral")))
+            let fact = ClusterEnvironmentRenderer.unresolvedFacts(built).last
+            #expect(fact?.key == "environment.extraExports")
+            #expect(fact?.detail == "not rendered — \(refused.reason) \(refused.repairAction)")
+        }
+    }
+
+    /// The field map is COMPLETE: every variable any committed fixture
+    /// renders from the profile's own fields has a declaring field, so a
+    /// renderer key added without one fails here rather than being offered to
+    /// `environment.extraExports`. The map itself is a committed golden, which
+    /// is what holds the Python engine's copy to this one.
+    @Test func everyRenderedVariableHasADeclaringField() throws {
+        var rendered: Set<String> = []
+        for fixture in Self.crossEngineFixtures {
+            let profile = try fixtureProfile(fixture)
+            let extras = Set(profile.environment.extraExports?.map(\.name) ?? [])
+            for entry in ClusterEnvironmentRenderer.environmentEntries(profile)
+            where !entry.isNote && !extras.contains(entry.key) {
+                rendered.insert(entry.key)
+                #expect(
+                    ClusterEnvironmentRenderer.declaringField(forVariable: entry.key) != nil,
+                    "\(entry.key) (rendered for \(fixture)) has no declaring field")
+            }
+        }
+        let table = ClusterEnvironmentRenderer.declaredVariables
+        #expect(Set(table.map(\.variable)).count == table.count, "a variable is listed twice")
+        // …and nothing the fixtures never render is offered as reserved by
+        // accident: the maximal fixtures together reach nearly all of it.
+        #expect(rendered.count >= 60)
+        #expect(ClusterEnvironmentRenderer.declaringField(forVariable: "HF_HOME")
+            == "constraints.storageRoots.hfCache")
+        #expect(ClusterEnvironmentRenderer.declaringField(forVariable: "HF_HUB_OFFLINE")
+            == "constraints.storage.hubOfflineMode")
+        #expect(
+            ClusterEnvironmentRenderer.declaringField(forVariable: "STEERLAB_MAX_LOADED_MODELS")
+                == nil)
+        try assertGolden(
+            table.map { "\($0.variable)\t\($0.field)" }.joined(separator: "\n") + "\n",
+            "declared-variables.golden.txt")
+    }
+
+    /// The name test that decides masking and the secret refusal: the six
+    /// fragments, in any case, anywhere in the name.
+    @Test func secretLikeNamesAreRecognizedInAnyCase() {
+        for name in [
+            "STEERLAB_AUTH_TOKEN", "hf_token", "MY_SECRET", "DB_PASSWORD", "db_passwd",
+            "AWS_CREDENTIALS", "WANDB_API_KEY", "ssh_key_path",
+        ] {
+            #expect(ClusterEnvironmentRenderer.isSecretLikeName(name), "\(name)")
+        }
+        for name in ["HF_HOME", "STEERLAB_MAX_LOADED_MODELS", "PATH", "STEERLAB_ROOT"] {
+            #expect(!ClusterEnvironmentRenderer.isSecretLikeName(name), "\(name)")
         }
     }
 
