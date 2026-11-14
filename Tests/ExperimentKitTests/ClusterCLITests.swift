@@ -1592,6 +1592,79 @@ struct ClusterCLIRunnerTests {
             await elsewhere.shell.joinedCalls().filter { $0.contains("bootstrap.sh") }.isEmpty)
     }
 
+    /// The refusals a replacement can meet, as an agent reads them: each has
+    /// its own code, a sentence that says what was found, and a repair that
+    /// names this site — and the state says whether anything was attempted.
+    @Test func aReplacementsRefusalsCarryTheirOwnCodesAndRepairs() async throws {
+        // Two options that cannot both hold: nothing is attempted (64).
+        let harness = try makeHarness("env-refusals")
+        await scriptHealthySite(harness)
+        var contradictory = invocation(harness, .bootstrapPlan)
+        contradictory.replaceEnvironmentFile = true
+        contradictory.overrides.materializeEnvironmentFile = false
+        let noRender = await harness.runner.run(contradictory)
+        #expect(noRender.exitCode == 64)
+        #expect(noRender.envelope.state == ClusterLifecycleState.blocked.rawValue)
+        #expect(noRender.envelope.error?.code == "environmentFileReplaceNeedsRender")
+        #expect(
+            noRender.envelope.error?.repairAction == "plan again without --no-materialize-env")
+        #expect(noRender.envelope.planHash == nil)
+        #expect(
+            harness.operationStore.lastBootstrapPlanHash(forSite: "test-cluster") == nil,
+            "a refused plan records no review")
+
+        // A file that cannot be read: nothing to plan a replacement against.
+        var replacing = invocation(harness, .bootstrapPlan)
+        replacing.replaceEnvironmentFile = true
+        let unreadable = await harness.runner.run(replacing)
+        #expect(unreadable.exitCode == 70)
+        #expect(unreadable.envelope.error?.code == "environmentFileUnreadable")
+        #expect(
+            unreadable.envelope.error?.repairAction
+                == "check the SSH session with `cluster auth status --site test-cluster`, "
+                + "then plan again")
+        #expect(unreadable.envelope.environmentFile?.state == .unknown)
+
+        // The script's own second check refuses: the apply fails by the same
+        // name as the client's first check, with the same repair.
+        await installEnvironmentFile(harness, Self.handKeptEnvironment)
+        let installed = Self.digest(Self.handKeptEnvironment)
+        await scriptDryRun(harness, outcome: "replaced", installed: installed)
+        await harness.shell.on("STEERLAB_RENDERED_ENV_EOF", exit: 0)
+        let planned = await harness.runner.run(replacing)
+        let planHash = try #require(planned.envelope.planHash)
+        await harness.shell.on(
+            "submit-bootstrap-job.sh", exit: 0,
+            lines: [
+                "STEERLAB_BOOTSTRAP_JOB_ID=4242",
+                "STEERLAB_BOOTSTRAP_STATUS_FILE=/scratch/me/ws/b.status",
+            ])
+        await harness.shell.on(
+            "--status", exit: 0,
+            lines: [
+                "STEERLAB_BOOTSTRAP_STATUS=completed-code-1 job=4242 exit=1",
+                "bootstrap.sh: STEP FAILED [envFile]: environmentFileChanged — …",
+                #"{"ok":false,"steps":{"condaDetect":"ok","envFile":"failed"},"envFile":"/e","#
+                    + #""prefix":"/p","envFileOutcome":"changed","#
+                    + #""envFileInstalledSha256":"\#(String(repeating: "e", count: 64))"}"#,
+            ])
+        let refused = await harness.runner.run(
+            invocation(harness, .bootstrapApply, planHash: planHash))
+        #expect(refused.exitCode == 70)
+        #expect(refused.envelope.error?.code == "environmentFileChanged")
+        #expect(
+            refused.envelope.error?.reason.contains("is not the file the reviewed plan saw")
+                == true)
+        #expect(
+            refused.envelope.error?.repairAction.contains(
+                "steerlab-cli cluster bootstrap plan --site test-cluster --replace-env-file")
+                == true)
+        #expect(
+            refused.envelope.bootstrapSteps?.contains(.init(step: "envFile", state: "failed"))
+                == true)
+        #expect(harness.operationStore.pendingBootstrapJob(forSite: "test-cluster") == nil)
+    }
+
     /// **A4.** An apply that keeps a differing file leaves the site `ready`
     /// with the `environmentFileKept` advisory, naming the variables and both
     /// repairs, and carries each step's state from the script's own report.
