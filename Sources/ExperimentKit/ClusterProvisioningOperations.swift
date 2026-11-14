@@ -554,6 +554,10 @@ public struct ClusterBootstrapApplyOutcome: Sendable, Equatable {
     /// plan it was submitted for is not known here, so its result is that
     /// job's and the message says so; it is recorded with no plan hash.
     public var adoptedFromSite: Bool = false
+    /// The job that was followed was submitted for the plan hash supplied,
+    /// and that plan is not the one the site's profile and the caller's
+    /// settings give now. Its result is that job's, and the message says so.
+    public var followedEarlierPlan: Bool = false
 }
 
 public struct ClusterValidateOutcome: Sendable, Equatable {
@@ -1786,7 +1790,7 @@ public struct ClusterProvisioningOperations: Sendable {
         // below, because a job that is already submitted outlives the plan it
         // was submitted for: the profile may have changed since.
         var pending: ClusterPendingBootstrapJob?
-        if configuration.bootstrapExecutionTarget == .slurmBatch, !forceNewJob,
+        if Self.looksForAPendingBootstrapJob(configuration, forceNewJob: forceNewJob),
             let journal, let siteID
         {
             pending = journal.pendingBootstrapJob(forSite: siteID)
@@ -1859,8 +1863,17 @@ public struct ClusterProvisioningOperations: Sendable {
         // AFTER the plan-hash gate and BEFORE anything is submitted: the bytes
         // whose digest the approved plan carries are the bytes that land, and
         // an unreviewed plan never gets this far.
+        //
+        // A RESUME pushes nothing. The job that is followed was handed a
+        // render's digest when it was submitted, and it checks the staged
+        // file against that digest. A job adopted from the site may have
+        // been handed another render, so pushing the current one under it
+        // makes that job fail its own check. And nothing new is submitted,
+        // so there is nothing for a push to serve.
         var prefixTranscript: [String] = []
-        if let plan = Self.renderedEnvironment(site: site, configuration: configuration) {
+        if !resuming,
+            let plan = Self.renderedEnvironment(site: site, configuration: configuration)
+        {
             switch await pushRenderedEnvironment(site: site, plan: plan) {
             case .pushed(let lines):
                 prefixTranscript = lines
@@ -1902,6 +1915,16 @@ public struct ClusterProvisioningOperations: Sendable {
             site: site, configuration: configuration, envFile: envFile)
     }
 
+    /// Whether `bootstrapApply` looks for a pending bootstrap job before it
+    /// does anything else: only where the bootstrap is a scheduler job, and
+    /// not when a new job is forced. `ensure` asks the same question before
+    /// it supplies a pending job's plan hash, so that the two agree.
+    static func looksForAPendingBootstrapJob(
+        _ configuration: ClusterProvisioningConfiguration, forceNewJob: Bool = false
+    ) -> Bool {
+        configuration.bootstrapExecutionTarget == .slurmBatch && !forceNewJob
+    }
+
     /// Say what became of the environment file (public issue #18).
     ///
     /// The run's own report names the outcome. Where the file was KEPT — or
@@ -1910,10 +1933,12 @@ public struct ClusterProvisioningOperations: Sendable {
     /// variables that differ. A replacement the script refused becomes the
     /// named refusal `environmentFileChanged`, whatever else the run reported.
     ///
-    /// `planIsCurrent` is false for a job that was followed under its own
-    /// plan's hash after that plan stopped being the current one. Its report
-    /// is then the only evidence of which render it was handed: when the
-    /// report names none, the file is not said to be this profile's render.
+    /// `planIsCurrent` is false for a job this plan is not known to have
+    /// submitted: one that was followed under its own plan's hash after that
+    /// plan stopped being the current one, and one adopted from the site,
+    /// whose plan is not known at all. Its report is then the only evidence
+    /// of which render it was handed: when the report names none, the file
+    /// is not said to be this profile's render.
     private func describingEnvironmentFile(
         _ applied: ClusterBootstrapApplyOutcome,
         site: ClusterSiteProfile, configuration: ClusterProvisioningConfiguration,
@@ -1957,7 +1982,8 @@ public struct ClusterProvisioningOperations: Sendable {
         // Mac did not submit (adopted from the site), that may not be this
         // profile's current render, and nothing here says it is.
         // A job followed under an earlier plan was handed that plan's render,
-        // so a report that names none does not stand for the current one.
+        // and an adopted job was handed one nobody here knows, so a report
+        // that names none does not stand for the current one.
         let installedRender = report.envFileRenderSha256?.lowercased()
             ?? (planIsCurrent ? render?.sha256 : nil)
         let isCurrentRender = render != nil && installedRender == render?.sha256
@@ -1976,9 +2002,9 @@ public struct ClusterProvisioningOperations: Sendable {
                     state: .unknown, disposition: disposition, path: envFile,
                     installedSHA256: installedRender, renderSHA256: render.sha256,
                     detail: installedRender == nil
-                        ? "the run was submitted for an earlier plan and does not say "
-                            + "which render it was handed, so the file is not known to "
-                            + "be this profile's current render ("
+                        ? "the run is not known to have been submitted for this plan, "
+                            + "and it does not say which render it was handed, so the "
+                            + "file is not known to be this profile's current render ("
                             + ClusterLifecycleError.digestWords(render.sha256) + ")"
                         : "the run installed a render that is not this profile's "
                             + "current one ("
@@ -2363,8 +2389,16 @@ public struct ClusterProvisioningOperations: Sendable {
                 stillPending: false, verdict: verdict),
             site: site, configuration: configuration,
             envFile: ClusterLifecycleInspector.envFile(for: configuration),
-            planIsCurrent: !followsEarlierPlan)
+            planIsCurrent: !followsEarlierPlan && adoptedNote.isEmpty)
         applied.adoptedFromSite = !adoptedNote.isEmpty
+        applied.followedEarlierPlan = followsEarlierPlan
+        // A refusal of the env-file step replaces the message with its own
+        // sentence. Whose job this was is said after that sentence too:
+        // "the reviewed plan" it speaks of is that job's.
+        let whoseJob = adoptedNote + earlierPlanNote
+        if !whoseJob.isEmpty, !applied.outcome.message.contains(whoseJob) {
+            applied.outcome.message += whoseJob
+        }
         if let journal, let siteID {
             journal.finishPendingBootstrapJob(
                 forSite: siteID, jobID: submission.jobID,
@@ -2396,6 +2430,7 @@ public struct ClusterProvisioningOperations: Sendable {
             statusFile: submission.statusFile, adopted: submission.adopted,
             stillPending: true, verdict: verdict)
         outcome.adoptedFromSite = !adoptedNote.isEmpty
+        outcome.followedEarlierPlan = !earlierPlanNote.isEmpty
         return outcome
     }
 

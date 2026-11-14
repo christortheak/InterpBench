@@ -857,6 +857,26 @@ public struct ClusterLifecycleResult: Sendable, Equatable {
     public var schedulerState: String?
     public var observed: ClusterObservedState
     public var plan: ClusterLifecyclePlan
+    /// Set when a step of this invocation ran and reached a failure that the
+    /// caller has to see before it repeats the command: the step's own code,
+    /// its own sentence, and a repair that names this site. The state is
+    /// then `failed`, and `nextAction` is absent, so that nothing points at
+    /// a bare repeat. Today only the `bootstrapApply` step sets it: a
+    /// repeated `ensure` submits a new bootstrap job after a failed one.
+    public var failure: Failure?
+
+    /// A step's failure, as the envelope's `error` carries it.
+    public struct Failure: Sendable, Equatable {
+        public var code: String
+        public var reason: String
+        public var repairAction: String
+
+        public init(code: String, reason: String, repairAction: String) {
+            self.code = code
+            self.reason = reason
+            self.repairAction = repairAction
+        }
+    }
 
     public struct NextAction: Sendable, Equatable {
         public var verb: String
@@ -895,8 +915,10 @@ public struct ClusterLifecycleResult: Sendable, Equatable {
         schedulerJobID: String? = nil,
         schedulerState: String? = nil,
         observed: ClusterObservedState,
-        plan: ClusterLifecyclePlan
+        plan: ClusterLifecyclePlan,
+        failure: Failure? = nil
     ) {
+        self.failure = failure
         self.operationID = operationID
         self.siteID = siteID
         self.siteName = siteName

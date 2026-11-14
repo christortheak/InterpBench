@@ -218,6 +218,74 @@ struct ProfileValidateReportTests {
                 == ["runRoot"])
     }
 
+    /// **Second review 8.** The byte cap is counted once for a real report.
+    /// A report has one inner line that is `}` before its last line, and
+    /// with the nearest end tried first the report was handed to the decoder
+    /// twice, so a report over half the cap was unreadable. The end at the
+    /// start's own indentation is tried first now: a report alone in the
+    /// output is read up to the cap, and one over the cap is not found,
+    /// which is unreadable and never a pass.
+    @Test func aReportUpToTheByteCapIsRead() throws {
+        func report(checks: Int) throws -> [String] {
+            let message = String(repeating: "a long finding ", count: 700)   // 10.5 KB
+            return try printedReport(
+                (0..<checks).map { index in
+                    ["name": "check\(index)", "status": "warn", "message": message]
+                })
+        }
+        func size(_ lines: [String]) -> Int { lines.reduce(0) { $0 + $1.utf8.count + 1 } }
+        let cap = ProfileValidateReport.decodedByteLimit
+
+        // Well over half the cap, which is where a report stopped being read.
+        let large = try report(checks: 560)
+        #expect(size(large) > cap * 2 / 3 && size(large) < cap, "\(size(large))")
+        let found = try #require(ProfileValidateReport.find(inLines: large))
+        #expect(found.lines == 0..<large.count)
+        #expect(found.report.findings.count == 560)
+        // With a banner before it and a parting line after it, too.
+        let among = ["Welcome", "{", "motd"] + large + ["logout"]
+        #expect(ProfileValidateReport.find(inLines: among)?.lines == 3..<(3 + large.count))
+
+        // Over the cap: not found, so the reading is not a read report.
+        let over = try report(checks: 800)
+        #expect(size(over) > cap, "\(size(over))")
+        #expect(ProfileValidateReport.find(inLines: over) == nil)
+        #expect(!ProfileValidationReading(outputLines: over).wasRead)
+    }
+
+    /// **Second review 8.** A line of the text form that ends in a carriage
+    /// return is still that line: the count line is the count line, and a
+    /// finding's message does not carry the carriage return. A shell that
+    /// was given a terminal ends every line with one.
+    @Test func theTextFormIsReadWhenItsLinesEndInACarriageReturn() {
+        #expect(ProfileValidationReading.isCountLine("0 failure(s), 1 warning(s)\r"))
+        #expect(ProfileValidationReading.isCountLine("  2 failure(s), 14 warning(s) \r"))
+        #expect(!ProfileValidationReading.isCountLine("0 failure(s), 1 warning(s)\r extra"))
+        let reading = ProfileValidationReading(outputLines: [
+            "OK   profile: cluster/login/slurm\r",
+            "WARN bind: binds 0.0.0.0 (non-loopback) for the daemon-in-a-job topology\r",
+            "0 failure(s), 1 warning(s)\r",
+        ])
+        #expect(reading.source == .textLines)
+        #expect(reading.wasRead)
+        #expect(reading.findings == [
+            ClusterProfileValidationFinding(
+                code: "bind", severity: .warning,
+                message: "binds 0.0.0.0 (non-loopback) for the daemon-in-a-job topology")
+        ])
+        // A check line that is one word and a carriage return is that word.
+        #expect(ProfileValidateLine.classify("OK\r").kind == .ok)
+        #expect(ProfileValidateLine.classify("FAIL\r").kind == .fail)
+        #expect(ProfileValidateLine.classify("OKAY\r").kind == .other)
+        // The machine form with a carriage return on every line is read, as
+        // it was.
+        let printed = (try? EngineReportFixture.load().printed) ?? []
+        #expect(!printed.isEmpty)
+        #expect(
+            ProfileValidateReport.find(inLines: printed.map { $0 + "\r" })?.report.findings.count
+                == 16)
+    }
+
     /// **Final review 7.** The search is bounded. A banner of thousands of
     /// pretty-printed brace lines used to cost eight seconds at 4,000 lines
     /// and a minute at 8,000. The report after such a banner is still found,

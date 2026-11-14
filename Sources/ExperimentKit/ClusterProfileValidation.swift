@@ -216,7 +216,8 @@ public struct ProfileValidateReport: Decodable, Sendable, Equatable {
     ///
     /// The LAST run that decodes is the report: the engine prints after the
     /// login shell's banner, so the latest start is tried first, against the
-    /// nearest end first.
+    /// nearest end first, and against the ends at its own indentation before
+    /// the others (a document's two braces are printed at one indentation).
     ///
     /// A document on one line is read too, and when both forms are found the
     /// later one is the report.
@@ -281,19 +282,40 @@ public struct ProfileValidateReport: Decodable, Sendable, Equatable {
             return low
         }
 
+        /// The white space a line begins with. A document's closing brace is
+        /// printed at its opening brace's indentation, and the braces inside
+        /// it are printed deeper.
+        func indentation(_ index: Int) -> Substring {
+            lines[index].prefix { $0 == " " || $0 == "\t" }
+        }
+        let endIndentations = ends.map(indentation)
+        // The ends are tried in two rounds for each start: the ones at the
+        // start's own indentation first, then the others, each nearest
+        // first. For a real report the first one tried is its own closing
+        // brace, so its bytes are counted against the cap once and a report
+        // up to the cap is read. Tried nearest first alone, the one inner
+        // `}` line a report holds came first, and the report was counted
+        // twice.
+        let rounds = [true, false]
+
         // 1. The document as it stands: latest start first, nearest end first.
         var whole: Located?
         search: for start in starts.reversed() {
             let checksLine = nextChecksLine[start + 1]
             guard checksLine < lines.count else { continue }
-            for position in firstEnd(after: checksLine)..<ends.count {
-                let end = ends[position]
-                guard mayTry(bytes: bytesBefore[end + 1] - bytesBefore[start]) else {
-                    break search
-                }
-                if let report = decode(lines[start...end].joined(separator: "\n")) {
-                    whole = Located(report: report, lines: start..<(end + 1), interleaved: [])
-                    break search
+            let own = indentation(start)
+            for atOwnIndentation in rounds {
+                for position in firstEnd(after: checksLine)..<ends.count
+                where (endIndentations[position] == own) == atOwnIndentation {
+                    let end = ends[position]
+                    guard mayTry(bytes: bytesBefore[end + 1] - bytesBefore[start]) else {
+                        break search
+                    }
+                    if let report = decode(lines[start...end].joined(separator: "\n")) {
+                        whole = Located(
+                            report: report, lines: start..<(end + 1), interleaved: [])
+                        break search
+                    }
                 }
             }
         }
@@ -324,17 +346,22 @@ public struct ProfileValidateReport: Decodable, Sendable, Equatable {
             let checksLine = nextChecksLine[start + 1]
             let foreignLine = nextForeignLine[start + 1]
             guard checksLine < lines.count, foreignLine < lines.count else { continue }
-            for position in firstEnd(after: max(checksLine, foreignLine))..<ends.count {
-                let end = ends[position]
-                guard mayTry(bytes: bytesBefore[end + 1] - bytesBefore[start]) else {
-                    return nil
-                }
-                let inside = lines[(start + 1)..<end]
-                let foreign = inside.filter { !Self.isIndented($0) }
-                let kept = [lines[start]] + inside.filter(Self.isIndented) + [lines[end]]
-                if let report = decode(kept.joined(separator: "\n")) {
-                    return Located(
-                        report: report, lines: start..<(end + 1), interleaved: foreign)
+            let own = indentation(start)
+            for atOwnIndentation in rounds {
+                for position in firstEnd(after: max(checksLine, foreignLine))..<ends.count
+                where (endIndentations[position] == own) == atOwnIndentation {
+                    let end = ends[position]
+                    guard mayTry(bytes: bytesBefore[end + 1] - bytesBefore[start]) else {
+                        return nil
+                    }
+                    let inside = lines[(start + 1)..<end]
+                    let foreign = inside.filter { !Self.isIndented($0) }
+                    let kept =
+                        [lines[start]] + inside.filter(Self.isIndented) + [lines[end]]
+                    if let report = decode(kept.joined(separator: "\n")) {
+                        return Located(
+                            report: report, lines: start..<(end + 1), interleaved: foreign)
+                    }
                 }
             }
         }
@@ -346,7 +373,8 @@ public struct ProfileValidateReport: Decodable, Sendable, Equatable {
     static let triedPairLimit = 2_000
 
     /// The most text, in bytes, `find` hands to the decoder in all. A report
-    /// is a few tens of kilobytes.
+    /// is a few tens of kilobytes, and it is counted once, so a report alone
+    /// in the output is read up to this size.
     static let decodedByteLimit = 8_000_000
 
     private static func isIndented(_ line: String) -> Bool {
@@ -474,8 +502,10 @@ struct ProfileValidationReading: Sendable, Equatable {
     }
 
     /// The line that ends the engine's text form: `2 failure(s), 5 warning(s)`.
+    /// With a carriage return after it too: a shell that was given a
+    /// terminal ends every line with one.
     static func isCountLine(_ line: String) -> Bool {
-        line.trimmingCharacters(in: .whitespaces).range(
+        line.trimmingCharacters(in: .whitespacesAndNewlines).range(
             of: #"^[0-9]+ failure\(s\), [0-9]+ warning\(s\)$"#, options: .regularExpression)
             != nil
     }
@@ -505,8 +535,9 @@ struct ProfileValidationReading: Sendable, Equatable {
         case .fail: severity = .failure
         case .ok, .other: return nil
         }
-        // Past the status word and the spaces after it.
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        // Past the status word and the spaces after it. A carriage return at
+        // the end of the line is not part of the message.
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
         let afterStatus: Substring = trimmed.drop(while: { !$0.isWhitespace })
         let body: Substring = afterStatus.drop(while: { $0.isWhitespace })
         guard let separator = body.range(of: ": ") else {
