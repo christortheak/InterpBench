@@ -741,6 +741,75 @@ struct ClusterEnvironmentFileComparisonTests {
         }
     }
 
+    /// **Final review 5.** The seven installed lines the review found shown
+    /// as written, each as a whole line of a file. Five are now masked: a
+    /// password after an empty user in a URL, a token given as a URL's user,
+    /// a `--token` flag with a space, an authorization header's scheme, and
+    /// a name with `CRED` in it. (The shapes are assembled here, so that
+    /// this file holds nothing a secret scanner would stop on.)
+    @Test func theReviewsCredentialShapesAreMasked() throws {
+        let word = "hunter" + "2"
+        let asUser = "gl" + "pat-abcdefghij0123456789"
+        let masked: [(line: String, secret: String)] = [
+            ("export REDIS_URL=redis://:\(word)@cache.example:6379/0", word),
+            ("export GIT_URL=https://\(asUser)@gitlab.example/x.git", asUser),
+            ("export EXTRA_ARGS=\"--token \(word)\(word)\"", word),
+            ("export HDR=\"Authorization: Bearer abc123def456\"", "abc123def456"),
+            ("export CREDS=user:\(word)", word),
+        ]
+        for (line, secret) in masked {
+            let report = compare(line + "\n", "export OTHER=1\n")
+            let variable = try #require(report.onlyOnSite.first, "\(line.prefix(18))")
+            #expect(variable.masked, "\(variable.name)")
+            #expect(variable.value == "<masked>", "\(variable.name)")
+            let text = try json(report) + report.differenceLines.joined(separator: "\n")
+                + (report.advisory(code: .environmentFileDrift, siteID: "s") ?? "")
+            #expect(!text.contains(secret), "\(variable.name) leaked")
+        }
+        // The rule behind each, on its own.
+        for value in [
+            "redis://:\(word)@cache.example:6379/0",
+            "https://\(asUser)@gitlab.example/x.git",
+            "--token \(word)\(word)", "--password=\(word)", "--api-token \(word)",
+            "Authorization: Bearer abc123def456", "Authorization: Basic dXNlcjpwYXNz",
+        ] {
+            #expect(ClusterEnvironmentRenderer.looksLikeCredential(value), "\(value.prefix(14))")
+        }
+        #expect(ClusterEnvironmentRenderer.isSecretLikeName("CREDS"))
+        #expect(ClusterEnvironmentRenderer.isSecretLikeName("aws_creds_profile"))
+        // `CRED` masks for display only: what `environment.extraExports`
+        // refuses is as it was.
+        #expect(ClusterEnvironmentRenderer.secretWord(inDeclaredName: "CREDS") == nil)
+        #expect(!ClusterEnvironmentRenderer.secretNameWords.contains("CRED"))
+        #expect(ClusterEnvironmentRenderer.secretWord(inDeclaredName: "AWS_CREDENTIALS")
+            == "CREDENTIAL")
+
+        // Not caught by the new rules: a flag that names where a secret is,
+        // a short user in a URL, a host and port, and ordinary words.
+        for value in [
+            "--token-file /work/examplelab/token", "--password-stdin", "--partition=gpu",
+            "https://someone@git.example/x.git", "https://proxy.example:3128",
+            "http://user@proxy.example", "a basic-auth proxy", "a basic setup", "Basic",
+            "Bearer", "BasicAuth on",
+        ] {
+            #expect(!ClusterEnvironmentRenderer.looksLikeCredential(value), "\(value)")
+        }
+
+        // Two of the review's seven have no shape that a rule here
+        // recognizes, and are still shown as written: a password that holds
+        // a slash, and a secret that is a folder of a URL. Masking is a
+        // fence, not a detector. A rule that catches either changes these
+        // two lines knowingly.
+        for line in [
+            "export IDX=https://user:pa/ss@host/simple",
+            "export HOOK=https://hooks.chat.example/services/T00000000/B00000000/"
+                + "abcdefghijklmnopqrstuvwx",
+        ] {
+            let report = compare(line + "\n", "export OTHER=1\n")
+            #expect(report.onlyOnSite.first?.masked == false, "\(line.prefix(18))")
+        }
+    }
+
     /// What the plan tells a person to do must be possible. A variable only
     /// the site sets is told to be declared only when the profile would
     /// accept its name; one the profile refuses is said to be dropped by a

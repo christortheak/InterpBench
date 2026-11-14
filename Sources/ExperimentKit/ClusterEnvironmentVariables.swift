@@ -143,9 +143,11 @@ extension ClusterEnvironmentRenderer {
     ///
     /// This is NOT the test `environment.extraExports` refuses a name by:
     /// that one is precise (`secretWord(inDeclaredName:)`), so that what a
-    /// plan tells a person to declare can be declared.
+    /// plan tells a person to declare can be declared. `CRED` is here and not
+    /// there: `CREDS` is masked when shown, and the refusal rule is unchanged.
     public static let secretLikeNameFragments = [
-        "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "KEY", "PASS", "PWD", "AUTH",
+        "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "CRED", "KEY", "PASS", "PWD",
+        "AUTH",
     ]
 
     /// The first fragment that makes `name` look like a secret, in any case;
@@ -187,8 +189,9 @@ extension ClusterEnvironmentRenderer {
 
     /// Shapes a VALUE can have that mark it as a credential whatever its
     /// variable is called: the prefixes common API tokens carry, a
-    /// private-key header, a user and password inside a URL, and a long run
-    /// of hexadecimal. The name test above is the rule; this is a second
+    /// private-key header, a password or a token inside a URL, an
+    /// authorization header's scheme, a token or password flag, and a long
+    /// run of hexadecimal. The name test above is the rule; this is a second
     /// fence behind it, for a site that keeps a token under a name with none
     /// of the fragments. It can only mask MORE — a value that merely looks
     /// like one is hidden, and its variable and field are still named.
@@ -199,8 +202,20 @@ extension ClusterEnvironmentRenderer {
         #"(^|[^A-Za-z0-9])AKIA[0-9A-Z]{16}([^A-Za-z0-9]|$)"#,
         #"(^|[^A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{10,}"#,
         #"-----BEGIN [A-Z ]*PRIVATE KEY-----"#,
-        // `scheme://user:password@host` — a proxy or a package index.
-        #"://[^/\s:@]+:[^/\s@]+@"#,
+        // `scheme://user:password@host`: a proxy or a package index. The
+        // user may be empty (`redis://:password@host`).
+        #"://[^/\s:@]*:[^/\s@]+@"#,
+        // `scheme://<20 or more characters>@host`: a token given as the user,
+        // which is how a package index or a git host takes one.
+        #"://[^/\s:@]{20,}@"#,
+        // `Bearer <token>` or `Basic <credentials>`: an authorization header
+        // kept in a variable. The scheme as it is written in a header, as a
+        // word of its own, with something after it.
+        #"(^|[^A-Za-z0-9])(Bearer|Basic)[ \t]+[^\s"']"#,
+        // `--token <value>`, `--password=<value>`, and a flag that ends in
+        // either word (`--api-token`). A flag that goes on (`--token-file`,
+        // `--password-stdin`) names where a secret is, and is not one.
+        #"(^|[^A-Za-z0-9-])--(?i:[a-z0-9_-]*(token|password))(=|[ \t]+)[^\s"']"#,
         // A long run of hexadecimal: a digest-shaped key.
         #"(^|[^0-9A-Fa-f])[0-9A-Fa-f]{32,}([^0-9A-Fa-f]|$)"#,
     ]
