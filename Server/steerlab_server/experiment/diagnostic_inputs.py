@@ -32,6 +32,22 @@ class CustomCodeRefusal(archives.Refusal):
         self.repair_action = repair_action
 
 
+class PlanChanged(archives.Refusal):
+    """Packaging declined: the inputs are not the ones the reviewed plan
+    lists. The family's code, and a repair about the review."""
+
+    repair_action = ('Run `science input-plan <request.json>` again, with `--lens-reference` if the request is '
+                     'packaged with it, review what it lists, and pass its planSHA256 to `science package`.')
+
+
+class StagedRequestRefusal(archives.Refusal):
+    """The local note of a staged request could not be written as asked."""
+
+    def __init__(self, message, repair_action):
+        super().__init__(message)
+        self.repair_action = repair_action
+
+
 class _Uncheckable(Exception):
     """A file too large to parse whole that is not JSON Lines."""
 
@@ -303,7 +319,7 @@ def package(request, root, destination, expected, acknowledge=None, lens_referen
     from . import custom_code
     lens_reference = bool(lens_reference)
     reviewed = plan(request, root, lens_reference)
-    if reviewed['planSHA256'] != expected: raise archives.Refusal('Input source plan changed; re-review before packaging.')
+    if reviewed['planSHA256'] != expected: raise PlanChanged('Input source plan changed; re-review before packaging.')
     block = reviewed.get('customCode')
     named = [part.strip() for part in (acknowledge or '').split(',') if part.strip()]
     if named and not block:
@@ -345,7 +361,10 @@ def save_stage_reference(digest, root):
     import re
     import tempfile
     if not isinstance(digest, str) or not re.fullmatch('[0-9a-f]{64}', digest):
-        raise archives.Refusal('Use the inputBundleSHA256 returned by staging.')
+        raise StagedRequestRefusal(
+            'Use the inputBundleSHA256 returned by staging.',
+            'Stage the archive with science-stage and give the inputBundleSHA256 it returns: 64 lowercase '
+            'hexadecimal characters.')
     root = Path(root).resolve(strict=True)
     directory = archives.ordinary(root, '.steerlab/diagnostic-requests', missing=True)
     directory.mkdir(parents=True, exist_ok=True)
@@ -356,6 +375,9 @@ def save_stage_reference(digest, root):
         try: archives.publish_file(source, destination)
         except FileExistsError:
             if destination.read_bytes() != data:
-                raise archives.Refusal('The saved staged request differs; inspect it before planning.')
+                raise StagedRequestRefusal(
+                    'The saved staged request differs; inspect it before planning.',
+                    f'Inspect .steerlab/diagnostic-requests/{digest}.json in the workspace. If it is not the '
+                    'note of this staged request, move it aside and stage the archive again.')
     return {'localRequestPath': str(destination), 'request': {'inputBundleSHA256': digest},
             'nextAction': 'Pass localRequestPath as the positional request file to science-plan, then science-submit with the reviewed planSHA256 on the same controller.'}

@@ -3,12 +3,20 @@ import json
 from pathlib import Path
 from ..cli_envelope import CLIResult
 from ..experiment import diagnostic_archives as archives, paths, science_catalog
+from . import science_files
 
 
 def validate(invocation, count):
-    if (len(invocation.positionals) != count or any(flag not in invocation.flags for flag in invocation.spec.required_flags)
-        or any(len(values) != 1 for values in invocation.flags.values())):
-        raise archives.MalformedRequest('Supply exactly the declared positionals and required flags once, including explicit removal confirmation.')
+    """An incomplete command line is refused by name: the positional it
+    lacks, each required flag it lacks, and each flag given twice. Swift twin:
+    ``DiagnosticArguments.init``."""
+    spec = invocation.spec
+    missing = [flag for flag in spec.required_flags if flag not in invocation.flags]
+    repeated = [flag for flag, values in invocation.flags.items() if len(values) != 1]
+    if len(invocation.positionals) != count or missing or repeated:
+        raise science_files.usage(spec.label, (spec.positional or '<argument>') if count else '',
+                                  len(invocation.positionals), missing, repeated,
+                                  verb=spec.verb if spec.family == 'science' else None)
 
 
 def refusal_fields(exc):
@@ -27,6 +35,129 @@ def refusal_fields(exc):
     code = (getattr(exc, 'code', None) or getattr(exc, 'gate', None)
             or ('usage' if malformed else archives.Refusal.code))
     return {'code': code, 'state': 'blocked' if malformed else 'refused'}
+
+
+#: The verbs that are about the custody of an archive or of evidence:
+#: importing it, verifying it, and listing it here, and, through a runner,
+#: staging, exporting, fetching, and cleaning up. A refusal there that names no
+#: repair of its own keeps the archive family's sentence
+#: (``archives.Refusal.repair_action``), which is about exactly that. Every
+#: other verb's refusal gets a repair about what that verb was asked.
+CUSTODY_ACTIONS = frozenset({'import', 'verify-custody', 'custody',
+                             'science-stage', 'science-export', 'science-fetch', 'cleanup-plan', 'cleanup-apply'})
+
+#: A missing or nonordinary input (``archives.PathRefusal``) outside the
+#: custody verbs: the reason names the path, and it is a path in the workspace.
+INPUT_PATH_REPAIR = ('Put the file or folder the reason names in the workspace as an ordinary file or folder, not '
+                     'a symbolic link, or correct the path that names it. Then run the command again. A path '
+                     'inside a request, an answers file, or a roster is read from the workspace folder.')
+
+#: A request this client's planner cannot read
+#: (``scientific_execution.ScientificRefusal``, raised here by the request's
+#: own reader). That class's repair is about a staged request on a runner, and
+#: planning and packaging happen before anything is staged.
+REQUEST_SHAPE_CODE = 'scientificExecutionRefused'
+REQUEST_SHAPE_REPAIR = ('Correct the request file, or publish it again with `science draft` and `science publish`: '
+                        '`science operation <operation>` shows the parameters an operation takes. Then run '
+                        '`science input-plan <request.json>` again.')
+
+#: What to do about a refusal that names no repair of its own, by the verb
+#: that was asked. Each can be carried out as written, with the reason.
+ACTION_REPAIRS = {
+    'input-plan': ('Correct what the reason names, in the request file or in the workspace files the request '
+                   'names, then run `science input-plan <request.json>` again.'),
+    'package': ('Correct what the reason names, then run `science input-plan <request.json>` again, review what '
+                'it lists, and pass its planSHA256 to `science package`.'),
+    'draft': ('Correct what the reason names, in the answers file or in the workspace files the answers name, '
+              'then run `science draft <operation> --answers <answers.json>` again. `science interview '
+              '<operation>` shows each question and field.'),
+    'publish': ('Correct what the reason names, review a fresh `science draft <operation> --answers '
+                '<answers.json>`, and pass its planSHA256 to `science publish`.'),
+    'sae-check': ('Correct what the reason names in the roster, then run `science sae-check <roster-path>` '
+                  'again. The roster path is read from the workspace folder.'),
+    'sae-show': ('Correct what the reason names, then run `science sae-show <qualification-path>` again. The '
+                 'path is read from the workspace folder.'),
+    'sae-pin-plan': ('Correct what the reason names, then run `science sae-pin-plan <roster-path> --experiment '
+                     '<experiment>` again. The roster path is read from the workspace folder.'),
+    'sae-pin': ('Correct what the reason names, review a fresh `science sae-pin-plan <roster-path> --experiment '
+                '<experiment>`, and pass its planSHA256 to `science sae-pin`.'),
+    'science-call': ('Correct what the reason names in the request document, then run the command again. '
+                     '`science operation <operation>` shows what each action takes.'),
+}
+#: For an action that is not a ``science`` verb (the app and the bridge have a few).
+GENERIC_REPAIR = 'Correct what the reason names, then run the command again.'
+#: For a request in the wrong shape that names no repair of its own.
+SHAPE_REPAIR = ('Use the `science` verbs, which build this request: `science --help` lists them, and `science '
+                '<verb> --help` shows what one takes.')
+
+
+def _is_science_verb(action):
+    from .science_commands import VERB_SPECS
+    return any(spec.verb == action for spec in VERB_SPECS)
+
+
+def repair_for(exc, action):
+    """The repair a declined action carries, on BOTH clients: the Python
+    client's verbs below, and the Mac through the bridge. The one place it is
+    chosen.
+
+    A refusal that names its own repair keeps it. One that names none used to
+    get the archive family's sentence about the custody of a remote archive,
+    whatever had gone wrong. That sentence now stays where it is true (the
+    :data:`CUSTODY_ACTIONS`); elsewhere the repair is about the verb that was
+    asked (:data:`ACTION_REPAIRS`)."""
+    own = getattr(exc, 'repair_action', None) or getattr(exc, 'repair', None)
+    if (action in ('input-plan', 'package') and getattr(exc, 'code', None) == REQUEST_SHAPE_CODE
+            and own == getattr(type(exc), 'repair_action', None)):
+        return REQUEST_SHAPE_REPAIR
+    if own and own != archives.Refusal.repair_action:
+        return own
+    if isinstance(exc, (archives.MalformedRequest, science_catalog.ScienceRefusal)):
+        return (science_files.usage_repair(f'science {action}') if action and _is_science_verb(action)
+                else SHAPE_REPAIR)
+    if action in CUSTODY_ACTIONS:
+        return archives.Refusal.repair_action
+    if isinstance(exc, archives.PathRefusal):
+        return INPUT_PATH_REPAIR
+    if action in ACTION_REPAIRS:
+        return ACTION_REPAIRS[action]
+    if action and _is_science_verb(action):
+        return (f'Correct what the reason names, then run `science {action}` again. `science {action} --help` '
+                'shows what the command takes.')
+    return GENERIC_REPAIR
+
+
+def reason_for(exc):
+    """What a declined action says happened, in words: the operating system's
+    own sentence without Python's ``[Errno 2]`` in front of it, and a missing
+    field by name instead of a bare quoted key."""
+    if isinstance(exc, OSError) and exc.errno is not None and exc.strerror:
+        named = ' -> '.join(str(name) for name in (exc.filename, exc.filename2) if name is not None)
+        return f'{exc.strerror}: {named}' if named else str(exc.strerror)
+    if isinstance(exc, KeyError) and len(exc.args) == 1 and isinstance(exc.args[0], str):
+        return f"A record this command read has no '{exc.args[0]}' field."
+    return str(exc)
+
+
+#: The flag that carries a field on the command line, where one always does.
+#: Swift twin: ``DiagnosticWorkspaceCLI.flagFields``.
+_FIELD_FLAGS = {'planSHA256': '--plan-sha256', 'archiveSHA256': '--sha256', 'destination': '--destination',
+                'customCodeSHA256': '--custom-code-sha256'}
+
+
+def _fields_refusal(action, lacking, unexpected):
+    """A request whose fields are not the action's: which are missing or
+    empty, by name, and how to get the one a review gives."""
+    verb = action != 'staged-request'
+    command = f'science {action}' if verb else 'The staged-request action'
+    named = [f'{field} ({_FIELD_FLAGS[field]})' if field in _FIELD_FLAGS else field for field in lacking]
+    sentences = []
+    if lacking: sentences.append(f'{command} needs a nonempty {science_files.listed(named)}.')
+    if unexpected: sentences.append(f'{command} does not take {science_files.listed(unexpected)}.')
+    refusal = archives.MalformedRequest(' '.join(sentences))
+    refusal.repair_action = (science_files.usage_repair(command, action, 'planSHA256' in lacking) if verb
+                             else 'Stage the archive with science-stage, which builds this request.')
+    return refusal
 
 
 def workspace_action(action, payload):
@@ -71,8 +202,10 @@ def workspace_action(action, payload):
     fields = required[action] | {'workspaceRoot'}
     optional = {'import': {'expectedContext'}, 'report': {'out'}, 'input-plan': {'lensReference'},
                 'package': {'customCodeSHA256', 'lensReference'}}.get(action, set())
-    if not fields <= payload.keys() or payload.keys() - fields - optional or any(not isinstance(payload[k], str) or not payload[k] for k in fields):
-        raise archives.MalformedRequest('Supply exactly the declared action fields as nonempty strings.')
+    lacking = sorted(k for k in fields if not isinstance(payload.get(k), str) or not payload[k])
+    unexpected = sorted(payload.keys() - fields - optional)
+    if lacking or unexpected:
+        raise _fields_refusal(action, lacking, unexpected)
     if type(payload.get('lensReference', False)) is not bool:
         raise archives.MalformedRequest('lensReference is true or false.')
     root = str(Path(payload['workspaceRoot']).resolve())
@@ -94,7 +227,7 @@ def workspace_action(action, payload):
         return policy_authoring.attach(settings, root, payload['planSHA256'])
     if action in ('measurements-review', 'measurements-save'):
         from ..experiment import probe_measurements
-        settings = json.loads(payload['settingsText'])
+        settings = science_files.loads(payload['settingsText'], science_files.SETTINGS)
         if action == 'measurements-review': return probe_measurements.review(payload['experiment'], settings, root)
         return probe_measurements.save(payload['experiment'], settings, root, payload['planSHA256'])
     if action in ('probe-list', 'probe-inspect'):
@@ -108,7 +241,8 @@ def workspace_action(action, payload):
         return save_stage_reference(payload['bundleSHA256'], root)
     if action in ('corpus-preview', 'corpus-publish'):
         from ..experiment import corpus_preparation
-        if action == 'corpus-preview': return corpus_preparation.preview(json.loads(payload['specText']), root)
+        if action == 'corpus-preview':
+            return corpus_preparation.preview(science_files.loads(payload['specText'], science_files.CORPUS_SPEC), root)
         return corpus_preparation.publish(payload['previewID'], payload['planSHA256'], payload['destination'], root)
     if action in ('artifact-plan', 'artifact-import'):
         from ..experiment import artifact_imports
@@ -122,19 +256,34 @@ def workspace_action(action, payload):
     if action in ('interview', 'draft', 'publish'):
         from ..experiment import method_authoring
         if action == 'interview': return method_authoring.interview(payload['operation'])
-        answers = json.loads(payload['answersText'])
+        answers = science_files.loads(payload['answersText'], science_files.ANSWERS)
         if action == 'draft': return method_authoring.draft(payload['operation'], answers, root)
         return method_authoring.publish(payload['operation'], answers, root, payload['destination'], payload['planSHA256'])
     if action in ('input-plan', 'package'):
         from ..experiment import diagnostic_inputs
-        request = json.loads(Path(payload['requestFile']).read_bytes())
+        # The request file is read where it was named. A command line makes
+        # the path absolute before it gets here; a file that is not there is
+        # said in words, with the path that was looked for.
+        request = science_files.loads(science_files.read_bytes(payload['requestFile'], science_files.REQUEST),
+                                      science_files.REQUEST)
         # A request that refers to its lens (`--lens-reference`). Absent or
         # false is carry mode, called exactly as before the flag existed.
         mode = {'lens_reference': True} if payload.get('lensReference') is True else {}
         if action == 'input-plan': return diagnostic_inputs.plan(request, root, **mode)
+        import os
+        if os.path.lexists(science_files.absolute(payload['archivePath'])):
+            # The archive owner refuses this too, in the same sentence. It is
+            # said here first so that the repair is about `--archive`.
+            taken = archives.Refusal('Archive destination already exists; choose a new file.')
+            taken.repair_action = 'Give --archive a path where no file exists yet. The existing file was not changed.'
+            raise taken
         return diagnostic_inputs.package(request, root, payload['archivePath'], payload['planSHA256'],
                                          acknowledge=payload.get('customCodeSHA256'), **mode)
-    if action == 'import': return archives.import_evidence(payload['archivePath'], payload['archiveSHA256'], root, expected_context=payload.get('expectedContext'))
+    if action == 'import':
+        # An archive that is not at the path given is a path to correct. What
+        # is wrong with an archive that is there is custody's to say.
+        science_files.locate(payload['archivePath'], science_files.ARCHIVE)
+        return archives.import_evidence(payload['archivePath'], payload['archiveSHA256'], root, expected_context=payload.get('expectedContext'))
     if action == 'verify-custody': return {'verified': True, 'receipt': archives.verify(payload['receiptSHA256'], root), 'receiptSHA256': payload['receiptSHA256']}
     if action == 'custody': return archives.inventory(root)
     raise archives.MalformedRequest('Unknown diagnostic workspace operation.')
@@ -206,12 +355,12 @@ def local(invocation):
         payload = {'workspaceRoot': paths.project_root()}
         if verb.startswith('policy-'):
             if verb == 'policy-inspect': payload['path'] = value
-            elif verb != 'policy-list': payload['settingsText'] = Path(value).read_text()
+            elif verb != 'policy-list': payload['settingsText'] = science_files.read_text(value, science_files.SETTINGS)
             if verb in ('policy-publish', 'policy-attach'): payload['planSHA256'] = invocation.one('--plan-sha256')
         if verb.startswith('measurements-'):
-            payload.update(experiment=value, settingsText=Path(invocation.one('--settings')).read_text())
+            payload.update(experiment=value, settingsText=science_files.read_text(invocation.one('--settings'), science_files.SETTINGS))
             if verb == 'measurements-save': payload['planSHA256'] = invocation.one('--plan-sha256')
-        if verb == 'corpus-preview': payload['specText'] = Path(value).read_text()
+        if verb == 'corpus-preview': payload['specText'] = science_files.read_text(value, science_files.CORPUS_SPEC)
         if verb == 'corpus-publish': payload.update(previewID=value, destination=invocation.one('--destination'), planSHA256=invocation.one('--plan-sha256'))
         if verb in ('artifact-plan', 'artifact-import'): payload['descriptionFile'] = value
         if verb == 'artifact-import': payload['planSHA256'] = invocation.one('--plan-sha256')
@@ -219,18 +368,23 @@ def local(invocation):
         if verb in ('sae-pin-plan', 'sae-pin'): payload['experiment'] = invocation.one('--experiment')
         if verb == 'sae-pin': payload['planSHA256'] = invocation.one('--plan-sha256')
         if verb in ('interview', 'draft', 'publish'): payload['operation'] = value
-        if verb in ('draft', 'publish'): payload['answersText'] = Path(invocation.one('--answers')).read_text()
+        if verb in ('draft', 'publish'): payload['answersText'] = science_files.read_text(invocation.one('--answers'), science_files.ANSWERS)
         if verb == 'publish': payload.update(destination=invocation.one('--destination'), planSHA256=invocation.one('--plan-sha256'))
         if verb in ('input-plan', 'package'):
-            payload['requestFile'] = value
+            # Read from the caller's current directory unless absolute, and
+            # handed on absolute. A file that is not there is said here, with
+            # the path as typed and the path that was looked for.
+            payload['requestFile'] = science_files.locate(value, science_files.REQUEST)
             if invocation.has('--lens-reference'): payload['lensReference'] = True
         if verb == 'lens-copy':
             payload.update(lensID=value, fromWorkspace=str(Path(invocation.one('--from')).expanduser().absolute()))
             if invocation.has('--plan-sha256'): payload['planSHA256'] = invocation.one('--plan-sha256')
         if verb == 'package':
-            payload.update(archivePath=invocation.one('--archive'), planSHA256=invocation.one('--plan-sha256'))
+            archive = invocation.one('--archive')
+            payload.update(archivePath=science_files.absolute(archive) if archive else archive,
+                           planSHA256=invocation.one('--plan-sha256'))
             if invocation.has('--custom-code-sha256'): payload['customCodeSHA256'] = invocation.one('--custom-code-sha256')
-        if verb == 'import': payload.update(archivePath=value, archiveSHA256=invocation.one('--sha256'))
+        if verb == 'import': payload.update(archivePath=science_files.locate(value, science_files.ARCHIVE), archiveSHA256=invocation.one('--sha256'))
         if verb == 'verify-custody': payload['receiptSHA256'] = value
         if verb == 'report':
             payload['path'] = value
@@ -258,7 +412,7 @@ def local(invocation):
         raise ClientRefusal(code='artifactImportRefused', reason=str(exc), repair_action=exc.repair_action, state='refused') from exc
     except (ValueError, OSError, KeyError) as exc:
         # ScienceRefusal is a ValueError, and classified with the rest.
-        raise ClientRefusal(reason=str(exc), repair_action=getattr(exc, 'repair_action', archives.Refusal.repair_action),
+        raise ClientRefusal(reason=reason_for(exc), repair_action=repair_for(exc, invocation.spec.verb),
                             **refusal_fields(exc)) from exc
 
 
@@ -271,7 +425,9 @@ def remote(client, invocation, common):
         changed = verb not in ('cleanup-plan', 'science-call')
         if verb == 'science-call':
             from ..experiment.science_actions import request
-            document = json.loads(Path(invocation.one('--request')).read_bytes())
+            document = science_files.loads(
+                science_files.read_bytes(invocation.one('--request'), science_files.ACTION_REQUEST),
+                science_files.ACTION_REQUEST)
             action, _, _, _ = request(value, invocation.one('--action'), document)
             changed = action['method'] != 'GET'
             result = client.science_call(value, invocation.one('--action'), document)
@@ -306,4 +462,8 @@ def remote(client, invocation, common):
     except science_catalog.ScienceRefusal as exc:
         raise ClientRefusal(code=exc.code, reason=str(exc), repair_action=exc.repair_action) from exc
     except (ValueError, OSError, KeyError) as exc:
-        raise ClientRefusal(code='diagnosticTransportRefused', reason=str(exc), repair_action=archives.Refusal.repair_action) from exc
+        # A command line in the wrong shape says so in its code (`usage`, or
+        # the code of a file that is not there). Everything else these verbs
+        # decline themselves keeps the family's code.
+        code = exc.code if isinstance(exc, archives.MalformedRequest) else 'diagnosticTransportRefused'
+        raise ClientRefusal(code=code, reason=reason_for(exc), repair_action=repair_for(exc, invocation.spec.verb)) from exc

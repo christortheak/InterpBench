@@ -31,6 +31,9 @@ class ClientRuntimeMismatch(ValueError):
 def main():
     repair = RUNTIME_REPAIR
     identity = None
+    # Known once the request has been read and the two sides are the same
+    # source: a refusal after that is about this action, and its repair is too.
+    action = None
     # The package these sources were loaded from: what was actually hashed,
     # whatever the caller believes it put on the path.
     root = str(Path(__file__).resolve().parents[1])
@@ -50,8 +53,7 @@ def main():
                 raise ClientRuntimeMismatch('The identity check takes an empty payload.')
             print(json.dumps({'ok': True, 'clientSHA256': identity, 'clientRoot': root, 'result': {'changed': False}}))
             return 0
-        from ..experiment.diagnostic_archives import Refusal
-        repair = Refusal.repair_action
+        action = document['action'] if isinstance(document['action'], str) else None
         from .diagnostic_commands import bridge_action
         from ..experiment.strict_json import strict
         # Strict JSON, whatever the action answers: a number that is not
@@ -70,15 +72,21 @@ def main():
         # import is neither — nothing about the request was judged — and keeps
         # the `blocked` it has always had.
         fields = {'code': 'usage', 'state': 'blocked'}
+        reason = str(exc)
         if isinstance(exc, ImportError):
             repair = RUNTIME_REPAIR
         elif not isinstance(exc, ClientRuntimeMismatch):
             try:
-                from .diagnostic_commands import refusal_fields
+                # The repair and the sentence are chosen where the Python
+                # client's own verbs choose theirs, so both clients say the
+                # same thing about the same refusal.
+                from .diagnostic_commands import refusal_fields, repair_for, reason_for
                 fields = refusal_fields(exc)
+                repair = repair_for(exc, action)
+                reason = reason_for(exc)
             except ImportError:
                 repair = RUNTIME_REPAIR
-        print(json.dumps({'ok': False, 'clientSHA256': identity, 'clientRoot': root, 'reason': str(exc),
+        print(json.dumps({'ok': False, 'clientSHA256': identity, 'clientRoot': root, 'reason': reason,
                           'repairAction': repair, **fields}))
         # This adapter's own exit status is unchanged; the callers read `state`.
         return 65
