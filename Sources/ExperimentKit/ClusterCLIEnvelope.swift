@@ -192,8 +192,15 @@ public struct ClusterCLIEnvelope: Encodable, Sendable, Equatable {
     /// secret (the token never enters the command). It is printed as is; only
     /// `diagnose --redact` passes envelopes through `redacted()`.
     public var planTranscript: [String]?
-    /// Where a log lives on the far side — a path to read, not its contents.
+    /// Where a log lives on the far side.
     public var logPath: String?
+    /// `cluster controller logs`: the lines that were read from `logPath`,
+    /// oldest first, and how many (public issue #20). The text output prints
+    /// the lines; before this the envelope carried the path and the count in
+    /// its message, and not the lines. They are the controller's own output,
+    /// given as the text output gives them.
+    public var logLines: [String]?
+    public var logLineCount: Int?
     /// A file this verb wrote locally (`sites export`).
     public var outputPath: String?
     public var operations: [Operation]?

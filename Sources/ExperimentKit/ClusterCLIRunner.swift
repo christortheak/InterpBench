@@ -1259,6 +1259,11 @@ public struct ClusterCLIRunner: Sendable {
         _ invocation: ClusterCLIInvocation,
         emit: @escaping @Sendable (String) -> Void
     ) async throws -> ClusterCLIEnvelope {
+        // The parser refuses this pair; a caller that builds the invocation
+        // itself is refused here, before anything is opened that never ends.
+        if invocation.follow, invocation.json {
+            throw ClusterCLIError.followWithJSON(siteReference: invocation.siteReference)
+        }
         let site = try resolveSite(invocation)
         guard let jobID = invocation.jobID
             ?? operationStore.lastControllerJobID(forSite: site.id)
@@ -1273,10 +1278,12 @@ public struct ClusterCLIRunner: Sendable {
             return envelope
         }
         let path = ClusterProvisioner.controllerLogHint(jobID: jobID, site: site.profile)
+        let limit = Self.controllerLogTailLines
         let argv = ClusterProvisioner.sshRemoteArgv(
             site: site.profile,
             remoteWords: invocation.follow
-                ? ["tail", "-n", "200", "-f", path] : ["tail", "-n", "200", path])
+                ? ["tail", "-n", String(limit), "-f", path]
+                : ["tail", "-n", String(limit), path])
         guard !argv.isEmpty else {
             return envelope(
                 invocation, site: site, state: .blocked,
@@ -1289,18 +1296,43 @@ public struct ClusterCLIRunner: Sendable {
             result = await shell.run(argv)
             for line in result.lines { emit(line) }
         }
+        var message: String
+        if result.succeeded {
+            message = "tailed \(result.lines.count) line(s) of controller job \(jobID)"
+            if !invocation.follow, result.lines.count >= limit {
+                // A full tail is the end of a longer log, and the reader
+                // should know there is more above it.
+                message += " (the last \(limit); earlier lines are in the file at logPath)"
+            }
+        } else {
+            // Why, in the command's own words: `tail` says which file it
+            // could not open.
+            message = "could not read the controller log (exit \(result.exitCode))"
+            if let said = result.lines.last(where: {
+                !$0.trimmingCharacters(in: .whitespaces).isEmpty
+            }) {
+                message += ": \(said.trimmingCharacters(in: .whitespaces))"
+            }
+        }
         var envelope = self.envelope(
             invocation, site: site,
-            state: result.succeeded ? .ready : .degraded,
-            message: result.succeeded
-                ? "tailed \(result.lines.count) line(s) of controller job \(jobID)"
-                : "could not read the controller log (exit \(result.exitCode))")
+            state: result.succeeded ? .ready : .degraded, message: message)
         envelope.schedulerJobID = jobID
         envelope.logPath = path
         envelope.command = argv
+        if result.succeeded, !invocation.follow {
+            // The lines themselves (public issue #20). They were printed in
+            // text mode and left out of the envelope, so an agent reading
+            // `--json` got a path it could not read and a count.
+            envelope.logLines = result.lines
+            envelope.logLineCount = result.lines.count
+        }
         if !result.succeeded { envelope.retryAfterSeconds = 15 }
         return envelope
     }
+
+    /// How many lines `controller logs` reads from the end of the log.
+    static let controllerLogTailLines = 200
 
     private func controllerStop(
         _ invocation: ClusterCLIInvocation
@@ -1624,6 +1656,7 @@ extension ClusterCLIEnvelope {
         copy.endpoint = endpoint.map(redact)
         copy.serverBuild = serverBuild.map(redact)
         copy.logPath = logPath.map(redact)
+        copy.logLines = logLines.map { $0.map(redact) }
         copy.outputPath = outputPath.map(redact)
         copy.command = command.map { $0.map(redact) }
         copy.planTranscript = planTranscript.map { $0.map(redact) }

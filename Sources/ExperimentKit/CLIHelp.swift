@@ -266,7 +266,8 @@ public enum CLIFlagVocabulary {
             + "refuses and the python-hf-transformers engine runs.",
         "--file-slug":
             "Name the compiled scenario file (default: the study's name).",
-        "--follow": "Keep reading the log as it grows.",
+        "--follow":
+            "Keep printing the log as it grows, until interrupted. Not with --json.",
         "--force":
             "Skip the evidence gates and stamp the manifest freezeForced, "
             + "with the skipped gates in forcedGatesSkipped, permanently.",
