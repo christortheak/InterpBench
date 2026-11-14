@@ -828,10 +828,10 @@ public struct ExperimentCLIRunner: Sendable {
     /// JSON mode, with the client's own code and repair — the answer the
     /// Python client's `science` verbs give the same request. Human mode keeps
     /// exit 1, like every other refusal. A request in the wrong shape does
-    /// not arrive here (it is the `blocked` malformed invocation), with one
-    /// exception: a file named on the command line that is not there or
-    /// cannot be read carries its own code, and says `blocked` (64 in JSON
-    /// mode) in its own `state`.
+    /// not arrive here: it is the `blocked` malformed invocation. A file
+    /// named on the command line that is not there, or cannot be read, does:
+    /// it carries its own code, and says `notFound` (66 in JSON mode) in its
+    /// own `state`.
     func outcome(
         for refusal: DiagnosticWorkspace.Refusal, namespace: String, verb: String
     ) -> ExperimentCLIOutcome {

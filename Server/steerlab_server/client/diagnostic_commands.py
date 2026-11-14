@@ -1,6 +1,7 @@
 """Local custody owners and remote transport adapters for the portable client."""
 import json
 import os
+import re
 from pathlib import Path
 from ..cli_envelope import CLIResult
 from ..experiment import diagnostic_archives as archives, paths, science_catalog
@@ -28,10 +29,13 @@ def refusal_fields(exc):
 
     A request in the wrong shape — :class:`~..experiment.diagnostic_archives.MalformedRequest`,
     or an unknown method or operation name — is ``blocked`` (64): nothing
-    ran, and the repair is to retype it. Anything else an action declines is
-    ``refused`` (65): the request was well formed, and what it names (a run
-    folder with no report, an archive that fails custody, a changed plan)
-    needs repairing first."""
+    ran, and the repair is to retype it. A file named for the verb to read
+    that is not there, or cannot be read, is ``notFound`` (66), with its own
+    code. Anything else an action declines is ``refused`` (65): the request
+    was well formed, and what it names (a run folder with no report, an
+    archive that fails custody, a changed plan) needs repairing first."""
+    if isinstance(exc, science_files.FileRefusal):
+        return {'code': exc.code, 'state': science_files.STATE}
     malformed = isinstance(exc, (archives.MalformedRequest, science_catalog.ScienceRefusal))
     code = (getattr(exc, 'code', None) or getattr(exc, 'gate', None)
             or ('usage' if malformed else archives.Refusal.code))
@@ -131,20 +135,40 @@ def repair_for(exc, action):
 
 def reason_for(exc):
     """What a declined action says happened, in words: the operating system's
-    own sentence without Python's ``[Errno 2]`` in front of it, and a missing
-    field by name instead of a bare quoted key."""
+    own sentence without Python's ``[Errno 2]`` in front of it, and a key that
+    was not found by name instead of a bare quoted word.
+
+    A ``KeyError`` carries whatever was looked up: a field of a record, a
+    name, or a sentence someone wrote. Only a single word is said to be a key
+    that was not found; anything else is the exception's own text."""
     if isinstance(exc, OSError) and exc.errno is not None and exc.strerror:
         named = ' -> '.join(str(name) for name in (exc.filename, exc.filename2) if name is not None)
         return f'{exc.strerror}: {named}' if named else str(exc.strerror)
     if isinstance(exc, KeyError) and len(exc.args) == 1 and isinstance(exc.args[0], str):
-        return f"A record this command read has no '{exc.args[0]}' field."
+        key = exc.args[0]
+        return f"The key '{key}' was not found." if re.fullmatch(r'[\w.-]+', key) else key
     return str(exc)
 
 
-#: The flag that carries a field on the command line, where one always does.
-#: Swift twin: ``DiagnosticWorkspaceCLI.flagFields``.
+#: The flag that carries a field on the command line, on every verb that
+#: takes the field. Swift twin: ``DiagnosticWorkspaceCLI.flagFields``.
 _FIELD_FLAGS = {'planSHA256': '--plan-sha256', 'archiveSHA256': '--sha256', 'destination': '--destination',
-                'customCodeSHA256': '--custom-code-sha256'}
+                'customCodeSHA256': '--custom-code-sha256', 'answersText': '--answers', 'out': '--out',
+                'lensReference': '--lens-reference'}
+#: The flag for a field that one verb takes as a flag and another as its
+#: positional: ``science import`` takes its archive positionally, and the
+#: measurement verbs their study.
+_ACTION_FIELD_FLAGS = {('package', 'archivePath'): '--archive',
+                       ('sae-pin-plan', 'experiment'): '--experiment', ('sae-pin', 'experiment'): '--experiment',
+                       ('measurements-review', 'settingsText'): '--settings',
+                       ('measurements-save', 'settingsText'): '--settings'}
+
+
+def _field_name(action, field):
+    """A field as a sentence names it: with its flag, where this verb takes
+    it as a flag."""
+    flag = _ACTION_FIELD_FLAGS.get((action, field)) or _FIELD_FLAGS.get(field)
+    return f'{field} ({flag})' if flag else field
 
 
 def _fields_refusal(action, lacking, unexpected):
@@ -152,7 +176,7 @@ def _fields_refusal(action, lacking, unexpected):
     empty, by name, and how to get the one a review gives."""
     verb = action != 'staged-request'
     command = f'science {action}' if verb else 'The staged-request action'
-    named = [f'{field} ({_FIELD_FLAGS[field]})' if field in _FIELD_FLAGS else field for field in lacking]
+    named = [_field_name(action, field) for field in lacking]
     sentences = []
     if lacking: sentences.append(f'{command} needs a nonempty {science_files.listed(named)}.')
     if unexpected: sentences.append(f'{command} does not take {science_files.listed(unexpected)}.')
@@ -222,6 +246,10 @@ def workspace_action(action, payload):
         from ..experiment import policy_authoring
         if action == 'policy-list': return policy_authoring.inventory(root)
         if action == 'policy-inspect': return policy_authoring.inspect(payload['path'], root)
+        # A settings file that is not JSON says so as every other file does.
+        # What the strict reader also refuses (a repeated key, a number that
+        # is not finite) is still its own to say.
+        science_files.loads(payload['settingsText'], science_files.SETTINGS)
         settings = policy_authoring.artifacts.probes.read_json(payload['settingsText'].encode())
         if action == 'policy-review': return policy_authoring.review(settings, root)
         if action == 'policy-publish': return policy_authoring.publish(settings, root, payload['planSHA256'])
@@ -237,7 +265,7 @@ def workspace_action(action, payload):
         try:
             return probe_library.inventory(root) if action == 'probe-list' else probe_library.inspect(payload['path'], root)
         except OSError as exc:
-            raise probe_library.ProbeError(f'The selected probe library or file could not be read: {exc}') from exc
+            raise probe_library.ProbeError(f'The selected probe library or file could not be read: {reason_for(exc)}') from exc
     if action == 'staged-request':
         from ..experiment.diagnostic_inputs import save_stage_reference
         return save_stage_reference(payload['bundleSHA256'], root)
@@ -263,27 +291,30 @@ def workspace_action(action, payload):
         return method_authoring.publish(payload['operation'], answers, root, payload['destination'], payload['planSHA256'])
     if action in ('input-plan', 'package'):
         from ..experiment import diagnostic_inputs
-        # The request file is read where it was named. A command line makes
-        # the path absolute before it gets here; a file that is not there is
-        # said in words, with the path that was looked for.
-        request = science_files.loads(science_files.read_bytes(payload['requestFile'], science_files.REQUEST),
-                                      science_files.REQUEST)
+        # The request file is read where it was named. Both command lines
+        # have located it before they get here, so a file that is not there
+        # was named by a caller with no current directory (the Mac app, a web
+        # service, an engine's route): the repair asks for the full path.
+        request = science_files.loads(
+            science_files.read_bytes(payload['requestFile'], science_files.REQUEST, full_path=True),
+            science_files.REQUEST)
         # A request that refers to its lens (`--lens-reference`). Absent or
         # false is carry mode, called exactly as before the flag existed.
         mode = {'lens_reference': True} if payload.get('lensReference') is True else {}
         if action == 'input-plan': return diagnostic_inputs.plan(request, root, **mode)
-        if os.path.lexists(science_files.absolute(payload['archivePath'])):
+        if os.path.lexists(payload['archivePath']):
             # The archive owner refuses this too, in the same sentence. It is
-            # said here first so that the repair is about `--archive`.
+            # said here first so that the repair is about the archive path.
             taken = archives.Refusal('Archive destination already exists; choose a new file.')
-            taken.repair_action = 'Give --archive a path where no file exists yet. The existing file was not changed.'
+            taken.repair_action = (f"Give {_field_name('package', 'archivePath')} a path where no file exists "
+                                   'yet. The existing file was not changed.')
             raise taken
         return diagnostic_inputs.package(request, root, payload['archivePath'], payload['planSHA256'],
                                          acknowledge=payload.get('customCodeSHA256'), **mode)
     if action == 'import':
         # An archive that is not at the path given is a path to correct. What
         # is wrong with an archive that is there is custody's to say.
-        science_files.locate(payload['archivePath'], science_files.ARCHIVE)
+        science_files.locate(payload['archivePath'], science_files.ARCHIVE, full_path=True)
         return archives.import_evidence(payload['archivePath'], payload['archiveSHA256'], root, expected_context=payload.get('expectedContext'))
     if action == 'verify-custody': return {'verified': True, 'receipt': archives.verify(payload['receiptSHA256'], root), 'receiptSHA256': payload['receiptSHA256']}
     if action == 'custody': return archives.inventory(root)
@@ -326,6 +357,13 @@ def _lens_action(action, payload):
     if action == 'lens-record':
         return lens_transfer.lens_record(root, payload['lensID'])
     return lens_transfer.copy(root, payload['lensID'], payload['fromWorkspace'], payload.get('planSHA256'))
+
+
+def _roster_errors():
+    """The classes the SAE roster reader and the qualification-record reader
+    raise for a document that does not validate. Neither is a ``ValueError``."""
+    from ..experiment import sae_candidates, sae_qualification
+    return (sae_candidates.CandidateManifestError, sae_qualification.QualificationError)
 
 
 def _lens_copy_arguments(invocation):
@@ -378,7 +416,7 @@ def local(invocation):
             payload['requestFile'] = science_files.locate(value, science_files.REQUEST)
             if invocation.has('--lens-reference'): payload['lensReference'] = True
         if verb == 'lens-copy':
-            payload.update(lensID=value, fromWorkspace=str(Path(invocation.one('--from')).expanduser().absolute()))
+            payload.update(lensID=value, fromWorkspace=science_files.absolute(invocation.one('--from')))
             if invocation.has('--plan-sha256'): payload['planSHA256'] = invocation.one('--plan-sha256')
         if verb == 'package':
             archive = invocation.one('--archive')
@@ -415,10 +453,22 @@ def local(invocation):
         # ScienceRefusal is a ValueError, and classified with the rest.
         raise ClientRefusal(reason=reason_for(exc), repair_action=repair_for(exc, invocation.spec.verb),
                             **refusal_fields(exc)) from exc
+    except Exception as exc:
+        # A roster or a qualification record that does not validate. The two
+        # readers raise classes of their own, which the Mac's bridge already
+        # answers as a refusal and this client let through as a failure (70).
+        # Only the SAE verbs read one; everything else is raised as it was.
+        if not (invocation.spec.verb.startswith('sae-') and isinstance(exc, _roster_errors())):
+            raise
+        raise ClientRefusal(reason=reason_for(exc), repair_action=repair_for(exc, invocation.spec.verb),
+                            **refusal_fields(exc)) from exc
 
 
 def remote(client, invocation, common):
     from ..client_cli import ClientRefusal
+    # What is being done when a refusal is raised: the verb, except for the
+    # one step of a runner verb that is local and not about custody.
+    step = invocation.spec.verb
     try:
         validate(invocation, 1)
         verb, value = invocation.spec.verb, invocation.positionals[0]
@@ -437,6 +487,11 @@ def remote(client, invocation, common):
             from ..experiment.diagnostic_inputs import save_stage_reference
             if result.get('request') != {'inputBundleSHA256': invocation.one('--sha256')}:
                 raise archives.Refusal('The stage response differs from the supplied archive digest.')
+            # The engine has staged the archive. What is left is a note in
+            # this workspace, which the Mac writes through the bridge action
+            # `staged-request`: a refusal of it is repaired in the workspace,
+            # on both clients, and is not about custody.
+            step = 'staged-request'
             result = {**result, **save_stage_reference(invocation.one('--sha256'), root)}
         elif verb == 'science-export': result = client.export_diagnostic(value)
         elif verb == 'science-fetch':
@@ -463,8 +518,11 @@ def remote(client, invocation, common):
     except science_catalog.ScienceRefusal as exc:
         raise ClientRefusal(code=exc.code, reason=str(exc), repair_action=exc.repair_action) from exc
     except (ValueError, OSError, KeyError) as exc:
-        # A command line in the wrong shape says so in its code (`usage`, or
-        # the code of a file that is not there). Everything else these verbs
-        # decline themselves keeps the family's code.
-        code = exc.code if isinstance(exc, archives.MalformedRequest) else 'diagnosticTransportRefused'
-        raise ClientRefusal(code=code, reason=reason_for(exc), repair_action=repair_for(exc, invocation.spec.verb)) from exc
+        # A command line in the wrong shape says so in its code (`usage`), and
+        # a file that is not there in its code and its state (`notFound`, 66).
+        # Everything else these verbs decline themselves keeps the family's
+        # code and the state it has always had.
+        missing = isinstance(exc, science_files.FileRefusal)
+        code = exc.code if missing or isinstance(exc, archives.MalformedRequest) else 'diagnosticTransportRefused'
+        raise ClientRefusal(code=code, reason=reason_for(exc), repair_action=repair_for(exc, step),
+                            state=science_files.STATE if missing else 'blocked') from exc

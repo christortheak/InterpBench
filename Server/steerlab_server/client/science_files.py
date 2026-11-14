@@ -9,6 +9,11 @@ of its own, so it makes each such path absolute first (``ScienceFiles.swift``),
 and this module is where both find out, in the same words, that nothing is
 there.
 
+Only a command line has a current directory. The same files are also named by
+callers that have none (the Mac app and its local web service, through the
+bridge, and the engine's workspace route), and what they are told is to give
+the file's full path (``Role.full_path_repair``).
+
 Every sentence both clients say is here. The Swift twins are in
 ``ScienceFiles.swift``, and the two are held to the same bytes by
 ``prompts/fixtures/science-files/refusals.json``.
@@ -21,6 +26,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 from typing import NamedTuple
 
 from ..experiment import diagnostic_archives as archives
@@ -28,45 +34,66 @@ from ..experiment import diagnostic_archives as archives
 #: No file is at the path that was given.
 NOT_FOUND_CODE = 'inputFileNotFound'
 #: Something is there, and it cannot be read as the file that was asked for:
-#: a folder, a file this user may not read, or bytes that are not text.
+#: a folder, a pipe or a device, a file this user may not read, or bytes that
+#: are not text.
 UNREADABLE_CODE = 'inputFileUnreadable'
+#: Both are the envelope's ``notFound`` (66): the project's convention is
+#: that a missing file is ``notFound`` and a bad name or flag value is
+#: ``usage`` (64). Swift twin: ``DiagnosticWorkspace.Refusal.notFound``.
+STATE = 'notFound'
 
-#: Ends every repair that asks for a path. Swift twin ``ScienceFiles.pathRule``.
+#: Ends every repair that asks a command line for a path. Swift twin
+#: ``ScienceFiles.pathRule``.
 PATH_RULE = 'A relative path is read from the current directory.'
+#: What a file's cause reads when the operating system gives no words. Swift
+#: twin ``ScienceFiles.unknownCause``.
+UNKNOWN_CAUSE = 'the file could not be opened'
 
 
 class Role(NamedTuple):
     """What a file is to the verb that reads it: the noun a sentence uses, and
-    the repair that says what to give. Swift twin ``ScienceFiles.Role``."""
+    what to give, said after "Give the path" or "Give the full path". Swift
+    twin ``ScienceFiles.Role``."""
 
     noun: str
-    repair: str
+    what: str
+
+    @property
+    def repair(self):
+        """For a command line, which has a current directory."""
+        return 'Give the path ' + self.what + ' ' + PATH_RULE
+
+    @property
+    def full_path_repair(self):
+        """For a caller that has none: the app, a web service, an engine's
+        route."""
+        return 'Give the full path ' + self.what
 
 
 #: ``science input-plan`` and ``science package``.
-REQUEST = Role('request file',
-               'Give the path of the request file: `science publish` prints it as requestFile. ' + PATH_RULE)
+REQUEST = Role('request file', 'of the request file: `science publish` prints it as requestFile.')
 #: ``science import``.
-ARCHIVE = Role('evidence archive',
-               'Give the path of the evidence archive (.tar.gz) on this machine. ' + PATH_RULE)
+ARCHIVE = Role('evidence archive', 'of the evidence archive (.tar.gz) on this machine.')
 #: The policy verbs' settings, and ``--settings``.
-SETTINGS = Role('settings file', 'Give the path of the settings file (JSON). ' + PATH_RULE)
+SETTINGS = Role('settings file', 'of the settings file (JSON).')
 #: ``science corpus-preview``.
-CORPUS_SPEC = Role('corpus specification', 'Give the path of the corpus specification (JSON). ' + PATH_RULE)
+CORPUS_SPEC = Role('corpus specification', 'of the corpus specification (JSON).')
 #: ``--answers``.
 ANSWERS = Role('answers file',
-               'Give the path of the answers file (JSON): `science interview <operation>` shows the questions '
-               'and fields it answers. ' + PATH_RULE)
+               'of the answers file (JSON): `science interview <operation>` shows the questions and fields '
+               'it answers.')
 #: ``science-call --request``.
 ACTION_REQUEST = Role('request document',
-                      'Give the path of the request document (JSON) for this action: `science operation '
-                      '<operation>` shows what each action takes. ' + PATH_RULE)
+                      'of the request document (JSON) for this action: `science operation <operation>` '
+                      'shows what each action takes.')
 
 
-class FileRefusal(archives.MalformedRequest):
-    """A file named on the command line that is not there, or cannot be read.
-    A request in the wrong shape (``blocked``, 64): nothing ran, and the
-    repair says what to give."""
+class FileRefusal(archives.Refusal):
+    """A file named for a verb to read that is not there, or is there and
+    cannot be read. ``notFound`` (66): nothing ran, and the repair says what
+    to give."""
+
+    state = STATE
 
     def __init__(self, message, repair_action, code):
         super().__init__(message)
@@ -87,12 +114,22 @@ class NotJSON(archives.Refusal):
 
 
 def absolute(typed, directory=None):
-    """Where a path typed on the command line is looked for: itself when it
-    is absolute (after ``~``), else under ``directory``, the caller's current
-    directory. ``.`` and ``..`` are folded; symbolic links are kept. Swift twin
-    ``ScienceFiles.absolute``."""
+    """Where a path typed on the command line is looked for. After ``~``
+    (which follows ``HOME`` when it is set), an absolute path is used exactly
+    as it was typed. A relative one is ``directory``, the caller's current
+    directory, joined to what was typed, with ``.`` segments and repeated
+    slashes dropped from the typed part.
+
+    ``..`` is never folded: through a symbolic link, ``link/../file`` is the
+    file beside the folder the link points at, and only the operating system
+    knows which that is. Swift twin ``ScienceFiles.absolute``, by the same
+    rule byte for byte."""
     named = os.path.expanduser(str(typed))
-    return os.path.abspath(os.path.join(directory or os.getcwd(), named))
+    if named.startswith('/'):
+        return named
+    kept = [part for part in named.split('/') if part not in ('', '.')]
+    base = str(directory or os.getcwd()).rstrip('/')
+    return base + '/' + '/'.join(kept) if kept else base or '/'
 
 
 def _where(typed, absolute_path):
@@ -120,6 +157,11 @@ def folder_reason(noun, typed, absolute_path):
     return f'The {noun} must be a file, and {_where(typed, absolute_path)} is a folder.'
 
 
+def not_regular_reason(noun, typed, absolute_path):
+    """Swift twin ``ScienceFiles.notRegularReason``."""
+    return f'The {noun} must be a file, and {_where(typed, absolute_path)} is a pipe, a socket, or a device.'
+
+
 def unreadable_reason(noun, typed, absolute_path, cause):
     """``cause`` is the operating system's own words, such as "Permission
     denied". Swift twin ``ScienceFiles.unreadableReason``."""
@@ -142,48 +184,60 @@ def not_json_repair(noun):
 # --- reading ---------------------------------------------------------------------
 
 
-def _unreadable(typed, role, path, exc):
-    cause = exc.strerror or type(exc).__name__
-    return FileRefusal(unreadable_reason(role.noun, typed, path, cause), role.repair, UNREADABLE_CODE)
+def _repair(role, full_path):
+    return role.full_path_repair if full_path else role.repair
 
 
-def locate(typed, role, directory=None):
-    """The absolute path of a file that is there and can be opened, or the
-    refusal that says where it was looked for. Swift twin
-    ``ScienceFiles.locate``."""
+def _unreadable(typed, role, path, exc, full_path):
+    cause = exc.strerror or UNKNOWN_CAUSE
+    return FileRefusal(unreadable_reason(role.noun, typed, path, cause), _repair(role, full_path), UNREADABLE_CODE)
+
+
+def locate(typed, role, directory=None, *, full_path=False):
+    """The absolute path of a regular file that is there and can be opened,
+    or the refusal that says where it was looked for. ``full_path`` is for a
+    caller that has no current directory: the repair then asks for the full
+    path. Swift twin ``ScienceFiles.locate``."""
+    repair = _repair(role, full_path)
     if not str(typed):
-        raise FileRefusal(empty_reason(role.noun), role.repair, NOT_FOUND_CODE)
+        raise FileRefusal(empty_reason(role.noun), repair, NOT_FOUND_CODE)
     path = absolute(typed, directory)
-    if os.path.isdir(path):
-        raise FileRefusal(folder_reason(role.noun, typed, path), role.repair, UNREADABLE_CODE)
-    if not os.path.exists(path):
-        raise FileRefusal(not_found_reason(role.noun, typed, path), role.repair, NOT_FOUND_CODE)
+    try:
+        mode = os.stat(path).st_mode          # follows symbolic links
+    except (OSError, ValueError):
+        raise FileRefusal(not_found_reason(role.noun, typed, path), repair, NOT_FOUND_CODE) from None
+    if stat.S_ISDIR(mode):
+        raise FileRefusal(folder_reason(role.noun, typed, path), repair, UNREADABLE_CODE)
+    if not stat.S_ISREG(mode):
+        # Before anything is opened: opening a named pipe waits for a writer.
+        raise FileRefusal(not_regular_reason(role.noun, typed, path), repair, UNREADABLE_CODE)
     try:
         # Opened and closed, nothing read: a file this user may not read is
         # said here, while the path as it was typed is still known.
         open(path, 'rb').close()
     except OSError as exc:
-        raise _unreadable(typed, role, path, exc) from exc
+        raise _unreadable(typed, role, path, exc, full_path) from exc
     return path
 
 
-def read_bytes(typed, role, directory=None):
-    path = locate(typed, role, directory)
+def read_bytes(typed, role, directory=None, *, full_path=False):
+    path = locate(typed, role, directory, full_path=full_path)
     try:
         with open(path, 'rb') as handle:
             return handle.read()
     except OSError as exc:
-        raise _unreadable(typed, role, path, exc) from exc
+        raise _unreadable(typed, role, path, exc, full_path) from exc
 
 
-def read_text(typed, role, directory=None):
-    """The file's text, read as UTF-8 on both clients."""
-    data = read_bytes(typed, role, directory)
+def read_text(typed, role, directory=None, *, full_path=False):
+    """The file's text, read as UTF-8 on both clients. A byte-order mark at
+    the start is not part of the text, on both."""
+    data = read_bytes(typed, role, directory, full_path=full_path)
     try:
-        return data.decode('utf-8')
+        return data.decode('utf-8-sig')
     except UnicodeDecodeError as exc:
-        raise FileRefusal(not_text_reason(role.noun, typed, absolute(typed, directory)), role.repair,
-                          UNREADABLE_CODE) from exc
+        raise FileRefusal(not_text_reason(role.noun, typed, absolute(typed, directory)),
+                          _repair(role, full_path), UNREADABLE_CODE) from exc
 
 
 def loads(data, role):

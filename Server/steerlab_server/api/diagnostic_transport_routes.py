@@ -26,18 +26,27 @@ def build_router(state):
     @router.post('/api/science/workspace/{action}')
     def workspace(action: str, body: dict):
         from pathlib import Path
-        from ..client.diagnostic_commands import workspace_action
+        from ..client.diagnostic_commands import workspace_action, reason_for, repair_for
         try:
             with submitting():
                 root = ServerProfile.from_env().root
                 if not isinstance(body.get('workspaceRoot'), str) or Path(body['workspaceRoot']).resolve() != Path(root).resolve():
-                    raise archives.Refusal('This workbench is serving another workspace.')
+                    other = archives.Refusal('This workbench is serving another workspace.')
+                    other.repair_action = ('Give workspaceRoot as the workspace folder this engine serves, or send '
+                                           'the request to the engine that serves that workspace.')
+                    raise other
                 if action in ('artifact-plan', 'artifact-import'):
                     from .artifact_import_routes import description_path
                     description_path(body.get('descriptionFile'), root)
                 return workspace_action(action, body)
         except (ValueError, OSError, KeyError, TypeError) as exc:
-            raise HTTPException(409, detail={'code': getattr(exc, 'code', 'diagnosticTransportRefused'), 'reason': str(exc), 'repairAction': getattr(exc, 'repair_action', archives.Refusal.repair_action)}) from exc
+            # This route runs the local actions both command lines run, so it
+            # says what they say: the sentence and the repair are chosen where
+            # theirs are (`reason_for`, `repair_for`), by the action that was
+            # asked. The status is 409 for every refusal, and the code is the
+            # exception's own, as before. No other route here does this: the
+            # routes below are the engine's, and send what they sent.
+            raise HTTPException(409, detail={'code': getattr(exc, 'code', 'diagnosticTransportRefused'), 'reason': reason_for(exc), 'repairAction': repair_for(exc, action)}) from exc
 
     @router.post('/api/science/stage')
     def stage(body: dict):

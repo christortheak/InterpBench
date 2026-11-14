@@ -4,27 +4,35 @@
     "notFound": "inputFileNotFound",
     "unreadable": "inputFileUnreadable"
   },
+  "state": "notFound",
+  "exit": 66,
   "pathRule": "A relative path is read from the current directory.",
+  "unknownCause": "the file could not be opened",
   "roles": {
     "request": {
       "noun": "request file",
-      "repairAction": "Give the path of the request file: `science publish` prints it as requestFile. A relative path is read from the current directory."
+      "repairAction": "Give the path of the request file: `science publish` prints it as requestFile. A relative path is read from the current directory.",
+      "fullPathRepairAction": "Give the full path of the request file: `science publish` prints it as requestFile."
     },
     "archive": {
       "noun": "evidence archive",
-      "repairAction": "Give the path of the evidence archive (.tar.gz) on this machine. A relative path is read from the current directory."
+      "repairAction": "Give the path of the evidence archive (.tar.gz) on this machine. A relative path is read from the current directory.",
+      "fullPathRepairAction": "Give the full path of the evidence archive (.tar.gz) on this machine."
     },
     "settings": {
       "noun": "settings file",
-      "repairAction": "Give the path of the settings file (JSON). A relative path is read from the current directory."
+      "repairAction": "Give the path of the settings file (JSON). A relative path is read from the current directory.",
+      "fullPathRepairAction": "Give the full path of the settings file (JSON)."
     },
     "corpusSpec": {
       "noun": "corpus specification",
-      "repairAction": "Give the path of the corpus specification (JSON). A relative path is read from the current directory."
+      "repairAction": "Give the path of the corpus specification (JSON). A relative path is read from the current directory.",
+      "fullPathRepairAction": "Give the full path of the corpus specification (JSON)."
     },
     "answers": {
       "noun": "answers file",
-      "repairAction": "Give the path of the answers file (JSON): `science interview <operation>` shows the questions and fields it answers. A relative path is read from the current directory."
+      "repairAction": "Give the path of the answers file (JSON): `science interview <operation>` shows the questions and fields it answers. A relative path is read from the current directory.",
+      "fullPathRepairAction": "Give the full path of the answers file (JSON): `science interview <operation>` shows the questions and fields it answers."
     }
   },
   "paths": [
@@ -41,16 +49,55 @@
       "absolute": "/data/requests/request.json"
     },
     {
-      "note": "dot segments are folded, without reading the disk",
+      "note": "two dots are never folded: through a symbolic link only the operating system knows what they name",
       "typed": "../other/./request.json",
       "directory": "/work/study",
-      "absolute": "/work/other/request.json"
+      "absolute": "/work/study/../other/request.json"
     },
     {
-      "note": "a trailing slash and a doubled slash are folded",
-      "typed": "requests//pilot/",
+      "note": "in a relative path, a single dot, a doubled slash, and a trailing slash are dropped",
+      "typed": "./requests//pilot/",
       "directory": "/work/study",
       "absolute": "/work/study/requests/pilot"
+    },
+    {
+      "note": "an absolute path is used exactly as it was typed, dots and doubled slashes and all",
+      "typed": "//data/./requests/../request.json",
+      "directory": "/work/study",
+      "absolute": "//data/./requests/../request.json"
+    },
+    {
+      "note": "a relative path that is only a dot is the directory",
+      "typed": "./",
+      "directory": "/work/study",
+      "absolute": "/work/study"
+    },
+    {
+      "note": "the root directory",
+      "typed": "request.json",
+      "directory": "/",
+      "absolute": "/request.json"
+    },
+    {
+      "note": "a tilde follows HOME when it is set",
+      "typed": "~/requests/request.json",
+      "directory": "/work/study",
+      "home": "/elsewhere/home/",
+      "absolute": "/elsewhere/home/requests/request.json"
+    },
+    {
+      "note": "a tilde alone is HOME",
+      "typed": "~",
+      "directory": "/work/study",
+      "home": "/elsewhere/home",
+      "absolute": "/elsewhere/home"
+    },
+    {
+      "note": "a tilde inside a path is a name like any other",
+      "typed": "requests/~/request.json",
+      "directory": "/work/study",
+      "home": "/elsewhere/home",
+      "absolute": "/work/study/requests/~/request.json"
     }
   ],
   "sentences": [
@@ -95,6 +142,14 @@
       "reason": "The evidence archive must be a file, and evidence (looked for at /work/study/evidence) is a folder."
     },
     {
+      "kind": "notRegular",
+      "role": "archive",
+      "typed": "evidence.tar.gz",
+      "absolute": "/work/study/evidence.tar.gz",
+      "code": "inputFileUnreadable",
+      "reason": "The evidence archive must be a file, and evidence.tar.gz (looked for at /work/study/evidence.tar.gz) is a pipe, a socket, or a device."
+    },
+    {
       "kind": "unreadable",
       "role": "corpusSpec",
       "typed": "spec.json",
@@ -129,7 +184,10 @@
       "verb": "package",
       "positional": "<request.json>",
       "given": 1,
-      "missing": ["--plan-sha256", "--archive"],
+      "missing": [
+        "--plan-sha256",
+        "--archive"
+      ],
       "reason": "science package needs --archive and --plan-sha256.",
       "repairAction": "Run `science input-plan <request.json>`, review what it shows, and pass its planSHA256 as --plan-sha256. `science package --help` shows everything the command takes."
     },
@@ -159,7 +217,11 @@
       "verb": "publish",
       "positional": "<operation>",
       "given": 2,
-      "missing": ["--answers", "--destination", "--plan-sha256"],
+      "missing": [
+        "--answers",
+        "--destination",
+        "--plan-sha256"
+      ],
       "reason": "science publish takes one <operation>, and 2 were given. science publish needs --answers, --destination, and --plan-sha256.",
       "repairAction": "Run `science draft <operation> --answers <answers.json>`, review what it shows, and pass its planSHA256 as --plan-sha256. `science publish --help` shows everything the command takes."
     },
@@ -170,8 +232,25 @@
       "positional": "<request.json>",
       "given": 1,
       "missing": [],
-      "repeated": ["--plan-sha256"],
+      "repeated": [
+        "--plan-sha256"
+      ],
       "reason": "--plan-sha256 was given more than once.",
+      "repairAction": "`science package --help` shows everything the command takes."
+    },
+    {
+      "note": "several things at once: no positional, a required flag missing, and another given twice",
+      "command": "science package",
+      "verb": "package",
+      "positional": "<request.json>",
+      "given": 0,
+      "missing": [
+        "--archive"
+      ],
+      "repeated": [
+        "--plan-sha256"
+      ],
+      "reason": "science package takes one <request.json>, and none was given. science package needs --archive. --plan-sha256 was given more than once.",
       "repairAction": "`science package --help` shows everything the command takes."
     },
     {
@@ -180,34 +259,82 @@
       "verb": null,
       "positional": "<job-id>",
       "given": 1,
-      "missing": ["--confirm-removal", "--plan-sha256"],
+      "missing": [
+        "--confirm-removal",
+        "--plan-sha256"
+      ],
       "reason": "remote cleanup-apply needs --confirm-removal and --plan-sha256.",
       "repairAction": "`remote cleanup-apply --help` shows everything the command takes."
     }
   ],
   "pathNotes": [
     {
-      "arguments": ["<request.json>"],
+      "arguments": [
+        "<request.json>"
+      ],
       "note": "<request.json> is a path relative to the current directory, or absolute."
     },
     {
-      "arguments": ["<request.json>", "--archive"],
+      "arguments": [
+        "<request.json>",
+        "--archive"
+      ],
       "note": "<request.json> and --archive are paths relative to the current directory, or absolute."
     }
   ],
   "pathNoteVerbs": {
-    "policy-review": ["<settings.json>"],
-    "policy-publish": ["<settings.json>"],
-    "policy-attach-review": ["<settings.json>"],
-    "policy-attach": ["<settings.json>"],
-    "measurements-review": ["--settings"],
-    "measurements-save": ["--settings"],
-    "corpus-preview": ["<spec.json>"],
-    "draft": ["--answers"],
-    "publish": ["--answers"],
-    "input-plan": ["<request.json>"],
-    "package": ["<request.json>", "--archive"],
-    "lens-copy": ["--from"],
-    "import": ["<archive.tar.gz>"]
+    "policy-review": [
+      "<settings.json>"
+    ],
+    "policy-publish": [
+      "<settings.json>"
+    ],
+    "policy-attach-review": [
+      "<settings.json>"
+    ],
+    "policy-attach": [
+      "<settings.json>"
+    ],
+    "measurements-review": [
+      "--settings"
+    ],
+    "measurements-save": [
+      "--settings"
+    ],
+    "corpus-preview": [
+      "<spec.json>"
+    ],
+    "draft": [
+      "--answers"
+    ],
+    "publish": [
+      "--answers"
+    ],
+    "input-plan": [
+      "<request.json>"
+    ],
+    "package": [
+      "<request.json>",
+      "--archive"
+    ],
+    "lens-copy": [
+      "--from"
+    ],
+    "import": [
+      "<archive.tar.gz>"
+    ]
+  },
+  "relativePath": {
+    "comment": "Said by the Mac only, before its Python client runs: a caller with no current directory sent a relative path.",
+    "fields": [
+      "requestFile",
+      "archivePath",
+      "fromWorkspace"
+    ],
+    "field": "archivePath",
+    "value": "out/request.tar.gz",
+    "code": "usage",
+    "reason": "archivePath is a relative path (out/request.tar.gz), and only a command line has a current directory to read one from.",
+    "repairAction": "Give archivePath as a full path, starting with /."
   }
 }

@@ -28,9 +28,10 @@ public enum DiagnosticWorkspace {
     /// always been. The Python client decides which is which, in one place
     /// (`diagnostic_commands.refusal_fields`), and says so in its answer.
     ///
-    /// One request in the wrong shape does carry its own code: a file named
-    /// on the command line that is not there or cannot be read
-    /// (`ScienceFiles`). Its `state` is `blocked`, so it is still a 64.
+    /// A third answer has its own state: a file named for a verb to read
+    /// that is not there, or is there and cannot be read (`ScienceFiles`).
+    /// It is `notFound` (66) with its own code, as a missing file is
+    /// everywhere else on this command line.
     public struct Refusal: Error, Sendable, Equatable, CustomStringConvertible {
         public let code: String
         public let reason: String
@@ -42,9 +43,9 @@ public enum DiagnosticWorkspace {
             self.init(code: code, reason: reason, repairAction: repairAction, answering: .refused)
         }
 
-        /// A request in the wrong shape that keeps its own code: `blocked` (64).
-        static func blocked(code: String, reason: String, repairAction: String) -> Refusal {
-            Refusal(code: code, reason: reason, repairAction: repairAction, answering: .blocked)
+        /// A file that is not there, or cannot be read: `notFound` (66).
+        static func notFound(code: String, reason: String, repairAction: String) -> Refusal {
+            Refusal(code: code, reason: reason, repairAction: repairAction, answering: .notFound)
         }
 
         private init(code: String, reason: String, repairAction: String, answering state: SteerLabCLIState) {
@@ -61,12 +62,14 @@ public enum DiagnosticWorkspace {
     static func failure(from object: [String: JSONValue]) -> any Error {
         let reason: String = if case .string(let text) = object["reason"] { text } else { "Diagnostic workspace operation refused." }
         let repair: String = if case .string(let text) = object["repairAction"] { text } else { ScientificPythonRuntime.setupHint }
+        // A file that is not there keeps its code and its state, as it does
+        // when this command line finds it missing itself.
+        if case .string("notFound") = object["state"], case .string(let code) = object["code"],
+           ScienceFiles.codes.contains(code)
+        {
+            return Refusal.notFound(code: code, reason: reason, repairAction: repair)
+        }
         guard case .string("refused") = object["state"] else {
-            // A file that is not there keeps its code, as it does when this
-            // command line finds it missing itself.
-            if case .string(let code) = object["code"], ScienceFiles.codes.contains(code) {
-                return Refusal.blocked(code: code, reason: reason, repairAction: repair)
-            }
             return ExperimentError.malformed(reason, repair: repair)
         }
         let code: String = if case .string(let text) = object["code"], !text.isEmpty { text } else { "refused" }
@@ -88,6 +91,10 @@ public enum DiagnosticWorkspace {
         else {
             throw ExperimentError(reason: "Unknown diagnostic workspace action.")
         }
+        // The Python client runs in a scratch directory that is removed when
+        // it exits. A relative path it would open or write there is refused
+        // here, before it runs, whoever asked (`ScienceFiles.requireFullPaths`).
+        try ScienceFiles.requireFullPaths(payload)
         let source = try source ?? CodeResources.serverPayload()
         guard FileManager.default.fileExists(atPath: source.appending(path: "steerlab_server/__init__.py").path),
               FileManager.default.fileExists(atPath: source.appending(path: "steerlab_server/client/diagnostic_workspace.py").path) else {
@@ -220,18 +227,14 @@ struct DiagnosticArguments {
         guard let verb = args.first, let spec = ExperimentCLIParser.spec(namespace: namespace, verb: verb) else { throw ExperimentError(reason: "Unknown diagnostic command.") }
         self.verb = verb
         var flags: [String: String] = [:]; var positionals: [String] = []; var index = 1
+        // A flag given twice is one of the things a command line can get
+        // wrong, said with the rest and not instead of them. (It used to stop
+        // the reading here, as an untyped failure, 70.)
+        var repeated: Set<String> = []
         while index < args.count {
             let word = args[index]
             if spec.valueFlags.contains(word) || spec.booleanFlags.contains(word) {
-                guard flags[word] == nil else {
-                    // A malformed command line (64), in the Python client's
-                    // words; it used to be an untyped failure (70).
-                    let command = namespace + " " + verb
-                    throw ExperimentError.malformed(
-                        ScienceFiles.usageReason(
-                            command: command, positional: "", given: 0, missing: [], repeated: [word]),
-                        repair: ScienceFiles.usageRepair(command: command, verb: nil, planMissing: false))
-                }
+                if flags[word] != nil { repeated.insert(word) }
                 if spec.valueFlags.contains(word) {
                     guard args.indices.contains(index + 1), !args[index + 1].hasPrefix("--") else { throw ExperimentError(reason: "Missing value for " + word) }
                     flags[word] = args[index + 1]; index += 2
@@ -239,15 +242,17 @@ struct DiagnosticArguments {
             } else { positionals.append(word); index += 1 }
         }
         // An incomplete command line is refused by name: the positional it
-        // lacks and each required flag it lacks, with where a missing plan
-        // hash comes from. Python twin: `diagnostic_commands.validate`.
+        // lacks, each required flag it lacks, and each flag given twice, with
+        // where a missing plan hash comes from. Python twin:
+        // `diagnostic_commands.validate`, sentence for sentence.
         let missing = spec.requiredFlags.filter { flags[$0] == nil }.sorted()
-        guard positionals.count == (takesValue ? 1 : 0), missing.isEmpty else {
+        guard positionals.count == (takesValue ? 1 : 0), missing.isEmpty, repeated.isEmpty else {
             let command = namespace + " " + verb
             let positional = takesValue ? (spec.positional.isEmpty ? "<argument>" : spec.positional) : ""
             throw ExperimentError.malformed(
                 ScienceFiles.usageReason(
-                    command: command, positional: positional, given: positionals.count, missing: missing),
+                    command: command, positional: positional, given: positionals.count, missing: missing,
+                    repeated: repeated.sorted()),
                 repair: ScienceFiles.usageRepair(
                     command: command, verb: namespace == "science" ? verb : nil,
                     planMissing: missing.contains(ScienceFiles.planFlag)))
@@ -351,19 +356,31 @@ enum DiagnosticWorkspaceCLI {
         return payload
     }
 
+    /// Where the caller is: every path typed on this command line that is
+    /// not read from the workspace is read from here.
+    static func callerDirectory() -> URL {
+        URL(filePath: FileManager.default.currentDirectoryPath)
+    }
+
+    /// The request `run` hands to the Python client for one invocation,
+    /// built from the process's own current directory. `run` makes no
+    /// request any other way, so this is where the command of public issue
+    /// #21 is held: the directory the command was typed in reaches `payload`.
+    static func request(for arguments: DiagnosticArguments, root: URL) throws -> [String: JSONValue] {
+        let directory = callerDirectory()
+        return arguments.verb == "lens-copy"
+            ? lensCopyPayload(arguments, root: root, directory: directory)
+            : try payload(arguments, root: root, directory: directory)
+    }
+
     static func run(_ invocation: ExperimentCLIInvocation, sink: ExperimentCLISink) async throws -> ExperimentCLIResult {
         if invocation.verb == "lens-copy" { try checkLensCopyArguments(invocation.args) }
         let arguments = try DiagnosticArguments(invocation.args, namespace: "science", takesValue: !["custody", "probe-list", "policy-list"].contains(invocation.verb ?? ""))
         // `science report` owns its `--out` (the page) and its own result sentence.
         if arguments.verb == ScienceReport.action { return try await ScienceReport.run(arguments, root: ExperimentStore.workspaceRoot, sink: sink) }
-        // Where the caller is: every path typed on this command line that is
-        // not read from the workspace is read from here.
-        let directory = URL(filePath: FileManager.default.currentDirectoryPath)
         if arguments.verb == "lens-copy" {
             let result = try await DiagnosticWorkspace.perform(
-                "lens-copy",
-                payload: lensCopyPayload(
-                    arguments, root: ExperimentStore.workspaceRoot, directory: directory))
+                "lens-copy", payload: try request(for: arguments, root: ExperimentStore.workspaceRoot))
             sink.out(String(decoding: try JSONEncoder().encode(result), as: UTF8.self))
             var changed = false
             if case .object(let object) = result, case .bool(let value) = object["changed"] { changed = value }
@@ -372,8 +389,7 @@ enum DiagnosticWorkspaceCLI {
                 changed: changed, payload: ["response": result])
         }
         let result = try await DiagnosticWorkspace.perform(
-            arguments.verb,
-            payload: try Self.payload(arguments, root: ExperimentStore.workspaceRoot, directory: directory))
+            arguments.verb, payload: try request(for: arguments, root: ExperimentStore.workspaceRoot))
         sink.out(String(decoding: try JSONEncoder().encode(result), as: UTF8.self))
         var changed = ["package", "import"].contains(arguments.verb)
         var message = "Diagnostic workspace operation completed."

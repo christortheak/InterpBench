@@ -23,63 +23,87 @@ public enum ScienceFiles {
     /// No file is at the path that was given.
     public static let notFoundCode = "inputFileNotFound"
     /// Something is there, and it cannot be read as the file that was asked
-    /// for: a folder, a file this user may not read, or bytes that are not
-    /// text.
+    /// for: a folder, a pipe or a device, a file this user may not read, or
+    /// bytes that are not text.
     public static let unreadableCode = "inputFileUnreadable"
-    /// A declined answer from the Python client that carries one of these
-    /// keeps it (`DiagnosticWorkspace.failure`).
+    /// Both are the envelope's `notFound` (66): the project's convention is
+    /// that a missing file is `notFound` and a bad name or flag value is
+    /// `usage` (64). A declined answer from the Python client that carries
+    /// one of these keeps it (`DiagnosticWorkspace.failure`).
     static let codes: Set<String> = [notFoundCode, unreadableCode]
 
-    /// Ends every repair that asks for a path. Python twin: `PATH_RULE`.
+    /// Ends every repair that asks a command line for a path. Python twin:
+    /// `PATH_RULE`.
     static let pathRule = "A relative path is read from the current directory."
+    /// What a file's cause reads when the operating system gives no words.
+    /// Python twin: `UNKNOWN_CAUSE`.
+    static let unknownCause = "the file could not be opened"
 
     /// What a file is to the verb that reads it: the noun a sentence uses,
-    /// and the repair that says what to give. Python twin: `Role`.
+    /// and what to give, said after "Give the path" or "Give the full path".
+    /// Python twin: `Role`.
     public struct Role: Sendable, Equatable {
         public let noun: String
-        public let repair: String
+        public let what: String
+
+        /// For a command line, which has a current directory.
+        public var repair: String { "Give the path " + what + " " + ScienceFiles.pathRule }
+        /// For a caller that has none: the app, a web service, an engine's
+        /// route. The Python client says this one; it is here for the twin.
+        public var fullPathRepair: String { "Give the full path " + what }
     }
 
     /// `science input-plan` and `science package`.
     static let request = Role(
-        noun: "request file",
-        repair: "Give the path of the request file: `science publish` prints it as requestFile. " + pathRule)
+        noun: "request file", what: "of the request file: `science publish` prints it as requestFile.")
     /// `science import`.
     static let archive = Role(
-        noun: "evidence archive",
-        repair: "Give the path of the evidence archive (.tar.gz) on this machine. " + pathRule)
+        noun: "evidence archive", what: "of the evidence archive (.tar.gz) on this machine.")
     /// The policy verbs' settings, and `--settings`.
-    static let settings = Role(
-        noun: "settings file", repair: "Give the path of the settings file (JSON). " + pathRule)
+    static let settings = Role(noun: "settings file", what: "of the settings file (JSON).")
     /// `science corpus-preview`.
-    static let corpusSpec = Role(
-        noun: "corpus specification",
-        repair: "Give the path of the corpus specification (JSON). " + pathRule)
+    static let corpusSpec = Role(noun: "corpus specification", what: "of the corpus specification (JSON).")
     /// `--answers`.
     static let answers = Role(
         noun: "answers file",
-        repair: "Give the path of the answers file (JSON): `science interview <operation>` shows the "
-            + "questions and fields it answers. " + pathRule)
+        what: "of the answers file (JSON): `science interview <operation>` shows the questions and "
+            + "fields it answers.")
 
     // MARK: - Where a typed path is looked for
 
-    /// Where a path typed on the command line is looked for: itself when it
-    /// is absolute (after `~`), else under `directory`, the caller's current
-    /// directory. `.` and `..` are folded; symbolic links are kept. Python
-    /// twin: `absolute`.
-    static func absolute(_ typed: String, directory: URL) -> String {
-        let named = NSString(string: typed).expandingTildeInPath
-        let joined = named.hasPrefix("/") ? named : directory.path + "/" + named
-        var parts: [Substring] = []
-        for part in joined.split(separator: "/", omittingEmptySubsequences: true) {
-            if part == "." { continue }
-            if part == ".." {
-                if !parts.isEmpty { parts.removeLast() }
-                continue
-            }
-            parts.append(part)
-        }
-        return "/" + parts.joined(separator: "/")
+    /// `~` and `~/…` follow `HOME` when it is set, as a shell's do; `~name`
+    /// is the named account's home folder. Python twin: `os.path.expanduser`,
+    /// which this follows case for case.
+    static func expandingHome(
+        _ typed: String, home: String? = ProcessInfo.processInfo.environment["HOME"]
+    ) -> String {
+        guard typed.hasPrefix("~") else { return typed }
+        let name = typed.prefix { $0 != "/" }
+        guard name == "~", var folder = home else { return NSString(string: typed).expandingTildeInPath }
+        while folder.hasSuffix("/") { folder.removeLast() }
+        let expanded = folder + typed.dropFirst()
+        return expanded.isEmpty ? "/" : expanded
+    }
+
+    /// Where a path typed on the command line is looked for. After `~`, an
+    /// absolute path is used exactly as it was typed. A relative one is
+    /// `directory`, the caller's current directory, joined to what was typed,
+    /// with `.` segments and repeated slashes dropped from the typed part.
+    ///
+    /// `..` is never folded: through a symbolic link, `link/../file` is the
+    /// file beside the folder the link points at, and only the operating
+    /// system knows which that is. Python twin: `absolute`, by the same rule
+    /// byte for byte.
+    static func absolute(
+        _ typed: String, directory: URL, home: String? = ProcessInfo.processInfo.environment["HOME"]
+    ) -> String {
+        let named = expandingHome(typed, home: home)
+        if named.hasPrefix("/") { return named }
+        let kept = named.split(separator: "/", omittingEmptySubsequences: true).filter { $0 != "." }
+        var base = directory.path
+        while base.hasSuffix("/") { base.removeLast() }
+        if kept.isEmpty { return base.isEmpty ? "/" : base }
+        return base + "/" + kept.joined(separator: "/")
     }
 
     /// How a sentence names a path: as it was typed, and where that was
@@ -102,6 +126,10 @@ public enum ScienceFiles {
         "The \(noun) must be a file, and \(whereLooked(typed, absolute)) is a folder."
     }
 
+    static func notRegularReason(_ noun: String, typed: String, absolute: String) -> String {
+        "The \(noun) must be a file, and \(whereLooked(typed, absolute)) is a pipe, a socket, or a device."
+    }
+
     /// `cause` is the operating system's own words, such as "Permission
     /// denied".
     static func unreadableReason(_ noun: String, typed: String, absolute: String, cause: String) -> String {
@@ -112,31 +140,68 @@ public enum ScienceFiles {
         "The \(noun) at \(whereLooked(typed, absolute)) is not UTF-8 text."
     }
 
-    /// A request in the wrong shape (`blocked`, 64): nothing ran, and the
-    /// repair says what to give.
+    /// A file that is not there, or is there and cannot be read: `notFound`
+    /// (66). Nothing ran, and the repair says what to give.
     static func refusal(_ code: String, _ reason: String, _ role: Role) -> DiagnosticWorkspace.Refusal {
-        DiagnosticWorkspace.Refusal.blocked(code: code, reason: reason, repairAction: role.repair)
+        DiagnosticWorkspace.Refusal.notFound(code: code, reason: reason, repairAction: role.repair)
+    }
+
+    // MARK: - A caller with no current directory
+
+    /// The fields of a request that name a path the Python client opens
+    /// itself, in its own scratch directory.
+    static let helperPathFields = ["requestFile", "archivePath", "fromWorkspace"]
+
+    static func relativePathReason(field: String, value: String) -> String {
+        "\(field) is a relative path (\(value)), and only a command line has a current directory to "
+            + "read one from."
+    }
+
+    static func relativePathRepair(field: String) -> String {
+        "Give \(field) as a full path, starting with /."
+    }
+
+    /// A relative path in one of `helperPathFields` can never be right by
+    /// the time a request reaches the Python client: that client runs in a
+    /// scratch directory this Mac removes afterwards, so a file would be
+    /// looked for there, and an archive written there would be lost. The
+    /// command line has made each of these absolute already (`absolute`), so
+    /// only a caller with no current directory (the app, the local web
+    /// service) can get here with one. It is a request in the wrong shape
+    /// (`usage`; 400 on the web service), refused before the client runs.
+    static func requireFullPaths(_ payload: [String: JSONValue]) throws {
+        for field in helperPathFields {
+            guard case .string(let value)? = payload[field], !value.isEmpty, !value.hasPrefix("/") else { continue }
+            throw ExperimentError.malformed(
+                relativePathReason(field: field, value: value), repair: relativePathRepair(field: field))
+        }
     }
 
     // MARK: - Reading
 
-    /// The absolute path of a file that is there and can be opened, or the
-    /// refusal that says where it was looked for. Python twin: `locate`.
+    /// The absolute path of a regular file that is there and can be opened,
+    /// or the refusal that says where it was looked for. Python twin:
+    /// `locate`.
     static func locate(_ typed: String, role: Role, directory: URL) throws -> String {
         guard !typed.isEmpty else { throw refusal(notFoundCode, emptyReason(role.noun), role) }
         let path = absolute(typed, directory: directory)
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) else {
+        var information = stat()
+        guard stat(path, &information) == 0 else {            // follows symbolic links
             throw refusal(notFoundCode, notFoundReason(role.noun, typed: typed, absolute: path), role)
         }
-        guard !isDirectory.boolValue else {
+        let kind = information.st_mode & S_IFMT
+        guard kind != S_IFDIR else {
             throw refusal(unreadableCode, folderReason(role.noun, typed: typed, absolute: path), role)
+        }
+        // Before anything is opened: opening a named pipe waits for a writer.
+        guard kind == S_IFREG else {
+            throw refusal(unreadableCode, notRegularReason(role.noun, typed: typed, absolute: path), role)
         }
         // Opened and closed, nothing read: a file this user may not read is
         // said here, in the operating system's own words.
         let descriptor = open(path, O_RDONLY)
         guard descriptor >= 0 else {
-            let cause = strerror(errno).map { String(cString: $0) } ?? "the file could not be opened"
+            let cause = strerror(errno).map { String(cString: $0) } ?? unknownCause
             throw refusal(
                 unreadableCode, unreadableReason(role.noun, typed: typed, absolute: path, cause: cause), role)
         }
@@ -144,10 +209,11 @@ public enum ScienceFiles {
         return path
     }
 
-    /// The file's text, read as UTF-8 on both clients.
+    /// The file's text, read as UTF-8 on both clients. A byte-order mark at
+    /// the start is not part of the text, on both.
     static func readText(_ typed: String, role: Role, directory: URL) throws -> String {
         let path = try locate(typed, role: role, directory: directory)
-        let data: Data
+        var data: Data
         do {
             data = try Data(contentsOf: URL(filePath: path))
         } catch {
@@ -155,6 +221,7 @@ public enum ScienceFiles {
                 unreadableCode,
                 unreadableReason(role.noun, typed: typed, absolute: path, cause: cause(of: error)), role)
         }
+        if data.starts(with: [0xEF, 0xBB, 0xBF]) { data.removeFirst(3) }
         guard let text = String(data: data, encoding: .utf8) else {
             throw refusal(unreadableCode, notTextReason(role.noun, typed: typed, absolute: path), role)
         }
@@ -169,7 +236,7 @@ public enum ScienceFiles {
         if let posix, posix.domain == NSPOSIXErrorDomain, let words = strerror(Int32(posix.code)) {
             return String(cString: words)
         }
-        return "the file could not be opened"
+        return unknownCause
     }
 
     // MARK: - A command line that is incomplete
