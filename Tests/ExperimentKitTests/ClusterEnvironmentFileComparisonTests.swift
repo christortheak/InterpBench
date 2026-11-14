@@ -916,6 +916,70 @@ struct ClusterEnvironmentFileComparisonTests {
         #expect(bareCR.uncomparedLineCount == 1)
     }
 
+    /// **Final review 6.** Three lines the comparison read differently from
+    /// a shell. In the first two, bash ends the value early and the rest of
+    /// the line is a comment, and the client showed the comment as part of
+    /// the value: a plain `{` inside `${…}` was counted as nesting, and a
+    /// quote followed by a combining mark or a joiner was one Character that
+    /// is not a quote. Each is now a line that is counted and never shown.
+    /// In the third, a bare `{a,b}` was said to agree with a quoted one.
+    @Test func aLineIsReadAsAShellReadsItInThreeMoreCases() throws {
+        let secret = "hunter" + "2"
+        let lines = [
+            "export A=\"${B:-{}\" # pw \(secret) \"}\"",
+            "export A='x'\u{301} # the password is \(secret)'",
+            "export A='x'\u{200D} # the password is \(secret)'",
+            "export A=\"x\"\u{301} # the password is \(secret)\"",
+            "export A=\"x\"\u{200D} # the password is \(secret)\"",
+        ]
+        for line in lines {
+            #expect(
+                ClusterEnvironmentFileComparison.assignment(fromLine: line) == nil,
+                "read as one value: \(line.replacingOccurrences(of: secret, with: "…"))")
+        }
+        let report = compare(lines.joined(separator: "\n") + "\n", "export OTHER=1\n")
+        #expect(report.uncomparedLineCount == lines.count)
+        #expect(report.onlyOnSite.isEmpty)
+        let everything = try json(report) + report.differenceLines.joined(separator: "\n")
+            + (report.advisory(code: .environmentFileDrift, siteID: "s") ?? "")
+            + report.planSentence + report.observedSentence
+        #expect(!everything.contains(secret))
+
+        // What is one value to a shell is still read as one: a brace inside
+        // `${…}` that the first `}` closes, with a literal `}` after it, and
+        // a mark that is inside the quotes.
+        let plain: [(line: String, text: String)] = [
+            (#"export A="${B:-{}""#, "${B:-{}"),
+            (#"export A="${B:-{x}}""#, "${B:-{x}}"),
+            (#"export A="${B:-${C:-{}}}""#, "${B:-${C:-{}}}"),
+            (#"export A="$( (echo a) )""#, "$( (echo a) )"),
+            ("export A='caf\u{65}\u{301}'", "caf\u{65}\u{301}"),
+            ("export A=\"x\u{301}\"", "x\u{301}"),
+            ("export A=x\u{301}", "x\u{301}"),
+        ]
+        for (line, text) in plain {
+            let read = ClusterEnvironmentFileComparison.assignment(fromLine: line)?.text
+            #expect(
+                read.map { Array($0.unicodeScalars) } == Array(text.unicodeScalars), "\(line)")
+        }
+
+        // Braces expand only in a bare value: `export A={a,b}` leaves `b`.
+        func changed(_ site: String, _ profile: String) -> Bool {
+            !compare("export V=\(site)\n", "export V=\(profile)\n# render\n").changed.isEmpty
+        }
+        #expect(changed("{a,b}", #""{a,b}""#))
+        #expect(changed("{a,b}", "'{a,b}'"))
+        #expect(changed("x{1..3}", #""x{1..3}""#))
+        #expect(!changed("{a,b}", "{a,b}"))
+        #expect(!changed(#""{a,b}""#, "'{a,b}'"))
+        // A comma or a brace alone expands nothing, and `${…}` is not a brace
+        // expansion.
+        #expect(!changed("a,b", #""a,b""#))
+        #expect(!changed("{a}", #""{a}""#))
+        #expect(!changed("L4:24,A100:80", #""L4:24,A100:80""#))
+        #expect(!changed("${HOME}/a,b", #""${HOME}/a,b""#))
+    }
+
     /// No control character of the installed file reaches a shown value: an
     /// escape sequence cannot recolour a terminal or rewrite a transcript.
     @Test func controlCharactersNeverReachAShownValue() throws {
