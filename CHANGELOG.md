@@ -68,14 +68,24 @@ migration that rewrites frozen bytes.
     directory, or absolute. Every other path a `science` verb takes (a probe,
     a policy, a roster, a report, a `--destination`) is read from the
     workspace folder, as before.
+  - **How a path is read.** On both clients a relative path is the current
+    directory joined to what was typed. Two dots are left for the system to
+    resolve, so a path through a symbolic link (`link/../request.json`)
+    names the file `ls` shows, and an archive is written where the system
+    resolves its path. `~` is the home folder, and follows `HOME` when that
+    is set. The Python client now expands `~` in these paths (it used to
+    read a folder named `~`), and reads these files as UTF-8, with or
+    without a byte-order mark (it used the locale's encoding).
   - **A file that is not there.** On both clients, a file named on a
     `science` command line that is not there is reported in words, with the
     path as it was typed and the full path that was looked for: "No request
-    file was found at requests/pilot/request.json (looked for at …)". It is a
-    request in the wrong shape (exit 64) with the code `inputFileNotFound`,
-    or `inputFileUnreadable` for a folder, a file that may not be read, or a
-    file that is not text. The repair says what to give; for a request file,
-    the path `science publish` printed.
+    file was found at requests/pilot/request.json (looked for at …)". It
+    answers `notFound` (exit 66), as a missing file does everywhere else on
+    the command line, with the code `inputFileNotFound`, or
+    `inputFileUnreadable` for a folder, a pipe or a device, a file that may
+    not be read, or a file that is not text. The repair says what to give;
+    for a request file, the path `science publish` printed. A pipe or a
+    device is refused without being opened.
   - **Repairs that fit.** Every refusal in this family that named no repair
     of its own carried one sentence, about keeping the originals of a remote
     archive until custody verifies. That sentence now stays on the commands
@@ -86,18 +96,30 @@ migration that rewrites frozen bytes.
     needs --archive and --plan-sha256."), and a missing or empty plan hash
     says which review gives it ("Run `science input-plan <request.json>`,
     review what it shows, and pass its planSHA256 as --plan-sha256."). A
-    file that is not valid JSON says which file, and where in it. A reason no
-    longer starts with Python's `[Errno 2]`.
+    request, settings, corpus specification, or answers file that is not
+    valid JSON says which file, and where in it. A reason no longer starts
+    with Python's `[Errno 2]`.
   - **If a script matches on the code or the exit.**
-    - A file that is not there. On the Python client it was
-      `diagnosticTransportRefused` with exit 65 (exit 64 for the request
+    - A file that is not there, or cannot be read. On the Python client it
+      was `diagnosticTransportRefused` with exit 65 (exit 64 for the request
       document of `runner science-call --request`), and is now
-      `inputFileNotFound` (or `inputFileUnreadable`) with exit 64. On the
+      `inputFileNotFound` (or `inputFileUnreadable`) with exit 66. On the
       Mac with `--json`, the request file and the import archive were
-      `diagnosticTransportRefused` with exit 65, and the settings, corpus
-      specification, and answers files were `notFound` with exit 66; all are
-      now `inputFileNotFound` (or `inputFileUnreadable`) with exit 64. The
-      Mac without `--json` exits 1, as it did.
+      `diagnosticTransportRefused` with exit 65, and are now
+      `inputFileNotFound` (or `inputFileUnreadable`) with exit 66. The
+      settings, corpus specification, and answers files were `notFound` with
+      exit 66: the exit is the same, and the code is now `inputFileNotFound`
+      (or `inputFileUnreadable`). The Mac without `--json` exits 1, as it
+      did.
+    - A policy settings file that is not valid JSON (`science policy-review`,
+      `policy-publish`, `policy-attach-review`, `policy-attach`) answered
+      `probeArtifactRefused` with a sentence about a probe. It now answers
+      `diagnosticTransportRefused`, as the other files do. The exit was 65
+      and is 65.
+    - On the Python client, a roster or a qualification record that does not
+      validate (`science sae-check`, `sae-show`, `sae-pin-plan`, `sae-pin`)
+      answered `verbFailed` with exit 70. It now answers
+      `diagnosticTransportRefused` with exit 65, as the Mac does.
     - On the Python client, `runner science-stage`, `science-export`,
       `science-fetch`, `science-call`, `cleanup-plan`, and `cleanup-apply`
       given too few arguments or flags answered `diagnosticTransportRefused`.
@@ -109,14 +131,33 @@ migration that rewrites frozen bytes.
     - The sentence of a usage error on these verbs changed on both clients:
       it now names what is missing. A script should match the code `usage`,
       not the sentence.
+    - The engine's workspace route, `POST /api/science/workspace/{action}`.
+      Its status is 409 for every refusal, as before. A `requestFile` or an
+      `archivePath` that is not there now answers the code
+      `inputFileNotFound` (or `inputFileUnreadable`), where it answered
+      `diagnosticTransportRefused`. Policy settings that are not valid JSON
+      answer `diagnosticTransportRefused`, where they answered
+      `probeArtifactRefused`.
+    - The Mac's local web service, on the same path. A `requestFile` or an
+      `archivePath` that is not there answers `404 Not Found` with the code
+      `inputFileNotFound` (or `inputFileUnreadable`), where it answered
+      `409 Conflict` with `diagnosticTransportRefused`. A relative
+      `requestFile` or `archivePath` answers `400 Bad Request` with `usage`.
     - Every other refusal keeps its code and its exit.
-  - **The engine.** No engine route was changed. `POST
-    /api/science/workspace/{action}` runs the same local actions, so a
-    refusal that carries its own sentence and repair (a file that is not
-    there, a usage error, a plan that changed) reads the same there; a
-    refusal that names no repair still gets that route's own fallback
-    sentence. The routes that stage, plan, submit, export, and clean up send
-    what they sent.
+  - **The engine's workspace route says what the command lines say.** `POST
+    /api/science/workspace/{action}` runs the same local actions, so it now
+    gives the same sentence and the same repair, chosen by the action that
+    was asked: custody on the custody actions, and the action's own repair
+    elsewhere. A file that is not there is told to give its full path. A
+    relative path there is still read from the engine's working directory.
+    No other route of the engine changed: the routes that stage, plan,
+    submit, export, and clean up send what they sent.
+  - **A caller that is not a command line has no current directory.** The
+    Mac app and the Mac's local web service reach the same actions. A
+    relative `requestFile`, `archivePath`, or `fromWorkspace` from either is
+    now refused before anything runs, naming the field and asking for a full
+    path. Before, the web service's `package` with a relative `archivePath`
+    answered success and the archive was lost.
 
 ## [0.9.24] — 2026-11-11
 
