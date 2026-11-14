@@ -380,8 +380,13 @@ env_file_previous_path() {  # prints the path for the CURRENT installed digest
 }
 
 env_file_changed_message() {
+  if [ "$EXPECT_INSTALLED_ENV" = "absent" ]; then
+    plan_saw="no file there"
+  else
+    plan_saw="sha256 $EXPECT_INSTALLED_ENV"
+  fi
   printf '%s' "environmentFileChanged — $ENV_FILE is not the file the reviewed plan saw \
-(the plan saw sha256 $EXPECT_INSTALLED_ENV; it is now $ENV_INSTALLED_DIGEST), so it was \
+(the plan saw $plan_saw; it is now sha256 $ENV_INSTALLED_DIGEST), so it was \
 not replaced and nothing was changed. Plan again: 'steerlab-cli cluster bootstrap plan \
 --site <id> --replace-env-file' shows the difference against the file as it is now."
 }

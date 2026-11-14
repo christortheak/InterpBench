@@ -114,7 +114,10 @@ migration that rewrites frozen bytes.
     The script's report line gains `envFileOutcome`, `envFileInstalledSha256`,
     `envFileRenderSha256`, and `envFilePrevious`, and a file that is already
     identical to the render is now reported as `"envFile": "ok"` where it was
-    `"skipped"`. In the Mac app's cluster setup, "Rewrite existing environment
+    `"skipped"`. Its dry run reports `"envFile": "skipped"` for a file that
+    will be kept, where it reported `"planned"`, and exits 1 when it is asked
+    to plan a replacement of a file that is not the one named. In the Mac
+    app's cluster setup, "Rewrite existing environment
     file" is now "Replace existing environment file": its dry run shows the
     difference, and its real run replaces only the file the dry run compared.
     Deploy the engine to the site (`cluster push`) before planning a

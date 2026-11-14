@@ -1417,6 +1417,8 @@ def test_replace_env_file_refuses_a_file_that_appeared_after_the_plan(tmp_path):
         extra=("--replace-env-file", "--expect-installed-env-sha256", "absent"))
     assert proc.returncode == 1
     assert _report(proc)["envFileOutcome"] == "changed"
+    assert "the plan saw no file there" in proc.stderr
+    assert f"it is now sha256 {_sha(HAND_KEPT_ENV)}" in proc.stderr
     assert env_file.read_text(encoding="utf-8") == HAND_KEPT_ENV
 
 

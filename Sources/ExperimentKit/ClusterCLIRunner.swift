@@ -1012,7 +1012,7 @@ public struct ClusterCLIRunner: Sendable {
             envelope.environmentFile = file
             // A file that will be KEPT is the plan working as asked, and it is
             // also the thing a reader most needs to be told: the profile's
-            // values will not reach the server.
+            // values will not be installed.
             if outcome.planHash != nil, file.disposition == .keep,
                 let advisory = file.advisory(code: .environmentFileDrift, siteID: site.id)
             {

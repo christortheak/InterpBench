@@ -509,9 +509,11 @@ struct ClusterSetupWizard: View {
 
     private var bootstrapStep: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Creates the Python environment, installs Torch and SteerLab Server, writes "
-                + "the canonical environment file, and validates it. On Slurm clusters, run "
-                + "this work in a small CPU job rather than on the login host.")
+            Text("Creates the Python environment, installs Torch and SteerLab Server, installs "
+                + "the environment file this profile renders, and validates it. An "
+                + "environment file that is already on the site is kept unless you choose "
+                + "to replace it, and the dry run says which. On Slurm clusters, run this "
+                + "work in a small CPU job rather than on the login host.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             @Bindable var provisioner = provisioner
