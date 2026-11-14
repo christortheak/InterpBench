@@ -365,6 +365,14 @@ def test_a_pipe_is_refused_without_being_opened(tmp_path, monkeypatch):
             os.close(os.open(pipe, os.O_WRONLY | os.O_NONBLOCK))
 
 
+def test_a_cause_the_system_gives_no_words_for_is_said_the_same_on_both_clients():
+    wordless = science_files._unreadable('spec.json', science_files.CORPUS_SPEC, '/work/study/spec.json',
+                                         OSError('no errno, no words'), False)
+    assert str(wordless) == ('The corpus specification at spec.json (looked for at /work/study/spec.json) could not '
+                             'be read: the file could not be opened.')
+    assert wordless.code == 'inputFileUnreadable' and 'OSError' not in str(wordless)
+
+
 def test_a_byte_order_mark_is_not_part_of_the_text(tmp_path, monkeypatch, capsys):
     root = tmp_path / 'workspace'
     root.mkdir()
