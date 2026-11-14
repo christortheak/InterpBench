@@ -2856,9 +2856,13 @@ public struct ExperimentCLIRunner: Sendable {
                 token = flag("--token") ?? ProcessInfo.processInfo.environment["STEERLAB_AUTH_TOKEN"]
             }
         }
+        // A test's stubbed session answers the streaming routes too. Without
+        // an override the client builds its own long-lived stream session, as
+        // it always has.
         let client = ClusterClient(
             profile: ClusterConnectionProfile(baseURL: url), token: token,
-            session: Self.remoteSessionOverride ?? .shared)
+            session: Self.remoteSessionOverride ?? .shared,
+            streamSession: Self.remoteSessionOverride)
         /// Leave a record in the workspace of where this job went, so the app
         /// can import from or act on it without a reconnect. Best effort: the
         /// job exists whatever happens here, so a failure is a warning.
@@ -3236,10 +3240,28 @@ public struct ExperimentCLIRunner: Sendable {
                         + "\(tailJobID) [\(parsed?.status ?? "unknown")]",
                     payload: tailPayload)
             }
-            try await client.streamJobLog(jobID: args[1]) { line in self.sink.out(line) }
+            // The stream ends when the job does. Its lines are printed as they
+            // arrive, and the last of them are kept for the envelope too: with
+            // `--json` this used to answer with the job id and none of the
+            // log (the defect of public issue #20, in this family). `--tail`
+            // above is still the read that returns at once.
+            let streamed = StreamedOutput(
+                keepingLast: RemoteJobStatusText.maximumTailLines)
+            try await client.streamJobLog(jobID: args[1]) { line in
+                streamed.append(line)
+                self.sink.out(line)
+            }
+            let log = streamed.snapshot
             return ExperimentCLIResult(
-                message: "streamed log for job \(args[1])",
-                payload: ["jobID": .string(args[1])])
+                message: "streamed log for job \(args[1]): \(log.total) line(s)",
+                payload: [
+                    "jobID": .string(args[1]),
+                    "lines": .array(log.pieces.map { .string($0) }),
+                    "lineCount": .number(Double(log.total)),
+                    // True when the log was longer than an envelope keeps:
+                    // `lines` is then its end.
+                    "truncated": .bool(log.total > log.pieces.count),
+                ])
         case "cancel":
             guard args.count >= 2 else { throw ExperimentError(reason: "usage: remote cancel <job-id>") }
             let cancellation = try await client.cancelJob(args[1])
@@ -3615,6 +3637,7 @@ public struct ExperimentCLIRunner: Sendable {
             guard let variant = flag("--variant"), let prompt = flag("--prompt") else {
                 throw ExperimentError(reason: "usage: remote chat --variant <server-path> --prompt <text>")
             }
+            let completion = StreamedOutput()
             try await client.streamVariantChat(
                 variantPath: variant,
                 variantHash: flag("--hash"),
@@ -3625,12 +3648,18 @@ public struct ExperimentCLIRunner: Sendable {
                 systemPrompt: flag("--system"),
                 stripInterventions: args.contains("--strip")
             ) { chunk in
+                completion.append(chunk)
                 self.sink.outRaw(chunk)
             }
             sink.out("")
+            // The reply itself: it was printed as it streamed and left out
+            // of the envelope, which named the agent and nothing it said.
             return ExperimentCLIResult(
                 message: "streamed one chat turn through \(variant)",
-                payload: ["variant": .string(variant)])
+                payload: [
+                    "variant": .string(variant),
+                    "completion": .string(completion.snapshot.pieces.joined()),
+                ])
         default:
             throw ExperimentError(
                 reason: "remote verbs: capabilities | package | upload | submit-bundle | jobs | logs | cancel | resubmit | fetch | import | import-chain | variants | chat")

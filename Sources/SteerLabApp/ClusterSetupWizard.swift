@@ -782,7 +782,10 @@ struct ClusterSetupWizard: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Button("Run Validate") {
-                Task { await provisioner.runValidate() }
+                // The saved site's id, so that a command a repair prints
+                // names this site rather than `<id>`.
+                let siteID = selectedEntryID.flatMap { cluster.server(id: $0)?.siteID }
+                Task { await provisioner.runValidate(siteID: siteID) }
             }
             .disabled(provisioner.record(for: .validate).status == .running)
             .help("re-runs the site's own profile check on the cluster and "

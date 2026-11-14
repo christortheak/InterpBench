@@ -131,11 +131,30 @@ public struct ClusterCLIRunner: Sendable {
         // channel before any verb runs (`emit` is stdout in human mode and
         // stderr in JSON mode, so the one-document invariant survives).
         // Offline coauthoring neither consults nor migrates the private registry.
+        var migrationNote: String?
         if invocation.verb != .sitesGuide, invocation.verb != .sitesReview, invocation.verb != .sitesAccept,
             let summary = (try? repository.migrateLegacyStoresIfNeeded(now: now()))?
             .summary {
             emit("site registry: \(summary)")
+            migrationNote = "site registry: \(summary)"
         }
+        var outcome = await answer(invocation, emit: emit)
+        // The line above is printed before the verb's own output. With
+        // `--json` it went to stderr only, so the one invocation that moved a
+        // researcher's sites said nothing about it in its document (the
+        // defect of public issue #20, here). In text mode it has been
+        // printed already, and is not printed twice.
+        if invocation.json, let migrationNote {
+            outcome.envelope.advisories = [migrationNote] + (outcome.envelope.advisories ?? [])
+        }
+        return outcome
+    }
+
+    /// Dispatch one invocation and turn every refusal into an envelope.
+    private func answer(
+        _ invocation: ClusterCLIInvocation,
+        emit: @escaping @Sendable (String) -> Void
+    ) async -> ClusterCLIOutcome {
         do {
             return ClusterCLIOutcome(envelope: try await dispatch(invocation, emit: emit))
         } catch let error as ClusterLifecycleError {
@@ -557,7 +576,7 @@ public struct ClusterCLIRunner: Sendable {
             validation = await operations.validate(
                 site: site.profile,
                 envFile: ClusterLifecycleInspector.envFile(for: configuration),
-                prefix: prefix
+                prefix: prefix, siteID: site.id
             ).observation
         }
         let observed = await observe(
@@ -606,7 +625,10 @@ public struct ClusterCLIRunner: Sendable {
                         failureCode: record.failureCode,
                         repairAction: record.repairAction)
                 }
-            if invocation.redact { envelope = envelope.redacted() }
+            if invocation.redact {
+                envelope = envelope.redacted(
+                    storageRoots: site.profile.constraints.storageRoots)
+            }
         }
         return envelope
     }
@@ -1075,13 +1097,36 @@ public struct ClusterCLIRunner: Sendable {
         let outcome = await operations.validate(
             site: site.profile,
             envFile: ClusterLifecycleInspector.envFile(for: configuration),
-            prefix: prefix)
+            prefix: prefix, siteID: site.id)
         var envelope = operationEnvelope(
             invocation, site: site, step: .validate, target: .validated,
             outcome: outcome.outcome)
+        // A validation reads the site and changes nothing on it. The shared
+        // shaping marks any operation that succeeded as a change, which for
+        // this one was not true (`ensure` already reports it unchanged).
+        envelope.changed = false
         envelope.layers = [
-            .init(layer: "profileValidation", state: outcome.observation.summary)
+            .init(
+                layer: ClusterCLIEnvelope.profileValidationLayer,
+                state: outcome.observation.summary)
         ]
+        // Every warning and every failure, each with the engine's check name
+        // and its repair (public issue #19): the layer used to say `warn (5)`
+        // beside an empty `advisories`.
+        envelope.attach(validation: outcome.observation, siteID: site.id)
+        if envelope.error != nil,
+            outcome.observation.findings.contains(where: {
+                $0.severity == .failure && $0.repairAction != nil
+            })
+        {
+            // The failure's own repair is what to carry out. The general
+            // "inspect the failing layer" would send the reader to a report
+            // that says less than this one.
+            envelope.error?.repairAction =
+                "carry out the repair of each failure listed in advisoryDetails "
+                + "(printed as ADVISORY lines without --json), then run "
+                + "`steerlab-cli cluster validate --site \(site.id)` again"
+        }
         return envelope
     }
 
@@ -1240,6 +1285,11 @@ public struct ClusterCLIRunner: Sendable {
         _ invocation: ClusterCLIInvocation,
         emit: @escaping @Sendable (String) -> Void
     ) async throws -> ClusterCLIEnvelope {
+        // The parser refuses this pair; a caller that builds the invocation
+        // itself is refused here, before anything is opened that never ends.
+        if invocation.follow, invocation.json {
+            throw ClusterCLIError.followWithJSON(siteReference: invocation.siteReference)
+        }
         let site = try resolveSite(invocation)
         guard let jobID = invocation.jobID
             ?? operationStore.lastControllerJobID(forSite: site.id)
@@ -1254,34 +1304,75 @@ public struct ClusterCLIRunner: Sendable {
             return envelope
         }
         let path = ClusterProvisioner.controllerLogHint(jobID: jobID, site: site.profile)
+        let limit = Self.controllerLogTailLines
+        // One line more than is carried, when the log is read once: a tail
+        // of exactly `limit` lines says nothing about whether the log holds
+        // more, and the extra line is what says so. A log that is followed
+        // has no end to count from, and reads `limit` as before.
         let argv = ClusterProvisioner.sshRemoteArgv(
             site: site.profile,
             remoteWords: invocation.follow
-                ? ["tail", "-n", "200", "-f", path] : ["tail", "-n", "200", path])
+                ? ["tail", "-n", String(limit), "-f", path]
+                : ["tail", "-n", String(limit + 1), path])
         guard !argv.isEmpty else {
             return envelope(
                 invocation, site: site, state: .blocked,
                 message: "direct transport — read the controller log on the box itself")
         }
         let result: ClusterShellResult
+        var lines: [String] = []
+        var truncated = false
         if invocation.follow {
             result = await logStreamer.stream(argv, onLine: emit)
+            lines = result.lines
         } else {
             result = await shell.run(argv)
-            for line in result.lines { emit(line) }
+            lines = result.lines
+            if result.succeeded, lines.count > limit {
+                // The extra line came back, so there are earlier lines. It
+                // is dropped: the verb carries the last `limit`.
+                truncated = true
+                lines.removeFirst(lines.count - limit)
+            }
+            // What is printed is what the envelope carries, line for line.
+            for line in lines { emit(line) }
+        }
+        var message: String
+        if result.succeeded {
+            message = "tailed \(lines.count) line(s) of controller job \(jobID)"
+            if truncated {
+                message += " (the last \(limit); earlier lines are in the file at logPath)"
+            }
+        } else {
+            // Why, in the command's own words: `tail` says which file it
+            // could not open.
+            message = "could not read the controller log (exit \(result.exitCode))"
+            if let said = result.lines.last(where: {
+                !$0.trimmingCharacters(in: .whitespaces).isEmpty
+            }) {
+                message += ": \(said.trimmingCharacters(in: .whitespaces))"
+            }
         }
         var envelope = self.envelope(
             invocation, site: site,
-            state: result.succeeded ? .ready : .degraded,
-            message: result.succeeded
-                ? "tailed \(result.lines.count) line(s) of controller job \(jobID)"
-                : "could not read the controller log (exit \(result.exitCode))")
+            state: result.succeeded ? .ready : .degraded, message: message)
         envelope.schedulerJobID = jobID
         envelope.logPath = path
         envelope.command = argv
+        if result.succeeded, !invocation.follow {
+            // The lines themselves (public issue #20). They were printed in
+            // text mode and left out of the envelope, so an agent reading
+            // `--json` got a path it could not read and a count.
+            envelope.logLines = lines
+            envelope.logLineCount = lines.count
+            envelope.logTruncated = truncated
+        }
         if !result.succeeded { envelope.retryAfterSeconds = 15 }
         return envelope
     }
+
+    /// How many lines `controller logs` reads from the end of the log.
+    static let controllerLogTailLines = 200
 
     private func controllerStop(
         _ invocation: ClusterCLIInvocation
@@ -1597,18 +1688,43 @@ extension ClusterCLIEnvelope {
     /// A shareable copy: usernames and home paths removed from every string
     /// field (plan §6.1). Structure and codes are untouched — a redacted report
     /// must still be diagnosable.
-    func redacted() -> ClusterCLIEnvelope {
+    ///
+    /// `storageRoots` is `constraints.storageRoots` of the site's profile.
+    /// Those folders, and the path each finding is about, are replaced whole
+    /// wherever they occur: a site's storage is rarely under one of the four
+    /// roots the general rule knows, and a validation finding quotes it.
+    func redacted(storageRoots: [String: String] = [:]) -> ClusterCLIEnvelope {
         var copy = self
-        let redact = ClusterCLIRedaction.redact
+        let sitePaths = ClusterCLIRedaction.sitePaths(
+            storageRoots: storageRoots,
+            findings: (advisoryDetails ?? []).compactMap { advisory in
+                advisory.path.map { (code: advisory.code, path: $0) }
+            })
+        let redact: (String) -> String = {
+            ClusterCLIRedaction.redact($0, sitePaths: sitePaths)
+        }
         copy.message = redact(message)
         copy.siteName = siteName.map(redact)
         copy.endpoint = endpoint.map(redact)
         copy.serverBuild = serverBuild.map(redact)
         copy.logPath = logPath.map(redact)
+        copy.logLines = logLines.map { $0.map(redact) }
         copy.outputPath = outputPath.map(redact)
         copy.command = command.map { $0.map(redact) }
         copy.planTranscript = planTranscript.map { $0.map(redact) }
         copy.blockers = blockers.map { $0.map(redact) }
+        // A validation finding quotes paths on the site, which name the
+        // account as surely as a home path does.
+        copy.advisories = advisories.map { $0.map(redact) }
+        copy.advisoryDetails = advisoryDetails.map {
+            $0.map { advisory in
+                var updated = advisory
+                updated.message = redact(advisory.message)
+                updated.repairAction = advisory.repairAction.map(redact)
+                updated.path = advisory.path.map(redact)
+                return updated
+            }
+        }
         copy.layers = layers.map {
             $0.map { Layer(layer: $0.layer, state: redact($0.state)) }
         }

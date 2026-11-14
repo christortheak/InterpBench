@@ -1574,8 +1574,13 @@ public struct ClusterProvisioningOperations: Sendable {
 
     // MARK: Validate
 
+    /// `siteID` is the saved site's id, where the caller knows it: the engine
+    /// words its repairs with `--site <id>`, and with the id given, the
+    /// findings, the lines, and the transcript name the site instead, so a
+    /// command printed in any of them can be run as it is printed.
     public func validate(
-        site: ClusterSiteProfile, envFile: String, prefix: String?
+        site: ClusterSiteProfile, envFile: String, prefix: String?,
+        siteID: String? = nil
     ) async -> ClusterValidateOutcome {
         guard site.isSSHTransport else {
             return ClusterValidateOutcome(
@@ -1586,32 +1591,87 @@ public struct ClusterProvisioningOperations: Sendable {
         let argv = ClusterProvisioner.validateArgv(
             site: site, envFile: envFile, prefix: prefix)
         let result = await shell.run(argv)
-        let lines = result.lines.map(ProfileValidateLine.classify)
-        let transcript = ["$ " + ClusterProvisioner.displayCommand(argv)] + result.lines
-        let failures = lines.filter { $0.kind == .fail }.map(\.text)
-        let warnings = lines.filter { $0.kind == .warn }.map(\.text)
-        if result.succeeded {
+        // The engine's machine report when it sent one, its text lines when
+        // it did not (public issue #19). Either way every finding keeps the
+        // engine's check name, and a repair is the engine's or it is absent.
+        let reading = ProfileValidationReading(outputLines: result.lines)
+            .addressed(toSite: siteID)
+        let lines = reading.displayLines.map(ProfileValidateLine.classify)
+        let transcript =
+            ["$ " + ClusterProvisioner.displayCommand(argv)] + reading.displayLines
+        let failures = reading.findings.filter { $0.severity == .failure }
+        let warnings = reading.findings.filter { $0.severity == .warning }
+        let readOnSite = ClusterProvisioner.validateCommand(envFile: envFile, prefix: prefix)
+
+        // What the engine reported is the answer wherever it could be read:
+        // a failed check fails the validation whatever the command's exit
+        // code was, and a report with none is a pass only when the command
+        // also ended without an error.
+        if reading.wasRead, failures.isEmpty, result.succeeded {
+            var message = "profile validate passed"
+            if !warnings.isEmpty {
+                // The count, then which checks: the sentence that used to
+                // stop at the number.
+                message += " with \(warnings.count) warning(s): "
+                    + warnings.map(\.code).joined(separator: ", ")
+                if let note = reading.missingRepairNote { message += " (\(note))" }
+            }
             return ClusterValidateOutcome(
-                observation: warnings.isEmpty ? .pass : .warn(messages: warnings),
+                observation: warnings.isEmpty ? .pass : .warn(findings: warnings),
                 lines: lines,
                 outcome: ClusterOperationOutcome(
-                    succeeded: true,
-                    message: warnings.isEmpty
-                        ? "profile validate passed"
-                        : "profile validate passed with \(warnings.count) warning(s)",
-                    transcript: transcript))
+                    succeeded: true, message: message, transcript: transcript))
+        }
+        if reading.wasRead, !failures.isEmpty {
+            var message = failures.map(\.engineLine).joined(separator: " · ")
+            // The same note the passing path gives, so that a failure from an
+            // engine that names no repairs says why none is offered.
+            if let note = reading.missingRepairNote { message += " (\(note))" }
+            return ClusterValidateOutcome(
+                observation: .fail(findings: failures + warnings),
+                lines: lines,
+                outcome: ClusterOperationOutcome(
+                    succeeded: false, message: message, transcript: transcript,
+                    exitCode: result.exitCode))
+        }
+        // What is left is this client's own finding, with its own repair.
+        // Output that could not be read is never a pass: with an error, the
+        // command most likely never ran to a report; without one, the engine
+        // found no failure, and which warnings it named is not known.
+        let finding: ClusterProfileValidationFinding
+        if reading.wasRead {
+            finding = ProfileValidationReading.exitedNonzero(
+                exitCode: result.exitCode, outputLines: reading.displayLines,
+                readOnSite: readOnSite)
+        } else if result.succeeded {
+            finding = ProfileValidationReading.unreadableReport(
+                outputLines: reading.displayLines, readOnSite: readOnSite)
+        } else {
+            finding = ProfileValidationReading.didNotReport(
+                exitCode: result.exitCode, outputLines: reading.displayLines,
+                readOnSite: readOnSite)
+        }
+        let named = finding.addressed(toSite: siteID)
+        // Said under the shell's own lines, in the engine's form, so that the
+        // wizard's list and the transcript carry the finding and its repair
+        // as an envelope does.
+        let said =
+            [named.engineLine] + (named.repairAction.map { ["     repair: \($0)"] } ?? [])
+        let shown = lines + said.map(ProfileValidateLine.classify)
+        if named.severity == .warning {
+            return ClusterValidateOutcome(
+                observation: .warn(findings: [named]),
+                lines: shown,
+                outcome: ClusterOperationOutcome(
+                    succeeded: true, message: named.message,
+                    transcript: transcript + said))
         }
         return ClusterValidateOutcome(
-            observation: .fail(
-                messages: failures.isEmpty
-                    ? ["profile validate exited \(result.exitCode)"] : failures),
-            lines: lines,
+            observation: .fail(findings: [named] + warnings),
+            lines: shown,
             outcome: ClusterOperationOutcome(
-                succeeded: false,
-                message: failures.isEmpty
-                    ? "profile validate exited \(result.exitCode)"
-                    : failures.joined(separator: " · "),
-                transcript: transcript, exitCode: result.exitCode))
+                succeeded: false, message: named.message,
+                transcript: transcript + said, exitCode: result.exitCode))
     }
 
     // MARK: Controller (§7.10 — submit and RETURN; never hold a foreground wait)

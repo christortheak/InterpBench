@@ -279,20 +279,39 @@ public enum ClusterBootstrapObservation: Sendable, Equatable {
 }
 
 /// `steerlab-server profile validate` on the far side.
+///
+/// A run that did not pass cleanly carries what it found, each finding with
+/// the engine's check name and its repair (public issue #19): the count
+/// alone told a reader that something was wrong and nothing about what.
 public enum ClusterProfileValidationObservation: Sendable, Equatable {
     case notRun
     case pass
-    case warn(messages: [String])
-    case fail(messages: [String])
+    /// Passed, with warnings. Every finding is a warning.
+    case warn(findings: [ClusterProfileValidationFinding])
+    /// Did not pass. The failures come first, then any warnings the same run
+    /// raised.
+    case fail(findings: [ClusterProfileValidationFinding])
     case notApplicable
 
+    /// The count is of what the state is about: the warnings of a run that
+    /// passed, or the failures of one that did not.
     public var summary: String {
         switch self {
         case .notRun: "notRun"
         case .pass: "pass"
-        case .warn(let messages): "warn (\(messages.count))"
-        case .fail(let messages): "fail (\(messages.count))"
+        case .warn(let findings): "warn (\(findings.count))"
+        case .fail(let findings):
+            "fail (\(findings.filter { $0.severity == .failure }.count))"
         case .notApplicable: "notApplicable"
+        }
+    }
+
+    /// Everything the run found that was not "ok". Empty for the three states
+    /// that found nothing.
+    public var findings: [ClusterProfileValidationFinding] {
+        switch self {
+        case .warn(let findings), .fail(let findings): findings
+        case .notRun, .pass, .notApplicable: []
         }
     }
 }

@@ -484,6 +484,13 @@ def test_every_committed_fixture_has_a_staleness_test():
         # rule's chunking decisions. Never regenerated; checked inline in
         # test_prompt_reading_authoring.py and PromptReadingTests.swift.
         "prompt-reading.json",
+        # A golden produced by THIS engine (public issue #19): `profile
+        # validate` for a cluster site that declares almost nothing, as
+        # `--json` prints it and as the text form prints it. Checked inline in
+        # test_profile_validate_repairs.py (a missing file fails;
+        # STEERLAB_WRITE_CROSS_ENGINE_GOLDENS=1 rewrites it) and read by
+        # ClusterProfileValidationTests.swift.
+        "profile-validate-report.json",
     }
     present = {f for f in os.listdir(FIXTURES) if f.endswith(".json")}
     assert present <= covered, (

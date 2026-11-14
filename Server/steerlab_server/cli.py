@@ -1439,12 +1439,23 @@ def _profile(args: list[str]) -> int:
     if verb not in {"show", "validate"}:
         sys.stderr.write(_PROFILE_USAGE)
         return 64
+    if verb == "validate":
+        # One pass, said two ways (public issue #19). `--json` is the whole
+        # report: every check's name, status, message, path where it has one,
+        # and, for a warning or a failure, its repair. The text form prints
+        # one line for each check, as it always has, and the repair on the
+        # line under a check that did not pass.
+        report = validate_profile()
+        if "--json" in args:
+            print(json.dumps(report, indent=2, sort_keys=True))
+        else:
+            for line in profile_validation_lines(report):
+                print(line)
+        return 0 if report["ok"] else 1
     profile = ServerProfile.from_env()
-    data = capability_snapshot()
     if "--json" in args:
-        print(json.dumps(validate_profile() if verb == "validate" else data,
-                         indent=2, sort_keys=True))
-    elif verb == "show":
+        print(json.dumps(capability_snapshot(), indent=2, sort_keys=True))
+    else:
         print(f"profile: {profile.profile}")
         print(f"topology: {profile.launch_topology}")
         print(f"executor: {profile.executor}")
@@ -1452,14 +1463,37 @@ def _profile(args: list[str]) -> int:
         print(f"root: {profile.root}")
         for warning in profile.warnings():
             print(f"WARNING: {warning}")
-    if verb == "validate":
-        report = validate_profile()
-        if "--json" not in args:
-            for check in report["checks"]:
-                print(f"{check['status'].upper():4} {check['name']}: {check['message']}")
-            print(f"{report['failures']} failure(s), {report['warnings']} warning(s)")
-        return 0 if report["ok"] else 1
     return 0
+
+
+def profile_validation_lines(report: dict) -> list[str]:
+    """`profile validate` as text: `STATUS name: message` for each check, the
+    repair under each check that has one, and the two counts last.
+
+    Several repairs end with the same sentences, which say how a changed
+    profile field reaches the site (`repairRoute`). Printed under every
+    check they would bury the part that differs, so they are printed once,
+    after the checks. A reader that classifies lines by their first word
+    (`OK`, `WARN`, `FAIL`) is unaffected: neither a repair line nor the route
+    begins with one."""
+    lines: list[str] = []
+    routes: list[str] = []
+    for check in report["checks"]:
+        lines.append(
+            f"{check['status'].upper():4} {check['name']}: {check['message']}")
+        repair = check.get("repair")
+        if not repair:
+            continue
+        route = check.get("repairRoute")
+        if route and repair.endswith(route):
+            repair = repair[:-len(route)].rstrip()
+            if route not in routes:
+                routes.append(route)
+        lines.append(f"     repair: {repair}")
+    lines.extend(routes)
+    lines.append(
+        f"{report['failures']} failure(s), {report['warnings']} warning(s)")
+    return lines
 
 
 def _jobs(args: list[str]):

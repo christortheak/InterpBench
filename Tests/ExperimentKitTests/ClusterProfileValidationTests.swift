@@ -1,0 +1,1107 @@
+import Foundation
+import Testing
+
+@testable import ExperimentKit
+
+// =============================================================================
+// `cluster validate` names its warnings (public issue #19).
+//
+// The verb answered "profile validate passed with 5 warning(s)", the layer
+// `profileValidation: warn (5)`, and an empty `advisories`. The engine had
+// named each warning, and the client kept the count. These tests hold that
+// every warning and every failure reaches the envelope with the engine's
+// check name, what it found, and the engine's repair — in `cluster validate`
+// and wherever else the layer is reported — and that the text output prints
+// each one.
+//
+// The engine's side is `Server/tests/test_profile_validate_repairs.py`, which
+// also writes the fixture these tests read.
+// =============================================================================
+
+/// What the engine printed for a cluster site that declares almost nothing:
+/// `Tests/Fixtures/cross-engine/profile-validate-report.json`, a golden the
+/// Python suite produces and compares.
+private struct EngineReportFixture {
+    /// `steerlab-server profile validate --json`, line for line.
+    var printed: [String]
+    /// The same report as the engine's text form prints it.
+    var textLines: [String]
+
+    static func load() throws -> EngineReportFixture {
+        let url = CodeResources.compiledCheckoutPath.appending(
+            components: "Tests", "Fixtures", "cross-engine",
+            "profile-validate-report.json")
+        let object = try #require(
+            try JSONSerialization.jsonObject(with: Data(contentsOf: url))
+                as? [String: Any])
+        return EngineReportFixture(
+            printed: try #require(object["printed"] as? [String]),
+            textLines: try #require(object["textLines"] as? [String]))
+    }
+}
+
+/// A report a test writes by hand, as the engine prints one.
+private func printedReport(_ checks: [[String: String]]) throws -> [String] {
+    let data = try JSONSerialization.data(
+        withJSONObject: ["checks": checks, "ok": true],
+        options: [.prettyPrinted, .sortedKeys])
+    return String(decoding: data, as: UTF8.self)
+        .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+}
+
+private let route =
+    "To change a field of the site profile: on the Mac, run `steerlab-cli cluster "
+    + "sites export --site <id> --out <file>`, edit the file, and apply it."
+
+/// Two warnings: one whose repair is a change to a profile field (and so ends
+/// with the route), and one that is complete without it.
+private func twoWarnings() throws -> [String] {
+    try printedReport([
+        ["name": "profile", "status": "ok", "message": "cluster/local/slurm"],
+        [
+            "name": "quotaCommand", "status": "warn",
+            "message": "no constraints.storage.quotaCommand",
+            "repair": "Set `constraints.storage.quotaCommand` in the site profile. "
+                + route,
+            "repairRoute": route,
+        ],
+        [
+            "name": "auth", "status": "warn",
+            "message": "cluster profile should use token or external auth",
+            "repair": "Set STEERLAB_AUTH_MODE to `token` where this engine is "
+                + "started.",
+        ],
+    ])
+}
+
+// MARK: - Reading the engine's report
+
+struct ProfileValidateReportTests {
+
+    @Test func theReportIsFoundAmongALoginShellsLines() throws {
+        let fixture = try EngineReportFixture.load()
+        // A login shell says things before and after the command's output.
+        let lines =
+            ["Loading module Miniforge3", "", "Last login: yesterday"]
+            + fixture.printed + ["logout"]
+        let found = try #require(ProfileValidateReport.find(inLines: lines))
+        #expect(found.lines == 3..<(3 + fixture.printed.count))
+
+        let findings = found.report.findings
+        #expect(findings.filter { $0.severity == .failure }.map(\.code)
+            == ["metadataRoot", "runRoot"])
+        #expect(findings.filter { $0.severity == .warning }.count == 14)
+        // Every check that did not pass came with the engine's repair.
+        #expect(findings.allSatisfy { $0.repairAction?.isEmpty == false })
+
+        // The engine's check name is the code, and a check about a path says
+        // which.
+        let metadata = try #require(findings.first { $0.code == "metadataRoot" })
+        #expect(metadata.message == "/steerlab-fixture-site/metadata does not exist")
+        #expect(metadata.path == "/steerlab-fixture-site/metadata")
+        #expect(metadata.repairAction?.contains("`constraints.storageRoots.metadata`") == true)
+
+        // A repair that changes a profile field ends with the shared route,
+        // and the part before it is the part that differs.
+        let quota = try #require(findings.first { $0.code == "quotaCommand" })
+        let route = try #require(quota.repairRoute)
+        #expect(quota.repairAction?.hasSuffix(route) == true)
+        #expect(quota.repairBeforeRoute?.hasPrefix("Set `constraints.storage.quotaCommand`") == true)
+        #expect(quota.repairBeforeRoute?.contains(route) == false)
+        // One that is not a profile change is whole without it.
+        let auth = try #require(findings.first { $0.code == "auth" })
+        #expect(auth.repairRoute == nil)
+        #expect(auth.repairBeforeRoute == auth.repairAction)
+    }
+
+    @Test func theReportReadsBackAsTheEnginesOwnTextForm() throws {
+        // The transcript shows the engine's text lines, not the indented
+        // document: these are the lines `steerlab-server profile validate`
+        // prints for the same report, byte for byte.
+        let fixture = try EngineReportFixture.load()
+        let found = try #require(ProfileValidateReport.find(inLines: fixture.printed))
+        #expect(found.report.textLines == fixture.textLines)
+        // The route is said once, after the checks.
+        let routes = Set(found.report.findings.compactMap(\.routeToPrintOnce))
+        #expect(routes.count == 1)
+        for route in routes {
+            #expect(fixture.textLines.filter { $0 == route }.count == 1)
+        }
+    }
+
+    @Test func aDocumentOnOneLineIsReadToo() throws {
+        let line =
+            #"{"checks":[{"name":"transfer","status":"warn","message":"unset","repair":"Leave it."}],"ok":true}"#
+        let found = try #require(
+            ProfileValidateReport.find(inLines: ["banner", line, "bye"]))
+        #expect(found.lines == 1..<2)
+        #expect(found.report.findings.map(\.code) == ["transfer"])
+        #expect(found.report.findings.first?.repairAction == "Leave it.")
+    }
+
+    @Test func outputThatHoldsNoReportIsNotMistakenForOne() {
+        #expect(ProfileValidateReport.find(inLines: []) == nil)
+        #expect(ProfileValidateReport.find(inLines: ["{", "not json", "}"]) == nil)
+        #expect(
+            ProfileValidateReport.find(inLines: [
+                "OK   profile: cluster/local/slurm", "0 failure(s), 0 warning(s)",
+            ]) == nil)
+        // A JSON object that is not a validation report is not one either.
+        #expect(ProfileValidateReport.find(inLines: [#"{"ok": true}"#]) == nil)
+    }
+
+    @Test func aStatusThisClientDoesNotKnowIsReportedNotDropped() throws {
+        let lines = try printedReport([
+            ["name": "future", "status": "notice", "message": "something new"]
+        ])
+        let report = try #require(ProfileValidateReport.find(inLines: lines)).report
+        #expect(report.findings.map(\.severity) == [.warning])
+        #expect(report.textLines.first == "NOTICE future: something new")
+    }
+
+    @Test func textLinesAreReadWithTheCheckNameAndNoRepair() {
+        let reading = ProfileValidationReading(outputLines: [
+            "OK   profile: cluster/login/slurm",
+            "WARN slurm:gres: STEERLAB_SLURM_GRES should name a concrete GPU type",
+            "     repair: a line a text reader does not attach",
+            "FAIL auth: STEERLAB_AUTH_TOKEN is required for token auth",
+            "1 failure(s), 1 warning(s)",
+        ])
+        #expect(reading.source == .textLines)
+        #expect(reading.findings == [
+            ClusterProfileValidationFinding(
+                code: "slurm:gres", severity: .warning,
+                message: "STEERLAB_SLURM_GRES should name a concrete GPU type"),
+            ClusterProfileValidationFinding(
+                code: "auth", severity: .failure,
+                message: "STEERLAB_AUTH_TOKEN is required for token auth"),
+        ])
+        // Nothing is made up for an engine that sent no repair, and the
+        // reader is told where the repairs went.
+        #expect(reading.findings.allSatisfy { $0.repairAction == nil })
+        #expect(reading.missingRepairNote?.contains("text lines") == true)
+        #expect(reading.displayLines.count == 5)
+    }
+}
+
+// MARK: - The validate operation
+
+struct ClusterValidateOperationTests {
+
+    private func site() -> ClusterSiteProfile {
+        ClusterSiteProfile(
+            name: "Example Cluster",
+            transport: .ssh(
+                host: "login.example.edu", proxyJump: nil, remotePort: 8080,
+                vpnExpected: false),
+            topology: .daemonInJob,
+            scheduler: .slurm(ClusterSiteProfile.SlurmSiteData()))
+    }
+
+    private func validate(
+        exit: Int32, lines: [String]
+    ) async -> (outcome: ClusterValidateOutcome, calls: [String]) {
+        let shell = ScriptedClusterShell()
+        await shell.on("profile validate", exit: exit, lines: lines)
+        let outcome = await ClusterProvisioningOperations(shell: shell).validate(
+            site: site(), envFile: "~/steerlab-cluster.env", prefix: nil)
+        return (outcome, await shell.joinedCalls())
+    }
+
+    @Test func theMachineReportIsAskedFor() async throws {
+        let (_, calls) = await validate(exit: 0, lines: try twoWarnings())
+        #expect(calls.count == 1)
+        #expect(calls[0].hasSuffix("steerlab-server profile validate --json'"))
+    }
+
+    @Test func aPassWithWarningsNamesThemAndCarriesEachRepair() async throws {
+        let (result, _) = await validate(exit: 0, lines: try twoWarnings())
+        #expect(result.outcome.succeeded)
+        // The sentence that used to stop at the number names the checks.
+        #expect(result.outcome.message
+            == "profile validate passed with 2 warning(s): quotaCommand, auth")
+        guard case .warn(let findings) = result.observation else {
+            Issue.record("expected .warn, got \(result.observation)")
+            return
+        }
+        #expect(findings.map(\.code) == ["quotaCommand", "auth"])
+        #expect(findings[0].repairAction?.hasPrefix("Set `constraints.storage.quotaCommand`") == true)
+        #expect(findings[1].repairAction?.hasPrefix("Set STEERLAB_AUTH_MODE") == true)
+        #expect(result.observation.summary == "warn (2)")
+
+        // A person reading the transcript, or the wizard's list, sees the
+        // engine's text lines with each repair under its check.
+        #expect(result.lines.map(\.kind) == [.ok, .warn, .other, .warn, .other, .other, .other])
+        #expect(result.outcome.transcript.contains("WARN auth: cluster profile should use token or external auth"))
+        #expect(result.outcome.transcript.contains { $0.hasPrefix("     repair: Set STEERLAB_AUTH_MODE") })
+        #expect(!result.outcome.transcript.contains("{"))
+    }
+
+    @Test func aCleanPassSaysOnlyThat() async throws {
+        let (result, _) = await validate(
+            exit: 0,
+            lines: try printedReport([
+                ["name": "profile", "status": "ok", "message": "cluster/local/slurm"]
+            ]))
+        #expect(result.observation == .pass)
+        #expect(result.outcome.message == "profile validate passed")
+    }
+
+    @Test func aFailureCarriesItsFailuresFirstThenTheWarnings() async throws {
+        let fixture = try EngineReportFixture.load()
+        let (result, _) = await validate(exit: 1, lines: fixture.printed)
+        #expect(!result.outcome.succeeded)
+        #expect(result.outcome.exitCode == 1)
+        guard case .fail(let findings) = result.observation else {
+            Issue.record("expected .fail, got \(result.observation)")
+            return
+        }
+        #expect(findings.prefix(2).map(\.code) == ["metadataRoot", "runRoot"])
+        #expect(findings.count == 16)
+        // The layer counts what the state is about: the failures.
+        #expect(result.observation.summary == "fail (2)")
+        #expect(result.outcome.message
+            == "FAIL metadataRoot: /steerlab-fixture-site/metadata does not exist"
+            + " · FAIL runRoot: cluster profile should set STEERLAB_RUN_ROOT")
+    }
+
+    @Test func anEngineThatSendsNoRepairsGetsNoneMadeUp() async throws {
+        let (result, _) = await validate(
+            exit: 0,
+            lines: try printedReport([
+                ["name": "transfer", "status": "warn", "message": "unset"]
+            ]))
+        #expect(result.observation.findings.map(\.repairAction) == [nil])
+        #expect(result.outcome.message
+            == "profile validate passed with 1 warning(s): transfer (the engine on "
+            + "this site names no repairs; a current engine does)")
+    }
+
+    @Test func anEngineWithoutTheMachineFormIsReadFromItsTextLines() async {
+        let (result, _) = await validate(
+            exit: 0,
+            lines: [
+                "OK   profile: cluster/login/slurm",
+                "WARN bind: binds 0.0.0.0 (non-loopback) for the daemon-in-a-job topology",
+                "0 failure(s), 1 warning(s)",
+            ])
+        #expect(result.observation == .warn(findings: [
+            ClusterProfileValidationFinding(
+                code: "bind", severity: .warning,
+                message: "binds 0.0.0.0 (non-loopback) for the daemon-in-a-job topology")
+        ]))
+        #expect(result.outcome.message
+            == "profile validate passed with 1 warning(s): bind (read from the "
+            + "engine's text lines, which carry no repairs)")
+        #expect(result.lines.map(\.kind) == [.ok, .warn, .other])
+    }
+
+    @Test func aValidationThatNeverReportedSaysWhatTheCommandPrinted() async throws {
+        let (result, _) = await validate(
+            exit: 127, lines: ["bash: steerlab-server: command not found"])
+        #expect(!result.outcome.succeeded)
+        // It says what is known: that the output could not be read. It used
+        // to say "reported no failed check", which was a claim about a report
+        // nobody had read.
+        #expect(result.outcome.message
+            == "profile validate exited 127, and its output could not be read as "
+            + "a report (its output ended: bash: steerlab-server: command not found)")
+        #expect(!result.outcome.message.contains("no failed check"))
+        let finding = try #require(result.observation.findings.first)
+        #expect(finding.code == "profileValidateDidNotReport")
+        #expect(finding.severity == .failure)
+        // This one is the client's own finding, so the client words the repair.
+        #expect(finding.repairAction?.contains("cluster status --site <id>") == true)
+        // And the repair's last resort is the command this client ran, in its
+        // text form, to be run on the site.
+        #expect(finding.repairAction?.contains(
+            "run `. ~/steerlab-cluster.env && "
+                + "${STEERLAB_PREFIX:+$STEERLAB_PREFIX/bin/}steerlab-server profile validate`")
+            == true)
+        #expect(result.observation.summary == "fail (1)")
+        // The wizard's list and the transcript carry the finding and its
+        // repair under the shell's own lines.
+        #expect(result.lines.map(\.kind) == [.other, .fail, .other])
+        #expect(result.outcome.transcript.suffix(2).first?
+            .hasPrefix("FAIL profileValidateDidNotReport: profile validate exited 127") == true)
+        #expect(result.outcome.transcript.last?.hasPrefix("     repair: Run `steerlab-cli") == true)
+    }
+
+    @Test func aCommandThatPrintedNothingSaysSo() async throws {
+        let (result, _) = await validate(exit: 255, lines: [])
+        #expect(result.outcome.message == "profile validate exited 255, and it printed nothing")
+        #expect(result.observation.findings.map(\.code) == ["profileValidateDidNotReport"])
+    }
+
+    // MARK: Output that cannot be read is never a pass
+    //
+    // The report is found by its braces among a login shell's lines. Four
+    // things used to defeat that, and with exit 0 the answer was `pass`, no
+    // warnings, for an engine that had named fourteen. Each of the four is
+    // now read; and where a report truly cannot be read, the answer is that
+    // it could not be, never that the validation passed.
+
+    /// The fixture's report with something a login shell did to it.
+    private func disturbed(
+        _ change: (inout [String]) -> Void
+    ) throws -> [String] {
+        var lines = try EngineReportFixture.load().printed
+        change(&lines)
+        return lines
+    }
+
+    @Test func aBannerLineThatIsABraceBeforeTheReportDoesNotHideIt() async throws {
+        let lines = try disturbed { $0.insert(contentsOf: ["Welcome", "{", "motd"], at: 0) }
+        let found = try #require(ProfileValidateReport.find(inLines: lines))
+        #expect(found.lines == 3..<lines.count)
+        #expect(found.interleaved.isEmpty)
+        #expect(found.report.findings.count == 16)
+        let (result, _) = await validate(exit: 1, lines: lines)
+        #expect(result.observation.summary == "fail (2)")
+        #expect(result.observation.findings.count == 16)
+        // What the shell printed stays in the transcript, in its place.
+        #expect(Array(result.outcome.transcript[1...3]) == ["Welcome", "{", "motd"])
+    }
+
+    @Test func aLineThatIsABraceAfterTheReportDoesNotHideIt() async throws {
+        let lines = try disturbed { $0 += ["}", "logout"] }
+        let found = try #require(ProfileValidateReport.find(inLines: lines))
+        #expect(found.lines == 0..<(lines.count - 2))
+        #expect(found.interleaved.isEmpty)
+        let (result, _) = await validate(exit: 1, lines: lines)
+        #expect(result.observation.findings.count == 16)
+        #expect(Array(result.outcome.transcript.suffix(2)) == ["}", "logout"])
+    }
+
+    @Test func aLineLandingAmongTheReportsLinesIsSetAsideAndTheReportRead() async throws {
+        // Another stream's line arrives in the middle of the document, as a
+        // module message on standard error does.
+        let lines = try disturbed {
+            $0.insert("Lmod has detected the following error", at: 40)
+            $0.insert("{", at: 0)
+            $0.append("}")
+        }
+        let found = try #require(ProfileValidateReport.find(inLines: lines))
+        // The document's own braces, not the banner's.
+        #expect(found.lines == 1..<(lines.count - 1))
+        #expect(found.interleaved == ["Lmod has detected the following error"])
+        #expect(found.report.findings.count == 16)
+
+        let (result, _) = await validate(exit: 1, lines: lines)
+        #expect(result.observation.summary == "fail (2)")
+        #expect(result.observation.findings.count == 16)
+        // The stray line is still shown, before the report's own lines.
+        #expect(Array(result.outcome.transcript[1...3]) == [
+            "{", "Lmod has detected the following error", "OK   profile: cluster/local/slurm",
+        ])
+    }
+
+    @Test func aReportCutShortIsUnreadableAndNeverAPass() async throws {
+        let lines = try disturbed { $0.removeLast(30) }
+        #expect(ProfileValidateReport.find(inLines: lines) == nil)
+
+        // With exit 0 this used to answer `pass`, with no warnings.
+        let (result, _) = await validate(exit: 0, lines: lines)
+        #expect(result.observation != .pass)
+        guard case .warn(let findings) = result.observation else {
+            Issue.record("expected the client's own warning, got \(result.observation)")
+            return
+        }
+        let finding = try #require(findings.first)
+        #expect(findings.count == 1)
+        #expect(finding.code == "profileValidateUnreadable")
+        #expect(finding.severity == .warning)
+        #expect(finding.message.hasPrefix(
+            "profile validate exited 0, so no check failed, but its output could "
+                + "not be read as a report (its output ended: "))
+        #expect(finding.message.hasSuffix(
+            "), so its warnings, if it had any, are not known"))
+        // The lines it quotes are a report's, and one such line is a whole
+        // repair, well over a thousand characters. Each is cut, so that the
+        // finding can still be read (the message is also in `advisories`).
+        #expect(lines.suffix(3).contains { $0.count > 1000 })
+        #expect(finding.message.count < 600)
+        #expect(finding.message.contains("… | "))
+        #expect(!result.outcome.message.contains("passed"))
+        #expect(result.outcome.message == finding.message)
+        #expect(finding.repairAction?.hasPrefix(
+            "Run `steerlab-cli cluster validate --site <id>` again.") == true)
+        #expect(finding.repairAction?.hasSuffix(
+            "In a shell there, run `. ~/steerlab-cluster.env && "
+                + "${STEERLAB_PREFIX:+$STEERLAB_PREFIX/bin/}steerlab-server profile validate`.")
+            == true)
+        #expect(result.observation.summary == "warn (1)")
+
+        // With an error, the same output is a failure, and it says that the
+        // report could not be read, not that no check failed.
+        let (failed, _) = await validate(exit: 1, lines: lines)
+        #expect(failed.observation.findings.map(\.code) == ["profileValidateDidNotReport"])
+        #expect(failed.outcome.message.hasPrefix(
+            "profile validate exited 1, and its output could not be read as a report"))
+        #expect(!failed.outcome.message.contains("no failed check"))
+    }
+
+    @Test func aReportSomethingWasWrittenIntoIsUnreadableAndNeverAPass() async throws {
+        // An indented line among the document's lines cannot be told from
+        // the document's own, so this one stays unreadable.
+        let lines = try disturbed { $0.insert("    ** indented notice **", at: 40) }
+        #expect(ProfileValidateReport.find(inLines: lines) == nil)
+        let (result, _) = await validate(exit: 0, lines: lines)
+        #expect(result.observation.findings.map(\.code) == ["profileValidateUnreadable"])
+        #expect(result.observation != .pass)
+    }
+
+    @Test func outputWithNoCheckLineAtAllIsNeverAPass() async throws {
+        for lines in [[], ["Last login: yesterday"], ["{", "not a report", "}"]] {
+            let (result, _) = await validate(exit: 0, lines: lines)
+            #expect(result.observation != .pass)
+            #expect(result.observation.findings.map(\.code) == ["profileValidateUnreadable"])
+        }
+        // A single check line is the engine's text form, and is read.
+        let (read, _) = await validate(exit: 0, lines: ["OK   profile: cluster/local/slurm"])
+        #expect(read.observation == .pass)
+    }
+
+    @Test func aReportThatListsAFailureFailsWhateverTheExitCode() async throws {
+        // The report is the engine's word on its checks. A wrapper that
+        // swallowed the exit code must not turn two failures into a pass.
+        let (result, _) = await validate(exit: 0, lines: try EngineReportFixture.load().printed)
+        #expect(!result.outcome.succeeded)
+        #expect(result.observation.summary == "fail (2)")
+        #expect(result.observation.findings.prefix(2).map(\.code) == ["metadataRoot", "runRoot"])
+        #expect(result.outcome.message.hasPrefix("FAIL metadataRoot:"))
+    }
+
+    @Test func anErrorBesideAReportWithNoFailureIsItsOwnFinding() async throws {
+        // The report passed (two warnings) and the command still ended with
+        // an error. No check is blamed, and it is not a pass.
+        let (result, _) = await validate(exit: 3, lines: try twoWarnings() + ["logout failed"])
+        #expect(!result.outcome.succeeded)
+        #expect(result.outcome.exitCode == 3)
+        guard case .fail(let findings) = result.observation else {
+            Issue.record("expected .fail, got \(result.observation)")
+            return
+        }
+        #expect(findings.map(\.code)
+            == ["profileValidateExitedNonzero", "quotaCommand", "auth"])
+        #expect(findings[0].message.hasPrefix(
+            "profile validate exited 3, although the report it printed lists no "
+                + "failed check; its output ended: "))
+        #expect(findings[0].message.hasSuffix("| logout failed"))
+        #expect(findings[0].repairAction?.contains("profile validate; echo $?`") == true)
+        #expect(result.observation.summary == "fail (1)")
+    }
+
+    // MARK: The site is named wherever a person reads a command
+
+    @Test func theSiteIsNamedInTheLinesAndTheTranscriptNotOnlyTheFindings() async throws {
+        let shell = ScriptedClusterShell()
+        await shell.on(
+            "profile validate", exit: 1, lines: try EngineReportFixture.load().printed)
+        let outcome = await ClusterProvisioningOperations(shell: shell).validate(
+            site: site(), envFile: "~/steerlab-cluster.env", prefix: nil,
+            siteID: "example-cluster")
+        // The engine can only write `<id>`. A person reading the wizard's
+        // list or an operation's transcript used to be shown that.
+        let shown = outcome.lines.map(\.text) + outcome.outcome.transcript
+        #expect(!shown.contains { $0.contains("--site <id>") })
+        #expect(shown.contains {
+            $0.contains("`steerlab-cli cluster sites export --site example-cluster --out <file>`")
+        })
+        #expect(outcome.observation.findings.allSatisfy {
+            $0.repairAction?.contains("<id>") == false
+        })
+        // Without an id nothing is invented: the placeholder stays.
+        let unnamed = await ClusterProvisioningOperations(shell: shell).validate(
+            site: site(), envFile: "~/steerlab-cluster.env", prefix: nil)
+        #expect(unnamed.outcome.transcript.contains { $0.contains("--site <id>") })
+    }
+
+    @Test func theClientsOwnFindingNamesTheSiteToo() async throws {
+        let shell = ScriptedClusterShell()
+        await shell.on("profile validate", exit: 127, lines: ["command not found"])
+        let outcome = await ClusterProvisioningOperations(shell: shell).validate(
+            site: site(), envFile: "~/steerlab-cluster.env", prefix: nil,
+            siteID: "example-cluster")
+        #expect(outcome.outcome.transcript.last?.contains(
+            "`steerlab-cli cluster status --site example-cluster`") == true)
+        #expect(outcome.lines.last?.text.contains("--site <id>") == false)
+    }
+
+    // MARK: An engine that names no repairs, on the failure path too
+
+    @Test func aFailureFromAnEngineThatNamesNoRepairsSaysWhyNoneIsOffered() async throws {
+        let (result, _) = await validate(
+            exit: 1,
+            lines: [
+                "OK   profile: cluster/login/slurm",
+                "FAIL runRoot: cluster profile should set STEERLAB_RUN_ROOT",
+                "1 failure(s), 0 warning(s)",
+            ])
+        #expect(result.outcome.message
+            == "FAIL runRoot: cluster profile should set STEERLAB_RUN_ROOT (read from "
+            + "the engine's text lines, which carry no repairs)")
+        let (report, _) = await validate(
+            exit: 1,
+            lines: try printedReport([
+                ["name": "runRoot", "status": "fail", "message": "unset"]
+            ]))
+        #expect(report.outcome.message
+            == "FAIL runRoot: unset (the engine on this site names no repairs; a "
+            + "current engine does)")
+    }
+
+    @Test func directTransportHasNothingToValidateRemotely() async {
+        let shell = ScriptedClusterShell()
+        let direct = ClusterSiteProfile(
+            name: "Workstation",
+            transport: .direct(baseURL: URL(string: "http://127.0.0.1:8080")!),
+            topology: .externalServer)
+        let outcome = await ClusterProvisioningOperations(shell: shell).validate(
+            site: direct, envFile: "~/steerlab-cluster.env", prefix: nil)
+        #expect(outcome.observation == .notApplicable)
+        #expect(outcome.observation.findings.isEmpty)
+        #expect(await shell.joinedCalls().isEmpty)
+    }
+}
+
+// MARK: - The envelope
+
+struct ClusterValidateEnvelopeTests {
+
+    private static let site = ClusterJSONHarness.siteID
+
+    @Test func validateNamesEveryWarningWithItsRepair() async throws {
+        let harness = try ClusterJSONHarness.make("validate-warnings")
+        await harness.scriptSiteUpToValidation()
+        await harness.scriptValidation(exit: 0, lines: try twoWarnings())
+
+        let outcome = await harness.runner.run(harness.invocation(.validate, json: true))
+        #expect(outcome.exitCode == 0)
+        let document = try ClusterJSONHarness.document(outcome.envelope)
+        #expect(document["state"] as? String == "ready")
+        #expect(document["message"] as? String
+            == "profile validate passed with 2 warning(s): quotaCommand, auth")
+        let layers = try #require(document["layers"] as? [[String: String]])
+        #expect(layers == [["layer": "profileValidation", "state": "warn (2)"]])
+        // A validation reads the site: it changed nothing, and says so.
+        #expect(document["changed"] as? Bool == false)
+
+        // The fields: a code to match on, what was found, and the repair,
+        // with this site's id where the engine could only write `<id>`.
+        let details = try #require(document["advisoryDetails"] as? [[String: String]])
+        #expect(details.count == 2)
+        #expect(details[0] == [
+            "layer": "profileValidation", "code": "quotaCommand", "severity": "warning",
+            "message": "no constraints.storage.quotaCommand",
+            "repairAction": "Set `constraints.storage.quotaCommand` in the site "
+                + "profile. To change a field of the site profile: on the Mac, run "
+                + "`steerlab-cli cluster sites export --site \(Self.site) --out <file>`, "
+                + "edit the file, and apply it.",
+        ])
+        #expect(details[1]["code"] == "auth")
+        #expect(details[1]["repairAction"]?.hasPrefix("Set STEERLAB_AUTH_MODE") == true)
+
+        // The sentences: one for each finding, then the shared route once.
+        let advisories = try #require(document["advisories"] as? [String])
+        #expect(advisories.count == 3)
+        #expect(advisories[0]
+            == "profile validation warning, quotaCommand: no "
+            + "constraints.storage.quotaCommand — repair: Set "
+            + "`constraints.storage.quotaCommand` in the site profile.")
+        #expect(advisories[1].hasPrefix(
+            "profile validation warning, auth: cluster profile should use token"))
+        #expect(advisories[2].hasPrefix("To change a field of the site profile:"))
+        #expect(advisories[2].contains("--site \(Self.site) "))
+
+        // And the text output prints each of them.
+        let text = ClusterCLIRenderer.humanText(outcome.envelope)
+        for advisory in advisories {
+            #expect(text.contains("  ADVISORY: \(advisory)\n"))
+        }
+        #expect(text.components(separatedBy: "To change a field of the site profile:").count == 2)
+    }
+
+    @Test func aCleanValidationCarriesNoAdvisory() async throws {
+        let harness = try ClusterJSONHarness.make("validate-clean")
+        await harness.scriptSiteUpToValidation()
+        await harness.scriptValidation(
+            exit: 0,
+            lines: try printedReport([
+                ["name": "profile", "status": "ok", "message": "cluster/local/slurm"]
+            ]))
+        let outcome = await harness.runner.run(harness.invocation(.validate))
+        let document = try ClusterJSONHarness.document(outcome.envelope)
+        #expect(document["advisories"] == nil)
+        #expect(document["advisoryDetails"] == nil)
+        #expect(!ClusterCLIRenderer.humanText(outcome.envelope).contains("ADVISORY"))
+    }
+
+    @Test func aFailedValidationNamesEachFailureAndPointsAtItsRepair() async throws {
+        let harness = try ClusterJSONHarness.make("validate-failed")
+        await harness.scriptSiteUpToValidation()
+        await harness.scriptValidation(
+            exit: 1, lines: try EngineReportFixture.load().printed)
+
+        let outcome = await harness.runner.run(harness.invocation(.validate))
+        #expect(outcome.exitCode == 70)
+        #expect(outcome.envelope.state == "failed")
+        #expect(outcome.envelope.error?.code == "validateFailed")
+        // The repair is the failures' own, which the same document carries.
+        #expect(outcome.envelope.error?.repairAction
+            == "carry out the repair of each failure listed in advisoryDetails "
+            + "(printed as ADVISORY lines without --json), then run `steerlab-cli "
+            + "cluster validate --site \(Self.site)` again")
+        let details = try #require(outcome.envelope.advisoryDetails)
+        #expect(details.count == 16)
+        #expect(details.filter { $0.severity == "failure" }.map(\.code)
+            == ["metadataRoot", "runRoot"])
+        #expect(details.allSatisfy { $0.repairAction != nil && $0.layer == "profileValidation" })
+        #expect(details.first?.path == "/steerlab-fixture-site/metadata")
+        #expect(outcome.envelope.layers?.first?.state == "fail (2)")
+    }
+
+    @Test func aValidationThatNeverRanPointsAtItsOwnRepairAndSaysWhy() async throws {
+        let harness = try ClusterJSONHarness.make("validate-unread")
+        await harness.scriptSiteUpToValidation()
+        await harness.scriptValidation(
+            exit: 127, lines: ["bash: steerlab-server: command not found"])
+        let outcome = await harness.runner.run(harness.invocation(.validate))
+        #expect(outcome.exitCode == 70)
+        #expect(outcome.envelope.state == "failed")
+        // Why: what the command printed, in the error and in the finding.
+        #expect(outcome.envelope.error?.code == "validateFailed")
+        #expect(outcome.envelope.error?.reason
+            == "profile validate exited 127, and its output could not be read as "
+            + "a report (its output ended: bash: steerlab-server: command not found)")
+        let details = try #require(outcome.envelope.advisoryDetails)
+        #expect(details.map(\.code) == ["profileValidateDidNotReport"])
+        #expect(details[0].message == outcome.envelope.error?.reason)
+        // The repair: the finding is the client's own and carries one, so the
+        // error points at it, as it does for an engine's failure. (The
+        // general "inspect the failing layer with `cluster status`" is kept
+        // only for a failure that has no repair of its own.)
+        #expect(details[0].repairAction?.hasPrefix(
+            "Run `steerlab-cli cluster status --site \(Self.site)` and repair the "
+                + "first layer it reports as not ready") == true)
+        #expect(details[0].repairAction?.contains("<id>") == false)
+        #expect(outcome.envelope.error?.repairAction
+            == "carry out the repair of each failure listed in advisoryDetails "
+            + "(printed as ADVISORY lines without --json), then run `steerlab-cli "
+            + "cluster validate --site \(Self.site)` again")
+    }
+
+    @Test func aFailureWithNoRepairOfItsOwnKeepsTheGeneralRepairAndSaysWhy() async throws {
+        // An engine older than repairs: the failure has none, the error keeps
+        // the general repair, and both the message and the advisories say
+        // why no repair is offered.
+        let harness = try ClusterJSONHarness.make("validate-old-engine")
+        await harness.scriptSiteUpToValidation()
+        await harness.scriptValidation(
+            exit: 1,
+            lines: [
+                "OK   profile: cluster/login/slurm",
+                "FAIL runRoot: cluster profile should set STEERLAB_RUN_ROOT",
+                "1 failure(s), 0 warning(s)",
+            ])
+        let outcome = await harness.runner.run(harness.invocation(.validate))
+        #expect(outcome.exitCode == 70)
+        #expect(outcome.envelope.error?.repairAction
+            == "inspect the failing layer with `cluster status --site \(Self.site)`")
+        #expect(outcome.envelope.message.hasSuffix(
+            "(read from the engine's text lines, which carry no repairs)"))
+        #expect(outcome.envelope.advisoryDetails?.map(\.repairAction) == [nil])
+        #expect(outcome.envelope.advisories == [
+            "profile validation failure, runRoot: cluster profile should set "
+                + "STEERLAB_RUN_ROOT",
+            "These profile-validation findings carry no repair: the engine on this "
+                + "site names none, and a current engine names one for each.",
+        ])
+    }
+
+    @Test func aValidationThatCouldNotBeReadIsNotReportedAsAPass() async throws {
+        // Exit 0 and a report cut short. The answer used to be `ready`, layer
+        // `pass`, and no advisory, for an engine that had named 14 warnings.
+        let harness = try ClusterJSONHarness.make("validate-cut-short")
+        await harness.scriptSiteUpToValidation()
+        var lines = try EngineReportFixture.load().printed
+        lines.removeLast(30)
+        await harness.scriptValidation(exit: 0, lines: lines)
+
+        let outcome = await harness.runner.run(harness.invocation(.validate, json: true))
+        let document = try ClusterJSONHarness.document(outcome.envelope)
+        let layers = try #require(document["layers"] as? [[String: String]])
+        #expect(layers == [["layer": "profileValidation", "state": "warn (1)"]])
+        #expect((document["message"] as? String)?.hasPrefix(
+            "profile validate exited 0, so no check failed, but its output could "
+                + "not be read as a report") == true)
+        #expect((document["message"] as? String)?.contains("passed") == false)
+        let details = try #require(document["advisoryDetails"] as? [[String: String]])
+        #expect(details.map { $0["code"] } == ["profileValidateUnreadable"])
+        #expect(details[0]["severity"] == "warning")
+        #expect(details[0]["repairAction"]?.hasPrefix(
+            "Run `steerlab-cli cluster validate --site \(Self.site)` again.") == true)
+        // No failure was found, so nothing downstream is held up by it.
+        #expect(outcome.exitCode == 0)
+        #expect(document["state"] as? String == "ready")
+    }
+
+    @Test func statusWithRefreshAndDiagnoseNameTheWarningsToo() async throws {
+        let harness = try ClusterJSONHarness.make("status-refresh")
+        await harness.scriptSiteUpToValidation()
+        await harness.scriptValidation(exit: 0, lines: try twoWarnings())
+
+        // Without --refresh the validation is not run, and nothing is named.
+        let plain = await harness.runner.run(harness.invocation(.status))
+        #expect(plain.envelope.layers?.first { $0.layer == "profileValidation" }?.state
+            == "notRun")
+        #expect(plain.envelope.advisoryDetails == nil)
+
+        for invocation in [
+            harness.invocation(.status, refresh: true), harness.invocation(.diagnose),
+        ] {
+            let outcome = await harness.runner.run(invocation)
+            #expect(outcome.envelope.layers?.first { $0.layer == "profileValidation" }?.state
+                == "warn (2)")
+            #expect(outcome.envelope.advisoryDetails?.map(\.code) == ["quotaCommand", "auth"])
+            #expect(outcome.envelope.advisories?.contains {
+                $0.hasPrefix("profile validation warning, quotaCommand:")
+            } == true)
+        }
+    }
+
+    @Test func diagnoseRedactsThePathsAFindingQuotes() async throws {
+        let harness = try ClusterJSONHarness.make("diagnose-redact")
+        await harness.scriptSiteUpToValidation()
+        await harness.scriptValidation(
+            exit: 0,
+            lines: try printedReport([
+                [
+                    "name": "assetRoot", "status": "warn",
+                    "message": "/home/someone/assets does not exist",
+                    "path": "/home/someone/assets",
+                    "repair": "Create the folder (`mkdir -p /home/someone/assets`).",
+                ]
+            ]))
+        let outcome = await harness.runner.run(harness.invocation(.diagnose, redact: true))
+        let text = try outcome.envelope.jsonText()
+        #expect(!text.contains("someone"))
+        // Still a finding with a code and a repair, and the path it is about
+        // is replaced whole, wherever the finding quotes it.
+        let detail = try #require(outcome.envelope.advisoryDetails?.first)
+        #expect(detail.code == "assetRoot")
+        #expect(detail.path == "<assetRoot path>")
+        #expect(detail.message == "<assetRoot path> does not exist")
+        // The backtick, the parenthesis, and the full stop after the path
+        // are still there: the name used to take all three.
+        #expect(detail.repairAction == "Create the folder (`mkdir -p <assetRoot path>`).")
+        #expect(outcome.envelope.advisories?.contains(
+            "profile validation warning, assetRoot: <assetRoot path> does not "
+                + "exist — repair: Create the folder (`mkdir -p <assetRoot path>`).")
+            == true)
+    }
+
+    @Test func diagnoseRedactsAPathUnderARootTheGeneralRuleDoesNotKnow() async throws {
+        // A site's storage is usually under `/project` or a parallel
+        // filesystem's mount, not under `/home`, `/Users`, `/scratch`, or
+        // `/work`. A finding about it kept the account name in the message,
+        // the repair, the path, and the advisory sentence.
+        let harness = try ClusterJSONHarness.make("diagnose-redact-project")
+        await harness.scriptSiteUpToValidation()
+        await harness.scriptValidation(
+            exit: 1,
+            lines: try printedReport([
+                [
+                    "name": "runRoot", "status": "fail",
+                    "message": "/project/lab-someone/steerlab/runs does not exist",
+                    "path": "/project/lab-someone/steerlab/runs",
+                    "repair": "Create the folder where this engine runs (`mkdir -p "
+                        + "/project/lab-someone/steerlab/runs`). If the path itself "
+                        + "is wrong, correct `constraints.storageRoots.run` in the "
+                        + "site profile.",
+                ],
+                [
+                    "name": "metadataLocking", "status": "fail",
+                    "message": "/lustre/lab/someone/meta does not support POSIX "
+                        + "record locking (No locks available) and this site "
+                        + "declares that it must",
+                    "path": "/lustre/lab/someone/meta",
+                    "repair": "Set `constraints.storageRoots.metadata` in the site "
+                        + "profile to a folder on a filesystem that grants POSIX "
+                        + "record locks.",
+                ],
+            ]))
+        let outcome = await harness.runner.run(harness.invocation(.diagnose, redact: true))
+        let text = try outcome.envelope.jsonText()
+        #expect(!text.contains("someone"))
+        #expect(!text.contains("/project/lab-"))
+        #expect(!text.contains("/lustre/"))
+        let details = try #require(outcome.envelope.advisoryDetails)
+        #expect(details.map(\.path) == ["<runRoot path>", "<metadataLocking path>"])
+        #expect(details[0].message == "<runRoot path> does not exist")
+        #expect(details[0].repairAction
+            == "Create the folder where this engine runs (`mkdir -p <runRoot path>`). "
+            + "If the path itself is wrong, correct `constraints.storageRoots.run` in "
+            + "the site profile.")
+        #expect(details[1].message.hasPrefix(
+            "<metadataLocking path> does not support POSIX record locking"))
+        #expect(outcome.envelope.advisories?.contains {
+            $0.hasPrefix("profile validation failure, runRoot: <runRoot path> does not exist")
+        } == true)
+        // Without --redact the report is as the engine wrote it.
+        let plain = await harness.runner.run(harness.invocation(.diagnose))
+        #expect(plain.envelope.advisoryDetails?.first?.path
+            == "/project/lab-someone/steerlab/runs")
+    }
+
+    @Test func ensureNamesTheWarningsOfTheValidationItRan() async throws {
+        let harness = try ClusterJSONHarness.make("ensure-warnings")
+        await harness.scriptSiteUpToValidation()
+        await harness.scriptValidation(exit: 0, lines: try twoWarnings())
+
+        let outcome = await harness.runner.run(
+            harness.invocation(.ensure, target: .validated))
+        #expect(outcome.exitCode == 0)
+        #expect(outcome.envelope.state == "ready")
+        #expect(outcome.envelope.layers?.first { $0.layer == "profileValidation" }?.state
+            == "warn (2)")
+        #expect(outcome.envelope.advisoryDetails?.map(\.code) == ["quotaCommand", "auth"])
+        // The plan step names the checks as well as counting them.
+        #expect(outcome.envelope.plan?.first { $0.step == "validate" }?.reason
+            == "the remote profile validated with 2 warning(s) (quotaCommand, auth) "
+            + "— not blocking")
+    }
+
+    @Test func theOperationRecordsTranscriptNamesTheSite() async throws {
+        // What `ensure` ran is kept as an operation record, and a person
+        // reads its transcript afterwards. It showed `--site <id>`.
+        let harness = try ClusterJSONHarness.make("ensure-transcript")
+        await harness.scriptSiteUpToValidation()
+        await harness.scriptValidation(
+            exit: 1, lines: try EngineReportFixture.load().printed)
+        _ = await harness.runner.run(harness.invocation(.ensure, target: .validated))
+        let record = try #require(harness.operationStore.records(forSite: Self.site).first)
+        let validation = record.transcript.filter {
+            $0.contains("steerlab-cli cluster ")
+        }
+        #expect(!validation.isEmpty)
+        #expect(!record.transcript.contains { $0.contains("--site <id>") })
+        #expect(validation.contains {
+            $0.contains("`steerlab-cli cluster sites export --site \(Self.site) --out <file>`")
+        })
+    }
+
+    @Test func ensureCarriesAFailedValidationIntoItsResult() async throws {
+        // The step ran and failed, and the result used to say that the
+        // profile "has not been validated … yet", beside `notRun`.
+        let harness = try ClusterJSONHarness.make("ensure-failed")
+        await harness.scriptSiteUpToValidation()
+        await harness.scriptValidation(
+            exit: 1, lines: try EngineReportFixture.load().printed)
+
+        let outcome = await harness.runner.run(
+            harness.invocation(.ensure, target: .validated))
+        #expect(outcome.envelope.layers?.first { $0.layer == "profileValidation" }?.state
+            == "fail (2)")
+        #expect(outcome.envelope.message.contains("last validated with failures"))
+        #expect(outcome.envelope.message.contains("FAIL metadataRoot:"))
+        #expect(!outcome.envelope.message.contains("has not been validated"))
+        let details = try #require(outcome.envelope.advisoryDetails)
+        #expect(details.filter { $0.severity == "failure" }.map(\.code)
+            == ["metadataRoot", "runRoot"])
+        #expect(details.allSatisfy { $0.repairAction != nil })
+        // One validation, not a second to find out what the first said.
+        let calls = await harness.shell.joinedCalls()
+        #expect(calls.filter { $0.contains("profile validate") }.count == 1)
+    }
+
+    @Test func aPlanOrAnyLifecycleResultThatCarriesTheLayerNamesItsFindings() throws {
+        // `cluster plan` executes nothing, so in a fresh process its layer is
+        // `notRun`. Wherever a lifecycle result does carry a validation, the
+        // one projection every lifecycle verb uses names what it found.
+        let finding = ClusterProfileValidationFinding(
+            code: "slurm:gres", severity: .warning,
+            message: "STEERLAB_SLURM_GRES should name a concrete GPU type",
+            repairAction: "Set `scheduler.slurm.defaultGres` in the site profile.")
+        let observed = ClusterObservedState(
+            siteID: Self.site, siteName: "Example Cluster",
+            profileValidation: .warn(findings: [finding]))
+        let plan = ClusterLifecyclePlanner.plan(
+            site: ClusterSiteProfile.exampleCluster, observed: observed,
+            target: .validated, permissions: [])
+        let result = ClusterLifecycleResult(
+            operationID: "cluster-1", siteID: Self.site, siteName: "Example Cluster",
+            target: .validated, state: .planned, changed: false, message: "m",
+            tokenAvailable: false, observed: observed, plan: plan)
+        for verb in [ClusterCLIVerb.plan, .ensure, .connect] {
+            let envelope = ClusterCLIEnvelope.lifecycle(verb: verb, result: result)
+            #expect(envelope.advisoryDetails == [
+                ClusterCLIEnvelope.Advisory(
+                    layer: "profileValidation", code: "slurm:gres", severity: "warning",
+                    message: "STEERLAB_SLURM_GRES should name a concrete GPU type",
+                    repairAction: "Set `scheduler.slurm.defaultGres` in the site profile.",
+                    path: nil)
+            ])
+            #expect(envelope.advisories == [
+                "profile validation warning, slurm:gres: STEERLAB_SLURM_GRES should "
+                    + "name a concrete GPU type — repair: Set "
+                    + "`scheduler.slurm.defaultGres` in the site profile."
+            ])
+        }
+    }
+}
+
+// MARK: - Redaction
+
+struct ClusterRedactionTests {
+
+    @Test func aNameEndsWhereAPathComponentEndsInASentence() {
+        // Each of these used to lose the punctuation after the name.
+        let cases: [(String, String)] = [
+            ("(`mkdir -p /scratch/someone`). If the path",
+             "(`mkdir -p /scratch/<user>`). If the path"),
+            ("see /home/someone, then /work/someone; or /Users/someone: done",
+             "see /home/<user>, then /work/<user>; or /Users/<user>: done"),
+            ("the folder is /scratch/someone.", "the folder is /scratch/<user>."),
+            ("\"/home/someone\" and '/home/someone'", "\"/home/<user>\" and '/home/<user>'"),
+            // What already worked still does.
+            ("/home/someone/steerlab/runs", "/home/<user>/steerlab/runs"),
+            ("cd /scratch/first.last/x", "cd /scratch/<user>/x"),
+            ("/home/someone", "/home/<user>"),
+            ("no path here", "no path here"),
+        ]
+        for (text, expected) in cases {
+            #expect(ClusterCLIRedaction.redact(text) == expected)
+            // Redacting what is already redacted changes nothing.
+            #expect(ClusterCLIRedaction.redact(expected) == expected)
+        }
+    }
+
+    @Test func theSitesDeclaredStorageRootsAreReplacedWhole() {
+        let paths = ClusterCLIRedaction.sitePaths(
+            storageRoots: [
+                "workspace": "/project/lab-someone/steerlab",
+                "run": "/project/lab-someone/steerlab/runs/",
+                "metadata": "$HOME/steerlab-meta",       // not written out: skipped
+                "nodeCache": "/",                        // nothing to name
+                "asset": "/scratch/someone/assets",
+                "hfCache": "/home/someone",              // a root and a name: skipped
+            ],
+            findings: [
+                (code: "runRoot", path: "/project/lab-someone/steerlab/runs"),
+                (code: "lensLibraryRoot", path: "/gpfs/lab/someone/lenses"),
+            ])
+        // Longest first, so a folder inside a root is replaced before it. A
+        // finding whose path is a declared root takes the root's name.
+        #expect(paths.map(\.placeholder) == [
+            "<storageRoots.run>", "<storageRoots.workspace>", "<lensLibraryRoot path>",
+            "<storageRoots.asset>",
+        ])
+        let redact: (String) -> String = { ClusterCLIRedaction.redact($0, sitePaths: paths) }
+        #expect(redact("wrote /project/lab-someone/steerlab/runs/r1/meta.json")
+            == "wrote <storageRoots.run>/r1/meta.json")
+        #expect(redact("(`ls /project/lab-someone/steerlab`).")
+            == "(`ls <storageRoots.workspace>`).")
+        #expect(redact("/gpfs/lab/someone/lenses is not a folder")
+            == "<lensLibraryRoot path> is not a folder")
+        #expect(redact("assets in /scratch/someone/assets.")
+            == "assets in <storageRoots.asset>.")
+        // A path that only begins like a root is another path, and is left
+        // to the general rule.
+        #expect(redact("/project/lab-someone/steerlab2/x")
+            == "/project/lab-someone/steerlab2/x")
+        #expect(redact("/scratch/someone/assets-old") == "/scratch/<user>/assets-old")
+        // The general rule still runs on everything else in the string.
+        #expect(redact("ssh someone@login and /home/someone/x beside "
+            + "/project/lab-someone/steerlab")
+            == "ssh <user>@login and /home/<user>/x beside <storageRoots.workspace>")
+    }
+
+    @Test func aRedactedEnvelopeCarriesNoAccountNameInItsLogLines() {
+        var envelope = ClusterCLIEnvelope(
+            verb: "cluster controller logs", state: .ready,
+            message: "tailed 3 line(s) of controller job 41")
+        envelope.logPath = "/project/lab-someone/steerlab/runs/controller-41.out"
+        envelope.logLines = [
+            "serving /project/lab-someone/steerlab on 0.0.0.0:8080",
+            "token file /home/someone/.steerlab-token (mode 0600)",
+            "submitted by someone@login01 from (`/scratch/someone/tmp`)",
+        ]
+        envelope.logLineCount = 3
+        envelope.logTruncated = false
+        let redacted = envelope.redacted(storageRoots: [
+            "workspace": "/project/lab-someone/steerlab",
+            "run": "/project/lab-someone/steerlab/runs",
+        ])
+        #expect(redacted.logLines == [
+            "serving <storageRoots.workspace> on 0.0.0.0:8080",
+            "token file /home/<user>/.steerlab-token (mode 0600)",
+            "submitted by <user>@login01 from (`/scratch/<user>/tmp`)",
+        ])
+        #expect(redacted.logPath == "<storageRoots.run>/controller-41.out")
+        // Counts and flags are not text, and are as they were.
+        #expect(redacted.logLineCount == 3)
+        #expect(redacted.logTruncated == false)
+        // With no roots given, the general rule alone still redacts the lines.
+        #expect(envelope.redacted().logLines?[1]
+            == "token file /home/<user>/.steerlab-token (mode 0600)")
+    }
+}
+
+// MARK: - The GPU repair, carried out on an exported profile
+
+struct ClusterGPURepairTests {
+
+    @Test func deletingTheTwoOlderKeysLeavesThemAgreeingWithGPUs() throws {
+        // What `cluster sites export` writes for a site that declares no GPU.
+        let record = ClusterSiteRecord(
+            id: "example-cluster", displayName: "Example Cluster",
+            profile: ClusterSiteProfile.exampleCluster)
+        let exported = try ClusterSiteSanitizer.encodedExport(for: record)
+        var document = try #require(
+            try JSONSerialization.jsonObject(with: exported) as? [String: Any])
+        var scheduler = try #require(document["scheduler"] as? [String: Any])
+        var slurm = try #require(scheduler["slurm"] as? [String: Any])
+        // The engine's repair says an exported profile carries all three.
+        #expect(slurm["gpus"] != nil)
+        #expect(slurm["gpuTypes"] != nil)
+        #expect(slurm["gpuVRAMGB"] != nil)
+
+        let declared: [[String: Any]] = [
+            ["name": "A100", "vramGB": 80], ["name": "L4", "vramGB": 24], ["name": "T4"],
+        ]
+        func decoded() throws -> ClusterSiteProfile.SlurmSiteData {
+            scheduler["slurm"] = slurm
+            document["scheduler"] = scheduler
+            let profile = try ClusterSiteProfile.decode(
+                from: JSONSerialization.data(withJSONObject: document))
+            guard case .slurm(let data) = profile.scheduler else {
+                throw CocoaError(.coderInvalidValue)
+            }
+            return data
+        }
+
+        // "List the types in `gpus`" alone, on an exported file whose older
+        // keys are empty: the older pair stays as it was written.
+        slurm["gpus"] = declared
+        slurm["gpuTypes"] = [String]()
+        slurm["gpuVRAMGB"] = [String: Int]()
+        let stale = try decoded()
+        #expect(stale.gpus.map(\.name) == ["A100", "L4", "T4"])
+        #expect(stale.gpuTypes.isEmpty && stale.gpuVRAMGB.isEmpty)
+
+        // As the repair says: the two keys deleted. They are filled from
+        // `gpus`, and the three agree.
+        slurm.removeValue(forKey: "gpuTypes")
+        slurm.removeValue(forKey: "gpuVRAMGB")
+        let repaired = try decoded()
+        #expect(repaired.gpus.map(\.name) == ["A100", "L4", "T4"])
+        #expect(repaired.gpuTypes == ["A100", "L4", "T4"])
+        #expect(repaired.gpuVRAMGB == ["A100": 80, "L4": 24])
+        let vocabulary = ClusterEnvironmentRenderer.resolvedEnvironment(
+            try ClusterSiteProfile.decode(
+                from: JSONSerialization.data(withJSONObject: document)))
+        #expect(vocabulary["STEERLAB_SLURM_GPU_TYPES"] == "A100,L4,T4")
+        #expect(vocabulary["STEERLAB_SLURM_GPU_VRAM"] == "A100:80,L4:24")
+    }
+}

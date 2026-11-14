@@ -559,9 +559,14 @@ public enum ClusterCLIError: Error, LocalizedError, Equatable {
     case siteAndURLAreMutuallyExclusive
     /// The site has no usable connection to reach through.
     case siteNotConnected(siteID: String, reason: String)
+    /// `controller logs --follow --json` (public issue #20). Following prints
+    /// lines until it is interrupted, and `--json` promises one document: the
+    /// pair would hold a caller forever and then give it nothing to parse.
+    case followWithJSON(siteReference: String?)
 
     public var code: String {
         switch self {
+        case .followWithJSON: "followWithJSON"
         case .unknownVerb: "unknownVerb"
         case .unknownFlag: "unknownFlag"
         case .missingFlagValue: "missingFlagValue"
@@ -579,6 +584,10 @@ public enum ClusterCLIError: Error, LocalizedError, Equatable {
     /// Plain-language reason, no ANSI, no prose the caller must parse.
     public var reason: String {
         switch self {
+        case .followWithJSON:
+            "cluster controller logs --follow prints lines until it is "
+                + "interrupted, so it cannot answer with the one JSON document "
+                + "that --json promises"
         case .unknownVerb(let word):
             "'\(word)' is not a cluster verb"
         case .unknownFlag(let flag, let verb):
@@ -607,6 +616,12 @@ public enum ClusterCLIError: Error, LocalizedError, Equatable {
     /// The exact next command, never a hint to go read something.
     public var repairAction: String {
         switch self {
+        case .followWithJSON(let siteReference):
+            "drop --follow: `steerlab-cli cluster controller logs --site "
+                + "\(siteReference ?? "<id>") --json` returns the last "
+                + "\(ClusterCLIRunner.controllerLogTailLines) lines in logLines, "
+                + "and can be run again to read newer ones; or drop --json to "
+                + "follow the log in a terminal"
         case .unknownVerb:
             "run `steerlab-cli cluster` for the verb list"
         case .unknownFlag(_, let verb):
@@ -753,6 +768,11 @@ public enum ClusterCLIParser {
 
         if matched.verb.requiresSite, invocation.siteReference == nil {
             throw ClusterCLIError.missingSite(matched.verb)
+        }
+        // A stream has no last line to wrap in a document (public issue #20).
+        if matched.verb == .controllerLogs, invocation.follow, invocation.json {
+            throw ClusterCLIError.followWithJSON(
+                siteReference: invocation.siteReference)
         }
         switch matched.verb {
         case .sitesImport where invocation.positional == nil:

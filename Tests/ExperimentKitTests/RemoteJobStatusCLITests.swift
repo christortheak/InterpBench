@@ -37,7 +37,9 @@ import Testing
 
     func run(
         _ args: [String], capabilities: [String: Any]? = ["jobStatus": true, "jobLogTail": true],
-        routes: [String: (Int, Any)] = [:]
+        routes: [String: (Int, Any)] = [:],
+        // Routes answered with these exact bytes: an event stream is not JSON.
+        streams: [String: String] = [:]
     ) async throws -> Outcome {
         let paths = WiringLocked<[String]>([])
         let queries = WiringLocked<[String]>([])
@@ -51,6 +53,7 @@ import Testing
         for (path, (status, body)) in routes {
             routeData[path] = (status, try JSONSerialization.data(withJSONObject: body))
         }
+        for (path, body) in streams { routeData[path] = (200, Data(body.utf8)) }
         let served = routeData
         StatusStubURLProtocol.handler = { request in
             let path = request.url?.path ?? ""
@@ -334,6 +337,72 @@ import Testing
                 + "started yet, or the file was removed) ---",
         ])
         #expect(outcome.envelope.result?["tailLines"] == .number(2))
+    }
+
+    // MARK: - what a stream printed is in its envelope too
+
+    /// The stream form printed the job's log and answered `--json` with the
+    /// job id and none of the log: the defect of public issue #20, in this
+    /// family. The lines are printed as before and kept for the envelope.
+    @Test func aStreamedLogIsCarriedInTheEnvelopeAsWellAsPrinted() async throws {
+        let events = ["slurm 5101 → running", "record 1 of 50", "", "run finished"]
+            .map { line -> String in
+                let data = try! JSONSerialization.data(withJSONObject: ["line": line])
+                return "data: " + String(decoding: data, as: UTF8.self) + "\n\n"
+            }.joined()
+        let outcome = try await run(
+            ["logs", "a1b2c3d4e5f6", "--json"],
+            streams: ["/api/jobs/a1b2c3d4e5f6/stream": events])
+        #expect(outcome.envelope.exitCode == 0)
+        #expect(outcome.paths.contains("/api/jobs/a1b2c3d4e5f6/stream"))
+        // Printed, in order, a blank line included …
+        #expect(outcome.stdout
+            == "slurm 5101 → running\nrecord 1 of 50\n\nrun finished\n")
+        // … and in the one document an agent reads.
+        #expect(outcome.envelope.result?["lines"] == .array([
+            .string("slurm 5101 → running"), .string("record 1 of 50"), .string(""),
+            .string("run finished"),
+        ]))
+        #expect(outcome.envelope.result?["lineCount"] == .number(4))
+        #expect(outcome.envelope.result?["truncated"] == .bool(false))
+        #expect(outcome.envelope.result?["jobID"] == .string("a1b2c3d4e5f6"))
+        #expect(outcome.envelope.message == "streamed log for job a1b2c3d4e5f6: 4 line(s)")
+    }
+
+    @Test func aLongStreamKeepsItsEndAndSaysThatItDid() async throws {
+        let count = RemoteJobStatusText.maximumTailLines + 5
+        let events = (1...count).map { "data: {\"line\": \"line \($0)\"}\n\n" }.joined()
+        let outcome = try await run(
+            ["logs", "a1b2c3d4e5f6"], streams: ["/api/jobs/a1b2c3d4e5f6/stream": events])
+        guard case .array(let lines)? = outcome.envelope.result?["lines"] else {
+            Issue.record("expected the envelope to carry lines")
+            return
+        }
+        // An envelope is bounded where a log is not: the last lines, the
+        // count of all of them, and the flag that says earlier ones were let go.
+        #expect(lines.count == RemoteJobStatusText.maximumTailLines)
+        #expect(lines.first == .string("line 6"))
+        #expect(lines.last == .string("line \(count)"))
+        #expect(outcome.envelope.result?["lineCount"] == .number(Double(count)))
+        #expect(outcome.envelope.result?["truncated"] == .bool(true))
+        // Every line was still printed.
+        #expect(outcome.stdout.split(separator: "\n").count == count)
+    }
+
+    @Test func aChatReplyIsCarriedInTheEnvelopeAsWellAsPrinted() async throws {
+        let events =
+            "data: {\"chunk\": \"The reply \"}\n\n"
+            + "data: {\"chunk\": \"in two pieces.\"}\n\n"
+            + "data: {\"done\": true}\n\n"
+        let outcome = try await run(
+            [
+                "chat", "--variant", "variants/example.json", "--prompt", "Say something.",
+                "--strip", "--json",
+            ],
+            streams: ["/api/variant/generate/stream": events])
+        #expect(outcome.envelope.exitCode == 0)
+        #expect(outcome.envelope.result?["completion"] == .string("The reply in two pieces."))
+        #expect(outcome.envelope.result?["variant"] == .string("variants/example.json"))
     }
 
     @Test func aTailOutOfRangeIsMalformedBeforeAnyRequest() async throws {
