@@ -413,10 +413,26 @@ public enum ClusterCLIRenderer {
                 lines.append("  bootstrap steps:")
                 for step in steps { lines.append("    \(step.step): \(step.state)") }
             }
-            if let file = envelope.environmentFile, file.state == .differs {
-                lines.append(
-                    "  environment file \(file.path) differs from the profile's render:")
-                lines += file.differenceLines.map { "  " + $0 }
+            if let file = envelope.environmentFile {
+                // What was done to the file, and where the old one is, in
+                // EVERY state — a run that replaced the file and then failed
+                // a later step says so here too, not only in the JSON.
+                if let disposition = file.disposition {
+                    var line = "  environment file \(file.path): \(disposition.rawValue)"
+                    if let previous = file.previousFile {
+                        line += " — the old file is kept as \(previous)"
+                    }
+                    lines.append(line)
+                }
+                if let linkTarget = file.linkTarget {
+                    lines.append(
+                        "  environment file \(file.path) is a symbolic link to \(linkTarget)")
+                }
+                if file.state == .differs {
+                    lines.append(
+                        "  environment file \(file.path) differs from the profile's render:")
+                    lines += file.differenceLines.map { "  " + $0 }
+                }
             }
         }
         for blocker in envelope.blockers ?? [] {

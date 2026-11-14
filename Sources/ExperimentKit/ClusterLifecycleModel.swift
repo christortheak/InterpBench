@@ -276,6 +276,48 @@ public enum ClusterBootstrapObservation: Sendable, Equatable {
         case .notApplicable: "notApplicable"
         }
     }
+
+    /// The reason given when a file IS installed and does not source.
+    public static func installedButDoesNotSource(_ path: String) -> String {
+        "an environment file is installed at \(path) and does not source cleanly"
+    }
+
+    /// `absent` is what a failed source test reports, and it is the wrong
+    /// word when a file is there: "the site has no bootstrapped environment —
+    /// apply the reviewed plan" then sends a person to an apply that KEEPS
+    /// that file. With the environment-file read in hand, a file that exists
+    /// and does not source is `invalid`, saying exactly that.
+    public func reconciled(with file: ClusterEnvironmentFileReport) -> Self {
+        guard case .absent = self, file.state == .differs || file.state == .identical
+        else { return self }
+        return .invalid(reason: Self.installedButDoesNotSource(file.path))
+    }
+}
+
+extension ClusterEnvironmentFileReport {
+    /// What to do about a file that is installed and does not source — the
+    /// one thing an apply will NOT do is change it, since an apply keeps an
+    /// installed file. Nil unless a file is there.
+    public func doesNotSourceRepair(siteID: String?) -> String? {
+        let site = siteID.map { " --site \($0)" } ?? ""
+        switch state {
+        case .identical:
+            return "the file is the profile's render, so replacing it changes nothing: "
+                + "correct what it needs on the site (a module, a path, or a file it "
+                + "reads), or the profile field that names it"
+        case .differs:
+            return linkTarget == nil
+                ? "an apply keeps the file as it is, so either correct it on the site, "
+                    + "or replace it with the profile's render through `steerlab-cli "
+                    + "cluster bootstrap plan\(site) --replace-env-file` and the plan it "
+                    + "prints"
+                : "an apply keeps the file as it is, and a symbolic link is never "
+                    + "replaced, so correct the file the link points to "
+                    + "(\(linkTarget ?? ""))"
+        default:
+            return nil
+        }
+    }
 }
 
 /// `steerlab-server profile validate` on the far side.
@@ -911,6 +953,14 @@ public enum ClusterLifecycleError: Error, LocalizedError, Equatable {
     /// `planned` and `found` are digests (or `absent`), never file contents.
     case environmentFileChanged(path: String, planned: String, found: String)
 
+    /// A bootstrap job this Mac submitted for ANOTHER reviewed plan is still
+    /// recorded as pending (public issue #18, review finding 5). Following it
+    /// under this plan's hash would report that job's result — which may have
+    /// kept a file this plan replaces, or the reverse — as this plan's.
+    /// Refused before anything runs. `jobPlanHash` is the plan that job was
+    /// submitted for.
+    case bootstrapJobForAnotherPlan(siteID: String, jobID: String, jobPlanHash: String)
+
     /// The one repair for `environmentFileChanged`, wherever it is raised.
     public static let environmentFileChangedRepair =
         "plan again: `steerlab-cli cluster bootstrap plan --site <id> "
@@ -931,6 +981,7 @@ public enum ClusterLifecycleError: Error, LocalizedError, Equatable {
         case .siteFileWouldLeak: "siteFileWouldLeak"
         case .sshLoginMissing: "sshLoginMissing"
         case .environmentFileChanged: "environmentFileChanged"
+        case .bootstrapJobForAnotherPlan: "bootstrapJobForAnotherPlan"
         }
     }
 
@@ -978,6 +1029,10 @@ public enum ClusterLifecycleError: Error, LocalizedError, Equatable {
                 + "plan saw \(Self.digestWords(planned)); it is now "
                 + "\(Self.digestWords(found))), so it was not replaced and nothing was "
                 + "changed"
+        case .bootstrapJobForAnotherPlan(let siteID, let jobID, let jobPlanHash):
+            "bootstrap job \(jobID) is already submitted for site \(siteID) under "
+                + "another reviewed plan (\(jobPlanHash.prefix(12))), and its result "
+                + "would not be this plan's — nothing was run"
         }
     }
 

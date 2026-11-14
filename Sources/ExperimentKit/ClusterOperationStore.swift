@@ -409,6 +409,16 @@ public struct ClusterOperationStore: Sendable {
     /// Write a record atomically. The caller owns the site lock; this method
     /// does not take one, so a single operation can checkpoint repeatedly.
     public func save(_ record: ClusterOperationRecord) throws {
+        // No value of a site's installed environment file is written to disk
+        // on this Mac (public issue #18). A difference is shown to the person
+        // who asked, with values; what is recorded names each variable and
+        // its field (`ClusterEnvironmentFileReport.recordable`). This is the
+        // last fence: a live difference line that reaches the store is
+        // dropped, whoever forgot to convert it.
+        var record = record
+        record.transcript.removeAll {
+            $0.hasPrefix(ClusterEnvironmentFileReport.differenceLinePrefix)
+        }
         let data: Data
         do {
             data = try ClusterSupportPaths.encoder().encode(record)

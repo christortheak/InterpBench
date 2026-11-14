@@ -327,8 +327,21 @@ public struct ClusterEnvironmentFileReport: Encodable, Sendable, Equatable {
                 + "profile's render (\(detail ?? "not read")); if one is installed it "
                 + "will be kept"
         case .notCompared:
-            return "the environment file \(path) is not compared with the profile "
-                + "(\(detail ?? "no render")); if one is installed it will be kept"
+            // Not read from here; the disposition, when there is one, is the
+            // bootstrap script's own dry-run report.
+            switch disposition {
+            case .keep:
+                return "an environment file is already installed at \(path) and will "
+                    + "be KEPT as it is; it is not compared with the profile "
+                    + "(\(detail ?? "no render"))"
+            case .install:
+                return "no environment file is installed at \(path) yet, so the "
+                    + "bootstrap script will write one from its built-in fallback "
+                    + "values, not from the profile (\(detail ?? "no render"))"
+            default:
+                return "the environment file \(path) is not compared with the profile "
+                    + "(\(detail ?? "no render")); if one is installed it will be kept"
+            }
         case .notApplicable:
             return "direct transport — the environment file is on the box"
         }
@@ -359,6 +372,26 @@ public struct ClusterEnvironmentFileReport: Encodable, Sendable, Equatable {
     /// What a bootstrap APPLY did to the file, as one sentence. An apply's
     /// message always ends in it: it is never just "bootstrap ok".
     public var applySentence: String {
+        // A run that wrote the file from a render other than this profile's
+        // current one (a job adopted from the site): what it did is said, and
+        // so is that the file is NOT known to be this render.
+        if state == .unknown, let detail,
+            disposition == .installed || disposition == .replaced || disposition == .unchanged
+        {
+            let did: String
+            switch disposition {
+            case .replaced: did = "was replaced"
+            case .unchanged: did = "was left as it is"
+            default: did = "was installed"
+            }
+            return "the environment file \(path) \(did) by that run"
+                + (previousFile.map { "; the old file is kept as \($0)" } ?? "")
+                + " — but \(detail)"
+        }
+        return writtenSentence
+    }
+
+    private var writtenSentence: String {
         switch disposition {
         case .installed:
             return state == .notCompared
@@ -436,7 +469,10 @@ public struct ClusterEnvironmentFileReport: Encodable, Sendable, Equatable {
 
     /// A transcript as it may be WRITTEN TO DISK: every line of the
     /// difference (they are the lines that begin `bootstrap:` and two
-    /// spaces) is replaced by the same difference without values.
+    /// spaces) is replaced by the same difference without values, under a
+    /// prefix of its own. `ClusterOperationStore.save` drops any difference
+    /// line that reaches it in the live form, so a caller that forgets this
+    /// loses the names, never keeps a value.
     public static func recordable(
         _ transcript: [String], environmentFile: ClusterEnvironmentFileReport?
     ) -> [String] {
@@ -448,17 +484,24 @@ public struct ClusterEnvironmentFileReport: Encodable, Sendable, Equatable {
                 continue
             }
             if !replaced, let environmentFile {
-                recorded += environmentFile.recordedDifferenceLines.map { "bootstrap:" + $0 }
+                recorded += environmentFile.recordedDifferenceLines.map {
+                    recordedLinePrefix + $0
+                }
             }
             replaced = true
         }
         return recorded
     }
 
-    /// How a line of the difference begins in a transcript: `bootstrap:` and
-    /// the two spaces every difference line starts with. No other transcript
-    /// line begins so.
-    static let differenceLinePrefix = "bootstrap:  "
+    /// How a line of the difference begins in a LIVE transcript: `bootstrap:`
+    /// and the two spaces every difference line starts with. No other
+    /// transcript line begins so. Lines that begin so hold values of the
+    /// installed file and are never written to disk.
+    public static let differenceLinePrefix = "bootstrap:  "
+
+    /// How a line of the difference begins in a RECORDED transcript, which
+    /// names each variable and its profile field and holds no value.
+    public static let recordedLinePrefix = "bootstrap (names only):"
 
     /// The path, and where it points when it is a symbolic link.
     var pathWords: String {

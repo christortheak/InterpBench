@@ -360,13 +360,18 @@ struct ClusterProvisionerTests {
 
     private func dryRunReportLine(
         ok: Bool = true, envFile: String = "/home/me/steerlab-cluster.env",
-        prefix: String = "/home/me/envs/steerlab"
+        prefix: String = "/home/me/envs/steerlab",
+        outcome: String? = nil, installed: String? = nil
     ) -> String {
-        """
+        // `outcome` / `installed`: the environment-file keys a current script
+        // adds (nil: a script that predates them).
+        let environmentFile = (outcome.map { #","envFileOutcome":"\#($0)""# } ?? "")
+            + (installed.map { #","envFileInstalledSha256":"\#($0)""# } ?? "")
+        return """
         {"ok":\(ok),"steps":{"condaDetect":"planned","envCreate":"planned",\
         "manifestCheck":"skipped","torchInstall":"planned","serverInstall":"planned",\
         "envFile":"planned","profileValidate":"planned","helloJob":"skipped"},\
-        "envFile":"\(envFile)","prefix":"\(prefix)"}
+        "envFile":"\(envFile)","prefix":"\(prefix)"\(environmentFile)}
         """
     }
 
@@ -587,7 +592,9 @@ struct ClusterProvisionerTests {
     /// nothing runs.
     @Test func theWizardReplacesOnlyTheFileItsDryRunCompared() async {
         let installed = ClusterSupportPaths.sha256Hex(Data(Self.handKeptEnvironment.utf8))
-        let runner = ScriptedProvisionRunner([.init(lines: [dryRunReportLine()])])
+        let runner = ScriptedProvisionRunner([
+            .init(lines: [dryRunReportLine(outcome: "replaced", installed: installed)])
+        ])
         await runner.installEnvironmentFile(Self.handKeptEnvironment)
         let provisioner = ClusterProvisioner(runner: runner, site: slurmSite())
         provisioner.bootstrapPollInterval = .zero

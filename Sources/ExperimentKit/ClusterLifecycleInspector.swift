@@ -514,6 +514,8 @@ public struct ClusterLifecycleInspector: Sendable {
             state.environmentFile = await operations.observeEnvironmentFile(
                 site: profile, configuration: configuration,
                 envFile: Self.envFile(for: configuration))
+            // A file that IS installed and does not source is not "absent".
+            state.bootstrap = state.bootstrap.reconciled(with: state.environmentFile)
             // 4. Profile validation — remembered, scoped by the caller.
             state.profileValidation = profile.isSSHTransport
                 ? recordedValidation : .notApplicable

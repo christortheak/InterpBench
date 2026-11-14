@@ -249,7 +249,10 @@ public actor ClusterLifecycleCoordinator {
             record.note(
                 step: step, status: outcome.outcome.succeeded ? .succeeded : .failed,
                 message: outcome.outcome.message, now: now())
-            record.transcript += outcome.outcome.transcript
+            // Recorded by name and field only: no value of the installed
+            // environment file is written to disk here.
+            record.transcript += ClusterEnvironmentFileReport.recordable(
+                outcome.outcome.transcript, environmentFile: outcome.environmentFile)
             // Rendering a plan changes nothing remotely.
             return ExecutionOutcome(
                 succeeded: outcome.outcome.succeeded, changed: false, site: nil)
@@ -272,13 +275,17 @@ public actor ClusterLifecycleCoordinator {
                 record.bootstrapJobID = outcome.jobID ?? record.bootstrapJobID
                 record.bootstrapStatusFile =
                     outcome.statusFile ?? record.bootstrapStatusFile
+                // A job adopted from the site was not submitted for this plan
+                // (or not knowably): it is not recorded under this plan's hash.
+                if outcome.adoptedFromSite { record.bootstrapPlanHash = nil }
                 record.note(
                     step: step,
                     status: outcome.outcome.succeeded
                         ? .succeeded
                         : (outcome.stillPending ? .awaitingScheduler : .failed),
                     message: outcome.outcome.message, now: now())
-                record.transcript += outcome.outcome.transcript
+                record.transcript += ClusterEnvironmentFileReport.recordable(
+                    outcome.outcome.transcript, environmentFile: outcome.environmentFile)
                 return ExecutionOutcome(
                     succeeded: outcome.outcome.succeeded, changed: true, site: nil)
             } catch {

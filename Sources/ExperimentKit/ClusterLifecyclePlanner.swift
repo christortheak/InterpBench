@@ -180,6 +180,37 @@ public enum ClusterLifecyclePlanner {
                     step: .bootstrapApply, reason: reason, gating: .satisfied),
             ]
         case .absent, .invalid, .unknown:
+            // A file that is INSTALLED and does not source (public issue #18,
+            // review finding 16). An apply keeps an installed file, so
+            // "apply the reviewed plan" would send a person round in a
+            // circle: say what is there, that an apply keeps it, and what to
+            // do instead.
+            var checked = true
+            // Not checked is not "does not source".
+            if case .unknown = observed.bootstrap { checked = false }
+            if checked,
+                let repair = observed.environmentFile.doesNotSourceRepair(siteID: nil)
+            {
+                let what = ClusterBootstrapObservation.installedButDoesNotSource(
+                    observed.environmentFile.path)
+                return [
+                    ClusterLifecycleTransition(
+                        step: .bootstrapPlan,
+                        reason: observed.bootstrapPlanReviewed
+                            ? "a bootstrap plan for this exact configuration has been "
+                                + "reviewed — \(what), and \(repair)"
+                            : "\(what) — \(repair)",
+                        gating: observed.bootstrapPlanReviewed
+                            ? .satisfied : ClusterTransitionGating(isReadOnly: true)),
+                    ClusterLifecycleTransition(
+                        step: .bootstrapApply,
+                        reason: "\(what) — \(repair)",
+                        gating: ClusterTransitionGating(
+                            requiredPermission: .bootstrap,
+                            isAsynchronous: true,
+                            isResourceConsuming: true)),
+                ]
+            }
             let why: String
             switch observed.bootstrap {
             case .invalid(let reason): why = "the bootstrapped environment is unusable (\(reason))"

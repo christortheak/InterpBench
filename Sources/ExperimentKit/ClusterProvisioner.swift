@@ -1433,25 +1433,29 @@ public struct BootstrapReport: Codable, Equatable, Sendable {
     public var helloJobId: String?
     /// What became of the environment file (public issue #18): `installed`,
     /// `unchanged` (it already was the render), `kept` (it differs and was not
-    /// replaced), `replaced` — or `changed` / `unverifiable` when a
-    /// replacement was refused, and `failed`. A dry run reports what the run
-    /// WOULD say. Nil from a script that predates the report, and from a run
-    /// that never reached the step.
+    /// replaced), `replaced` — or, when the step refused or failed and the
+    /// file is as it was: `changed`, `unverifiable`, `unreadable`, `isLink`,
+    /// `isDirectory`, and `failed`. A dry run reports what the run WOULD say.
+    /// Nil from a script that predates the report, and from a run that never
+    /// reached the step.
     public var envFileOutcome: String?
-    /// The installed file's SHA-256 as the script found it, `absent`, or
-    /// `unknown` (no sha256 tool on the site).
+    /// The installed file's SHA-256 as the script found it, `absent`,
+    /// `unknown` (no sha256 tool on the site), or `unreadable`.
     public var envFileInstalledSha256: String?
     /// The render's SHA-256 the script compared it with.
     public var envFileRenderSha256: String?
     /// Where a replaced file's old bytes are kept.
     public var envFilePrevious: String?
+    /// Where the path points, when it is a symbolic link.
+    public var envFileLinkTarget: String?
 
     public init(
         ok: Bool, steps: [String: String], envFile: String? = nil, prefix: String? = nil,
         helloJobId: String? = nil, envFileOutcome: String? = nil,
         envFileInstalledSha256: String? = nil, envFileRenderSha256: String? = nil,
-        envFilePrevious: String? = nil
+        envFilePrevious: String? = nil, envFileLinkTarget: String? = nil
     ) {
+        self.envFileLinkTarget = envFileLinkTarget
         self.ok = ok
         self.steps = steps
         self.envFile = envFile

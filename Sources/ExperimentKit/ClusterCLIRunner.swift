@@ -220,6 +220,12 @@ public struct ClusterCLIRunner: Sendable {
                 + "login-less profile as a new one"
         case .environmentFileChanged:
             ClusterLifecycleError.environmentFileChangedRepair
+        case .bootstrapJobForAnotherPlan(let siteID, let jobID, let jobPlanHash):
+            "either follow that job to its end, then apply this plan: "
+                + "`steerlab-cli cluster bootstrap apply --site \(siteID) --plan-hash "
+                + "\(jobPlanHash)` resumes job \(jobID) and reports its result; or "
+                + "cancel it on the site (`scancel \(jobID)`), run that same command "
+                + "once so that its end is recorded here, and then apply this plan"
         }
     }
 
@@ -387,7 +393,8 @@ public struct ClusterCLIRunner: Sendable {
         bootstrapReplacesEnvironmentFile: Bool? = nil,
         bootstrapExpectedInstalledEnvironment: String? = nil,
         localPort: Int? = nil,
-        transcript: [String] = []
+        transcript: [String] = [],
+        environmentFile: ClusterEnvironmentFileReport? = nil
     ) -> ClusterOperationRecord {
         var record = ClusterOperationRecord(
             operationID: ClusterOperationStore.newOperationID(now: now()),
@@ -401,7 +408,11 @@ public struct ClusterCLIRunner: Sendable {
         record.bootstrapReplacesEnvironmentFile = bootstrapReplacesEnvironmentFile
         record.bootstrapExpectedInstalledEnvironment = bootstrapExpectedInstalledEnvironment
         record.localPort = localPort
-        record.transcript = transcript
+        // What is written to disk carries a difference by variable name and
+        // profile field only: no value of the site's installed environment
+        // file is kept on this Mac. The person who asked saw the values.
+        record.transcript = ClusterEnvironmentFileReport.recordable(
+            transcript, environmentFile: environmentFile)
         try? operationStore.save(record)
         return record
     }
@@ -991,8 +1002,9 @@ public struct ClusterCLIRunner: Sendable {
         // The review must survive this process exiting (§7.9): the hash goes to
         // the durable store, so a later `ensure` honours it too — and with it
         // whether the plan replaces the environment file, and which file it
-        // compared. The transcript carries the MASKED difference and nothing
-        // else of the installed file.
+        // compared (by digest). The recorded transcript names each variable
+        // that differs and its field, and holds no value of the installed
+        // file: `record` converts it.
         if let planHash = outcome.planHash {
             record(
                 site: site, target: .bootstrapped, step: .bootstrapPlan,
@@ -1000,7 +1012,8 @@ public struct ClusterCLIRunner: Sendable {
                 bootstrapPlanHash: planHash,
                 bootstrapReplacesEnvironmentFile: configuration.replaceEnvironmentFile,
                 bootstrapExpectedInstalledEnvironment: outcome.expectedInstalledEnvironment,
-                transcript: outcome.outcome.transcript)
+                transcript: outcome.outcome.transcript,
+                environmentFile: outcome.environmentFile)
         }
         var envelope = operationEnvelope(
             invocation, site: site, step: .bootstrapPlan, target: .bootstrapped,
@@ -1075,8 +1088,11 @@ public struct ClusterCLIRunner: Sendable {
                 ? .ready : (outcome.stillPending ? .pending : .failed),
             bootstrapJobID: outcome.jobID,
             bootstrapStatusFile: outcome.statusFile,
-            bootstrapPlanHash: invocation.planHash,
-            transcript: outcome.outcome.transcript)
+            // A job adopted from the site was not submitted for this plan (or
+            // not knowably), so it is not recorded under this plan's hash.
+            bootstrapPlanHash: outcome.adoptedFromSite ? nil : invocation.planHash,
+            transcript: outcome.outcome.transcript,
+            environmentFile: outcome.environmentFile)
         var envelope = operationEnvelope(
             invocation, site: site, step: .bootstrapApply, target: .bootstrapped,
             outcome: outcome.outcome,
@@ -1113,7 +1129,7 @@ public struct ClusterCLIRunner: Sendable {
     ) async throws -> ClusterCLIEnvelope {
         let site = try resolveSite(invocation)
         let configuration = configuration(invocation, site: site)
-        let observation = await operations.observeBootstrap(
+        var observation = await operations.observeBootstrap(
             site: site.profile, configuration: configuration,
             envFile: ClusterLifecycleInspector.envFile(for: configuration))
         let state: ClusterLifecycleState
@@ -1142,6 +1158,16 @@ public struct ClusterCLIRunner: Sendable {
         case .notApplicable:
             break
         }
+        // A file that IS installed and does not source is not "absent", and
+        // an apply — which keeps an installed file — is not what fixes it.
+        var doesNotSourceRepair: String?
+        if let environmentFile {
+            let reconciled = observation.reconciled(with: environmentFile)
+            if reconciled != observation || { if case .invalid = observation { true } else { false } }() {
+                doesNotSourceRepair = environmentFile.doesNotSourceRepair(siteID: site.id)
+            }
+            observation = reconciled
+        }
         var envelope = self.envelope(
             invocation, site: site, state: state,
             message: "bootstrap environment: \(observation.summary)"
@@ -1160,7 +1186,7 @@ public struct ClusterCLIRunner: Sendable {
         if state == .planned {
             envelope.nextAction = .init(
                 verb: ClusterCLIVerb.bootstrapPlan.displayName,
-                detail: "render and review the bootstrap plan first")
+                detail: doesNotSourceRepair ?? "render and review the bootstrap plan first")
         }
         if state == .degraded { envelope.retryAfterSeconds = 15 }
         return envelope

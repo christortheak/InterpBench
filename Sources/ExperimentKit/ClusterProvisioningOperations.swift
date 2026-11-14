@@ -549,6 +549,11 @@ public struct ClusterBootstrapApplyOutcome: Sendable, Equatable {
     /// differs — how (public issue #18). Nil while the job is still pending,
     /// on direct transport, and when the run never reported.
     public var environmentFile: ClusterEnvironmentFileReport?
+    /// The job that was followed is one the SITE had in flight and this Mac
+    /// had no record of submitting (now, or when it was first adopted). What
+    /// plan it was submitted for is not known here, so its result is that
+    /// job's and the message says so; it is recorded with no plan hash.
+    public var adoptedFromSite: Bool = false
 }
 
 public struct ClusterValidateOutcome: Sendable, Equatable {
@@ -1329,18 +1334,75 @@ public struct ClusterProvisioningOperations: Sendable {
                 // A request in the wrong shape: two options that cannot both hold.
                 exitCode: 64)
         }
+        // The render must be something the site can SOURCE. An extra export
+        // with an unclosed `$(` or quote renders a file `bash -n` refuses;
+        // found here, at the plan, it costs nothing — found at the apply's
+        // env-file step, conda and pip have already run.
+        if let render = Self.renderedEnvironment(site: site, configuration: configuration),
+            let problem = Self.shellSyntaxProblem(inRender: render.text)
+        {
+            return Self.refusedPlan(
+                "the profile's rendered environment file is not valid shell, so the "
+                    + "site could not source it (\(problem)) — nothing was planned",
+                code: "environmentRenderInvalid",
+                repair: "correct the profile — the usual cause is an "
+                    + "environment.extraExports value with an unclosed `$(`, `${`, or "
+                    + "quote; `steerlab-cli cluster preview --site <id>` prints the "
+                    + "render — then plan again",
+                exitCode: 64)
+        }
         var environmentFile = await observeEnvironmentFile(
             site: site, configuration: configuration, envFile: envFile)
+        // A symbolic link is never replaced: the file is kept by something
+        // else. A plan that would put a file of its own in the link's place —
+        // a replacement, or an install over a link whose target is gone — is
+        // refused by name. A plan that KEEPS the file says that it is a link.
+        if let linkTarget = environmentFile.linkTarget,
+            environmentFile.state == .absent
+                || (configuration.replaceEnvironmentFile && environmentFile.state == .differs),
+            let refusal = Self.environmentFileRefusal(
+                outcome: "isLink", envFile: envFile, installedDigest: nil,
+                linkTarget: linkTarget, atPlan: true)
+        {
+            return Self.refusedPlan(
+                refusal.message, code: refusal.code, repair: refusal.repair, exitCode: 64,
+                environmentFile: environmentFile)
+        }
         var expected: String?
         if configuration.replaceEnvironmentFile {
             guard let digest = environmentFile.plannedInstalledDigest else {
+                // The repair follows from WHY it could not be read, not always
+                // "check the SSH session".
+                let code: String
+                let repair: String
+                switch environmentFile.cause {
+                case .unreadable:
+                    code = "environmentFileUnreadable"
+                    repair = "make the file readable by this account on the site (or "
+                        + "move it aside), then plan again"
+                case .directory:
+                    code = "environmentFileIsDirectory"
+                    repair = "move the directory aside on the site, or pass --env-file "
+                        + "with the path of a file, then plan again"
+                case .noDigestTool:
+                    code = "environmentFileUnverifiable"
+                    repair = "make sha256sum, shasum, or openssl available on the "
+                        + "account's login shell PATH at the site, then plan again"
+                case .notIntact:
+                    code = "environmentFileUnreadable"
+                    repair = "plan again; if it repeats, check that the account's login "
+                        + "profile prints nothing while a command runs, and that base64 "
+                        + "or openssl is on its PATH at the site"
+                case .connection, nil:
+                    code = "environmentFileUnreadable"
+                    repair = "check the SSH session with `steerlab-cli cluster auth "
+                        + "status --site <id>`, then plan again"
+                }
                 return Self.refusedPlan(
                     "the environment file \(envFile) could not be read "
                         + "(\(environmentFile.detail ?? "not read")), so a replacement "
                         + "cannot be planned against it — nothing was planned",
-                    code: "environmentFileUnreadable",
-                    repair: "check the SSH session with `cluster auth status --site <id>`, "
-                        + "then plan again",
+                    code: code, repair: repair,
                     exitCode: 70, environmentFile: environmentFile)
             }
             expected = digest
@@ -1364,6 +1426,7 @@ public struct ClusterProvisioningOperations: Sendable {
         // its own environment must say so — silently shipping the script's
         // fallback constants to a site whose profile declares otherwise is the
         // split-brain this step retired.
+        let report = BootstrapReport.parse(fromTranscript: result.lines)
         var preamble: [String] = []
         if let plan = Self.renderedEnvironment(site: site, configuration: configuration) {
             preamble = [
@@ -1372,15 +1435,34 @@ public struct ClusterProvisioningOperations: Sendable {
                     + "part of the plan hash below"
             ]
         } else {
-            preamble = [
-                "bootstrap: WARNING — environment materialization is OFF for this plan, so "
-                    + "bootstrap.sh will write its own built-in fallback env file. This site's "
-                    + "declared GPU vocabulary, purge window, archive root, egress, and node "
-                    + "staging will NOT reach the cluster. Re-plan without "
-                    + "--no-materialize-env to install the rendered profile instead."
-            ]
+            // Materialization is off, so the file was not read from here: what
+            // the script will do to it is taken from the dry run's own report.
+            // It does NOT say "write" for a file the script will keep.
+            let lost = "This site's declared GPU vocabulary, purge window, archive root, "
+                + "egress, and node staging will NOT reach the cluster. Re-plan without "
+                + "--no-materialize-env to install the rendered profile instead."
+            switch report?.envFileOutcome {
+            case "kept":
+                preamble = [
+                    "bootstrap: WARNING — environment materialization is OFF for this "
+                        + "plan, and an environment file is already installed, so it will "
+                        + "be KEPT as it is: bootstrap.sh writes nothing, and the file is "
+                        + "not compared with the profile. " + lost
+                ]
+            case "installed", "replaced":
+                preamble = [
+                    "bootstrap: WARNING — environment materialization is OFF for this "
+                        + "plan, so bootstrap.sh will write its own built-in fallback env "
+                        + "file. " + lost
+                ]
+            default:
+                preamble = [
+                    "bootstrap: WARNING — environment materialization is OFF for this "
+                        + "plan, so bootstrap.sh writes its own built-in fallback env file "
+                        + "where none is installed, and keeps one that is. " + lost
+                ]
+            }
         }
-        let report = BootstrapReport.parse(fromTranscript: result.lines)
 
         // What the plan will DO to the file, from the comparison made here.
         // It does not rest on the script's own line: a site whose deployed
@@ -1391,7 +1473,14 @@ public struct ClusterProvisioningOperations: Sendable {
         case .differs:
             environmentFile.disposition =
                 configuration.replaceEnvironmentFile ? .replace : .keep
-        case .unknown, .notCompared, .notApplicable: break
+        case .notCompared:
+            // Not read from here: the dry run's report is what is known.
+            switch report?.envFileOutcome {
+            case "kept": environmentFile.disposition = .keep
+            case "installed": environmentFile.disposition = .install
+            default: break
+            }
+        case .unknown, .notApplicable: break
         }
         if environmentFile.disposition == .replace {
             environmentFile.previousFile = report?.envFilePrevious
@@ -1422,7 +1511,7 @@ public struct ClusterProvisioningOperations: Sendable {
         // was being made, or the script acts on a different path than the one
         // that was read — either way the difference shown is not the plan.
         if let scriptDigest = report?.envFileInstalledSha256?.lowercased(),
-            scriptDigest != "unknown",
+            scriptDigest != "unknown", scriptDigest != "unreadable",
             let plannedDigest = environmentFile.plannedInstalledDigest,
             scriptDigest != plannedDigest
         {
@@ -1442,6 +1531,71 @@ public struct ClusterProvisioningOperations: Sendable {
                     repairAction: "plan again; if the two paths differ, pass --env-file "
                         + "\(report?.envFile ?? envFile)"),
                 environmentFile: environmentFile)
+        }
+        // The script refused the env-file step in its dry run: a link, a
+        // directory, a file it cannot read or cannot hash. By name, with the
+        // repair for that cause — not "dry run exited 1".
+        if let refusal = Self.environmentFileRefusal(
+            outcome: report?.envFileOutcome, envFile: report?.envFile ?? envFile,
+            installedDigest: report?.envFileInstalledSha256,
+            linkTarget: report?.envFileLinkTarget ?? environmentFile.linkTarget,
+            atPlan: true)
+        {
+            return ClusterBootstrapPlanOutcome(
+                planHash: nil, report: report,
+                outcome: ClusterOperationOutcome(
+                    succeeded: false, message: refusal.message, transcript: transcript,
+                    exitCode: refusal.code == "environmentFileChanged" ? 70 : 64,
+                    failureCode: refusal.code, repairAction: refusal.repair),
+                environmentFile: environmentFile)
+        }
+        // The plan and the script agree, or there is no plan. What this
+        // comparison says will become of the file must be what the script's
+        // own dry run says it will do — otherwise the hash a reviewer
+        // approves stands for a sentence the run will not carry out (a site
+        // whose `bootstrapPath` is a wrapper that accepts `--replace-env-file`
+        // and ignores it, say). A script that reports nothing is tolerated for
+        // a plan that keeps the file (the note above says so), and never for
+        // one that replaces it.
+        if result.succeeded, let report {
+            let planned: String?
+            switch environmentFile.disposition {
+            case .install: planned = "installed"
+            case .unchanged: planned = "unchanged"
+            case .keep: planned = "kept"
+            case .replace: planned = "replaced"
+            default: planned = nil
+            }
+            var disagreement: (code: String, message: String)?
+            if let planned, let script = report.envFileOutcome, script != planned {
+                disagreement = (
+                    "bootstrapPlanDisagrees",
+                    "this plan says the environment file \(envFile) will be \(planned), "
+                        + "and the bootstrap script's own dry run says it will be "
+                        + "\(script) — the two must agree, so nothing was planned")
+            } else if configuration.replaceEnvironmentFile, report.envFileOutcome == nil {
+                disagreement = (
+                    "bootstrapScriptOutdated",
+                    "the bootstrap script at this site does not report what it will do "
+                        + "to the environment file, so a replacement cannot be planned "
+                        + "with it — nothing was planned")
+            }
+            if let disagreement {
+                return ClusterBootstrapPlanOutcome(
+                    planHash: nil, report: report,
+                    outcome: ClusterOperationOutcome(
+                        succeeded: false, message: disagreement.message,
+                        transcript: transcript, exitCode: 64,
+                        failureCode: disagreement.code,
+                        repairAction: "deploy the current payload with `steerlab-cli "
+                            + "cluster push --site <id>`, then plan again; if the site's "
+                            + "profile names its own bootstrap script "
+                            + "(environment.bootstrapPath), that script must pass "
+                            + "--replace-env-file, --env-file-sha256, and "
+                            + "--expect-installed-env-sha256 through and print "
+                            + "bootstrap.sh's report line"),
+                    environmentFile: environmentFile)
+            }
         }
         guard result.succeeded, report != nil else {
             let scriptLacksTheFlag = result.lines.contains {
@@ -1474,11 +1628,42 @@ public struct ClusterProvisioningOperations: Sendable {
             outcome: ClusterOperationOutcome(
                 succeeded: true,
                 message: environmentFile.state == .notCompared
+                    && environmentFile.disposition == nil
                     ? "bootstrap plan ready for review"
                     : "bootstrap plan ready for review — \(environmentFile.planSentence)",
                 transcript: transcript),
             environmentFile: environmentFile,
             expectedInstalledEnvironment: expected)
+    }
+
+    /// What `bash -n` says is wrong with a rendered environment file, or nil
+    /// when it parses — and when there is no `bash` here to ask, in which
+    /// case the site's own check at the apply still stands. The render is
+    /// piped to `bash -n` from memory; it is written nowhere, and nothing in
+    /// it is executed.
+    static func shellSyntaxProblem(inRender text: String) -> String? {
+        let bash = "/bin/bash"
+        guard FileManager.default.isExecutableFile(atPath: bash) else { return nil }
+        let process = Process()
+        process.executableURL = URL(filePath: bash)
+        process.arguments = ["-n"]
+        let input = Pipe()
+        let errors = Pipe()
+        process.standardInput = input
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = errors
+        do { try process.run() } catch { return nil }
+        try? input.fileHandleForWriting.write(contentsOf: Data(text.utf8))
+        try? input.fileHandleForWriting.close()
+        let message = errors.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus != 0 else { return nil }
+        let first = String(decoding: message, as: UTF8.self)
+            .split(separator: "\n").first.map(String.init)
+            ?? "bash -n exited \(process.terminationStatus)"
+        return ClusterEnvironmentFileComparison.displayable(
+            first.replacingOccurrences(of: "/bin/bash: ", with: "")
+                .replacingOccurrences(of: "bash: ", with: ""))
     }
 
     /// Where a replaced environment file's old bytes are kept: beside it,
@@ -1590,8 +1775,17 @@ public struct ClusterProvisioningOperations: Sendable {
         // worked, not the file having changed under it.
         var resuming = false
         if configuration.bootstrapExecutionTarget == .slurmBatch, !forceNewJob,
-            let journal, let siteID, journal.pendingBootstrapJob(forSite: siteID) != nil
+            let journal, let siteID,
+            let pending = journal.pendingBootstrapJob(forSite: siteID)
         {
+            // …but only a job submitted for THIS plan. A job recorded under
+            // another plan's hash may keep a file this plan replaces, or
+            // replace one this plan keeps; following it here would report
+            // that result as this plan's. Refused before anything runs.
+            if let jobPlanHash = pending.planHash, jobPlanHash != reviewedPlanHash {
+                throw ClusterLifecycleError.bootstrapJobForAnotherPlan(
+                    siteID: siteID, jobID: pending.jobID, jobPlanHash: jobPlanHash)
+            }
             resuming = true
         }
         // The FIRST of the two checks (the script makes the second): read the
@@ -1686,36 +1880,61 @@ public struct ClusterProvisioningOperations: Sendable {
         let render = Self.renderedEnvironment(site: site, configuration: configuration)
         let step = report.steps["envFile"]
 
-        // The script refused the replacement: by name, with the one repair.
-        if report.envFileOutcome == "changed" || report.envFileOutcome == "unverifiable" {
-            let found = report.envFileInstalledSha256 ?? "unknown"
+        // The script refused the env-file step: by name, each with its own
+        // sentence and a repair that can be carried out.
+        if let refusal = Self.environmentFileRefusal(
+            outcome: report.envFileOutcome, envFile: report.envFile ?? envFile,
+            installedDigest: report.envFileInstalledSha256,
+            linkTarget: report.envFileLinkTarget, atPlan: false)
+        {
             applied.outcome.succeeded = false
-            applied.outcome.failureCode = "environmentFileChanged"
-            applied.outcome.repairAction = ClusterLifecycleError.environmentFileChangedRepair
-            applied.outcome.message =
-                "the environment file \(report.envFile ?? envFile) is not the file the "
-                + "reviewed plan saw (it is now \(ClusterLifecycleError.digestWords(found))), "
-                + "so it was not replaced and the file is as it was"
+            applied.outcome.failureCode = refusal.code
+            applied.outcome.repairAction = refusal.repair
+            applied.outcome.message = refusal.message
             return applied
+        }
+
+        // What the run installed is the render IT was handed. For a job this
+        // Mac did not submit (adopted from the site), that may not be this
+        // profile's current render, and nothing here says it is.
+        let installedRender = report.envFileRenderSha256?.lowercased() ?? render?.sha256
+        let isCurrentRender = render != nil && installedRender == render?.sha256
+        func written(_ disposition: ClusterEnvironmentFileReport.Disposition)
+            -> ClusterEnvironmentFileReport
+        {
+            guard let render else {
+                return ClusterEnvironmentFileReport(
+                    state: .notCompared, disposition: disposition, path: envFile,
+                    detail: "environment materialization is off",
+                    previousFile: report.envFilePrevious,
+                    linkTarget: report.envFileLinkTarget)
+            }
+            guard isCurrentRender else {
+                return ClusterEnvironmentFileReport(
+                    state: .unknown, disposition: disposition, path: envFile,
+                    installedSHA256: installedRender, renderSHA256: render.sha256,
+                    detail: "the run installed a render that is not this profile's "
+                        + "current one ("
+                        + ClusterLifecycleError.digestWords(installedRender ?? "unknown")
+                        + ", against \(ClusterLifecycleError.digestWords(render.sha256)))",
+                    previousFile: report.envFilePrevious,
+                    linkTarget: report.envFileLinkTarget)
+            }
+            return ClusterEnvironmentFileReport(
+                state: .identical, disposition: disposition, path: envFile,
+                installedSHA256: render.sha256, renderSHA256: render.sha256,
+                previousFile: report.envFilePrevious,
+                linkTarget: report.envFileLinkTarget)
         }
 
         var environmentFile: ClusterEnvironmentFileReport?
         switch report.envFileOutcome ?? (step == "ok" ? "installed" : step == "skipped" ? "kept" : "") {
         case "installed":
-            environmentFile = ClusterEnvironmentFileReport(
-                state: render == nil ? .notCompared : .identical, disposition: .installed,
-                path: envFile, installedSHA256: render?.sha256, renderSHA256: render?.sha256,
-                detail: render == nil ? "environment materialization is off" : nil)
+            environmentFile = written(.installed)
         case "unchanged":
-            environmentFile = ClusterEnvironmentFileReport(
-                state: .identical, disposition: .unchanged, path: envFile,
-                installedSHA256: render?.sha256, renderSHA256: render?.sha256)
+            environmentFile = written(.unchanged)
         case "replaced":
-            environmentFile = ClusterEnvironmentFileReport(
-                state: render == nil ? .notCompared : .identical, disposition: .replaced,
-                path: envFile, installedSHA256: render?.sha256, renderSHA256: render?.sha256,
-                detail: render == nil ? "environment materialization is off" : nil,
-                previousFile: report.envFilePrevious)
+            environmentFile = written(.replaced)
         case "kept":
             // Read it: the result has to NAME what differs.
             var compared = await observeEnvironmentFile(
@@ -1726,7 +1945,8 @@ public struct ClusterProvisioningOperations: Sendable {
             break
         }
         applied.environmentFile = environmentFile
-        if applied.outcome.succeeded, let environmentFile {
+        guard let environmentFile else { return applied }
+        if applied.outcome.succeeded {
             applied.outcome.message += "; \(environmentFile.applySentence)"
             // The same difference text the plan shows, where the run's output
             // is shown: masked, and nothing else of the installed file.
@@ -1736,8 +1956,86 @@ public struct ClusterProvisioningOperations: Sendable {
                 applied.outcome.transcript +=
                     environmentFile.differenceLines.map { "bootstrap:" + $0 }
             }
+        } else if environmentFile.disposition == .replaced {
+            // The run REPLACED the file and then failed a later step — the
+            // likely failure after replacing a hand-kept file, since the
+            // render lacks what the hand edits supplied. The failure must not
+            // hide the replacement: say it, and where the old file is.
+            applied.outcome.message += "; BEFORE it failed, "
+                + environmentFile.applySentence
+            applied.outcome.transcript.append(
+                "bootstrap: \(environmentFile.applySentence)")
+            if applied.outcome.repairAction == nil {
+                let previous = environmentFile.previousFile ?? "the kept copy beside it"
+                applied.outcome.repairAction =
+                    "inspect the step that failed. The environment file was replaced "
+                    + "before the failure: the file that was installed until this run "
+                    + "is kept on the site as \(previous), and copying it back over "
+                    + "\(envFile) there restores it"
+            }
         }
         return applied
+    }
+
+    /// A refusal of the env-file step that `bootstrap.sh` reported
+    /// (`envFileOutcome`), as a code, a sentence, and a repair — the same for
+    /// a plan's dry run and for an apply. Nil for an outcome that is not a
+    /// refusal. At a plan nothing has run, so "nothing was changed" is true;
+    /// at an apply, conda and pip may have, and what is true is that the file
+    /// is as it was.
+    static func environmentFileRefusal(
+        outcome: String?, envFile: String, installedDigest: String?, linkTarget: String?,
+        atPlan: Bool
+    ) -> (code: String, message: String, repair: String)? {
+        let untouched = atPlan ? "nothing was planned" : "the file is as it was"
+        let replan = "`steerlab-cli cluster bootstrap plan --site <id>`"
+        switch outcome {
+        case "changed":
+            let found = installedDigest ?? "unknown"
+            return (
+                "environmentFileChanged",
+                "the environment file \(envFile) is not the file the reviewed plan saw "
+                    + "(it is now \(ClusterLifecycleError.digestWords(found))), so it was "
+                    + "not replaced and \(untouched)",
+                ClusterLifecycleError.environmentFileChangedRepair)
+        case "unverifiable":
+            return (
+                "environmentFileUnverifiable",
+                "the environment file \(envFile) exists, and the site has no sha256 tool "
+                    + "(sha256sum, shasum, or openssl) where the bootstrap ran, so it "
+                    + "could not be shown to be the file the reviewed plan saw; it was "
+                    + "not replaced and \(untouched)",
+                "make sha256sum, shasum, or openssl available where the bootstrap runs "
+                    + "(the login shell's PATH, or the job's), then plan again with "
+                    + "\(replan.dropLast()) --replace-env-file`")
+        case "unreadable":
+            return (
+                "environmentFileUnreadable",
+                "the environment file \(envFile) exists and the account the bootstrap "
+                    + "ran as cannot read it, so it could not be shown to be the file "
+                    + "the reviewed plan saw; it was not replaced and \(untouched)",
+                "make the file readable by this account on the site (or move it "
+                    + "aside), then plan again")
+        case "isLink":
+            return (
+                "environmentFileIsLink",
+                "the environment file \(envFile) is a symbolic link"
+                    + (linkTarget.map { " to \($0)" } ?? "")
+                    + ", so the file is kept by something else and is never replaced "
+                    + "from here; \(untouched)",
+                "to change what it holds, change the file the link points to. If this "
+                    + "account should have its own file, remove the link yourself on "
+                    + "the site, then run \(replan)")
+        case "isDirectory":
+            return (
+                "environmentFileIsDirectory",
+                "\(envFile) is a directory, not a file, so no environment file was "
+                    + "installed; \(untouched)",
+                "move the directory aside on the site, or pass --env-file with the "
+                    + "path of a file, then run \(replan)")
+        default:
+            return nil
+        }
     }
 
     /// Push the rendered env file to its staging path. Returns the transcript
@@ -1800,6 +2098,11 @@ public struct ClusterProvisioningOperations: Sendable {
     ) async -> ClusterBootstrapApplyOutcome {
         var transcript: [String] = transcriptPrefix
         var submission: ClusterBootstrapSubmission?
+        // Set when the SITE had a bootstrap job in flight that this Mac has
+        // no record of: it is followed, and every sentence about it says
+        // that it was adopted and was submitted earlier — its result is that
+        // job's, whatever plan it was submitted for.
+        var adoptedNote = ""
 
         // 1. RESUME. A durable pending record outranks submitting: the job it
         //    names is either still queued or already has a verdict waiting.
@@ -1811,6 +2114,11 @@ public struct ClusterProvisioningOperations: Sendable {
             transcript.append(
                 "bootstrap: resuming job \(pending.jobID) from the durable record — "
                     + "a submitted job is polled, never resubmitted")
+            // Recorded with no plan hash: it was adopted from the site by an
+            // earlier apply, and what plan it was submitted for is not known.
+            if pending.planHash == nil {
+                adoptedNote = Self.adoptedNote(jobID: pending.jobID)
+            }
         }
 
         // 2. SUBMIT. The helper sbatches, prints the job id and status file,
@@ -1838,15 +2146,20 @@ public struct ClusterProvisioningOperations: Sendable {
                 transcript.append(
                     "bootstrap: the cluster already had bootstrap job \(parsed.jobID) "
                         + "in flight for this workspace — adopted, not resubmitted")
+                adoptedNote = Self.adoptedNote(jobID: parsed.jobID)
             }
             // 3. PERSIST, before the first poll. Everything after this point
             //    can be interrupted without losing the job.
             if let journal, let siteID {
                 do {
+                    // An adopted job is recorded with NO plan hash: this plan
+                    // did not submit it, and saying it did would let a later
+                    // apply report its result as this plan's.
                     try journal.recordPendingBootstrapJob(
                         ClusterPendingBootstrapJob(
                             siteID: siteID, jobID: parsed.jobID,
-                            statusFile: parsed.statusFile, planHash: planHash))
+                            statusFile: parsed.statusFile,
+                            planHash: parsed.adopted ? nil : planHash))
                 } catch {
                     transcript.append(
                         "bootstrap: WARNING job \(parsed.jobID) is submitted but its "
@@ -1873,7 +2186,7 @@ public struct ClusterProvisioningOperations: Sendable {
             return pendingApplyOutcome(
                 submission: submission, verdict: .unknown(
                     reason: "this site has no workspace to read the job's status from"),
-                transcript: transcript)
+                transcript: transcript, adoptedNote: adoptedNote)
         }
         var verdict = ClusterBootstrapJobVerdict.pending(state: nil)
         var terminalLines: [String] = []
@@ -1912,7 +2225,8 @@ public struct ClusterProvisioningOperations: Sendable {
 
         guard verdict.isTerminal else {
             return pendingApplyOutcome(
-                submission: submission, verdict: verdict, transcript: transcript)
+                submission: submission, verdict: verdict, transcript: transcript,
+                adoptedNote: adoptedNote)
         }
         transcript += terminalLines
         let report = BootstrapReport.parse(fromTranscript: terminalLines)
@@ -1942,10 +2256,11 @@ public struct ClusterProvisioningOperations: Sendable {
             message = "bootstrap job \(submission.jobID) \(verdict.summary) — inspect "
                 + "the job log on the cluster"
         }
+        message += adoptedNote
         // The job's own report says what became of the environment file. It is
         // folded in BEFORE the journal is closed, so the durable record carries
         // the same sentence — and the same named refusal — the caller is given.
-        let applied = await describingEnvironmentFile(
+        var applied = await describingEnvironmentFile(
             ClusterBootstrapApplyOutcome(
                 jobID: submission.jobID, report: report,
                 outcome: ClusterOperationOutcome(
@@ -1954,6 +2269,7 @@ public struct ClusterProvisioningOperations: Sendable {
                 stillPending: false, verdict: verdict),
             site: site, configuration: configuration,
             envFile: ClusterLifecycleInspector.envFile(for: configuration))
+        applied.adoptedFromSite = !adoptedNote.isEmpty
         if let journal, let siteID {
             journal.finishPendingBootstrapJob(
                 forSite: siteID, jobID: submission.jobID,
@@ -1969,18 +2285,32 @@ public struct ClusterProvisioningOperations: Sendable {
     private func pendingApplyOutcome(
         submission: ClusterBootstrapSubmission,
         verdict: ClusterBootstrapJobVerdict,
-        transcript: [String]
+        transcript: [String],
+        adoptedNote: String = ""
     ) -> ClusterBootstrapApplyOutcome {
-        ClusterBootstrapApplyOutcome(
+        var outcome = ClusterBootstrapApplyOutcome(
             jobID: submission.jobID, report: nil,
             outcome: ClusterOperationOutcome(
                 succeeded: false,
                 message: "bootstrap job \(submission.jobID) \(verdict.summary) — it is "
                     + "recorded, so running bootstrap apply again resumes following "
-                    + "this job instead of submitting another",
+                    + "this job instead of submitting another" + adoptedNote,
                 transcript: transcript),
             statusFile: submission.statusFile, adopted: submission.adopted,
             stillPending: true, verdict: verdict)
+        outcome.adoptedFromSite = !adoptedNote.isEmpty
+        return outcome
+    }
+
+    /// What every sentence about an ADOPTED job carries: the job was already
+    /// in flight on the site, it was submitted earlier, and this Mac has no
+    /// record of the plan it was submitted for — so the result is that job's,
+    /// and what is said about the environment file describes that job's run.
+    static func adoptedNote(jobID: String) -> String {
+        " (job \(jobID) was ADOPTED: it was already in flight on the site, submitted "
+            + "earlier, and this Mac has no record of the plan it was submitted for, so "
+            + "this is that job's result — what is said about the environment file "
+            + "describes that job's run, and not necessarily this plan)"
     }
 
     /// Whether the bootstrapped environment file exists and sources cleanly.

@@ -901,7 +901,13 @@ struct ClusterEnvironmentFileComparisonTests {
         let recordable = ClusterEnvironmentFileReport.recordable(
             transcript, environmentFile: report)
         #expect(recordable == ["bootstrap: materializing", "bootstrap: \(report.planSentence)"]
-            + recorded.map { "bootstrap:" + $0 } + ["$ ssh example", "[envFile] KEEP"])
+            + recorded.map { "bootstrap (names only):" + $0 }
+            + ["$ ssh example", "[envFile] KEEP"])
+        // The recorded form is not the live form: a live difference line is
+        // what the operation store refuses to write at all.
+        #expect(!recordable.contains {
+            $0.hasPrefix(ClusterEnvironmentFileReport.differenceLinePrefix)
+        })
         // With no report to rebuild them from, the lines are dropped, not kept.
         #expect(
             ClusterEnvironmentFileReport.recordable(transcript, environmentFile: nil)

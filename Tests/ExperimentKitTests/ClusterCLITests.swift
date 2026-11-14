@@ -1353,9 +1353,11 @@ struct ClusterCLIRunnerTests {
     }
 
     /// The dry run of a CURRENT script, which reports the outcome it plans.
-    private func scriptDryRun(_ harness: Harness, outcome: String, installed: String) async {
+    private func scriptDryRun(
+        _ harness: Harness, outcome: String, installed: String, needle: String = "bootstrap"
+    ) async {
         await harness.shell.on(
-            "bootstrap", exit: 0,
+            needle, exit: 0,
             lines: [
                 "bootstrap.sh plan (dry run — nothing executed):",
                 #"{"ok":true,"steps":{"condaDetect":"planned","envFile":"planned"},"#
@@ -1492,10 +1494,15 @@ struct ClusterCLIRunnerTests {
         #expect(reviewed.replacesEnvironmentFile)
         #expect(reviewed.expectedInstalledEnvironment == installed)
 
-        // A keep-plan made for the same site has a different hash.
+        // A keep-plan made for the same site has a different hash. (The
+        // script's dry run then says `kept`: a plan is issued only when the
+        // script's own report agrees with it.)
+        await scriptDryRun(harness, outcome: "kept", installed: installed, needle: "--dry-run")
         let kept = await harness.runner.run(invocation(harness, .bootstrapPlan))
         #expect(kept.envelope.planHash != nil)
         #expect(kept.envelope.planHash != planHash)
+        await scriptDryRun(
+            harness, outcome: "replaced", installed: installed, needle: "--dry-run")
 
         // Apply: the hash alone. The submit carries both flags.
         let previous = "/home/me/steerlab-cluster.env.previous-\(installed.prefix(8))"
@@ -1613,8 +1620,8 @@ struct ClusterCLIRunnerTests {
         #expect(unreadable.envelope.error?.code == "environmentFileUnreadable")
         #expect(
             unreadable.envelope.error?.repairAction
-                == "check the SSH session with `cluster auth status --site test-cluster`, "
-                + "then plan again")
+                == "check the SSH session with `steerlab-cli cluster auth status --site "
+                + "test-cluster`, then plan again")
         #expect(unreadable.envelope.environmentFile?.state == .unknown)
 
         // The script's own second check refuses: the apply fails by the same
