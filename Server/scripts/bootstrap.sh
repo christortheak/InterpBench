@@ -323,10 +323,16 @@ if [ "$FORCE" -eq 1 ] && [ -n "$ENV_FILE_FROM" ]; then
 fi
 
 # This script's own temporary files: the render on its way to the env file's
-# name, and the copy of the old file on its way to the kept name. They are
-# removed when the script exits, however it exits, and on the signals a shell
-# can catch (SIGKILL cannot be caught: a file left by it carries this run's pid
-# in its name and is safe to delete).
+# name, and the copy of the old file on its way to the kept name. They exist
+# only while the env-file step runs, and they are removed if the script ends
+# or is interrupted during it (SIGKILL cannot be caught: a file left by it
+# carries this run's pid in its name and is safe to delete).
+#
+# The traps are set for that step ALONE (`guard_temporary_files`) and cleared
+# when it ends (`release_temporary_files`). A trapped signal is acted on only
+# when the command the shell is waiting for returns, so traps held for the
+# whole run would change what a cancelled job does during a conda solve or a
+# pip install. Outside the step a signal ends the run as it always has.
 cleanup_temporary_files() {
   rm -f "$ENV_FILE.tmp.$$" 2>/dev/null
   for leftover in "$ENV_FILE".previous-*".tmp.$$"; do
@@ -334,10 +340,16 @@ cleanup_temporary_files() {
   done
   return 0
 }
-trap cleanup_temporary_files EXIT
-trap 'cleanup_temporary_files; trap - EXIT; exit 129' HUP
-trap 'cleanup_temporary_files; trap - EXIT; exit 130' INT
-trap 'cleanup_temporary_files; trap - EXIT; exit 143' TERM
+guard_temporary_files() {
+  trap cleanup_temporary_files EXIT
+  trap 'cleanup_temporary_files; trap - EXIT; exit 129' HUP
+  trap 'cleanup_temporary_files; trap - EXIT; exit 130' INT
+  trap 'cleanup_temporary_files; trap - EXIT; exit 143' TERM
+}
+release_temporary_files() {
+  cleanup_temporary_files
+  trap - EXIT HUP INT TERM
+}
 
 env_file_digest() {  # env_file_digest <path> — prints lowercase hex, or nothing
   if command -v sha256sum >/dev/null 2>&1; then
@@ -1512,6 +1524,7 @@ fi
 # The decision is taken again HERE, against the file as it is now — not carried
 # over from the dry run or from the early check — and every branch records
 # which of the four outcomes it was, so the report never says only "ok".
+guard_temporary_files
 env_file_case
 case "$ENV_FILE_CASE" in
   unchanged)
@@ -1604,6 +1617,7 @@ case "$ENV_FILE_CASE" in
     fi
     ;;
 esac
+release_temporary_files
 
 # -------------------------------------------------------- 6. profile validate --
 if [ -f "$ENV_FILE" ] && [ -x "$PYBIN" ] && [ "$(get_step serverInstall)" = "ok" ]; then

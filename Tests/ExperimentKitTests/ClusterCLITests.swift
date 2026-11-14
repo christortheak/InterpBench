@@ -2126,6 +2126,121 @@ struct ClusterCLIRunnerTests {
         #expect(!text.contains(Self.handKeptSecret))
     }
 
+    /// A link's target is a path on the site, and a redacted report does not
+    /// carry it as written.
+    @Test func diagnoseRedactsWhereALinkedEnvironmentFilePoints() async throws {
+        let harness = try makeHarness(
+            "env-redact-link", storedToken: Self.secretToken, tunnel: .up(localPort: 8712))
+        await scriptHealthySite(harness)
+        try seedControllerJob(harness)
+        await installEnvironmentFile(
+            harness, Self.handKeptEnvironment,
+            linkTarget: "/home/someone/shared/steerlab-cluster.env")
+        let plain = await harness.runner.run(invocation(harness, .diagnose))
+        #expect(
+            plain.envelope.environmentFile?.linkTarget
+                == "/home/someone/shared/steerlab-cluster.env")
+        let redacted = await harness.runner.run(invocation(harness, .diagnose, redact: true))
+        #expect(
+            redacted.envelope.environmentFile?.linkTarget
+                == "/home/<user>/shared/steerlab-cluster.env")
+        #expect(!(try redacted.envelope.jsonText()).contains("/home/someone"))
+    }
+
+    /// An environment-file advisory is a sentence in `advisories` and the same
+    /// finding as fields in `advisoryDetails`, the form the validation's
+    /// findings have: on every verb that raises one, and once.
+    @Test func anEnvironmentFileAdvisoryIsCarriedAsFieldsToo() async throws {
+        func details(_ envelope: ClusterCLIEnvelope) -> [ClusterCLIEnvelope.Advisory] {
+            (envelope.advisoryDetails ?? []).filter { $0.layer == "environmentFile" }
+        }
+        func sentences(_ envelope: ClusterCLIEnvelope) -> [String] {
+            (envelope.advisories ?? []).filter { $0.hasPrefix("environmentFile") }
+        }
+        /// One finding, once, and the sentence is made of the fields.
+        func expectOne(_ envelope: ClusterCLIEnvelope, code: String, _ verb: String) throws {
+            let found = details(envelope)
+            #expect(found.count == 1, "\(verb)")
+            let detail = try #require(found.first, "\(verb)")
+            #expect(detail.code == code, "\(verb)")
+            #expect(detail.severity == "warning", "\(verb)")
+            #expect(detail.message.contains("STEERLAB_MAX_LOADED_MODELS"), "\(verb)")
+            let repair = try #require(detail.repairAction, "\(verb)")
+            #expect(repair.contains("--site test-cluster --replace-env-file"), "\(verb)")
+            #expect(detail.path == envelope.environmentFile?.path, "\(verb)")
+            #expect(
+                sentences(envelope) == ["\(code): \(detail.message). \(repair)"], "\(verb)")
+            // Names, never a value of the installed file.
+            #expect(!(detail.message + repair).contains(Self.handKeptSecret), "\(verb)")
+            #expect(!(detail.message + repair).contains("STEERLAB_MAX_LOADED_MODELS="), "\(verb)")
+        }
+
+        // A plan that keeps the file, and the apply of it.
+        let harness = try makeHarness("env-advisory-fields")
+        await scriptHealthySite(harness)
+        await installEnvironmentFile(harness, Self.handKeptEnvironment)
+        await scriptDryRun(
+            harness, outcome: "kept", installed: Self.digest(Self.handKeptEnvironment))
+        await harness.shell.on("STEERLAB_RENDERED_ENV_EOF", exit: 0)
+        let planned = await harness.runner.run(invocation(harness, .bootstrapPlan))
+        try expectOne(planned.envelope, code: "environmentFileDrift", "bootstrap plan")
+        let planHash = try #require(planned.envelope.planHash)
+        await harness.shell.on(
+            "submit-bootstrap-job.sh", exit: 0,
+            lines: [
+                "STEERLAB_BOOTSTRAP_JOB_ID=4242",
+                "STEERLAB_BOOTSTRAP_STATUS_FILE=/scratch/me/ws/b.status",
+            ])
+        await harness.shell.on(
+            "--status", exit: 0,
+            lines: [
+                "STEERLAB_BOOTSTRAP_STATUS=completed-ok job=4242 exit=0",
+                #"{"ok":true,"steps":{"condaDetect":"ok","envFile":"skipped"},"#
+                    + #""envFile":"/e","prefix":"/p","envFileOutcome":"kept"}"#,
+            ])
+        let applied = await harness.runner.run(
+            invocation(harness, .bootstrapApply, planHash: planHash))
+        #expect(applied.exitCode == 0)
+        try expectOne(applied.envelope, code: "environmentFileKept", "bootstrap apply")
+
+        // The verbs that only read.
+        func site(_ name: String, file: String) async throws -> Harness {
+            let harness = try makeHarness(
+                name, storedToken: Self.secretToken, tunnel: .up(localPort: 8712))
+            await scriptHealthySite(harness)
+            try seedControllerJob(harness)
+            _ = try harness.repository.noteConnection(
+                siteID: "test-cluster", endpoint: "http://127.0.0.1:8712",
+                serverBuild: "steerlab-server 0.1.0")
+            await installEnvironmentFile(harness, file)
+            return harness
+        }
+        let drifted = try await site("env-advisory-drift", file: Self.handKeptEnvironment)
+        let inStep = try await site(
+            "env-advisory-in-step",
+            file: ClusterEnvironmentRenderer.renderEnvFile(slurmProfile()))
+        for verb in [ClusterCLIVerb.status, .plan, .ensure, .diagnose, .bootstrapStatus] {
+            let outcome = await drifted.runner.run(
+                invocation(drifted, verb, permissions: .allMutations))
+            try expectOne(outcome.envelope, code: "environmentFileDrift", verb.displayName)
+            // The document a caller parses carries the fields under their own key.
+            let object = try #require(
+                try JSONSerialization.jsonObject(
+                    with: Data(try outcome.envelope.jsonText().utf8)) as? [String: Any])
+            let listed = try #require(object["advisoryDetails"] as? [[String: Any]])
+            #expect(
+                listed.contains {
+                    $0["layer"] as? String == "environmentFile"
+                        && $0["code"] as? String == "environmentFileDrift"
+                }, "\(verb.displayName)")
+            // A file that is the render raises nothing, in either form.
+            let same = await inStep.runner.run(
+                invocation(inStep, verb, permissions: .allMutations))
+            #expect(details(same.envelope).isEmpty, "\(verb.displayName)")
+            #expect(sentences(same.envelope).isEmpty, "\(verb.displayName)")
+        }
+    }
+
     // MARK: controller
 
     @Test func controllerStartNeverSubmitsASecondJob() async throws {

@@ -511,6 +511,17 @@ public struct ClusterEnvironmentFileReport: Encodable, Sendable, Equatable {
     /// The advisory a kept or drifted file raises: `<code>: <what was found>.
     /// <the repairs>`. Nil unless the file differs.
     public func advisory(code: ClusterEnvironmentFileAdvisory, siteID: String) -> String? {
+        advisoryParts(code: code, siteID: siteID).map {
+            "\(code.rawValue): \($0.message). \($0.repairAction)"
+        }
+    }
+
+    /// The same advisory as its two parts: what was found, and the repairs.
+    /// The envelope's `advisoryDetails` carries them as fields, beside the
+    /// sentence in `advisories`. Nil unless the file differs.
+    public func advisoryParts(
+        code: ClusterEnvironmentFileAdvisory, siteID: String
+    ) -> (message: String, repairAction: String)? {
         guard state == .differs else { return nil }
         let found: String
         switch code {
@@ -522,8 +533,7 @@ public struct ClusterEnvironmentFileReport: Encodable, Sendable, Equatable {
                 + "render, so a server started from it does not have the profile's "
                 + "values"
         }
-        return "\(code.rawValue): \(found) (\(differingVariablesSentence)). "
-            + repairs(siteID: siteID)
+        return ("\(found) (\(differingVariablesSentence))", repairs(siteID: siteID))
     }
 
     private static func joined(_ parts: [String]) -> String {

@@ -3169,8 +3169,9 @@ are `installed`, `unchanged`, `kept`, and `replaced`, and, when the step
 refused or failed and the file is as it was, `changed`, `unverifiable`,
 `unreadable`, `isLink`, `isDirectory`, and `failed`. A refusal before anything
 ran says that nothing was changed; a refusal at the step says that the file is
-as it was. The script removes its temporary files when it exits and on the
-signals a shell can catch.
+as it was. The script removes that step's temporary files if it exits or is
+interrupted by a signal a shell can catch while the step runs. Outside that
+step a signal ends the script as it always has.
 
 **Pinned dependencies (WP6 R1, 2026-08-18).** `bootstrap.sh` installs the
 committed platform lock — `Server/requirements-linux-x86_64.lock` on a CUDA
@@ -3267,7 +3268,9 @@ path points, when it is a symbolic link). A masked value is the string
 profile will not carry, because its name is a secret's: nothing says to
 declare it, and a replacement drops it from the file. Its two advisories are
 strings in `advisories` that begin with their code and a colon:
-`environmentFileKept: …` and `environmentFileDrift: …`.
+`environmentFileKept: …` and `environmentFileDrift: …`. Each is also an entry
+of `advisoryDetails` (below), with that code, the layer `environmentFile`, and
+the repairs as `repairAction`. It names variables and never a value.
 
 `bootstrapSteps` (from `bootstrap plan` and `bootstrap apply`) is
 `[{step, state}]`: each step of `bootstrap.sh`'s own report, in the script's
@@ -3281,15 +3284,16 @@ objects, so that nothing an agent needs is only in a sentence:
 
 | Key | Meaning |
 |---|---|
-| `layer` | The layer that reported it, as `layers` names it (`profileValidation`). |
-| `code` | A stable id to match on. For a profile-validation finding it is the engine's check name (`transfer`, `slurm:gres`, `quotaCommand`, …; the four scheduler commands are `slurm:submit`, `slurm:query`, `slurm:accounting`, and `slurm:cancel` at every site). Three are the client's own: `profileValidateDidNotReport` (the remote command ended with an error and nothing it printed could be read), `profileValidateUnreadable` (it ended without one and nothing it printed could be read), and `profileValidateExitedNonzero` (its report lists no failed check and it still ended with an error). |
+| `layer` | The layer that reported it, as `layers` names it (`profileValidation` or `environmentFile`). |
+| `code` | A stable id to match on. For a profile-validation finding it is the engine's check name (`transfer`, `slurm:gres`, `quotaCommand`, …; the four scheduler commands are `slurm:submit`, `slurm:query`, `slurm:accounting`, and `slurm:cancel` at every site). Three are the client's own: `profileValidateDidNotReport` (the remote command ended with an error and nothing it printed could be read), `profileValidateUnreadable` (it ended without one and nothing it printed could be read), and `profileValidateExitedNonzero` (its report lists no failed check and it still ended with an error). For an environment-file finding it is `environmentFileDrift` (a verb that reads found the installed file differs from the profile's render) or `environmentFileKept` (an apply kept such a file). |
 | `severity` | `warning` or `failure`. |
 | `message` | What was found. |
 | `repairAction` | How to repair it, whole, with this site's id in the commands it names. Omitted when the engine sent none. |
 | `path` | The path the finding is about, where it is about one. |
 
 Each entry of `advisoryDetails` is also a sentence in `advisories` (`profile
-validation warning, transfer: … — repair: …`). Several repairs end with the
+validation warning, transfer: … — repair: …`, or `environmentFileDrift: …`).
+Several validation repairs end with the
 same sentences, which say how a changed profile field reaches the site;
 `advisories` gives that ending once, as its own entry after the findings, and
 each `repairAction` carries it whole. Findings that carry no repair at all are

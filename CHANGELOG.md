@@ -212,7 +212,10 @@ migration that rewrites frozen bytes.
     same holds on every verb that runs the validation and reports the layer:
     `cluster status --refresh`, `cluster diagnose`, `cluster ensure`, and
     `cluster connect`. (`cluster plan` runs nothing, so from the command line
-    its layer is `notRun` and it has no finding to name.)
+    its layer is `notRun` and it has no finding to name.) The two
+    environment-file advisories of issue #18 are entries of `advisoryDetails`
+    too, with the layer `environmentFile` and the codes `environmentFileDrift`
+    and `environmentFileKept`.
   - **The repairs are the engine's.** `steerlab-server profile validate` now
     gives a repair with every check that does not pass: `repair` on the check
     in the `--json` form, and a `repair:` line under the check in the text

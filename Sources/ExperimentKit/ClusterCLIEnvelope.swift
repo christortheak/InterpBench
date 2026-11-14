@@ -309,6 +309,45 @@ public struct ClusterCLIEnvelope: Encodable, Sendable, Equatable {
         if observed.environmentFile.state != .notApplicable {
             environmentFile = observed.environmentFile
         }
+        // Its sentence is among `observed.advisories` above; its parts go
+        // beside it as fields, as a validation finding's do.
+        attachDetail(
+            environmentFile: observed.environmentFile, code: .environmentFileDrift,
+            siteID: observed.siteID)
+    }
+
+    /// The layer name an environment-file finding is reported under.
+    static let environmentFileLayer = "environmentFile"
+
+    /// Raise an environment-file advisory (public issue #18): the sentence in
+    /// `advisories`, which the text output prints, and the same finding as
+    /// fields in `advisoryDetails`, with the advisory's code to match on.
+    /// Nothing is added unless the file differs.
+    public mutating func attach(
+        environmentFileAdvisory code: ClusterEnvironmentFileAdvisory,
+        for file: ClusterEnvironmentFileReport, siteID: String
+    ) {
+        guard let sentence = file.advisory(code: code, siteID: siteID) else { return }
+        advisories = (advisories ?? []) + [sentence]
+        attachDetail(environmentFile: file, code: code, siteID: siteID)
+    }
+
+    /// The fields of an environment-file advisory, for a caller that has
+    /// already put its sentence in `advisories`.
+    mutating func attachDetail(
+        environmentFile file: ClusterEnvironmentFileReport,
+        code: ClusterEnvironmentFileAdvisory, siteID: String
+    ) {
+        guard let parts = file.advisoryParts(code: code, siteID: siteID) else { return }
+        advisoryDetails =
+            (advisoryDetails ?? [])
+            + [
+                Advisory(
+                    layer: Self.environmentFileLayer, code: code.rawValue,
+                    severity: ClusterProfileValidationFinding.Severity.warning.rawValue,
+                    message: parts.message, repairAction: parts.repairAction,
+                    path: file.path)
+            ]
     }
 
     /// Attach `bootstrap.sh`'s own step ledger, in the script's order.

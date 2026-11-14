@@ -507,7 +507,8 @@ extension ClusterCLIEnvelope {
         /// The layer that reported it, as `layers` names it.
         public var layer: String
         /// Stable id. For a profile-validation finding it is the engine's
-        /// check name.
+        /// check name; for an environment-file finding it is the advisory's
+        /// own code, `environmentFileDrift` or `environmentFileKept`.
         public var code: String
         /// `warning` or `failure`.
         public var severity: String

@@ -1048,10 +1048,9 @@ public struct ClusterCLIRunner: Sendable {
             // A file that will be KEPT is the plan working as asked, and it is
             // also the thing a reader most needs to be told: the profile's
             // values will not be installed.
-            if outcome.planHash != nil, file.disposition == .keep,
-                let advisory = file.advisory(code: .environmentFileDrift, siteID: site.id)
-            {
-                envelope.advisories = (envelope.advisories ?? []) + [advisory]
+            if outcome.planHash != nil, file.disposition == .keep {
+                envelope.attach(
+                    environmentFileAdvisory: .environmentFileDrift, for: file, siteID: site.id)
             }
         }
         // The plan the next step asks the reader to review — and, when the dry
@@ -1129,10 +1128,9 @@ public struct ClusterCLIRunner: Sendable {
         envelope.attach(bootstrapReport: outcome.report)
         if let file = outcome.environmentFile {
             envelope.environmentFile = file
-            if outcome.outcome.succeeded, file.disposition == .kept,
-                let advisory = file.advisory(code: .environmentFileKept, siteID: site.id)
-            {
-                envelope.advisories = (envelope.advisories ?? []) + [advisory]
+            if outcome.outcome.succeeded, file.disposition == .kept {
+                envelope.attach(
+                    environmentFileAdvisory: .environmentFileKept, for: file, siteID: site.id)
             }
         }
         if outcome.stillPending {
@@ -1199,11 +1197,9 @@ public struct ClusterCLIRunner: Sendable {
             envelope.environmentFile = environmentFile
             envelope.layers?.append(
                 .init(layer: "environmentFile", state: environmentFile.summary))
-            if let advisory = environmentFile.advisory(
-                code: .environmentFileDrift, siteID: site.id)
-            {
-                envelope.advisories = [advisory]
-            }
+            envelope.attach(
+                environmentFileAdvisory: .environmentFileDrift, for: environmentFile,
+                siteID: site.id)
         }
         if state == .planned {
             envelope.nextAction = .init(

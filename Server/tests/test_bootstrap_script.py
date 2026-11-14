@@ -1790,6 +1790,41 @@ def test_temporary_files_are_removed_when_the_run_is_interrupted(tmp_path):
     assert env_file.read_text(encoding="utf-8") == HAND_KEPT_ENV
 
 
+def test_a_signal_outside_the_env_file_step_ends_the_run_as_it_always_did(tmp_path):
+    """The traps that remove the step's temporary files are set for the
+    env-file step alone. A trapped signal is acted on only when the command
+    the shell is waiting for returns, so a trap held for the whole run would
+    change what a cancelled job does during a conda solve or a pip install.
+    Stopped while pip runs, the script dies of the signal itself, as it did
+    before the traps existed: it does not go on to run a handler and exit
+    with a status of its own."""
+    marker = tmp_path / "reached"
+    argv, env, env_file, _ = _materialized_command(
+        tmp_path, sha256=_sha(RENDERED_ENV), pre_existing_env=HAND_KEPT_ENV,
+        extra=_replace_flags(), python_body=f': > "{marker}"; sleep 30\n')
+    proc = subprocess.Popen(
+        argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        start_new_session=True)
+    try:
+        deadline = time.time() + 30
+        while not marker.exists() and time.time() < deadline:
+            time.sleep(0.05)
+        assert marker.exists(), "the run never reached the install step"
+        os.kill(proc.pid, signal.SIGTERM)      # the script alone, not its child
+        # The script, not its output: the stand-in for pip is still asleep and
+        # still holds the pipes.
+        returncode = proc.wait(timeout=10)
+    finally:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)   # the stand-in, and the script if it is there
+        except ProcessLookupError:
+            pass
+        proc.communicate()
+    assert returncode == -signal.SIGTERM
+    assert list(tmp_path.glob("cluster.env*.tmp.*")) == []
+    assert env_file.read_text(encoding="utf-8") == HAND_KEPT_ENV
+
+
 @pytest.mark.parametrize("flags, needle", [
     (("--replace-env-file",), "requires --env-file-from"),
     (("--env-file-from", "x.env", "--replace-env-file"),
