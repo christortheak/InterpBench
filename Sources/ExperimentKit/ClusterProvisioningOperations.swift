@@ -2491,7 +2491,10 @@ public struct ClusterProvisioningOperations: Sendable {
                 outcome: ClusterOperationOutcome(
                     succeeded: true, message: message, transcript: transcript))
         }
-        if reading.wasRead, !failures.isEmpty {
+        // A failed check that was read fails the validation, whether or not
+        // the rest of the output was read to its end: a text form cut short
+        // after a `FAIL` line is still a failure, never an unreadable pass.
+        if !failures.isEmpty {
             var message = failures.map(\.engineLine).joined(separator: " · ")
             // The same note the passing path gives, so that a failure from an
             // engine that names no repairs says why none is offered.

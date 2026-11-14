@@ -263,8 +263,10 @@ struct ClusterLifecycleCoordinatorTests {
             "STEERLAB_PREFIX", exit: 0, lines: ["/home/me/envs/steerlab"])
         await harness.shell.on("squeue", exit: 0, lines: [controllerState])
         await harness.shell.on("serverd.host", exit: 0, lines: [daemonHost])
+        // The engine's text form, which always ends with its count line.
         await harness.shell.on(
-            "profile validate", exit: 0, lines: ["OK   profile: cluster/login/slurm"])
+            "profile validate", exit: 0,
+            lines: ["OK   profile: cluster/login/slurm", "0 failure(s), 0 warning(s)"])
         await harness.shell.on(
             ".steerlab-token", exit: 0, lines: [Self.secretToken])
     }
