@@ -86,7 +86,7 @@ def test_the_sentences_are_the_fixtures(monkeypatch):
         assert role.full_path_repair == FIXTURE['roles'][name]['fullPathRepairAction'], name
         assert 'current directory' not in role.full_path_repair and 'full path' in role.full_path_repair, name
     for case in FIXTURE['paths']:
-        monkeypatch.setenv('HOME', case.get('home', '/unused/home'))
+        monkeypatch.setenv('HOME', case.get('home', '/unused/house'))
         assert science_files.absolute(case['typed'], case['directory']) == case['absolute'], case['note']
     made = {
         'notFound': lambda noun, case: science_files.not_found_reason(noun, case['typed'], case['absolute']),

@@ -82,21 +82,21 @@
       "note": "a tilde follows HOME when it is set",
       "typed": "~/requests/request.json",
       "directory": "/work/study",
-      "home": "/elsewhere/home/",
-      "absolute": "/elsewhere/home/requests/request.json"
+      "home": "/elsewhere/house/",
+      "absolute": "/elsewhere/house/requests/request.json"
     },
     {
       "note": "a tilde alone is HOME",
       "typed": "~",
       "directory": "/work/study",
-      "home": "/elsewhere/home",
-      "absolute": "/elsewhere/home"
+      "home": "/elsewhere/house",
+      "absolute": "/elsewhere/house"
     },
     {
       "note": "a tilde inside a path is a name like any other",
       "typed": "requests/~/request.json",
       "directory": "/work/study",
-      "home": "/elsewhere/home",
+      "home": "/elsewhere/house",
       "absolute": "/work/study/requests/~/request.json"
     }
   ],

@@ -103,7 +103,7 @@ import Testing
         }
         for item in try Self.array(fixture["paths"]) {
             let fields = try Self.object(item)
-            let home: String = if case .string(let text)? = fields["home"] { text } else { "/unused/home" }
+            let home: String = if case .string(let text)? = fields["home"] { text } else { "/unused/house" }
             let made = ScienceFiles.absolute(
                 try Self.text(item, "typed"), directory: URL(filePath: try Self.text(item, "directory")), home: home)
             let note = try Self.text(item, "note")
@@ -568,14 +568,14 @@ import Testing
     /// `~` follows `HOME` when it is set, as it does for the Python client.
     @Test func aTildeFollowsHome() {
         let here = URL(filePath: "/work/study")
-        #expect(ScienceFiles.absolute("~/request.json", directory: here, home: "/elsewhere/home/")
-            == "/elsewhere/home/request.json")
+        #expect(ScienceFiles.absolute("~/request.json", directory: here, home: "/elsewhere/house/")
+            == "/elsewhere/house/request.json")
         #expect(ScienceFiles.absolute("~", directory: here, home: "/") == "/")
         #expect(ScienceFiles.absolute("~/x", directory: here, home: "") == "/x")
         // With no `HOME`, and for `~name`, the account's own answer.
         #expect(ScienceFiles.absolute("~/request.json", directory: here, home: nil)
             == NSString(string: "~/request.json").expandingTildeInPath)
-        #expect(ScienceFiles.absolute("~no-such-account-here/x", directory: here, home: "/elsewhere/home")
+        #expect(ScienceFiles.absolute("~no-such-account-here/x", directory: here, home: "/elsewhere/house")
             == "/work/study/~no-such-account-here/x")
         // And the process's own `HOME` is what the default reads.
         if let home = ProcessInfo.processInfo.environment["HOME"], home.hasPrefix("/"), !home.hasSuffix("/") {
