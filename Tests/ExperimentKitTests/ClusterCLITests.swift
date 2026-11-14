@@ -1629,7 +1629,11 @@ struct ClusterCLIRunnerTests {
         let redacted = await harness.runner.run(invocation(harness, .diagnose, redact: true))
         let text = try redacted.envelope.jsonText()
         #expect(!text.contains("/scratch/me/"))
-        #expect(text.contains("/scratch/<user>"))
+        // The site's declared workspace is replaced whole, by a name that
+        // says which of the site's folders it is; the rest of the path stays,
+        // so the report still says where the log is.
+        #expect(redacted.envelope.logPath
+            == "<storageRoots.workspace>/runs/steerlab-serverd.4242.out")
         // Still diagnosable: the layers and their states survive.
         #expect(redacted.envelope.layers?.count == plain.envelope.layers?.count)
         #expect(!text.contains(Self.secretToken))
