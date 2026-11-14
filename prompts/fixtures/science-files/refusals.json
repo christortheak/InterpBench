@@ -1,0 +1,202 @@
+{
+  "comment": "What both clients say about a file a science verb is given by its path, and about an incomplete science command line, held to the same bytes: the Python client (steerlab_server.client.science_files, Server/tests/test_science_files.py) and the Mac (ScienceFiles.swift, ScienceFilesTests.swift). Every value is fictional.",
+  "codes": {
+    "notFound": "inputFileNotFound",
+    "unreadable": "inputFileUnreadable"
+  },
+  "pathRule": "A relative path is read from the current directory.",
+  "roles": {
+    "request": {
+      "noun": "request file",
+      "repairAction": "Give the path of the request file: `science publish` prints it as requestFile. A relative path is read from the current directory."
+    },
+    "archive": {
+      "noun": "evidence archive",
+      "repairAction": "Give the path of the evidence archive (.tar.gz) on this machine. A relative path is read from the current directory."
+    },
+    "settings": {
+      "noun": "settings file",
+      "repairAction": "Give the path of the settings file (JSON). A relative path is read from the current directory."
+    },
+    "corpusSpec": {
+      "noun": "corpus specification",
+      "repairAction": "Give the path of the corpus specification (JSON). A relative path is read from the current directory."
+    },
+    "answers": {
+      "noun": "answers file",
+      "repairAction": "Give the path of the answers file (JSON): `science interview <operation>` shows the questions and fields it answers. A relative path is read from the current directory."
+    }
+  },
+  "paths": [
+    {
+      "note": "a relative path is read from the current directory",
+      "typed": "requests/pilot/request.json",
+      "directory": "/work/study",
+      "absolute": "/work/study/requests/pilot/request.json"
+    },
+    {
+      "note": "an absolute path is unchanged",
+      "typed": "/data/requests/request.json",
+      "directory": "/work/study",
+      "absolute": "/data/requests/request.json"
+    },
+    {
+      "note": "dot segments are folded, without reading the disk",
+      "typed": "../other/./request.json",
+      "directory": "/work/study",
+      "absolute": "/work/other/request.json"
+    },
+    {
+      "note": "a trailing slash and a doubled slash are folded",
+      "typed": "requests//pilot/",
+      "directory": "/work/study",
+      "absolute": "/work/study/requests/pilot"
+    }
+  ],
+  "sentences": [
+    {
+      "kind": "notFound",
+      "role": "request",
+      "typed": "requests/pilot/request.json",
+      "absolute": "/work/study/requests/pilot/request.json",
+      "code": "inputFileNotFound",
+      "reason": "No request file was found at requests/pilot/request.json (looked for at /work/study/requests/pilot/request.json)."
+    },
+    {
+      "kind": "notFound",
+      "role": "request",
+      "typed": "/data/requests/request.json",
+      "absolute": "/data/requests/request.json",
+      "code": "inputFileNotFound",
+      "reason": "No request file was found at /data/requests/request.json."
+    },
+    {
+      "kind": "notFound",
+      "role": "answers",
+      "typed": "answers.json",
+      "absolute": "/work/study/answers.json",
+      "code": "inputFileNotFound",
+      "reason": "No answers file was found at answers.json (looked for at /work/study/answers.json)."
+    },
+    {
+      "kind": "empty",
+      "role": "settings",
+      "typed": "",
+      "absolute": "",
+      "code": "inputFileNotFound",
+      "reason": "No settings file was named: the path given is empty."
+    },
+    {
+      "kind": "folder",
+      "role": "archive",
+      "typed": "evidence",
+      "absolute": "/work/study/evidence",
+      "code": "inputFileUnreadable",
+      "reason": "The evidence archive must be a file, and evidence (looked for at /work/study/evidence) is a folder."
+    },
+    {
+      "kind": "unreadable",
+      "role": "corpusSpec",
+      "typed": "spec.json",
+      "absolute": "/work/study/spec.json",
+      "cause": "Permission denied",
+      "code": "inputFileUnreadable",
+      "reason": "The corpus specification at spec.json (looked for at /work/study/spec.json) could not be read: Permission denied."
+    },
+    {
+      "kind": "notText",
+      "role": "settings",
+      "typed": "/data/settings.json",
+      "absolute": "/data/settings.json",
+      "code": "inputFileUnreadable",
+      "reason": "The settings file at /data/settings.json is not UTF-8 text."
+    }
+  ],
+  "planSources": {
+    "policy-publish": "science policy-review <settings.json>",
+    "policy-attach": "science policy-attach-review <settings.json>",
+    "measurements-save": "science measurements-review <experiment> --settings <settings.json>",
+    "corpus-publish": "science corpus-preview <spec.json>",
+    "artifact-import": "science artifact-plan <description.json>",
+    "sae-pin": "science sae-pin-plan <roster-path> --experiment <experiment>",
+    "publish": "science draft <operation> --answers <answers.json>",
+    "package": "science input-plan <request.json>"
+  },
+  "usage": [
+    {
+      "note": "the required flags a verb was not given, and where its plan hash comes from",
+      "command": "science package",
+      "verb": "package",
+      "positional": "<request.json>",
+      "given": 1,
+      "missing": ["--plan-sha256", "--archive"],
+      "reason": "science package needs --archive and --plan-sha256.",
+      "repairAction": "Run `science input-plan <request.json>`, review what it shows, and pass its planSHA256 as --plan-sha256. `science package --help` shows everything the command takes."
+    },
+    {
+      "note": "no positional where one is taken",
+      "command": "science input-plan",
+      "verb": "input-plan",
+      "positional": "<request.json>",
+      "given": 0,
+      "missing": [],
+      "reason": "science input-plan takes one <request.json>, and none was given.",
+      "repairAction": "`science input-plan --help` shows everything the command takes."
+    },
+    {
+      "note": "a positional where none is taken",
+      "command": "science custody",
+      "verb": "custody",
+      "positional": "",
+      "given": 1,
+      "missing": [],
+      "reason": "science custody takes no positional argument, and 1 was given.",
+      "repairAction": "`science custody --help` shows everything the command takes."
+    },
+    {
+      "note": "both at once, and three flags listed with the Oxford comma",
+      "command": "science publish",
+      "verb": "publish",
+      "positional": "<operation>",
+      "given": 2,
+      "missing": ["--answers", "--destination", "--plan-sha256"],
+      "reason": "science publish takes one <operation>, and 2 were given. science publish needs --answers, --destination, and --plan-sha256.",
+      "repairAction": "Run `science draft <operation> --answers <answers.json>`, review what it shows, and pass its planSHA256 as --plan-sha256. `science publish --help` shows everything the command takes."
+    },
+    {
+      "note": "a verb outside the science family names no review",
+      "command": "remote cleanup-apply",
+      "verb": null,
+      "positional": "<job-id>",
+      "given": 1,
+      "missing": ["--confirm-removal", "--plan-sha256"],
+      "reason": "remote cleanup-apply needs --confirm-removal and --plan-sha256.",
+      "repairAction": "`remote cleanup-apply --help` shows everything the command takes."
+    }
+  ],
+  "pathNotes": [
+    {
+      "arguments": ["<request.json>"],
+      "note": "<request.json> is a path relative to the current directory, or absolute."
+    },
+    {
+      "arguments": ["<request.json>", "--archive"],
+      "note": "<request.json> and --archive are paths relative to the current directory, or absolute."
+    }
+  ],
+  "pathNoteVerbs": {
+    "policy-review": ["<settings.json>"],
+    "policy-publish": ["<settings.json>"],
+    "policy-attach-review": ["<settings.json>"],
+    "policy-attach": ["<settings.json>"],
+    "measurements-review": ["--settings"],
+    "measurements-save": ["--settings"],
+    "corpus-preview": ["<spec.json>"],
+    "draft": ["--answers"],
+    "publish": ["--answers"],
+    "input-plan": ["<request.json>"],
+    "package": ["<request.json>", "--archive"],
+    "lens-copy": ["--from"],
+    "import": ["<archive.tar.gz>"]
+  }
+}

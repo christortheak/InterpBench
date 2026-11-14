@@ -142,9 +142,15 @@ def not_json_repair(noun):
 # --- reading ---------------------------------------------------------------------
 
 
+def _unreadable(typed, role, path, exc):
+    cause = exc.strerror or type(exc).__name__
+    return FileRefusal(unreadable_reason(role.noun, typed, path, cause), role.repair, UNREADABLE_CODE)
+
+
 def locate(typed, role, directory=None):
-    """The absolute path of a file that is there, or the refusal that says
-    where it was looked for."""
+    """The absolute path of a file that is there and can be opened, or the
+    refusal that says where it was looked for. Swift twin
+    ``ScienceFiles.locate``."""
     if not str(typed):
         raise FileRefusal(empty_reason(role.noun), role.repair, NOT_FOUND_CODE)
     path = absolute(typed, directory)
@@ -152,6 +158,12 @@ def locate(typed, role, directory=None):
         raise FileRefusal(folder_reason(role.noun, typed, path), role.repair, UNREADABLE_CODE)
     if not os.path.exists(path):
         raise FileRefusal(not_found_reason(role.noun, typed, path), role.repair, NOT_FOUND_CODE)
+    try:
+        # Opened and closed, nothing read: a file this user may not read is
+        # said here, while the path as it was typed is still known.
+        open(path, 'rb').close()
+    except OSError as exc:
+        raise _unreadable(typed, role, path, exc) from exc
     return path
 
 
@@ -161,8 +173,7 @@ def read_bytes(typed, role, directory=None):
         with open(path, 'rb') as handle:
             return handle.read()
     except OSError as exc:
-        cause = exc.strerror or type(exc).__name__
-        raise FileRefusal(unreadable_reason(role.noun, typed, path, cause), role.repair, UNREADABLE_CODE) from exc
+        raise _unreadable(typed, role, path, exc) from exc
 
 
 def read_text(typed, role, directory=None):

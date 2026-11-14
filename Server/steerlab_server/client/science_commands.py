@@ -2,6 +2,17 @@
 from ..cli_envelope import CLIResult, VerbSpec
 from ..experiment import science_catalog
 
+
+def path_note(*arguments):
+    """What a verb's help says about the paths it reads from the caller's
+    current directory (``science_files``). Swift twin
+    ``ScienceFiles.pathNote``."""
+    if len(arguments) == 1:
+        return f'{arguments[0]} is a path relative to the current directory, or absolute.'
+    named = ' and '.join(arguments) if len(arguments) == 2 else ', '.join(arguments[:-1]) + ', and ' + arguments[-1]
+    return f'{named} are paths relative to the current directory, or absolute.'
+
+
 #: Swift twin: the `science report` entry in ``ExperimentCLIParser.specs``.
 REPORT_PURPOSE = ('Turn a stored J-lens assessment report into one self-contained HTML page a person can read. '
                   'Give the run folder or its assessment-report.json. A run folder is never written to: the page '
@@ -30,21 +41,21 @@ LENS_COPY_PURPOSE = ('Copy a lens from another workspace on this machine into th
                      'is a clone that uses no extra disk space where the filesystem allows. A lens already '
                      'here under that name is not copied again; its converted file is put back if it is '
                      'missing. The answer lists any other names under which this workspace holds the same '
-                     'lens.')
+                     'lens. ' + path_note('--from'))
 
 VERB_SPECS = (
     VerbSpec('science', 'evidence-analyze', positional='<path>', purpose='Compare retained probe readings and requested/applied policy actions in a run.'),
     VerbSpec('science', 'policy-list', purpose='List saved intervention policies.'),
     VerbSpec('science', 'policy-inspect', positional="<path>", purpose='Inspect a policy and its exact input bindings.'),
-    VerbSpec('science', 'policy-review', positional="<settings.json>", purpose='Review policy settings and embed their exact input bytes. Addition strengths are in residual-norm units unless an action chooses a raw multiplier. A span policy acts only while the model reads a declared part of the prompt; settings that name one in controlOf derive its matched control.'),
-    VerbSpec('science', 'policy-publish', positional="<settings.json>", purpose='Publish the reviewed policy, with the strength units its review recorded, as an immutable artifact.', value_flags=frozenset({'--plan-sha256'}), required_flags=frozenset({'--plan-sha256'})),
-    VerbSpec('science', 'policy-attach-review', positional="<settings.json>", purpose='Review a new agent version with the selected policies. Its static vectors and adapters are kept unless the settings set staticSteering to remove.'),
-    VerbSpec('science', 'policy-attach', positional="<settings.json>", purpose='Create the reviewed agent version without editing its source.', value_flags=frozenset({'--plan-sha256'}), required_flags=frozenset({'--plan-sha256'})),
-    VerbSpec('science', 'measurements-review', positional='<experiment>', purpose='Review probe measurement settings and pinned inputs for a draft study.', value_flags=frozenset({'--settings'}), required_flags=frozenset({'--settings'})),
-    VerbSpec('science', 'measurements-save', positional='<experiment>', purpose='Save reviewed probe measurement settings to the unchanged draft.', value_flags=frozenset({'--settings', '--plan-sha256'}), required_flags=frozenset({'--settings', '--plan-sha256'})),
+    VerbSpec('science', 'policy-review', positional="<settings.json>", purpose='Review policy settings and embed their exact input bytes. Addition strengths are in residual-norm units unless an action chooses a raw multiplier. A span policy acts only while the model reads a declared part of the prompt; settings that name one in controlOf derive its matched control. ' + path_note('<settings.json>')),
+    VerbSpec('science', 'policy-publish', positional="<settings.json>", purpose='Publish the reviewed policy, with the strength units its review recorded, as an immutable artifact. ' + path_note('<settings.json>'), value_flags=frozenset({'--plan-sha256'}), required_flags=frozenset({'--plan-sha256'})),
+    VerbSpec('science', 'policy-attach-review', positional="<settings.json>", purpose='Review a new agent version with the selected policies. Its static vectors and adapters are kept unless the settings set staticSteering to remove. ' + path_note('<settings.json>')),
+    VerbSpec('science', 'policy-attach', positional="<settings.json>", purpose='Create the reviewed agent version without editing its source. ' + path_note('<settings.json>'), value_flags=frozenset({'--plan-sha256'}), required_flags=frozenset({'--plan-sha256'})),
+    VerbSpec('science', 'measurements-review', positional='<experiment>', purpose='Review probe measurement settings and pinned inputs for a draft study. ' + path_note('--settings'), value_flags=frozenset({'--settings'}), required_flags=frozenset({'--settings'})),
+    VerbSpec('science', 'measurements-save', positional='<experiment>', purpose='Save reviewed probe measurement settings to the unchanged draft. ' + path_note('--settings'), value_flags=frozenset({'--settings', '--plan-sha256'}), required_flags=frozenset({'--settings', '--plan-sha256'})),
     VerbSpec('science', 'probe-list', purpose='List portable and legacy probes in the local workspace without changing artifacts.'),
     VerbSpec('science', 'probe-inspect', positional='<path>', purpose='Inspect exact probe bytes, score meaning, and provenance limitations.'),
-    VerbSpec('science', 'corpus-preview', positional='<spec.json>', purpose='Read chosen data sources and capture a reproducible fitting corpus preview; public dataset files may download.'),
+    VerbSpec('science', 'corpus-preview', positional='<spec.json>', purpose='Read chosen data sources and capture a reproducible fitting corpus preview; public dataset files may download. ' + path_note('<spec.json>')),
     VerbSpec('science', 'corpus-publish', positional='<preview-id>', purpose='Save the reviewed fitting corpus and provenance in a new directory.', value_flags=frozenset({'--plan-sha256', '--destination'}), required_flags=frozenset({'--plan-sha256', '--destination'})),
     VerbSpec('science', 'artifact-plan', positional='<description.json>', purpose='Inspect a custom lens or SAE decoder and hash its source files without publishing.'),
     VerbSpec('science', 'artifact-import', positional='<description.json>', purpose=ARTIFACT_IMPORT_PURPOSE, value_flags=frozenset({'--plan-sha256'}), required_flags=frozenset({'--plan-sha256'})),
@@ -53,12 +64,12 @@ VERB_SPECS = (
     VerbSpec('science', 'sae-pin-plan', positional='<roster-path>', purpose='Review roster and draft bytes before pinning.', value_flags=frozenset({'--experiment'}), required_flags=frozenset({'--experiment'})),
     VerbSpec('science', 'sae-pin', positional='<roster-path>', purpose='Pin the reviewed roster to the unchanged draft.', value_flags=frozenset({'--experiment', '--plan-sha256'}), required_flags=frozenset({'--experiment', '--plan-sha256'})),
     VerbSpec('science', 'interview', positional='<operation>', purpose='Read the shared method-specific interview and exact form fields.'),
-    VerbSpec('science', 'draft', positional='<operation>', purpose='Resolve conceptual answers into a reviewed request and input hashes without publication.', value_flags=frozenset({'--answers'}), required_flags=frozenset({'--answers'})),
-    VerbSpec('science', 'publish', positional='<operation>', purpose='Publish the reviewed request and rationale together in a new requests directory.', value_flags=frozenset({'--answers', '--destination', '--plan-sha256'}), required_flags=frozenset({'--answers', '--destination', '--plan-sha256'})),
-    VerbSpec('science', 'input-plan', positional='<request.json>', purpose='Discover and hash local standalone diagnostic inputs without execution. ' + LENS_REFERENCE_PURPOSE, boolean_flags=frozenset({'--lens-reference'})),
-    VerbSpec('science', 'package', positional='<request.json>', purpose='Package exactly the reviewed local diagnostic inputs for permitted transport. Inputs that carry custom code need each SHA-256 the input plan shows, in --custom-code-sha256. ' + LENS_REFERENCE_PURPOSE, boolean_flags=frozenset({'--lens-reference'}), value_flags=frozenset({'--archive', '--plan-sha256', '--custom-code-sha256'}), required_flags=frozenset({'--archive', '--plan-sha256'})),
+    VerbSpec('science', 'draft', positional='<operation>', purpose='Resolve conceptual answers into a reviewed request and input hashes without publication. ' + path_note('--answers'), value_flags=frozenset({'--answers'}), required_flags=frozenset({'--answers'})),
+    VerbSpec('science', 'publish', positional='<operation>', purpose='Publish the reviewed request and rationale together in a new requests directory. ' + path_note('--answers'), value_flags=frozenset({'--answers', '--destination', '--plan-sha256'}), required_flags=frozenset({'--answers', '--destination', '--plan-sha256'})),
+    VerbSpec('science', 'input-plan', positional='<request.json>', purpose='Discover and hash local standalone diagnostic inputs without execution. ' + path_note('<request.json>') + ' ' + LENS_REFERENCE_PURPOSE, boolean_flags=frozenset({'--lens-reference'})),
+    VerbSpec('science', 'package', positional='<request.json>', purpose='Package exactly the reviewed local diagnostic inputs for permitted transport. Inputs that carry custom code need each SHA-256 the input plan shows, in --custom-code-sha256. ' + path_note('<request.json>', '--archive') + ' ' + LENS_REFERENCE_PURPOSE, boolean_flags=frozenset({'--lens-reference'}), value_flags=frozenset({'--archive', '--plan-sha256', '--custom-code-sha256'}), required_flags=frozenset({'--archive', '--plan-sha256'})),
     VerbSpec('science', 'lens-copy', positional='<lensID>', purpose=LENS_COPY_PURPOSE, value_flags=frozenset({'--from', '--plan-sha256'}), required_flags=frozenset({'--from'})),
-    VerbSpec('science', 'import', positional='<archive.tar.gz>', purpose='Verify and import diagnostic evidence into the captured local workspace without replacing outputs.', value_flags=frozenset({'--sha256'}), required_flags=frozenset({'--sha256'})),
+    VerbSpec('science', 'import', positional='<archive.tar.gz>', purpose='Verify and import diagnostic evidence into the captured local workspace without replacing outputs. ' + path_note('<archive.tar.gz>'), value_flags=frozenset({'--sha256'}), required_flags=frozenset({'--sha256'})),
     VerbSpec('science', 'custody', purpose='Reverify and list retained diagnostic evidence receipts for offline inspection.'),
     VerbSpec('science', 'verify-custody', positional='<receipt-sha256>', purpose='Re-read the retained archive and every expanded local output before reporting custody.'),
     # `--out` is this verb's own argument (the page), so the envelope has no file spelling here.
