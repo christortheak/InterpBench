@@ -2968,16 +2968,16 @@ Every verb above also accepts `--json` and `--help`. `--site <id>` is required w
 | `sites export` | Writes the **profile only** — no credentials, no `lastEndpoint`, no local forward port. The same sanitizer guards the registry's own files, so an export and a `Sites/` file can never disagree about what is shareable. |
 | `sites import` | Copies a profile into the canonical registry (`~/SteerLab/Sites/cluster-sites/<site-id>.json`), which the app reads and writes too. Refuses to replace a site the registry already holds unless `--force`; with `--force` it dedupes by canonical remote identity, so a re-import refreshes the site instead of forking the registry. Runs the ssh-login validation at import time (§3.9.8), and is the SAME entry point the app's "Import Site JSON…" and the setup wizard use. No `--site`. **This is how a real site arrives** (WP5 §4.2, 2026-08-17): the shipped presets are neutral templates only — `Generic Slurm cluster (conda)`, `Generic Slurm cluster (module Python)`, `GPU workstation` — and no institution's hostname, partitions, QOS limits, or storage layout is in the tree. Keep your site's profile JSON in `Sites/` (a private git repository, which is how it reaches your other machines) — never in a workspace you share. `prompts/fixtures/cluster-site-profile/example-slurm-site.json` is a complete fictional profile to copy; `preview --site <id>` shows what any of them will actually run. |
 | `preview` | **WP5 §3.3** — read the complete generated environment and scheduler commands BEFORE anything runs: the rendered env file verbatim, the `#SBATCH` block per job class (`study`, `controller`, `setup`, `gpu-session`; `--job-class` narrows that pane only), the scheduler binaries, the GPU vocabulary + VRAM table, and every fact the profile did **not** state. Offline and read-only — it renders the saved profile and runs no command. States which **DefaultSet** applied (`legacyV1` for a schema-1 profile, whose unstated fields take today's `bootstrap.sh`/`executors.py` constants; `neutralV2` otherwise) and the profile's `schemaVersion`. Rejects the configuration overrides below: an override is not profile data. The bearer token appears only as the `$(cat …)` path indirection the env file itself carries. |
-| `status` | Read-only per-layer report. `--refresh` additionally runs the read-only remote `profile validate` (otherwise reported `notRun`). |
+| `status` | Read-only per-layer report. `--refresh` additionally runs the read-only remote `profile validate` (otherwise reported `notRun`). The `environmentFile` layer says whether the environment file on the site is the one the profile renders; a file that differs is a warning with the `environmentFileDrift` advisory, never a failure (see "The environment file already on the site" below). |
 | `diagnose` | `status` plus the auth command, the controller log path, and the last 5 durable operation records. `--redact` strips usernames and home paths for a shareable report. |
 | `auth command` | Prints the ControlMaster one-liner as an **argv array** for a human to run. Does not probe, does not open anything. |
 | `auth open` | Idempotent — see §3.9.4. |
 | `auth status` | `ssh -O check`. Exit 0 alive, **10** absent/unresponsive. |
 | `auth close` | `ssh -O exit` scoped to SteerLab's own ControlPath; cannot touch an unrelated session. |
 | `push` | The compact allowlisted server payload. `--dry-run` prints the exact argv and runs nothing. A successful push **re-stamps the deployed `BUILD_COMMIT`** (the rsync template's `--delete` would otherwise remove it, silently erasing the engine's build identity — found live 2026-08-11); a stamp failure is a loud WARNING in the outcome, never silent. |
-| `bootstrap plan` | Renders the dry run and prints the plan it renders — the materialization line, the exact composed command, and `bootstrap.sh`'s one line per step — then `planHash`. `--json` carries the same lines as `planTranscript`, without the script's trailing JSON report. The review is **durable** — persisted so a later process (or `ensure`) honours it. |
-| `bootstrap apply` | Runs only against the exact reviewed plan; a stale or missing hash refuses **before any command runs** (§3.9.4). On a Slurm site it **submits, records the job, and then polls it** with short separate commands — never one held-open session. A job that is still queued comes back `pending`: rerun the same command to resume following it (nothing is resubmitted). |
-| `bootstrap status` | Environment absent/valid/invalid/unknown. |
+| `bootstrap plan` | Reads the environment file installed on the site, compares it with the profile's render, then renders the dry run and prints the plan — the materialization line, what will happen to the installed file (with the difference, where there is one), the exact composed command, and `bootstrap.sh`'s one line per step — then `planHash`. `--json` carries the same lines as `planTranscript`, without the script's trailing JSON report, and the comparison as `environmentFile`. `--replace-env-file` plans to replace an installed file that differs; without it the file is kept. The review is **durable** — persisted so a later process (or `ensure`) honours it. |
+| `bootstrap apply` | Runs only against the exact reviewed plan; a stale or missing hash refuses **before any command runs** (§3.9.4). On a Slurm site it **submits, records the job, and then polls it** with short separate commands — never one held-open session. A job that is still queued comes back `pending`: rerun the same command to resume following it (nothing is resubmitted). The result says what became of the environment file (installed, unchanged, kept, or replaced) and carries each step's state from the script's own report as `bootstrapSteps`. It replaces an installed file only when the plan was made with `--replace-env-file`, and only while the file is still the one that plan compared (`environmentFileChanged` otherwise). |
+| `bootstrap status` | Environment absent/valid/invalid/unknown, and whether its file is the one the profile renders (`environmentFile`: identical, differs, absent, or unknown). A file that differs leaves the state as it was and raises the `environmentFileDrift` advisory. |
 | `validate` | Remote `steerlab-server profile validate`. |
 | `controller start` | Reconciles first, then **submits and returns**. Never waits on the queue. Refuses to submit a second job when one is running, queued, or unreadable. `--render-only` is the render half alone: it refreshes `<metadataRoot>/controller-job.sbatch` from the deployed template and stops before `sbatch` — see §3.9.7. |
 | `controller status` | Scheduler state + `serverd.host` + the log path. |
@@ -2990,7 +2990,7 @@ Every verb above also accepts `--json` and `--help`. `--site <id>` is required w
 | `connect` | `ensure --target connected` with **no** mutation authority: opens/adopts the tunnel, imports the token into the Keychain, proves endpoint identity, and updates the one saved registration (in this machine's runtime cache — never in the shared registry; see §3.9.6). |
 | `disconnect` | Closes the forward and clears the registered endpoint. **Leaves the Keychain token alone** — it is the user's credential for a server that is still there. |
 | `import` | Brings run directories home under `WorkspaceImportPolicy` and is **runs-only by decision** (open-issues §8 residual (a), 2026-08-20): it never writes `experiments/`. It verifies by content (byte drift refuses; nothing is ever overwritten), reports purge ELIGIBILITY without deleting anything, and — since 2026-08-20 — compares every imported run's `experiment.json` snapshot against the live workspace manifest and prints an **AUTHORING DIVERGENCE** section (envelope `degraded`, exit 13, `importSummary.authoringDivergences`) for any study whose live copy holds fewer concepts/conditions than its own run evidence: cluster-side authoring that never came home. Adopting the snapshot into `experiments/` stays a deliberate hand edit on a DRAFT, followed by `experiment verify`. Since 2026-09-05 a directory whose stage has **not finished** — no completion artifact on the cluster yet (`report.json` for a run or a shard merge, `validation-report.json` for a validate, `coding-report.json` / `judge-report.json` for an evaluate, `recommendations.json` for a sweep) — is **skipped as in progress** (`importSummary.skippedInProgress`, an IN PROGRESS section naming the reason) and is expected to transfer on a later import: the transfer fills gaps and never rewrites, so a record file copied mid-write would be frozen locally for good. The judgement is by content, never by asking the scheduler, so a merge the controller died under and a run still executing read the same way. This hold-back takes precedence over the **INCOMPLETE** outcome (`importSummary.incompleteRuns`, envelope `degraded`), which stays in the vocabulary for a report-less merged run the server's own reconcile has named. Upload staging directories (`<stamp>-uploaded-bundle`) hold only the bundle a client sent and are skipped by policy. Since 2026-09-06 the same hold-back covers **submission receipts** (`<stamp>-submit-bundle-<experiment>-<verb>`, `<stamp>-submit-…`): a receipt names its Slurm jobs by the scheduler's own captures inside its bundle directories (`slurm/slurm-<jobid>.out`, `slurm-shard-<k>/slurm-<jobid>.out`, …), and those captures keep growing until the job ends — a receipt copied while its shards ran (2026-09-04) froze 143-byte logs in `runs/` that were 14 KB on the cluster by the next import, an immutability violation no re-import could clear. A directory naming a job that has not ended is now **skipped as in progress** (same `importSummary.skippedInProgress` key, an IN PROGRESS line naming each job and its state). "Ended" is proved, in order, by content — the engine's rendered sbatch script writes `slurm-<jobid>.exit` beside the capture from its EXIT trap, after everything else, carrying the exit status — and otherwise by the scheduler: one `squeue -h -u $USER` listing plus one `sacct -n -X -P -j <ids>` for the whole pass, run directly over the shared SSH session (never `steerlab-server jobs list`, which sweeps a live controller's jobs). A job `squeue` lists is live; a terminal `sacct` state is ended; an id neither knows after both answered is ended (positive absence); a query that failed leaves the job **unknown, which holds** — the gate refuses to guess in the direction that freezes a growing file. **Repairing an existing drift** (the pre-gate receipts): a drifted directory is never rewritten, so the only import that can happen is of the cluster's copy under another name. `--reimport-drifted` brings it home beside the local one as `<name>-reimport` (then `-reimport2`, …; a new directory, verified by content, classified exactly as its original), reported as `importSummary.reimported`; the VIOLATIONS text and the envelope's `repairAction` name that exact command with the site id. A later import reads a copy that matches the cluster as **drift resolved** (`importSummary.driftResolved`, not a violation), fills a copy the cluster has since added files to, and names a copy that itself drifted before using the next ordinal. |
-| `plan` | Pure observation + planning. Executes nothing. |
+| `plan` | Pure observation + planning. Executes nothing. A `bootstrapApply` step that is satisfied because the site's environment file sources cleanly says so, and says when that file differs from the profile's render. |
 | `ensure` | The principal idempotent command. |
 
 Configuration overrides, accepted by every verb that issues a remote command
@@ -3011,6 +3011,81 @@ for an existing site — a schema-1 profile renders the `legacyV1` default set,
 which reproduces `bootstrap.sh`'s constants exactly — what changes is where
 they come from, and that the site's own declared facts (archive root, purge
 window, GPU vocabulary, egress, modules) now travel with them.
+
+**The environment file already on the site (public issue #18, 0.9.25).** A
+site that has been bootstrapped once has an environment file
+(`~/steerlab-cluster.env`), and `bootstrap.sh` keeps a file that is already
+there. Until 0.9.25 the plan printed "install" all the same and the apply
+reported "bootstrap ok", so a profile change never reached the site and nothing
+said so. Now:
+
+- **The plan compares.** `bootstrap plan` reads the installed file over the
+  SSH session and compares it with the profile's render. It says which of
+  these holds: no file is installed (the render will be installed); the file
+  is identical to the render (nothing will be installed); or the file differs
+  and will be KEPT. It never says "install" for a file it will keep.
+- **The difference is shown.** For a file that differs, the plan lists the
+  variables only the site sets, the variables only the profile's render sets,
+  and the variables both set to different values, with both values. Each
+  variable names the profile field that declares it (`HF_HOME` is
+  `constraints.storageRoots.hfCache`, and so on), or
+  `environment.extraExports` when no field does. A value is shown as
+  `<masked>` when the variable's name contains `TOKEN`, `SECRET`, `PASSWORD`,
+  `PASSWD`, `CREDENTIAL`, or `KEY`, in any case. Lines of the installed file
+  that are not blank, a comment, or a plain `export NAME=value` are counted
+  and said to be uncompared. The same difference is in the JSON envelope as
+  `environmentFile`. The installed file's text is read into memory, compared,
+  and dropped: it is never written to disk on the Mac, and only the masked
+  difference reaches the operation journal.
+- **A replacement is reviewed.** `bootstrap plan --replace-env-file` plans to
+  replace a file that differs. The plan hash then covers the flag, the render,
+  and the installed file's SHA-256 as the plan saw it. `bootstrap apply
+  --plan-hash <that hash>` replaces the file and keeps the old one beside it
+  as `<the file>.previous-<first 8 hex of its SHA-256>`. The apply takes no
+  flag of its own: it learns that the plan replaces from the record of that
+  plan, so no option replaces a file without the difference having been shown.
+  If the installed file is no longer the one the plan compared, the apply is
+  refused as `environmentFileChanged` before anything is pushed or submitted,
+  and the repair is to plan again. `bootstrap.sh` checks again immediately
+  before it replaces. A controller that is already running keeps the
+  environment it started with, and the new file takes effect when one next
+  starts.
+- **The apply says what happened.** Its message ends with what became of the
+  file: installed, unchanged, kept, or replaced. A file that differs and was
+  kept leaves the site `ready` with the advisory `environmentFileKept`, which
+  names the variables and gives both repairs: declare the site's variables in
+  the profile, or plan with `--replace-env-file`.
+- **Drift is reported.** `bootstrap status`, `status`, `diagnose`, `plan`, and
+  `ensure` compare the installed file with the render. A file that differs is
+  a warning on the `environmentFile` layer, with the advisory
+  `environmentFileDrift`. It is not a failure and it blocks nothing, because a
+  site on a file kept by hand keeps working. With no authenticated SSH
+  session the layer says that it could not be checked.
+- **The profile can declare what the site needs.** `environment.extraExports`
+  is an ordered list of `{"name": …, "value": …}` for variables no other
+  profile field declares, such as `STEERLAB_MAX_LOADED_MODELS`. They are
+  rendered after the profile's own variables, under a comment, inside double
+  quotes (so `$HOME` expands when the site sources the file); `"literal":
+  true` writes one inside single quotes instead. A name another field already
+  declares is refused, and the refusal names that field. A name that looks
+  like a secret is refused, because a secret never goes in a profile or in
+  the environment file. A profile that is refused is not imported (`cluster
+  sites import` exits 64 with the code, the sentence, and the repair).
+  `prompts/fixtures/cluster-site-profile/v2-extra-exports.json` is a worked
+  example.
+
+To bring a site that was kept by hand under its profile: run `bootstrap plan`,
+declare what the difference lists in the profile (each line names the field),
+import the profile again, and run `bootstrap plan --replace-env-file`. When the
+difference holds nothing you want to lose, apply that plan.
+
+`bootstrap.sh` itself: `--replace-env-file` takes
+`--expect-installed-env-sha256 <sha256|absent>` and is the only way to replace
+a file on the rendered path. `--force` keeps its meaning on the manual path (no
+`--env-file-from`) and is a usage error with `--env-file-from`. The script's
+report line gains `envFileOutcome` (`installed`, `unchanged`, `kept`,
+`replaced`), `envFileInstalledSha256`, `envFileRenderSha256`, and, for a
+replacement, `envFilePrevious`.
 
 **Pinned dependencies (WP6 R1, 2026-08-18).** `bootstrap.sh` installs the
 committed platform lock — `Server/requirements-linux-x86_64.lock` on a CUDA
@@ -3085,8 +3160,28 @@ Always present: `schemaVersion`, `verb`, `state`, `changed`, `observedAt`,
 optionals: `operationID`, `siteID`, `siteName`, `target`, `step`,
 `retryAfterSeconds`, `nextAction`, `endpoint`, `tokenAvailable`, `tokenSource`,
 `serverBuild`, `schedulerJobID`, `schedulerState`, `layers`, `plan`, `blockers`,
-`sites`, `command`, `planHash`, `planTranscript`, `logPath`, `outputPath`,
-`operations`, `preview`, `error`.
+`sites`, `command`, `planHash`, `planTranscript`, `environmentFile`,
+`bootstrapSteps`, `logPath`, `outputPath`, `operations`, `preview`, `error`.
+
+`environmentFile` (from `bootstrap plan`, `bootstrap apply`, `bootstrap
+status`, `status`, `diagnose`, `plan`, and `ensure`) is the environment file
+installed on the site compared with the one the profile renders: `state`
+(`absent`, `identical`, `differs`, `unknown`, or `notCompared`), `disposition`
+(what a plan will do: `install`, `unchanged`, `keep`, or `replace`; what an
+apply did: `installed`, `unchanged`, `kept`, or `replaced`; omitted by the
+read-only verbs), `path`, `installedSHA256`, `renderSHA256`, `onlyOnSite`,
+`onlyInProfile` (each `[{name, value, masked, profileField}]`), `changed`
+(`[{name, siteValue, profileValue, masked, profileField}]`),
+`uncomparedLineCount`, `detail` (why the state is `unknown` or
+`notCompared`), and `previousFile` (where a replaced file's old bytes are
+kept). A masked value is the string `<masked>`. Its two advisories are
+strings in `advisories` that begin with their code and a colon:
+`environmentFileKept: …` and `environmentFileDrift: …`.
+
+`bootstrapSteps` (from `bootstrap plan` and `bootstrap apply`) is
+`[{step, state}]`: each step of `bootstrap.sh`'s own report, in the script's
+order, with the state the script gave it (`ok`, `skipped`, `failed`,
+`planned`, or `pending`).
 
 `planTranscript` (from `cluster bootstrap plan` only) is the dry run that
 `planHash` approves, one string per line: the materialization line, the exact
@@ -3112,12 +3207,13 @@ renderer's own, pinned to the committed cross-engine goldens under
 `prompts/fixtures/cluster-site-profile/`, and are deterministic and
 timestamp-free — re-previewing an unchanged profile is a no-op diff.
 
-`layers` is the point of the design: the lifecycle is reported as eleven
+`layers` is the point of the design: the lifecycle is reported as
 independent observations (`siteConfiguration`, `controlMaster`, `payload`,
-`bootstrap`, `profileValidation`, `controller`, `daemonHost`, `tunnel`,
-`serverHTTP`, `registration`, `bearerToken`) rather than one `connected`
-Boolean, because several unrelated things are all colloquially called "the
-server connection".
+`bootstrap`, `environmentFile`, `profileValidation`, `controller`,
+`controllerScript`, `daemonHost`, `tunnel`, `serverHTTP`, `controllerBuild`,
+`registration`, `bearerToken`) rather than one `connected` Boolean, because
+several unrelated things are all colloquially called "the server
+connection".
 
 The JSON `state` is authoritative; the exit code is a convenience for shell
 callers, and both come from the same vocabulary:
@@ -3151,6 +3247,15 @@ callers, and both come from the same vocabulary:
   root, resource, or command change invalidates it; the refusal
   (`bootstrapPlanMismatch`) happens before any command runs. Re-run
   `bootstrap plan` and pass the new hash.
+- **`bootstrap apply` keeps an environment file that is already there.** A
+  profile change reaches a site that was bootstrapped before only through
+  `bootstrap plan --replace-env-file` and the apply of that plan. A plain
+  apply that kept a differing file says so (`environmentFileKept`), and the
+  read-only verbs report it (`environmentFileDrift`).
+- **A replacement applies to the file that was compared, and to no other.**
+  If the installed file changed after the plan, the apply refuses with
+  `environmentFileChanged` and nothing is changed. Plan again: the new plan
+  shows the difference against the file as it is now.
 - **A submitted bootstrap job is never resubmitted** (2026-08-13). The job id
   is persisted before the first poll, so a rerun after a sleep or a dropped
   connection RESUMES it; the cluster-side helper independently refuses to

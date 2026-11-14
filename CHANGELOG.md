@@ -49,6 +49,78 @@ migration that rewrites frozen bytes.
     stale token (401), and an engine failure (5xx) are reported as before, on
     both clients. So is every route outside `/api/science/`.
 
+- **A site profile change reaches the site, or is reported as not applied**
+  (public issue #18). A site that has been bootstrapped once has an
+  environment file (`~/steerlab-cluster.env`), and the bootstrap script keeps
+  a file that is already there. `steerlab-cli cluster bootstrap plan` printed
+  "install" all the same, `cluster bootstrap apply` reported "bootstrap ok",
+  and `cluster bootstrap status` and `cluster plan` called the environment
+  valid because the file could be sourced. So a profile change, such as a new
+  storage role, never reached the site, and nothing said so.
+  - **The plan compares.** `cluster bootstrap plan` reads the installed file
+    and compares it with the profile's render. It says that no file is
+    installed (the render will be installed), that the file is identical to
+    the render, or that the file differs and will be kept. It no longer says
+    "install" for a file it will keep.
+  - **The difference is shown.** For a file that differs, the plan lists the
+    variables only the site sets, the variables only the profile sets, and the
+    variables both set to different values, with both values and the profile
+    field that declares each. A value is shown as `<masked>` when its
+    variable's name contains `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`,
+    `CREDENTIAL`, or `KEY`. Lines that are not a plain `export NAME=value`
+    are counted and said to be uncompared. The JSON envelope carries the same
+    comparison as `environmentFile`. The installed file's text is compared in
+    memory and is not written to disk on the Mac.
+  - **A reviewed replacement.** `cluster bootstrap plan --replace-env-file`
+    plans to replace a file that differs. Applying that plan's hash replaces
+    the file and keeps the old one beside it, as `<the file>.previous-<first 8
+    hex of its SHA-256>`. If the installed file changed after the plan, the
+    apply is refused as `environmentFileChanged`, nothing is changed, and the
+    repair is to plan again. Without the flag, no apply replaces a file. A
+    controller that is already running keeps the environment it started with
+    until it next starts.
+  - **An apply that says what happened.** The apply's message says what became
+    of the environment file (installed, unchanged, kept, or replaced), and its
+    envelope carries each step's state from the script's own report as
+    `bootstrapSteps`. A file that differs and was kept leaves the site `ready`
+    with the advisory `environmentFileKept`, which names the variables and
+    gives both repairs.
+  - **Drift is reported.** `cluster bootstrap status`, `cluster status`,
+    `cluster diagnose`, `cluster plan`, and `cluster ensure` compare the
+    installed file with the render. A file that differs is a warning on a new
+    `environmentFile` layer, with the advisory `environmentFileDrift`. It is
+    not a failure, and it blocks nothing.
+  - **The profile can declare what a site needs.** `environment.extraExports`
+    is an ordered list of name and value for variables no other profile field
+    declares, such as `STEERLAB_MAX_LOADED_MODELS`. They are rendered after the
+    profile's own variables. A name another field declares is refused, and the
+    refusal names the field. A name that looks like a secret is refused. Both
+    engines decode and render the field, and a profile without it renders and
+    hashes as it did.
+  - **The 0.9.24 lens library on a site that was already bootstrapped.** The
+    0.9.24 upgrade note said that a site has a lens library once its profile
+    declares a `lensLibrary` folder and its engine is started again. On a site
+    that was already bootstrapped that also needed a hand edit of the
+    environment file, because the apply kept the old file. `cluster bootstrap
+    plan --replace-env-file`, then the apply of that plan, is now the reviewed
+    way.
+  - **If a script reads the output.** A plan or an apply made by 0.9.24 for a
+    site whose file differs printed a message that is now different: match on
+    `environmentFile.state` and `environmentFile.disposition`, not on the
+    words. `bootstrap.sh --force` no longer replaces a file when it is given
+    `--env-file-from`: it is a usage error there (exit 64), and
+    `--replace-env-file` with `--expect-installed-env-sha256` replaces it. On
+    the manual path, with no `--env-file-from`, `--force` means what it did.
+    The script's report line gains `envFileOutcome`, `envFileInstalledSha256`,
+    `envFileRenderSha256`, and `envFilePrevious`, and a file that is already
+    identical to the render is now reported as `"envFile": "ok"` where it was
+    `"skipped"`. In the Mac app's cluster setup, "Rewrite existing environment
+    file" is now "Replace existing environment file": its dry run shows the
+    difference, and its real run replaces only the file the dry run compared.
+    Deploy the engine to the site (`cluster push`) before planning a
+    replacement: an engine from 0.9.24 or earlier does not know the flag, and
+    the plan says so.
+
 ## [0.9.24] — 2026-11-11
 
 - **A site keeps each lens once, and a request can refer to it** (public

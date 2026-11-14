@@ -360,7 +360,10 @@ After an update:
   also re-run the bootstrap: `steerlab-cli cluster bootstrap plan --site
   <site>`, then `cluster bootstrap apply --site <site> --plan-hash <hash>`
   with the hash the plan printed. Then restart its controller. Until then the cluster runs the engine from the
-  earlier version, and submissions say so.
+  earlier version, and submissions say so. The plan says whether the site's
+  environment file is the one your profile renders. A file that is already
+  there is kept unless you plan with `--replace-env-file`, which shows the
+  difference first and keeps the old file beside the new one.
 
 A copy that cannot update itself keeps the notice and says why: one opened
 straight from the download (move it to Applications or your SteerLab folder
