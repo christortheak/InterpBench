@@ -43,7 +43,7 @@
       "siteValue" : "<masked>"
     }
   ],
-  "installedSHA256" : "f1d821365d268c9c4f63c7f130bf5e4711f67b632e26860db2e73e17cf0e127c",
+  "installedSHA256" : "14a157ae20b0b5dd4959ad896fc4fedbf6915efd759df93543681f4b7fd7768f",
   "onlyInProfile" : [
     {
       "masked" : false,
@@ -182,6 +182,11 @@
     {
       "masked" : true,
       "name" : "EXAMPLE_PROVIDER_API_KEY",
+      "value" : "<masked>"
+    },
+    {
+      "masked" : true,
+      "name" : "TOKENIZERS_PARALLELISM",
       "profileField" : "environment.extraExports",
       "value" : "<masked>"
     }

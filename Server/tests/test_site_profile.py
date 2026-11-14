@@ -155,6 +155,8 @@ def test_extra_exports_render_after_the_profiles_own_variables():
         'export EXAMPLE_LAB_SCRATCH="$HOME/scratch/example-lab"',
         "export EXAMPLE_LAB_JOB_TAG='lab'\\''s-$SLURM_JOB_ID'",
         'export EXAMPLE_LAB_NOTE="the lab\'s \\"shared\\" queue, not anyone\'s own"',
+        'export TOKENIZERS_PARALLELISM="false"',
+        'export EXAMPLE_LAB_TOKEN_PATH="$HOME/.example-lab/token"',
     ]) + "\n"
     rendered = env.render_env_file(declared)
     assert rendered.endswith(block)
@@ -166,7 +168,7 @@ def test_extra_exports_render_after_the_profiles_own_variables():
     exports = declared.environment.extra_exports
     assert [export.name for export in exports] == [
         "STEERLAB_MAX_LOADED_MODELS", "EXAMPLE_LAB_SCRATCH", "EXAMPLE_LAB_JOB_TAG",
-        "EXAMPLE_LAB_NOTE"]
+        "EXAMPLE_LAB_NOTE", "TOKENIZERS_PARALLELISM", "EXAMPLE_LAB_TOKEN_PATH"]
     assert exports[2].literal is True and exports[0].literal is None
     for fixture in FIXTURES:
         if fixture != "v2-extra-exports":
@@ -207,6 +209,53 @@ def test_refused_extra_exports_never_decode():
         fact = env.unresolved_facts(built)[-1]
         assert fact.key == "environment.extraExports"
         assert fact.detail == f"not rendered — {case['reason']} {case['repairAction']}"
+
+
+def test_names_a_plan_says_to_declare_can_be_declared():
+    """The refusal is PRECISE, so that what a bootstrap plan tells a person to
+    declare can be declared: a name is a secret's only when one of its
+    ``_``-separated components is one of the secret words, and a name that ends
+    in ``_PATH``, ``_FILE``, or ``_DIR`` is an indirection. The committed fixture
+    lists names both engines must accept; each decodes and renders. Swift twin:
+    ``namesAPlanSaysToDeclareCanBeDeclared``."""
+    from steerlab_server.api import site_profile
+
+    accepted = json.loads(
+        (FIXTURE_DIR / "extra-exports.refused.json").read_text(encoding="utf-8"))["accepted"]
+    assert len(accepted) >= 8
+    base = json.loads((FIXTURE_DIR / "v2-neutral.json").read_text(encoding="utf-8"))
+    for name in accepted:
+        assert site_profile.secret_word_in_declared_name(name) is None, name
+        document = dict(base, environment={"extraExports": [{"name": name, "value": "1"}]})
+        profile = ClusterSiteProfile.decode(document)
+        assert f'export {name}="1"\n' in env.render_env_file(profile)
+    for name, word in [
+        ("HF_TOKEN", "TOKEN"), ("hf_token", "TOKEN"), ("EXAMPLE_PROVIDER_API_KEY", "KEY"),
+        ("MYSQL_PWD", "PWD"), ("EXAMPLE_SECRETS", "SECRET"), ("PASSWORD", "PASSWORD"),
+        ("EXAMPLE__KEY", "KEY"), ("EXAMPLE_KEY_PATHS", "KEY"),
+    ]:
+        assert site_profile.secret_word_in_declared_name(name) == word, name
+
+
+def test_an_expanding_extra_export_gets_its_home_expanded():
+    """A leading ``~/`` in an expanding extra export is written ``$HOME/``, as
+    the renderer does for its own paths: a tilde does not expand inside the
+    double quotes the value is written in, so the site would otherwise get the
+    literal string. A literal value is exported exactly as stated."""
+    from steerlab_server.api.site_profile import ExtraExport
+
+    profile = load_fixture("v2-neutral")
+    profile.environment.extra_exports = [
+        ExtraExport(name="EXAMPLE_LAB_CACHE", value="~/cache/example-lab"),
+        ExtraExport(name="EXAMPLE_LAB_HOME", value="~"),
+        ExtraExport(name="EXAMPLE_LAB_TILDE", value="~/literal", literal=True),
+        ExtraExport(name="EXAMPLE_LAB_MIDDLE", value="/a/~/b"),
+    ]
+    rendered = env.render_env_file(profile)
+    assert 'export EXAMPLE_LAB_CACHE="$HOME/cache/example-lab"\n' in rendered
+    assert 'export EXAMPLE_LAB_HOME="$HOME"\n' in rendered
+    assert "export EXAMPLE_LAB_TILDE='~/literal'\n" in rendered
+    assert 'export EXAMPLE_LAB_MIDDLE="/a/~/b"\n' in rendered
 
 
 def test_every_rendered_variable_has_a_declaring_field():

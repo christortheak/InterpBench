@@ -580,7 +580,12 @@ public enum ClusterEnvironmentRenderer {
         else { return [] }
         return exports.enumerated().map { index, export in
             EnvEntry(
-                key: export.name, value: export.value,
+                key: export.name,
+                // An expanding value's leading `~/` is written `$HOME/`, as
+                // the renderer does for its own paths: a tilde does not
+                // expand inside the double quotes the value is written in. A
+                // literal value is exported exactly as stated.
+                value: export.literal == true ? export.value : shellExpanded(export.value),
                 quoting: export.literal == true ? .literal : .expanding,
                 comments: index == 0
                     ? [

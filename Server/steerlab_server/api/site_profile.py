@@ -490,6 +490,14 @@ def _list(obj: dict[str, Any], key: str, path: str) -> list[Any]:
 # ``ClusterEnvironmentRenderer.declaredVariables`` entry for entry, in the
 # renderer's emission order; both are pinned to
 # ``prompts/fixtures/cluster-site-profile/declared-variables.golden.txt``.
+#
+# BEFORE ADDING A NAME HERE: ``environment.extraExports`` refuses, when a
+# profile is decoded, any name in this table. A stored profile that already
+# carries the new name in ``extraExports`` — which is what the documentation
+# tells a researcher to do with a variable that has no field yet — would stop
+# decoding. The release that gives a variable its own field must therefore
+# migrate such an entry into that field when the profile is read, and say so in
+# the changelog. The same holds for the Swift table.
 
 DECLARED_VARIABLES: tuple[tuple[str, str], ...] = (
     ("STEERLAB_PREFIX", "environment.envPrefix"),
@@ -581,11 +589,20 @@ _DECLARING_FIELD_BY_VARIABLE: dict[str, str] = {}
 for _variable, _field in DECLARED_VARIABLES:
     _DECLARING_FIELD_BY_VARIABLE.setdefault(_variable, _field)
 
-#: The fragments that make a variable's NAME look like a secret. Such a name is
-#: refused in ``environment.extraExports``: a secret never goes in a profile or
-#: in the file rendered from it.
-SECRET_LIKE_NAME_FRAGMENTS = (
-    "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "KEY")
+#: The words that make a name a secret's when it is DECLARED in
+#: ``environment.extraExports``: a secret never goes in a profile or in the
+#: file rendered from it. The rule is precise, so that what a bootstrap plan
+#: tells a person to declare can be declared: a name is refused when one of its
+#: ``_``-separated components is one of these words (or its plural), in any
+#: case. ``HF_TOKEN`` and ``MYSQL_PWD`` are refused; ``TOKENIZERS_PARALLELISM``
+#: and ``PYTHON_KEYRING_BACKEND`` are not. Mirrors
+#: ``ClusterEnvironmentRenderer.secretNameWords``.
+SECRET_NAME_WORDS = (
+    "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "KEY", "PASS", "PWD")
+
+#: A name that ends in one of these is an INDIRECTION — it says where a secret
+#: is kept, and is not one — and may be declared: ``HF_TOKEN_PATH``.
+INDIRECTION_NAME_SUFFIXES = ("_PATH", "_FILE", "_DIR")
 
 
 def declaring_field(variable: str) -> str | None:
@@ -594,10 +611,19 @@ def declaring_field(variable: str) -> str | None:
     return _DECLARING_FIELD_BY_VARIABLE.get(variable)
 
 
-def secret_like_fragment(name: str) -> str | None:
-    """The first fragment that makes ``name`` look like a secret, in any case."""
+def secret_word_in_declared_name(name: str) -> str | None:
+    """The word that makes ``name`` a secret's, by the rule
+    ``environment.extraExports`` refuses by; ``None`` when the profile may
+    declare it. Identical to the Swift twin
+    (``ClusterEnvironmentRenderer.secretWord(inDeclaredName:)``) and pinned by
+    ``extra-exports.refused.json``."""
     upper = name.upper()
-    return next((frag for frag in SECRET_LIKE_NAME_FRAGMENTS if frag in upper), None)
+    if upper.endswith(INDIRECTION_NAME_SUFFIXES):
+        return None
+    components = {part for part in upper.split("_") if part}
+    return next(
+        (word for word in SECRET_NAME_WORDS
+         if word in components or word + "S" in components), None)
 
 
 def is_shell_variable_name(name: str) -> bool:
@@ -673,15 +699,17 @@ def extra_export_refusal(exports: list[ExtraExport]) -> ExtraExportRefused | Non
                 f"{EXTRA_EXPORTS_FIELD} names '{name}', which the profile already "
                 f"declares as {declaring}.",
                 f"Set {declaring} instead, and remove the entry.")
-        fragment = secret_like_fragment(name)
-        if fragment is not None:
+        word = secret_word_in_declared_name(name)
+        if word is not None:
             return ExtraExportRefused(
                 "extraExportNameSecret",
                 f"{EXTRA_EXPORTS_FIELD} names '{name}', which looks like a secret "
-                f"(the name contains {fragment}). A secret never goes in the "
+                f"(the name contains {word}). A secret never goes in the "
                 "profile or in the environment file.",
                 "Remove the entry, and keep the value in a file on the site that "
-                "only your account can read.")
+                "only your account can read. A variable that says where that file "
+                "is may be declared: give it a name that ends in _PATH, _FILE, or "
+                "_DIR.")
         if name in seen:
             return ExtraExportRefused(
                 "extraExportNameRepeated",

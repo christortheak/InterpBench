@@ -1058,7 +1058,11 @@ def _extra_export_entries(profile: ClusterSiteProfile) -> list[EnvEntry]:
     return [
         EnvEntry(
             key=export.name,
-            value=export.value,
+            # An expanding value's leading ``~/`` is written ``$HOME/``, as the
+            # renderer does for its own paths: a tilde does not expand inside
+            # the double quotes the value is written in. A literal value is
+            # exported exactly as stated.
+            value=export.value if export.literal else shell_expanded(export.value),
             quoting=LITERAL if export.literal else EXPANDING,
             comments=[
                 "Variables this site declares in environment.extraExports. SteerLab",

@@ -1344,20 +1344,12 @@ struct ClusterCLIRunnerTests {
     }
 
     /// Answer the read of the installed environment file (nil: none there).
-    private func installEnvironmentFile(_ harness: Harness, _ text: String?) async {
-        guard let text else {
-            await harness.shell.on(
-                "STEERLAB_ENV_FILE_STATE", exit: 0, lines: ["STEERLAB_ENV_FILE_STATE=absent"])
-            return
-        }
+    private func installEnvironmentFile(
+        _ harness: Harness, _ text: String?, linkTarget: String? = nil
+    ) async {
         await harness.shell.on(
             "STEERLAB_ENV_FILE_STATE", exit: 0,
-            lines: [
-                "STEERLAB_ENV_FILE_STATE=present",
-                "STEERLAB_ENV_FILE_SHA256=\(Self.digest(text))",
-                "STEERLAB_ENV_FILE_BEGIN",
-            ] + text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-                + ["STEERLAB_ENV_FILE_END"])
+            lines: environmentFileReadAnswer(text, linkTarget: linkTarget))
     }
 
     /// The dry run of a CURRENT script, which reports the outcome it plans.

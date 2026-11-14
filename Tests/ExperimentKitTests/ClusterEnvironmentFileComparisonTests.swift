@@ -92,19 +92,24 @@ struct ClusterEnvironmentFileComparisonTests {
         #expect(report.disposition == nil)
 
         // Only the site sets these. Each names the field that would declare
-        // it: a storage role for the lens folder, `extraExports` for the rest.
+        // it: a storage role for the lens folder, `extraExports` for the
+        // rest — except the one whose name is a secret's, which the profile
+        // does not carry and nothing says to declare.
         #expect(report.onlyOnSite.map(\.name) == [
             "STEERLAB_MAX_LOADED_MODELS", "STEERLAB_LENS_LIBRARY_ROOT",
-            "EXAMPLE_PROVIDER_API_KEY",
+            "EXAMPLE_PROVIDER_API_KEY", "TOKENIZERS_PARALLELISM",
         ])
         #expect(report.onlyOnSite.map(\.profileField) == [
             "environment.extraExports", "constraints.storageRoots.lensLibrary",
-            "environment.extraExports",
+            nil, "environment.extraExports",
         ])
         // A name assigned twice holds its LAST value once the file is sourced.
         #expect(report.onlyOnSite[0].value == "3")
         #expect(report.onlyOnSite[2].masked)
         #expect(report.onlyOnSite[2].value == "<masked>")
+        // Masked for display (its name holds TOKEN), and declarable all the same.
+        #expect(report.onlyOnSite[3].masked)
+        #expect(report.droppedByReplacement == ["EXAMPLE_PROVIDER_API_KEY"])
 
         // Both set these, differently. Quoting alone is not a difference
         // (`gpu_p` against `"gpu_p"`, `'gpu:A100:1'` against `"gpu:A100:1"`)
@@ -284,7 +289,7 @@ struct ClusterEnvironmentFileComparisonTests {
         let report = try handKeptReport()
         #expect(
             report.summary
-                == "warn (differs from the profile's render: 3 set only on the site, "
+                == "warn (differs from the profile's render: 4 set only on the site, "
                 + "\(report.onlyInProfile.count) set only by the profile, and 6 with "
                 + "different values)")
         let unknown = ClusterEnvironmentFileReport(
@@ -467,43 +472,89 @@ struct ClusterEnvironmentFileComparisonTests {
         ClusterShellResult(exitCode: exit, lines: lines)
     }
 
-    @Test func theReadIsParsedByItsMarkersAndNeverGuesses() {
+    @Test func theReadIsParsedByItsMarkersAndNeverGuesses() throws {
         typealias Comparison = ClusterEnvironmentFileComparison
-        let digest = String(repeating: "ab", count: 32)
-        // A login shell's banner before the markers changes nothing.
+        let text = "# header\nexport A=1\n"
+        let digest = sha(text)
+        let answer = environmentFileReadAnswer(text)
+        // A login shell's banner before the markers changes nothing, and
+        // neither does the case the digest arrives in.
         let present = Comparison.installedFile(
-            from: result([
-                "Welcome to the cluster", "STEERLAB_ENV_FILE_STATE=present",
-                "STEERLAB_ENV_FILE_SHA256=\(digest.uppercased())", "STEERLAB_ENV_FILE_BEGIN",
-                "# header", "export A=1", "", "STEERLAB_ENV_FILE_END",
-            ]), envFile: "~/e")
-        #expect(present == .present(text: "# header\nexport A=1\n", sha256: digest))
+            from: result(
+                ["Welcome to the cluster"]
+                    + answer.map {
+                        $0.hasPrefix("STEERLAB_ENV_FILE_SHA256=")
+                            ? "STEERLAB_ENV_FILE_SHA256=\(digest.uppercased())" : $0
+                    }),
+            envFile: "~/e")
+        #expect(present == .present(text: text, sha256: digest))
 
         #expect(
             Comparison.installedFile(
-                from: result(["STEERLAB_ENV_FILE_STATE=absent"]), envFile: "~/e") == .absent)
+                from: result(["STEERLAB_ENV_FILE_STATE=absent"]), envFile: "~/e") == .absent())
+        // A link is reported with where it points, present or not.
+        #expect(
+            Comparison.installedFile(
+                from: result(environmentFileReadAnswer(text, linkTarget: "/shared/lab.env")),
+                envFile: "~/e")
+                == .present(text: text, sha256: digest, linkTarget: "/shared/lab.env"))
+        #expect(
+            Comparison.installedFile(
+                from: result(environmentFileReadAnswer(nil, linkTarget: "/gone/lab.env")),
+                envFile: "~/e") == .absent(linkTarget: "/gone/lab.env"))
 
-        func reason(_ lines: [String], exit: Int32 = 0) -> String {
-            guard case .unknown(let reason) = Comparison.installedFile(
+        func unknown(_ lines: [String], exit: Int32 = 0)
+            -> (reason: String, cause: ClusterEnvironmentFileReport.Cause?)
+        {
+            guard case .unknown(let reason, let cause) = Comparison.installedFile(
                 from: result(lines, exit: exit), envFile: "~/e")
-            else { return "(not unknown)" }
-            return reason
+            else { return ("(not unknown)", nil) }
+            return (reason, cause)
         }
-        #expect(reason([], exit: 255) == "the SSH connection failed, so ~/e was not read")
-        #expect(reason([], exit: 1) == "the site did not answer the read of ~/e (exit 1)")
+        #expect(unknown([], exit: 255).reason == "the SSH connection failed, so ~/e was not read")
+        #expect(unknown([], exit: 255).cause == .connection)
         #expect(
-            reason(["STEERLAB_ENV_FILE_STATE=unreadable"])
-                == "~/e exists but is not a readable regular file")
+            unknown([], exit: 1).reason == "the site did not answer the read of ~/e (exit 1)")
+        // Unreadable is said to be unreadable — not "no sha256 tool".
         #expect(
-            reason([
-                "STEERLAB_ENV_FILE_STATE=present", "STEERLAB_ENV_FILE_SHA256=",
-                "STEERLAB_ENV_FILE_BEGIN", "export A=1", "", "STEERLAB_ENV_FILE_END",
-            ]).contains("no sha256 tool"))
+            unknown(["STEERLAB_ENV_FILE_STATE=unreadable"]).reason
+                == "~/e exists and this account cannot read it")
+        #expect(unknown(["STEERLAB_ENV_FILE_STATE=unreadable"]).cause == .unreadable)
         #expect(
-            reason([
-                "STEERLAB_ENV_FILE_STATE=present", "STEERLAB_ENV_FILE_SHA256=\(digest)",
-                "STEERLAB_ENV_FILE_BEGIN", "export A=1",
-            ]) == "the read of ~/e was cut short")
+            unknown(["STEERLAB_ENV_FILE_STATE=directory"]).reason
+                == "~/e is a directory, not a file")
+        #expect(unknown(["STEERLAB_ENV_FILE_STATE=directory"]).cause == .directory)
+        let noDigest = unknown(
+            answer.map { $0.hasPrefix("STEERLAB_ENV_FILE_SHA256=") ? "STEERLAB_ENV_FILE_SHA256=" : $0 })
+        #expect(noDigest.reason.contains("no sha256 tool"))
+        #expect(noDigest.cause == .noDigestTool)
+
+        // What arrives is the file the site identified, or it is `unknown`:
+        // never compared. Cut short…
+        #expect(unknown(Array(answer.dropLast())).reason == "the read of ~/e was cut short")
+        #expect(unknown(Array(answer.dropLast())).cause == .notIntact)
+        // …a line from another stream landing between the markers…
+        let begin = try #require(answer.firstIndex(of: "STEERLAB_ENV_FILE_BEGIN"))
+        var stray = answer
+        stray.insert("Warning: Permanently added the host key.", at: begin + 1)
+        #expect(unknown(stray).cause == .notIntact)
+        var strayThatDecodes = answer
+        strayThatDecodes.insert("QUJD", at: begin + 1)
+        #expect(unknown(strayThatDecodes).cause == .notIntact)
+        #expect(unknown(strayThatDecodes).reason.contains("byte(s) of a file of \(text.utf8.count)"))
+        // …a size that is not the size of what arrived…
+        let wrongSize = answer.map {
+            $0.hasPrefix("STEERLAB_ENV_FILE_BYTES=") ? "STEERLAB_ENV_FILE_BYTES=3" : $0
+        }
+        #expect(unknown(wrongSize).cause == .notIntact)
+        // …the right size and other bytes (the file changed while it was read)…
+        let otherBytes = environmentFileReadAnswer("# header\nexport A=2\n").map {
+            $0.hasPrefix("STEERLAB_ENV_FILE_SHA256=") ? "STEERLAB_ENV_FILE_SHA256=\(digest)" : $0
+        }
+        #expect(unknown(otherBytes).reason.contains("does not have the digest the site reported"))
+        // …and a site with no tool to send it with.
+        let noBody = Array(answer[...begin]) + ["", "STEERLAB_ENV_FILE_END"]
+        #expect(unknown(noBody).reason.contains("no base64 tool"))
     }
 
     /// The read command is run for real, against a real file, by a real
@@ -515,10 +566,11 @@ struct ClusterEnvironmentFileComparisonTests {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
 
-        func read(_ path: String) throws -> ClusterInstalledEnvironmentFile {
+        func read(_ path: String, home: String? = nil) throws -> ClusterInstalledEnvironmentFile {
             let process = Process()
             process.executableURL = URL(filePath: "/bin/bash")
             process.arguments = ["-c", ClusterEnvironmentFileComparison.readCommand(envFile: path)]
+            if let home { process.environment = ["HOME": home, "PATH": "/usr/bin:/bin"] }
             let pipe = Pipe()
             process.standardOutput = pipe
             process.standardError = Pipe()
@@ -545,18 +597,63 @@ struct ClusterEnvironmentFileComparisonTests {
         try withNewline.write(to: first, atomically: true, encoding: .utf8)
         #expect(try read(first.path) == .present(text: withNewline, sha256: sha(withNewline)))
 
-        // No final newline: the digest is of the bytes as they are; the text
-        // gains the newline every line-wise comparison assumes.
-        let bare = "export A=1"
-        let second = directory.appending(component: "bare.env")
-        try bare.write(to: second, atomically: true, encoding: .utf8)
-        #expect(try read(second.path) == .present(text: bare + "\n", sha256: sha(bare)))
+        // The bytes arrive as they are, whatever they are: no final newline,
+        // Windows line ends, a last byte that is a bare carriage return, an
+        // escape sequence, and a line that reads like the read's own end
+        // marker. Each is the file, byte for byte, with its own digest.
+        for (name, text) in [
+            ("bare.env", "export A=1"),
+            ("crlf.env", "export A=1\r\nexport B=\"2\"\r\n"),
+            ("cr-last.env", "export A=1\nexport B=2\r"),
+            ("escape.env", "export B=\u{1B}[31mred\n"),
+            ("marker.env", "export A=1\nSTEERLAB_ENV_FILE_END\nexport B=2\n"),
+            ("empty.env", ""),
+        ] {
+            let url = directory.appending(component: name)
+            try Data(text.utf8).write(to: url)
+            #expect(try read(url.path) == .present(text: text, sha256: sha(text)), "\(name)")
+        }
 
-        #expect(try read(directory.appending(component: "missing.env").path) == .absent)
-        guard case .unknown = try read(directory.path) else {
-            Issue.record("a directory is not a readable regular file")
+        #expect(try read(directory.appending(component: "missing.env").path) == .absent())
+        guard case .unknown(_, .directory) = try read(directory.path) else {
+            Issue.record("a directory is said to be a directory")
             return
         }
+        // A file this account cannot read is said to be unreadable.
+        let locked = directory.appending(component: "locked.env")
+        try "export A=1\n".write(to: locked, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked.path)
+        if !FileManager.default.isReadableFile(atPath: locked.path) {
+            guard case .unknown(let reason, .unreadable) = try read(locked.path) else {
+                Issue.record("an unreadable file is said to be unreadable")
+                return
+            }
+            #expect(reason.contains("cannot read it"))
+        }
+
+        // A symbolic link is reported as one, with where it points — when its
+        // target is there, and when it is not.
+        let link = directory.appending(component: "link.env")
+        try FileManager.default.createSymbolicLink(
+            atPath: link.path, withDestinationPath: first.path)
+        #expect(
+            try read(link.path)
+                == .present(text: withNewline, sha256: sha(withNewline), linkTarget: first.path))
+        let dangling = directory.appending(component: "dangling.env")
+        try FileManager.default.createSymbolicLink(
+            atPath: dangling.path, withDestinationPath: "/nonexistent/lab.env")
+        #expect(try read(dangling.path) == .absent(linkTarget: "/nonexistent/lab.env"))
+
+        // `~/` is the account's home on the site, also when the rest of the
+        // path holds a space or a quote.
+        let nested = directory.appending(components: "my dir", "it's.env")
+        try FileManager.default.createDirectory(
+            at: nested.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try withNewline.write(to: nested, atomically: true, encoding: .utf8)
+        #expect(
+            try read("~/my dir/it's.env", home: directory.path)
+                == .present(text: withNewline, sha256: sha(withNewline)))
+        #expect(try read("~/my dir/none.env", home: directory.path) == .absent())
 
         // …and as it really travels: the last word of the ssh argv is what
         // the account's LOGIN shell is handed, whatever that shell is. Run it
@@ -600,4 +697,231 @@ struct ClusterEnvironmentFileComparisonTests {
                 "through \(loginShell)")
         }
     }
+
+    // MARK: The fix round (review findings 3, 4, 8, 13; AF2)
+
+    /// Masking catches the forms a cluster environment file is most likely to
+    /// hold: a user and password inside a URL, a long run of hexadecimal or
+    /// of base64, and names with PASS, PWD, or AUTH in them. Liberal on
+    /// purpose — and still not so liberal that a path or a walltime is hidden.
+    @Test func maskingCatchesTheCommonCases() throws {
+        let word = "hunter" + "2"
+        let hex = String(repeating: "0a1B", count: 10)
+        let opaque = String(repeating: "aB3dE6gH", count: 5)
+        let shapes = [
+            "http://user:\(word)@proxy.example:3128",
+            "https://bot:\(word)@pypi.example/simple",
+            hex,
+            "prefix-\(hex)-suffix",
+            opaque,
+            "Bearer \(opaque)",
+        ]
+        for shape in shapes {
+            #expect(ClusterEnvironmentRenderer.looksLikeCredential(shape), "\(shape.prefix(12))")
+            let report = compare("export EXAMPLE_SERVICE=\"\(shape)\"\n", "export OTHER=1\n")
+            #expect(report.onlyOnSite.first?.masked == true)
+            let text = try json(report) + report.differenceLines.joined(separator: "\n")
+            #expect(!text.contains(shape), "\(shape.prefix(12)) leaked")
+        }
+        for name in ["MYSQL_PWD", "SMTP_PASS", "EXAMPLE_AUTH", "smtp_pass", "ProxyAuth"] {
+            #expect(ClusterEnvironmentRenderer.isSecretLikeName(name), "\(name)")
+            let report = compare("export \(name)=\(word)\n", "export OTHER=1\n")
+            #expect(report.onlyOnSite.first?.value == "<masked>", "\(name)")
+            #expect(!(try json(report)).contains(word), "\(name)")
+        }
+        // Not caught: what an environment file ordinarily holds.
+        for value in [
+            "/work/examplelab/models/huggingface/hub/a-long-but-ordinary-folder-name",
+            "$HOME/envs/steerlab/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+            "https://proxy.example:3128", "http://user@proxy.example", "24:00:00",
+            "L4:24,A100:80,H100:80", "task-force-alpha-bravo-charlie-delta-echo-foxtrot-golf",
+            "/scratch/${USER:-$(id -un)}/steerlab-workspace", "0123456789abcdef",
+        ] {
+            #expect(!ClusterEnvironmentRenderer.looksLikeCredential(value), "\(value)")
+        }
+    }
+
+    /// What the plan tells a person to do must be possible. A variable only
+    /// the site sets is told to be declared only when the profile would
+    /// accept its name; one the profile refuses is said to be dropped by a
+    /// replacement; one that is merely masked for display is told to be
+    /// declared, with a word that its value is not shown.
+    @Test func whatThePlanSaysToDoCanBeDone() throws {
+        let report = compare(
+            """
+            export HF_TOKEN=abcdefgh
+            export TOKENIZERS_PARALLELISM=false
+            export HF_TOKEN_PATH="$HOME/.hf-token"
+            export EXAMPLE_LAB_MODE=fast
+            export HF_HOME=/work/examplelab/models
+
+            """, "export OTHER=1\n")
+        #expect(report.onlyOnSite.map(\.name) == [
+            "HF_TOKEN", "TOKENIZERS_PARALLELISM", "HF_TOKEN_PATH", "EXAMPLE_LAB_MODE", "HF_HOME",
+        ])
+        #expect(report.onlyOnSite.map(\.profileField) == [
+            nil, "environment.extraExports", "environment.extraExports",
+            "environment.extraExports", "constraints.storageRoots.hfCache",
+        ])
+        #expect(report.onlyOnSite.map(\.masked) == [true, true, true, false, false])
+        #expect(report.droppedByReplacement == ["HF_TOKEN"])
+        // Every name the block says to declare in `extraExports` decodes there.
+        for variable in report.onlyOnSite
+        where variable.profileField == ClusterEnvironmentRenderer.extraExportsField {
+            #expect(
+                ClusterSiteProfile.extraExportRefusal([.init(name: variable.name, value: "x")])
+                    == nil, "\(variable.name)")
+        }
+        #expect(
+            ClusterSiteProfile.extraExportRefusal([.init(name: "HF_TOKEN", value: "x")])?.code
+                == "extraExportNameSecret")
+
+        let lines = report.differenceLines
+        #expect(lines.contains(
+            "    HF_TOKEN=<masked> — the profile does not carry it (its name is a secret's): "
+                + "a replacement drops it from the file, and the old file is kept beside "
+                + "the new one"))
+        #expect(lines.contains(
+            "    TOKENIZERS_PARALLELISM=<masked> — declare it in environment.extraExports; "
+                + "its value is not shown here"))
+        #expect(lines.contains(
+            "    EXAMPLE_LAB_MODE=fast — declare it in environment.extraExports"))
+        #expect(lines.contains(
+            "    HF_HOME=/work/examplelab/models — declare it as "
+                + "constraints.storageRoots.hfCache"))
+        #expect(!lines.contains { $0.contains("HF_TOKEN=") && $0.contains("declare it") })
+
+        let advisory = try #require(report.advisory(code: .environmentFileDrift, siteID: "s"))
+        #expect(advisory.hasSuffix(
+            " The profile does not carry HF_TOKEN: its name is a secret's, so declaring it "
+                + "is refused, and a replacement drops it from the file."))
+        // The block says so as data: no field for a name the profile refuses.
+        let block = try json(report)
+        #expect(!block.contains("\"profileField\" : null"))
+        let decoded = try #require(
+            JSONSerialization.jsonObject(with: Data(block.utf8)) as? [String: Any])
+        let onlyOnSite = try #require(decoded["onlyOnSite"] as? [[String: Any]])
+        #expect(onlyOnSite[0]["profileField"] == nil)
+        #expect(onlyOnSite[1]["profileField"] as? String == "environment.extraExports")
+    }
+
+    /// "Agrees" is said only when a shell would agree. A `~` expands only in
+    /// a bare value; a backslash means something different bare, in double
+    /// quotes, and in single quotes; and a line that ends in a carriage
+    /// return gives its variable another value than the one written.
+    @Test func agreesIsSaidOnlyWhenAShellWouldAgree() throws {
+        func changed(_ site: String, _ profile: String) -> Bool {
+            !compare("export V=\(site)\n", "export V=\(profile)\n# render\n").changed.isEmpty
+        }
+        #expect(changed("~/cache", #""~/cache""#))
+        #expect(changed("~/cache", "'~/cache'"))
+        #expect(!changed(#""~/cache""#, "'~/cache'"))
+        #expect(!changed("~/cache", "~/cache"))
+        #expect(changed(#"a\b"#, #""a\b""#))
+        #expect(changed(#""a\b""#, #"'a\b'"#))
+        #expect(!changed(#""a\b""#, #""a\b""#))
+        #expect(!changed("/plain/path", #""/plain/path""#))
+
+        // Windows line ends: every value differs, and is said to.
+        let render = "export A=\"1\"\nexport B=\"two words\"\n"
+        let crlf = compare("export A=\"1\"\r\nexport B=\"two words\"\r\n", render)
+        #expect(crlf.changed.map(\.name) == ["A", "B"])
+        #expect(crlf.changed.first?.siteValue == "\"1\" followed by a carriage return")
+        #expect(crlf.changed.first?.profileValue == "\"1\"")
+        #expect(crlf.uncomparedLineCount == 0)
+        let advisory = try #require(crlf.advisory(code: .environmentFileDrift, siteID: "s"))
+        #expect(!advisory.contains("Every variable agrees"))
+        #expect(!advisory.contains("changes no value"))
+
+        // "Replacing changes no value" is said for comments and spacing only.
+        let commentsOnly = compare("# kept by hand\n" + render, render)
+        #expect(commentsOnly.changed.isEmpty)
+        #expect(
+            try #require(commentsOnly.advisory(code: .environmentFileDrift, siteID: "s"))
+                .contains("Every variable agrees, so replacing the file with the profile's "
+                    + "render changes no value"))
+
+        // A bare carriage return inside a line is not read as a line end.
+        let bareCR = compare("export A=1\rexport B=2\n", "export OTHER=1\n")
+        #expect(bareCR.onlyOnSite.isEmpty)
+        #expect(bareCR.uncomparedLineCount == 1)
+    }
+
+    /// No control character of the installed file reaches a shown value: an
+    /// escape sequence cannot recolour a terminal or rewrite a transcript.
+    @Test func controlCharactersNeverReachAShownValue() throws {
+        let report = compare(
+            "export A=\"x\u{07}y\"\nexport C=\"\u{9B}31mred\"\n",
+            "export A=\"other\"\n")
+        let text = try json(report) + report.differenceLines.joined(separator: "\n")
+            + (report.advisory(code: .environmentFileDrift, siteID: "s") ?? "")
+        #expect(!text.unicodeScalars.contains {
+            $0 != "\n" && ClusterEnvironmentFileComparison.isControl($0)
+        })
+        // A line that holds one is counted, not read.
+        #expect(report.uncomparedLineCount == 2)
+        #expect(ClusterEnvironmentFileComparison.displayable("a\u{1B}[31mb\u{7F}c") == "a[31mbc")
+    }
+
+    /// What is WRITTEN TO DISK on the Mac carries the difference by variable
+    /// name and profile field only — no value from either side.
+    @Test func theRecordedDifferenceHoldsNoValue() throws {
+        let report = try handKeptReport()
+        let shown = report.differenceLines
+        let recorded = report.recordedDifferenceLines
+        #expect(shown.count == recorded.count)
+        var values: [String] = []
+        for variable in report.onlyOnSite + report.onlyInProfile where !variable.masked {
+            values.append(variable.value)
+        }
+        for variable in report.changed where !variable.masked {
+            values += [variable.siteValue, variable.profileValue]
+        }
+        #expect(values.count > 20)
+        // Values of two characters or fewer ("1", "30") are too short to
+        // tell from a count or a digest; the form of the line is asserted
+        // below, which holds for them too.
+        for value in values where value.count > 2 {
+            #expect(!recorded.contains { $0.contains(value) }, "recorded: \(value)")
+            #expect(shown.contains { $0.contains(value) }, "shown: \(value)")
+        }
+        // Every variable is still there by name, with its field or what
+        // becomes of it, and no line carries `=` or a quoted value.
+        for name in report.differingVariableNames {
+            #expect(recorded.contains { $0.hasPrefix("    \(name) ") }, "\(name)")
+        }
+        for line in recorded where line.hasPrefix("    ") {
+            #expect(!line.contains("="), "\(line)")
+            #expect(!line.contains("\""), "\(line)")
+            #expect(!line.contains(": site "), "\(line)")
+        }
+        // A transcript is made recordable by replacing exactly those lines.
+        let transcript = ["bootstrap: materializing", "bootstrap: \(report.planSentence)"]
+            + shown.map { "bootstrap:" + $0 } + ["$ ssh example", "[envFile] KEEP"]
+        let recordable = ClusterEnvironmentFileReport.recordable(
+            transcript, environmentFile: report)
+        #expect(recordable == ["bootstrap: materializing", "bootstrap: \(report.planSentence)"]
+            + recorded.map { "bootstrap:" + $0 } + ["$ ssh example", "[envFile] KEEP"])
+        // With no report to rebuild them from, the lines are dropped, not kept.
+        #expect(
+            ClusterEnvironmentFileReport.recordable(transcript, environmentFile: nil)
+                == ["bootstrap: materializing", "bootstrap: \(report.planSentence)",
+                    "$ ssh example", "[envFile] KEEP"])
+    }
+}
+
+/// The lines a site answers the read of its environment file with (nil: no
+/// file there), for the test doubles that stand in for the SSH hop. It is the
+/// read command's own format: the digest, the size, and the bytes as base64.
+func environmentFileReadAnswer(_ text: String?, linkTarget: String? = nil) -> [String] {
+    var lines: [String] = []
+    if let linkTarget { lines += ["", "STEERLAB_ENV_FILE_LINK=\(linkTarget)"] }
+    guard let text else { return lines + ["", "STEERLAB_ENV_FILE_STATE=absent"] }
+    let data = Data(text.utf8)
+    return lines + [
+        "", "STEERLAB_ENV_FILE_STATE=present",
+        "STEERLAB_ENV_FILE_SHA256=\(ClusterSupportPaths.sha256Hex(data))",
+        "STEERLAB_ENV_FILE_BYTES=\(data.count)", "STEERLAB_ENV_FILE_BEGIN",
+    ] + data.base64EncodedString(options: [.lineLength76Characters, .endLineWithLineFeed])
+        .split(separator: "\n").map(String.init) + ["", "STEERLAB_ENV_FILE_END"]
 }

@@ -1102,6 +1102,8 @@ struct ClusterEnvironmentRendererTests {
             #"export EXAMPLE_LAB_SCRATCH="$HOME/scratch/example-lab""#,
             #"export EXAMPLE_LAB_JOB_TAG='lab'\''s-$SLURM_JOB_ID'"#,
             #"export EXAMPLE_LAB_NOTE="the lab's \"shared\" queue, not anyone's own""#,
+            #"export TOKENIZERS_PARALLELISM="false""#,
+            #"export EXAMPLE_LAB_TOKEN_PATH="$HOME/.example-lab/token""#,
         ].joined(separator: "\n") + "\n"
         let rendered = ClusterEnvironmentRenderer.renderEnvFile(declared)
         #expect(rendered.hasSuffix(block), "the block is the END of the file")
@@ -1134,7 +1136,7 @@ struct ClusterEnvironmentRendererTests {
         #expect(roundTripped == declared)
         #expect(roundTripped.environment.extraExports?.map(\.name) == [
             "STEERLAB_MAX_LOADED_MODELS", "EXAMPLE_LAB_SCRATCH", "EXAMPLE_LAB_JOB_TAG",
-            "EXAMPLE_LAB_NOTE",
+            "EXAMPLE_LAB_NOTE", "TOKENIZERS_PARALLELISM", "EXAMPLE_LAB_TOKEN_PATH",
         ])
         #expect(roundTripped.environment.extraExports?[2].literal == true)
         #expect(roundTripped.environment.extraExports?[0].literal == nil)
@@ -1153,6 +1155,57 @@ struct ClusterEnvironmentRendererTests {
             var repairAction: String
         }
         var cases: [Case]
+        var accepted: [String]
+    }
+
+    /// The refusal is PRECISE, so that what a bootstrap plan tells a person
+    /// to declare can be declared: a name is a secret's only when one of its
+    /// `_`-separated components is one of the secret words, and a name that
+    /// ends in `_PATH`, `_FILE`, or `_DIR` is an indirection. The committed
+    /// fixture lists names both engines must accept; each decodes and
+    /// renders. Python twin: `test_names_a_plan_says_to_declare_can_be_declared`.
+    @Test func namesAPlanSaysToDeclareCanBeDeclared() throws {
+        let fixture = try JSONDecoder().decode(
+            RefusedExtraExports.self,
+            from: Data(
+                contentsOf: Self.fixtureDirectory.appending(
+                    component: "extra-exports.refused.json")))
+        #expect(fixture.accepted.count >= 8)
+        for name in fixture.accepted {
+            #expect(ClusterEnvironmentRenderer.secretWord(inDeclaredName: name) == nil, "\(name)")
+            var profile = try fixtureProfile("v2-neutral")
+            profile.environment.extraExports = [.init(name: name, value: "1")]
+            let decoded = try ClusterSiteProfile.decode(from: try profile.encoded())
+            #expect(
+                ClusterEnvironmentRenderer.renderEnvFile(decoded)
+                    .contains("export \(name)=\"1\"\n"), "\(name)")
+        }
+        for (name, word) in [
+            ("HF_TOKEN", "TOKEN"), ("hf_token", "TOKEN"), ("EXAMPLE_PROVIDER_API_KEY", "KEY"),
+            ("MYSQL_PWD", "PWD"), ("EXAMPLE_SECRETS", "SECRET"), ("PASSWORD", "PASSWORD"),
+            ("EXAMPLE__KEY", "KEY"), ("EXAMPLE_KEY_PATHS", "KEY"),
+        ] {
+            #expect(ClusterEnvironmentRenderer.secretWord(inDeclaredName: name) == word, "\(name)")
+        }
+    }
+
+    /// A leading `~/` in an expanding extra export is written `$HOME/`, as
+    /// the renderer does for its own paths: a tilde does not expand inside
+    /// the double quotes the value is written in, so the site would otherwise
+    /// get the literal string. A literal value is exported exactly as stated.
+    @Test func anExpandingExtraExportGetsItsHomeExpanded() throws {
+        var profile = try fixtureProfile("v2-neutral")
+        profile.environment.extraExports = [
+            .init(name: "EXAMPLE_LAB_CACHE", value: "~/cache/example-lab"),
+            .init(name: "EXAMPLE_LAB_HOME", value: "~"),
+            .init(name: "EXAMPLE_LAB_TILDE", value: "~/literal", literal: true),
+            .init(name: "EXAMPLE_LAB_MIDDLE", value: "/a/~/b"),
+        ]
+        let rendered = ClusterEnvironmentRenderer.renderEnvFile(profile)
+        #expect(rendered.contains("export EXAMPLE_LAB_CACHE=\"$HOME/cache/example-lab\"\n"))
+        #expect(rendered.contains("export EXAMPLE_LAB_HOME=\"$HOME\"\n"))
+        #expect(rendered.contains("export EXAMPLE_LAB_TILDE='~/literal'\n"))
+        #expect(rendered.contains("export EXAMPLE_LAB_MIDDLE=\"/a/~/b\"\n"))
     }
 
     /// A list that names a variable another field declares, a secret, a

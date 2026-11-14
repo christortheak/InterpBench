@@ -57,8 +57,26 @@ public struct ClusterEnvironmentFileReport: Encodable, Sendable, Equatable {
         /// of a credential, so `value` is not shown.
         public var masked: Bool
         /// The profile field that declares this variable — where to state it
-        /// when only the site sets it.
-        public var profileField: String
+        /// when only the site sets it. ABSENT when the profile will not carry
+        /// the variable at all: its name is a secret's, so
+        /// `environment.extraExports` refuses it, and a replacement drops it
+        /// from the file.
+        public var profileField: String?
+    }
+
+    /// Why the file could not be compared, where a repair depends on it.
+    public enum Cause: String, Encodable, Sendable, CaseIterable {
+        /// The SSH connection failed, or there is no session.
+        case connection
+        /// The file exists and this account cannot read it.
+        case unreadable
+        /// The path is a directory.
+        case directory
+        /// The site has no sha256 tool to identify the file with.
+        case noDigestTool
+        /// What arrived is not the file the site identified: it was cut
+        /// short, mixed with other output, or changed while it was read.
+        case notIntact
     }
 
     /// A variable both sides set, to different values.
@@ -88,15 +106,21 @@ public struct ClusterEnvironmentFileReport: Encodable, Sendable, Equatable {
     public var uncomparedLineCount: Int
     /// Why the state is `unknown` or `notCompared`.
     public var detail: String?
+    /// What kind of reason `detail` is, when the state is `unknown`.
+    public var cause: Cause?
     /// Where the replaced file's old bytes are kept (`replace` / `replaced`).
     public var previousFile: String?
+    /// Where the path points, when it is a symbolic link. A link is never
+    /// replaced: the file is kept by something else.
+    public var linkTarget: String?
 
     public init(
         state: State, disposition: Disposition? = nil, path: String,
         installedSHA256: String? = nil, renderSHA256: String? = nil,
         onlyOnSite: [Variable] = [], onlyInProfile: [Variable] = [],
         changed: [ChangedVariable] = [], uncomparedLineCount: Int = 0,
-        detail: String? = nil, previousFile: String? = nil
+        detail: String? = nil, cause: Cause? = nil, previousFile: String? = nil,
+        linkTarget: String? = nil
     ) {
         self.state = state
         self.disposition = disposition
@@ -108,7 +132,15 @@ public struct ClusterEnvironmentFileReport: Encodable, Sendable, Equatable {
         self.changed = changed
         self.uncomparedLineCount = uncomparedLineCount
         self.detail = detail
+        self.cause = cause
         self.previousFile = previousFile
+        self.linkTarget = linkTarget
+    }
+
+    /// The variables only the site sets that the profile will not carry: a
+    /// replacement drops them from the file.
+    public var droppedByReplacement: [String] {
+        onlyOnSite.filter { $0.profileField == nil }.map(\.name)
     }
 
     /// What stands in for a value whose variable's name looks like a secret.
@@ -167,7 +199,31 @@ public struct ClusterEnvironmentFileReport: Encodable, Sendable, Equatable {
 
     /// The difference, one line per variable, as the plan and the text output
     /// print it. Empty unless the file differs.
-    public var differenceLines: [String] {
+    public var differenceLines: [String] { differenceLines(showingValues: true) }
+
+    /// The same difference with NO value on either side: each variable by
+    /// name and profile field only. This is the form that is written to disk
+    /// on the Mac (the operation record, a journal) — a value of the
+    /// installed file is shown to the person who asked, and kept nowhere.
+    public var recordedDifferenceLines: [String] { differenceLines(showingValues: false) }
+
+    /// What to do about a variable only the site sets. Never an instruction
+    /// that cannot be carried out: a name the profile refuses is not told to
+    /// be declared.
+    static func howToDeclare(_ variable: Variable, showingValues: Bool) -> String {
+        guard let field = variable.profileField else {
+            return "the profile does not carry it (its name is a secret's): a replacement "
+                + "drops it from the file, and the old file is kept beside the new one"
+        }
+        guard field == ClusterEnvironmentRenderer.extraExportsField else {
+            return "declare it as \(field)"
+        }
+        return variable.masked && showingValues
+            ? "declare it in \(field); its value is not shown here"
+            : "declare it in \(field)"
+    }
+
+    private func differenceLines(showingValues: Bool) -> [String] {
         guard state == .differs else { return [] }
         var lines: [String] = []
         if let installedSHA256 { lines.append("  installed sha256 \(installedSHA256)") }
@@ -175,26 +231,32 @@ public struct ClusterEnvironmentFileReport: Encodable, Sendable, Equatable {
         if !onlyOnSite.isEmpty {
             lines.append("  set on the site, not declared by the profile (\(onlyOnSite.count)):")
             for variable in onlyOnSite {
-                let how = variable.profileField == ClusterEnvironmentRenderer.extraExportsField
-                    ? "declare it in \(variable.profileField)"
-                    : "declare it as \(variable.profileField)"
-                lines.append("    \(variable.name)=\(variable.value) — \(how)")
+                let how = Self.howToDeclare(variable, showingValues: showingValues)
+                lines.append(
+                    showingValues
+                        ? "    \(variable.name)=\(variable.value) — \(how)"
+                        : "    \(variable.name) — \(how)")
             }
         }
         if !onlyInProfile.isEmpty {
             lines.append(
                 "  set by the profile's render, not on the site (\(onlyInProfile.count)):")
             for variable in onlyInProfile {
+                let field = variable.profileField ?? ClusterEnvironmentRenderer.extraExportsField
                 lines.append(
-                    "    \(variable.name)=\(variable.value) (\(variable.profileField))")
+                    showingValues
+                        ? "    \(variable.name)=\(variable.value) (\(field))"
+                        : "    \(variable.name) (\(field))")
             }
         }
         if !changed.isEmpty {
             lines.append("  set by both, with different values (\(changed.count)):")
             for variable in changed {
                 lines.append(
-                    "    \(variable.name): site \(variable.siteValue), profile "
-                        + "\(variable.profileValue) (\(variable.profileField))")
+                    showingValues
+                        ? "    \(variable.name): site \(variable.siteValue), profile "
+                            + "\(variable.profileValue) (\(variable.profileField))"
+                        : "    \(variable.name) (\(variable.profileField))")
             }
         }
         if differingVariableNames.isEmpty {
@@ -245,7 +307,7 @@ public struct ClusterEnvironmentFileReport: Encodable, Sendable, Equatable {
             return "no environment file is installed at \(path) yet, so the profile's "
                 + "render will be installed"
         case .identical:
-            return "the environment file \(path) is identical to the profile's render, "
+            return "the environment file \(pathWords) is identical to the profile's render, "
                 + "so nothing will be installed"
         case .differs:
             if disposition == .replace {
@@ -253,9 +315,13 @@ public struct ClusterEnvironmentFileReport: Encodable, Sendable, Equatable {
                     + "(\(differenceCounts)) and will be REPLACED with it"
                     + (previousFile.map { "; the old file will be kept as \($0)" } ?? "")
             }
-            return "the environment file \(path) differs from the profile's render "
+            return "the environment file \(pathWords) differs from the profile's render "
                 + "(\(differenceCounts)) and will be KEPT, so the profile's values will "
-                + "not be installed; plan with --replace-env-file to replace it"
+                + "not be installed; "
+                + (linkTarget == nil
+                    ? "plan with --replace-env-file to replace it"
+                    : "a symbolic link is never replaced, because the file is kept by "
+                        + "something else")
         case .unknown:
             return "the environment file \(path) could not be compared with the "
                 + "profile's render (\(detail ?? "not read")); if one is installed it "
@@ -336,6 +402,16 @@ public struct ClusterEnvironmentFileReport: Encodable, Sendable, Equatable {
     public func repairs(siteID: String) -> String {
         let replace = "`steerlab-cli cluster bootstrap plan --site \(siteID) "
             + "--replace-env-file`"
+        // A link is never replaced, so the second repair is not offered: it
+        // would be refused.
+        if let linkTarget {
+            return "The path is a symbolic link to \(linkTarget), so the file is kept by "
+                + "something else and is never replaced from here. To make them agree, "
+                + "declare the site's variables in the profile (the `environmentFile` "
+                + "block names the field for each), or change the file the link points "
+                + "to. If this account should have its own file, remove the link "
+                + "yourself, then run \(replace.replacingOccurrences(of: " --replace-env-file", with: ""))."
+        }
         // Every variable already agrees (the profile has been brought up to
         // the site): what is left differs in comments or spacing only, so the
         // one remaining step is the replacement, and it changes no value.
@@ -344,11 +420,49 @@ public struct ClusterEnvironmentFileReport: Encodable, Sendable, Equatable {
                 + "render changes no value: run \(replace), review it, and apply that "
                 + "plan (the old file is kept beside it)."
         }
+        let dropped = droppedByReplacement
         return "To make them agree, either declare the site's variables in the profile "
             + "(the `environmentFile` block names the field for each, and "
             + "\(ClusterEnvironmentRenderer.extraExportsField) takes the rest), or run "
             + "\(replace), review the difference, and apply that plan to replace the "
             + "file with the profile's render (the old file is kept beside it)."
+            + (dropped.isEmpty
+                ? ""
+                : " The profile does not carry \(dropped.joined(separator: ", ")): "
+                    + (dropped.count == 1 ? "its name is a secret's" : "their names are secrets'")
+                    + ", so declaring \(dropped.count == 1 ? "it" : "them") is refused, and a "
+                    + "replacement drops \(dropped.count == 1 ? "it" : "them") from the file.")
+    }
+
+    /// A transcript as it may be WRITTEN TO DISK: every line of the
+    /// difference (they are the lines that begin `bootstrap:` and two
+    /// spaces) is replaced by the same difference without values.
+    public static func recordable(
+        _ transcript: [String], environmentFile: ClusterEnvironmentFileReport?
+    ) -> [String] {
+        var recorded: [String] = []
+        var replaced = false
+        for line in transcript {
+            guard line.hasPrefix(differenceLinePrefix) else {
+                recorded.append(line)
+                continue
+            }
+            if !replaced, let environmentFile {
+                recorded += environmentFile.recordedDifferenceLines.map { "bootstrap:" + $0 }
+            }
+            replaced = true
+        }
+        return recorded
+    }
+
+    /// How a line of the difference begins in a transcript: `bootstrap:` and
+    /// the two spaces every difference line starts with. No other transcript
+    /// line begins so.
+    static let differenceLinePrefix = "bootstrap:  "
+
+    /// The path, and where it points when it is a symbolic link.
+    var pathWords: String {
+        linkTarget.map { "\(path) (a symbolic link to \($0))" } ?? path
     }
 
     /// The advisory a kept or drifted file raises: `<code>: <what was found>.
@@ -403,6 +517,10 @@ public enum ClusterEnvironmentFileComparison {
         /// The value with one pair of enclosing quotes removed.
         var text: String
         var quoting: Quoting
+        /// The line ended in a carriage return (a file saved with Windows
+        /// line ends). A shell does not treat it as the end of the line, so
+        /// the variable does not get the value written here.
+        var endsInCarriageReturn = false
     }
 
     /// The parsed form of an environment file: the last assignment of each
@@ -425,15 +543,31 @@ public enum ClusterEnvironmentFileComparison {
     /// the file does, and reading it properly would take a shell.
     static func parse(_ text: String) -> Parsed {
         var parsed = Parsed()
-        // `isNewline`, not "\n": a CRLF pair is ONE Character in Swift, and a
-        // file saved with Windows line ends must still be read line by line.
-        for rawLine in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
+        // Split on LINE FEED alone, at the scalar level: that is what ends a
+        // line to a shell. (A CRLF pair is ONE Character in Swift, so
+        // splitting Characters on "\n" would not split it at all.)
+        let lineFeed: Unicode.Scalar = "\n"
+        let carriageReturn: Unicode.Scalar = "\r"
+        for scalars in text.unicodeScalars.split(
+            separator: lineFeed, omittingEmptySubsequences: false)
+        {
+            var scalars = scalars
+            // A file saved with Windows line ends: the line is still read,
+            // and marked, because the shell sees the carriage return.
+            let endsInCarriageReturn = scalars.last == carriageReturn
+            if endsInCarriageReturn { scalars = scalars.dropLast() }
+            let line = String(String.UnicodeScalarView(scalars))
+                .trimmingCharacters(in: .whitespaces)
             if line.isEmpty || line.hasPrefix("#") { continue }
-            guard let assignment = assignment(fromLine: line) else {
+            // Any other control character inside a line (a bare carriage
+            // return, an escape) is not something this reads as a shell would.
+            guard !line.unicodeScalars.contains(where: { isControl($0) && $0 != "\t" }),
+                var assignment = assignment(fromLine: line)
+            else {
                 parsed.uncomparedLineCount += 1
                 continue
             }
+            assignment.endsInCarriageReturn = endsInCarriageReturn
             if parsed.assignments[assignment.name] == nil { parsed.order.append(assignment.name) }
             parsed.assignments[assignment.name] = assignment
         }
@@ -603,17 +737,40 @@ public enum ClusterEnvironmentFileComparison {
         return nil
     }
 
-    /// Whether two assignments give the variable the same value.
+    /// A control character: C0, DEL, or C1.
+    static func isControl(_ scalar: Unicode.Scalar) -> Bool {
+        scalar.value < 0x20 || (0x7F...0x9F).contains(scalar.value)
+    }
+
+    /// A value as it may be SHOWN: with every control character removed, so
+    /// that nothing in an installed file can move the cursor or recolour a
+    /// terminal or a transcript.
+    static func displayable(_ value: String) -> String {
+        String(String.UnicodeScalarView(value.unicodeScalars.filter { !isControl($0) }))
+    }
+
+    /// Whether two assignments give the variable the same value — said only
+    /// when a shell would give it the same value.
     ///
-    /// Written the same way, they do. Otherwise the text inside the quotes
-    /// must match, and the quoting must mean the same thing: single quotes
-    /// against double (or none) only matters when the text holds something a
-    /// shell would expand or unescape.
+    /// Written the same way, on lines that end the same way, they do.
+    /// Otherwise the text inside the quotes must match and the quoting must
+    /// mean the same thing for that text:
+    ///
+    /// * a backslash means something different bare, in double quotes, and in
+    ///   single quotes, so text that holds one agrees only under the same
+    ///   quoting;
+    /// * a `~` expands only in a bare value;
+    /// * `$`, a backquote, and a quote are literal only in single quotes.
     static func sameValue(_ lhs: Assignment, _ rhs: Assignment) -> Bool {
+        guard lhs.endsInCarriageReturn == rhs.endsInCarriageReturn else { return false }
         if lhs.raw == rhs.raw { return true }
         guard lhs.text == rhs.text else { return false }
-        let special = lhs.text.contains { "$`\\\"'".contains($0) }
-        if !special { return true }
+        if lhs.quoting == rhs.quoting { return true }
+        let text = lhs.text
+        if text.contains("\\") { return false }
+        if text.contains("~"), lhs.quoting == .bare || rhs.quoting == .bare { return false }
+        let expands = text.contains { "$`\"'".contains($0) }
+        if !expands { return true }
         return (lhs.quoting == .single) == (rhs.quoting == .single)
     }
 
@@ -637,12 +794,21 @@ public enum ClusterEnvironmentFileComparison {
         let installed = parse(installedText)
         let rendered = parse(renderedText)
 
-        func field(_ name: String) -> String {
-            ClusterEnvironmentRenderer.declaringField(forVariable: name)
-                ?? ClusterEnvironmentRenderer.extraExportsField
+        // Where the profile declares a variable. For one only the site sets
+        // and no field declares, that is `environment.extraExports` — unless
+        // that field would REFUSE the name, in which case the profile does
+        // not carry it, and nothing here says to declare it.
+        func field(_ name: String) -> String? {
+            if let declaring = ClusterEnvironmentRenderer.declaringField(forVariable: name) {
+                return declaring
+            }
+            return ClusterEnvironmentRenderer.secretWord(inDeclaredName: name) == nil
+                ? ClusterEnvironmentRenderer.extraExportsField : nil
         }
         func shown(_ assignment: Assignment, masked: Bool) -> String {
-            masked ? ClusterEnvironmentFileReport.maskedValue : assignment.raw
+            if masked { return ClusterEnvironmentFileReport.maskedValue }
+            return displayable(assignment.raw)
+                + (assignment.endsInCarriageReturn ? " followed by a carriage return" : "")
         }
         // Masked by the variable's NAME — the rule — or, behind it, because a
         // value on either side has the shape of a credential, or holds a
@@ -686,7 +852,8 @@ public enum ClusterEnvironmentFileComparison {
                     .init(
                         name: name, siteValue: shown(theirs, masked: masked),
                         profileValue: shown(ours, masked: masked), masked: masked,
-                        profileField: field(name)))
+                        profileField: field(name)
+                            ?? ClusterEnvironmentRenderer.extraExportsField))
             }
         }
         return ClusterEnvironmentFileReport(
@@ -702,10 +869,12 @@ public enum ClusterEnvironmentFileComparison {
 /// What one read of the installed environment file returned. The text is held
 /// here, in memory, only long enough to be compared.
 public enum ClusterInstalledEnvironmentFile: Sendable, Equatable {
-    case absent
-    case present(text: String, sha256: String)
+    /// No file. `linkTarget` is set when the path is a symbolic link whose
+    /// target does not exist.
+    case absent(linkTarget: String? = nil)
+    case present(text: String, sha256: String, linkTarget: String? = nil)
     /// The file, or its digest, could not be read; nothing is concluded.
-    case unknown(reason: String)
+    case unknown(reason: String, cause: ClusterEnvironmentFileReport.Cause)
     case notApplicable
 }
 
@@ -715,20 +884,39 @@ extension ClusterEnvironmentFileComparison {
     static let digestMarker = "STEERLAB_ENV_FILE_SHA256="
     static let beginMarker = "STEERLAB_ENV_FILE_BEGIN"
     static let endMarker = "STEERLAB_ENV_FILE_END"
+    static let bytesMarker = "STEERLAB_ENV_FILE_BYTES="
+    static let linkMarker = "STEERLAB_ENV_FILE_LINK="
 
-    /// The remote command that reads the installed file: its state, its
-    /// SHA-256 (by the same tools, in the same order, as `bootstrap.sh`'s
-    /// `env_file_digest`, so the digest a plan records is the digest the
-    /// script will check), then its text between two markers.
+    /// The environment file's path as ONE shell word the remote shell
+    /// expands the way the person meant it: a leading `~/` becomes
+    /// `"$HOME"/`, and the rest is quoted, so `~/my dir/x.env` is found.
+    /// (`shellQuoted` alone single-quotes a path that holds a space, tilde
+    /// included, and the file is then reported absent.)
+    static func remotePathWord(_ envFile: String) -> String {
+        guard envFile.hasPrefix("~/") else { return ClusterProvisioner.shellQuoted(envFile) }
+        let rest = String(envFile.dropFirst(2))
+        return "\"$HOME\"/'" + rest.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    /// The remote command that reads the installed file: whether the path is
+    /// a symbolic link, its state, its SHA-256 (by the same tools, in the
+    /// same order, as `bootstrap.sh`'s `env_file_digest`, so the digest a
+    /// plan records is the digest the script will check), its size in bytes,
+    /// then its bytes between two markers.
     ///
-    /// Read-only. `envFile` is passed through `shellQuoted`, which leaves a
-    /// leading `~` and a `$HOME` live for the remote shell to expand.
+    /// The bytes travel as BASE64. A file's own lines can hold anything — a
+    /// carriage return, an escape sequence, a line that reads like one of the
+    /// markers — and other output can land between the markers; base64 lines
+    /// hold none of that, and what is decoded is checked against the size and
+    /// the digest the site reported, so a read is either the file or
+    /// `unknown`.
     ///
-    /// ONE LINE, on purpose. It travels as a single quoted argument to
-    /// `bash -lc` through whatever the account's login shell is, and a login
-    /// shell of the csh family refuses a quoted string that spans lines.
+    /// Read-only. ONE LINE, on purpose: it travels as a single quoted
+    /// argument to `bash -lc` through whatever the account's login shell is,
+    /// and a login shell of the csh family refuses a quoted string that spans
+    /// lines.
     static func readCommand(envFile: String) -> String {
-        let file = ClusterProvisioner.shellQuoted(envFile)
+        let file = remotePathWord(envFile)
         let digest = [
             "if command -v sha256sum >/dev/null 2>&1; "
                 + "then d=$(sha256sum \"$f\" 2>/dev/null | awk '{print $1}')",
@@ -738,21 +926,33 @@ extension ClusterEnvironmentFileComparison {
                 + "then d=$(openssl dgst -sha256 \"$f\" 2>/dev/null | awk '{print $NF}')",
             "fi",
         ].joined(separator: "; ")
+        let encode = "if command -v base64 >/dev/null 2>&1; then base64 < \"$f\"; "
+            + "elif command -v openssl >/dev/null 2>&1; then openssl base64 < \"$f\"; fi"
         let present = [
-            "printf '\(stateMarker)present\\n'",
+            "printf '\\n\(stateMarker)present\\n'",
             "d=''",
             digest,
             "printf '\(digestMarker)%s\\n' \"$d\"",
+            "printf '\(bytesMarker)%s\\n' \"$(wc -c < \"$f\" | tr -d '[:space:]')\"",
             "printf '\(beginMarker)\\n'",
-            "cat \"$f\"",
+            encode,
             "printf '\\n\(endMarker)\\n'",
         ].joined(separator: "; ")
-        return "f=\(file); if [ -f \"$f\" ] && [ -r \"$f\" ]; then \(present); "
-            + "elif [ -e \"$f\" ]; then printf '\(stateMarker)unreadable\\n'; "
-            + "else printf '\(stateMarker)absent\\n'; fi"
+        // Every marker line begins on a line of its own, whatever a login
+        // profile printed before it without a newline.
+        return "f=\(file); if [ -L \"$f\" ]; then "
+            + "printf '\\n\(linkMarker)%s\\n' \"$(readlink \"$f\" 2>/dev/null)\"; fi; "
+            + "if [ -d \"$f\" ]; then printf '\\n\(stateMarker)directory\\n'; "
+            + "elif [ -f \"$f\" ] && [ -r \"$f\" ]; then \(present); "
+            + "elif [ -e \"$f\" ]; then printf '\\n\(stateMarker)unreadable\\n'; "
+            + "else printf '\\n\(stateMarker)absent\\n'; fi"
     }
 
     /// Read the answer to `readCommand`.
+    ///
+    /// Total, and never a guess: what is returned as `present` decoded
+    /// cleanly, is exactly as many bytes as the site said the file has, and
+    /// has the SHA-256 the site computed. Anything else is `unknown`.
     static func installedFile(
         from result: ClusterShellResult, envFile: String
     ) -> ClusterInstalledEnvironmentFile {
@@ -766,31 +966,71 @@ extension ClusterEnvironmentFileComparison {
                 reason: result.exitCode == 255
                     ? "the SSH connection failed, so \(envFile) was not read"
                     : "the site did not answer the read of \(envFile) "
-                        + "(exit \(result.exitCode))")
+                        + "(exit \(result.exitCode))",
+                cause: .connection)
         }
+        // A link's target is a path on the site, shown as such; an empty
+        // answer (no `readlink`) still says that it IS a link.
+        let linkTarget = value(linkMarker).map {
+            let target = displayable($0)
+            return target.isEmpty ? "an unreadable target" : target
+        }
+        let notIntact = "what arrived is not the file the site identified — it was cut "
+            + "short, mixed with other output, or changed while it was being read"
         switch state {
         case "absent":
-            return .absent
+            return .absent(linkTarget: linkTarget)
         case "present":
             guard let digest = value(digestMarker)?.lowercased(),
                 digest.count == 64, digest.allSatisfy(\.isHexDigit)
             else {
                 return .unknown(
                     reason: "\(envFile) exists, but the site has no sha256 tool "
-                        + "(sha256sum, shasum, or openssl) to identify it with")
+                        + "(sha256sum, shasum, or openssl) to identify it with",
+                    cause: .noDigestTool)
             }
-            guard let begin = result.lines.firstIndex(of: beginMarker),
+            guard let byteCount = value(bytesMarker).flatMap({ Int($0) }), byteCount >= 0,
+                let begin = result.lines.firstIndex(of: beginMarker),
                 let end = result.lines.lastIndex(of: endMarker), end > begin
             else {
-                return .unknown(reason: "the read of \(envFile) was cut short")
+                return .unknown(
+                    reason: "the read of \(envFile) was cut short", cause: .notIntact)
             }
-            var body = Array(result.lines[(begin + 1)..<end])
-            // The command prints one newline before the end marker, so a file
-            // that ends in a newline arrives with one empty line too many.
-            if body.last == "" { body.removeLast() }
-            return .present(text: body.joined(separator: "\n") + "\n", sha256: digest)
+            let encoded = result.lines[(begin + 1)..<end].joined()
+                .filter { !$0.isWhitespace }
+            if encoded.isEmpty, byteCount > 0 {
+                return .unknown(
+                    reason: "\(envFile) could not be read back: the site has no base64 "
+                        + "tool (base64 or openssl), or the read was cut short",
+                    cause: .notIntact)
+            }
+            guard let data = Data(base64Encoded: encoded) else {
+                return .unknown(
+                    reason: "the read of \(envFile) could not be decoded: \(notIntact)",
+                    cause: .notIntact)
+            }
+            guard data.count == byteCount else {
+                return .unknown(
+                    reason: "the read of \(envFile) returned \(data.count) byte(s) of a "
+                        + "file of \(byteCount): \(notIntact)",
+                    cause: .notIntact)
+            }
+            guard ClusterSupportPaths.sha256Hex(data) == digest else {
+                return .unknown(
+                    reason: "the read of \(envFile) does not have the digest the site "
+                        + "reported: \(notIntact)",
+                    cause: .notIntact)
+            }
+            return .present(
+                text: String(decoding: data, as: UTF8.self), sha256: digest,
+                linkTarget: linkTarget)
+        case "directory":
+            return .unknown(
+                reason: "\(envFile) is a directory, not a file", cause: .directory)
         default:
-            return .unknown(reason: "\(envFile) exists but is not a readable regular file")
+            return .unknown(
+                reason: "\(envFile) exists and this account cannot read it",
+                cause: .unreadable)
         }
     }
 }

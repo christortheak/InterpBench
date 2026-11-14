@@ -1238,7 +1238,7 @@ public struct ClusterProvisioningOperations: Sendable {
                 "bash", "-lc", ClusterEnvironmentFileComparison.readCommand(envFile: envFile),
             ])
         guard !argv.isEmpty else {
-            return .unknown(reason: "site has no SSH host configured")
+            return .unknown(reason: "site has no SSH host configured", cause: .connection)
         }
         // PRIVATELY: the file's lines may hold values nobody has masked yet,
         // so they are never teed into a transcript on screen.
@@ -1267,16 +1267,20 @@ public struct ClusterProvisioningOperations: Sendable {
         switch await readInstalledEnvironmentFile(site: site, envFile: envFile) {
         case .notApplicable:
             return ClusterEnvironmentFileReport(state: .notApplicable, path: envFile)
-        case .absent:
+        case .absent(let linkTarget):
             return ClusterEnvironmentFileReport(
-                state: .absent, path: envFile, renderSHA256: render.sha256)
-        case .unknown(let reason):
+                state: .absent, path: envFile, renderSHA256: render.sha256,
+                linkTarget: linkTarget)
+        case .unknown(let reason, let cause):
             return ClusterEnvironmentFileReport(
-                state: .unknown, path: envFile, renderSHA256: render.sha256, detail: reason)
-        case .present(let text, let digest):
-            return ClusterEnvironmentFileComparison.compare(
+                state: .unknown, path: envFile, renderSHA256: render.sha256, detail: reason,
+                cause: cause)
+        case .present(let text, let digest, let linkTarget):
+            var compared = ClusterEnvironmentFileComparison.compare(
                 installedText: text, installedSHA256: digest,
                 renderedText: render.text, renderSHA256: render.sha256, path: envFile)
+            compared.linkTarget = linkTarget
+            return compared
         }
     }
 

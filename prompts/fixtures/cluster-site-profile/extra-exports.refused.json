@@ -1,5 +1,17 @@
 {
-  "about": "environment.extraExports lists that both engines refuse, with the code, the sentence, and the repair each must give. Both engines decode a profile carrying each list and are held to these words, so a researcher is told the same thing by the Mac and by the Python client. Every name here is fictional.",
+  "about": "environment.extraExports lists that both engines refuse, with the code, the sentence, and the repair each must give, and names that both engines must ACCEPT. Both engines decode a profile carrying each list and are held to these words, so a researcher is told the same thing by the Mac and by the Python client. A name is a secret's when one of its _-separated components is TOKEN, SECRET, PASSWORD, PASSWD, CREDENTIAL, KEY, PASS, or PWD (or its plural), in any case; a name that ends in _PATH, _FILE, or _DIR is an indirection and is accepted. Every name here is fictional or a well-known public variable name.",
+  "accepted": [
+    "TOKENIZERS_PARALLELISM",
+    "PYTHON_KEYRING_BACKEND",
+    "HF_TOKEN_PATH",
+    "EXAMPLE_LAB_KEY_FILE",
+    "EXAMPLE_LAB_SECRETS_DIR",
+    "example_lab_token_path",
+    "MONKEY_MODE",
+    "EXAMPLE_PASSTHROUGH",
+    "EXAMPLE_AUTH_MODE",
+    "EXAMPLE_LAB_KEYBOARD"
+  ],
   "cases": [
     {
       "exports": [{"name": "HF_HOME", "value": "/work/example-lab/models"}],
@@ -23,13 +35,37 @@
       "exports": [{"name": "EXAMPLE_API_KEY", "value": "abc"}],
       "code": "extraExportNameSecret",
       "reason": "environment.extraExports names 'EXAMPLE_API_KEY', which looks like a secret (the name contains KEY). A secret never goes in the profile or in the environment file.",
-      "repairAction": "Remove the entry, and keep the value in a file on the site that only your account can read."
+      "repairAction": "Remove the entry, and keep the value in a file on the site that only your account can read. A variable that says where that file is may be declared: give it a name that ends in _PATH, _FILE, or _DIR."
     },
     {
       "exports": [{"name": "example_password", "value": "abc"}],
       "code": "extraExportNameSecret",
       "reason": "environment.extraExports names 'example_password', which looks like a secret (the name contains PASSWORD). A secret never goes in the profile or in the environment file.",
-      "repairAction": "Remove the entry, and keep the value in a file on the site that only your account can read."
+      "repairAction": "Remove the entry, and keep the value in a file on the site that only your account can read. A variable that says where that file is may be declared: give it a name that ends in _PATH, _FILE, or _DIR."
+    },
+    {
+      "exports": [{"name": "HF_TOKEN", "value": "abc"}],
+      "code": "extraExportNameSecret",
+      "reason": "environment.extraExports names 'HF_TOKEN', which looks like a secret (the name contains TOKEN). A secret never goes in the profile or in the environment file.",
+      "repairAction": "Remove the entry, and keep the value in a file on the site that only your account can read. A variable that says where that file is may be declared: give it a name that ends in _PATH, _FILE, or _DIR."
+    },
+    {
+      "exports": [{"name": "MYSQL_PWD", "value": "abc"}],
+      "code": "extraExportNameSecret",
+      "reason": "environment.extraExports names 'MYSQL_PWD', which looks like a secret (the name contains PWD). A secret never goes in the profile or in the environment file.",
+      "repairAction": "Remove the entry, and keep the value in a file on the site that only your account can read. A variable that says where that file is may be declared: give it a name that ends in _PATH, _FILE, or _DIR."
+    },
+    {
+      "exports": [{"name": "EXAMPLE_LAB_API_KEYS", "value": "abc"}],
+      "code": "extraExportNameSecret",
+      "reason": "environment.extraExports names 'EXAMPLE_LAB_API_KEYS', which looks like a secret (the name contains KEY). A secret never goes in the profile or in the environment file.",
+      "repairAction": "Remove the entry, and keep the value in a file on the site that only your account can read. A variable that says where that file is may be declared: give it a name that ends in _PATH, _FILE, or _DIR."
+    },
+    {
+      "exports": [{"name": "EXAMPLE_SMTP_PASS", "value": "abc"}],
+      "code": "extraExportNameSecret",
+      "reason": "environment.extraExports names 'EXAMPLE_SMTP_PASS', which looks like a secret (the name contains PASS). A secret never goes in the profile or in the environment file.",
+      "repairAction": "Remove the entry, and keep the value in a file on the site that only your account can read. A variable that says where that file is may be declared: give it a name that ends in _PATH, _FILE, or _DIR."
     },
     {
       "exports": [{"name": "2FAST", "value": "1"}],

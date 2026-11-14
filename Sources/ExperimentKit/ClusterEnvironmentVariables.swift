@@ -30,6 +30,16 @@ extension ClusterEnvironmentRenderer {
     /// are DERIVED rather than authored (`STEERLAB_SERVER_PROFILE`,
     /// `STEERLAB_EXECUTOR`): they follow from whether the site has a
     /// scheduler, so that is the field they name.
+    ///
+    /// BEFORE ADDING A NAME HERE: `environment.extraExports` refuses, when a
+    /// profile is decoded, any name in this table. A stored profile that
+    /// already carries the new name in `extraExports` — which is what the
+    /// documentation tells a researcher to do with a variable that has no
+    /// field yet — would stop decoding and appear under `unreadableFiles`.
+    /// The release that gives a variable its own field must therefore migrate
+    /// such an entry into that field when the profile is read (and say so in
+    /// the changelog). The same holds for the Python engine's
+    /// `DECLARED_VARIABLES`.
     public static let declaredVariables: [(variable: String, field: String)] = [
         ("STEERLAB_PREFIX", "environment.envPrefix"),
         ("PATH", "environment.envPrefix"),
@@ -125,31 +135,63 @@ extension ClusterEnvironmentRenderer {
         declaringFieldByVariable[variable]
     }
 
-    /// The fragments that make a variable's NAME look like a secret. A value
-    /// under such a name is masked wherever an environment file is shown, and
-    /// the name is refused in `environment.extraExports`: a secret never goes
-    /// in a profile or in the file rendered from it.
+    /// The fragments that make a variable's NAME look like a secret WHEN AN
+    /// ENVIRONMENT FILE IS SHOWN. A value under a name that contains one, in
+    /// any case, is masked. The test is deliberately liberal — `KEYRING` and
+    /// `AUTHOR` are caught too — because a wrongly masked value still has its
+    /// name and its profile field printed, and a wrongly shown one is a leak.
+    ///
+    /// This is NOT the test `environment.extraExports` refuses a name by:
+    /// that one is precise (`secretWord(inDeclaredName:)`), so that what a
+    /// plan tells a person to declare can be declared.
     public static let secretLikeNameFragments = [
-        "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "KEY",
+        "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "KEY", "PASS", "PWD", "AUTH",
     ]
 
     /// The first fragment that makes `name` look like a secret, in any case;
-    /// nil when it does not.
+    /// nil when it does not. For display only.
     public static func secretLikeFragment(inName name: String) -> String? {
         let upper = name.uppercased()
         return secretLikeNameFragments.first { upper.contains($0) }
     }
 
+    /// Whether a value under `name` is masked wherever a file is shown.
     public static func isSecretLikeName(_ name: String) -> Bool {
         secretLikeFragment(inName: name) != nil
     }
 
+    /// The words that make a name a secret's WHEN IT IS DECLARED in
+    /// `environment.extraExports`. A name is refused there when one of its
+    /// `_`-separated components is one of these words (or its plural), in any
+    /// case — so `HF_TOKEN` and `MYSQL_PWD` are refused, and
+    /// `TOKENIZERS_PARALLELISM` and `PYTHON_KEYRING_BACKEND` are not.
+    public static let secretNameWords = [
+        "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "KEY", "PASS", "PWD",
+    ]
+
+    /// A name that ends in one of these is an INDIRECTION — it says where a
+    /// secret is kept, and is not one — and may be declared: `HF_TOKEN_PATH`.
+    public static let indirectionNameSuffixes = ["_PATH", "_FILE", "_DIR"]
+
+    /// The word that makes `name` a secret's, by the precise rule
+    /// `environment.extraExports` refuses by; nil when the profile may
+    /// declare it. Identical on the Python engine
+    /// (`secret_word_in_declared_name`), and pinned by
+    /// `extra-exports.refused.json`.
+    public static func secretWord(inDeclaredName name: String) -> String? {
+        let upper = name.uppercased()
+        if indirectionNameSuffixes.contains(where: { upper.hasSuffix($0) }) { return nil }
+        let components = Set(upper.split(separator: "_").map(String.init))
+        return secretNameWords.first { components.contains($0) || components.contains($0 + "S") }
+    }
+
     /// Shapes a VALUE can have that mark it as a credential whatever its
-    /// variable is called: the prefixes common API tokens carry, and a
-    /// private-key header. The name test above is the rule; this is a second
+    /// variable is called: the prefixes common API tokens carry, a
+    /// private-key header, a user and password inside a URL, and a long run
+    /// of hexadecimal. The name test above is the rule; this is a second
     /// fence behind it, for a site that keeps a token under a name with none
-    /// of the fragments. It can only mask MORE — a path that happens to look
-    /// like a token is hidden, and its variable and field are still named.
+    /// of the fragments. It can only mask MORE — a value that merely looks
+    /// like one is hidden, and its variable and field are still named.
     static let credentialValuePatterns = [
         #"(^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}"#,
         #"(^|[^A-Za-z0-9])ghp_[A-Za-z0-9]{20,}"#,
@@ -157,13 +199,35 @@ extension ClusterEnvironmentRenderer {
         #"(^|[^A-Za-z0-9])AKIA[0-9A-Z]{16}([^A-Za-z0-9]|$)"#,
         #"(^|[^A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{10,}"#,
         #"-----BEGIN [A-Z ]*PRIVATE KEY-----"#,
+        // `scheme://user:password@host` — a proxy or a package index.
+        #"://[^/\s:@]+:[^/\s@]+@"#,
+        // A long run of hexadecimal: a digest-shaped key.
+        #"(^|[^0-9A-Fa-f])[0-9A-Fa-f]{32,}([^0-9A-Fa-f]|$)"#,
     ]
+
+    /// A long run of base64 characters that mixes upper case, lower case, and
+    /// digits: an opaque key. `/` is left out of the run so that a long path
+    /// is not one, and the mix keeps a long hyphenated word from being one.
+    static func holdsLongOpaqueRun(_ value: String) -> Bool {
+        var remaining = value.startIndex..<value.endIndex
+        while let match = value.range(
+            of: #"[A-Za-z0-9+_=-]{40,}"#, options: .regularExpression, range: remaining)
+        {
+            let run = value[match].unicodeScalars
+            let upper = run.contains { ("A"..."Z").contains($0) }
+            let lower = run.contains { ("a"..."z").contains($0) }
+            let digit = run.contains { ("0"..."9").contains($0) }
+            if upper, lower, digit { return true }
+            remaining = match.upperBound..<value.endIndex
+        }
+        return false
+    }
 
     /// Whether `value` has the shape of a credential.
     public static func looksLikeCredential(_ value: String) -> Bool {
         credentialValuePatterns.contains {
             value.range(of: $0, options: .regularExpression) != nil
-        }
+        } || holdsLongOpaqueRun(value)
     }
 
     /// Whether `value` holds a `NAME=` whose name looks like a secret — text
@@ -263,14 +327,16 @@ extension ClusterSiteProfile {
                         + "as \(declaring).",
                     repairAction: "Set \(declaring) instead, and remove the entry.")
             }
-            if let fragment = ClusterEnvironmentRenderer.secretLikeFragment(inName: name) {
+            if let word = ClusterEnvironmentRenderer.secretWord(inDeclaredName: name) {
                 return ExtraExportRefusal(
                     code: "extraExportNameSecret",
                     reason: "\(field) names '\(name)', which looks like a secret (the name "
-                        + "contains \(fragment)). A secret never goes in the profile or in "
+                        + "contains \(word)). A secret never goes in the profile or in "
                         + "the environment file.",
                     repairAction: "Remove the entry, and keep the value in a file on the "
-                        + "site that only your account can read.")
+                        + "site that only your account can read. A variable that says where "
+                        + "that file is may be declared: give it a name that ends in _PATH, "
+                        + "_FILE, or _DIR.")
             }
             guard seen.insert(name).inserted else {
                 return ExtraExportRefusal(

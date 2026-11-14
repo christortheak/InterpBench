@@ -24,7 +24,18 @@ private actor RecordingShell: ClusterShellRunner {
     /// What the read finds, in order: each element is the file's text, or nil
     /// for "no file installed". The last one repeats.
     func installEnvironmentFiles(_ texts: [String?]) {
-        installedFiles = texts.map(Self.readAnswer)
+        installedFiles = texts.map { Self.readAnswer($0) }
+    }
+
+    /// The path is a symbolic link to `target`; `text` is what it points at
+    /// (nil: the target is not there).
+    func installEnvironmentFileLink(to target: String, text: String?) {
+        installedFiles = [Self.readAnswer(text, linkTarget: target)]
+    }
+
+    /// The read answers with exactly these lines.
+    func answerEnvironmentFileRead(lines: [String]) {
+        installedFiles = [ClusterShellResult(exitCode: 0, lines: lines)]
     }
 
     /// The read fails outright (exit `code`, no answer).
@@ -32,18 +43,9 @@ private actor RecordingShell: ClusterShellRunner {
         installedFiles = [ClusterShellResult(exitCode: code)]
     }
 
-    static func readAnswer(_ text: String?) -> ClusterShellResult {
-        guard let text else {
-            return ClusterShellResult(exitCode: 0, lines: ["STEERLAB_ENV_FILE_STATE=absent"])
-        }
-        return ClusterShellResult(
-            exitCode: 0,
-            lines: [
-                "STEERLAB_ENV_FILE_STATE=present",
-                "STEERLAB_ENV_FILE_SHA256=" + ClusterSupportPaths.sha256Hex(Data(text.utf8)),
-                "STEERLAB_ENV_FILE_BEGIN",
-            ] + text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-                + ["STEERLAB_ENV_FILE_END"])
+    static func readAnswer(_ text: String?, linkTarget: String? = nil) -> ClusterShellResult {
+        ClusterShellResult(
+            exitCode: 0, lines: environmentFileReadAnswer(text, linkTarget: linkTarget))
     }
 
     private func answerRead(_ argv: [String]) -> ClusterShellResult {
@@ -883,8 +885,59 @@ struct ClusterProvisioningOperationsTests {
         #expect(await shell.environmentFileReads().count == 1)
         #expect(await shell.privateReadCount() == 1)
         #expect(await shell.callCount() == 1)
-        let read = try #require(await shell.environmentFileReads().first?.last)
-        #expect(read.contains("~/steerlab-cluster.env"))
+        // …and it is a read of THIS site's environment file, by exactly the
+        // read command: the whole remote word is the one composed for the
+        // default path, so a read of any other path fails here.
+        let read = try #require(await shell.environmentFileReads().first)
+        #expect(
+            read
+                == ClusterProvisioner.sshRemoteArgv(
+                    site: site(),
+                    remoteWords: [
+                        "bash", "-lc",
+                        ClusterEnvironmentFileComparison.readCommand(
+                            envFile: "~/steerlab-cluster.env"),
+                    ]))
+        #expect(
+            ClusterEnvironmentFileComparison.readCommand(envFile: "~/steerlab-cluster.env")
+                .hasPrefix(#"f="$HOME"/'steerlab-cluster.env'; "#))
+    }
+
+    /// The read is made of the path the plan is FOR. With `--env-file`, that
+    /// is the path it names — in the plan, and again in the apply's check —
+    /// and never the default.
+    @Test func theInstalledFileIsReadAtThePathThePlanIsFor() async throws {
+        var configuration = onSSHHost(replace: true)
+        configuration.bootstrapEnvFile = "~/site files/lab.env"
+        let expected = ClusterProvisioner.sshRemoteArgv(
+            site: site(),
+            remoteWords: [
+                "bash", "-lc",
+                ClusterEnvironmentFileComparison.readCommand(envFile: "~/site files/lab.env"),
+            ])
+        let digest = Self.digest(Self.handKeptEnvironment)
+        let shell = RecordingShell([
+            ClusterShellResult(
+                exitCode: 0,
+                lines: [
+                    reportLine(step: "planned", outcome: "replaced", installed: digest)
+                ])
+        ])
+        await shell.installEnvironmentFiles([Self.handKeptEnvironment])
+        let operations = ClusterProvisioningOperations(
+            shell: shell, secrets: RecordingSecretStore())
+        let plan = await operations.bootstrapPlan(site: site(), configuration: configuration)
+        #expect(plan.environmentFile?.path == "~/site files/lab.env")
+        #expect(await shell.environmentFileReads() == [expected])
+        #expect(expected.last?.contains("site files/lab.env") == true)
+        #expect(expected.last?.contains("steerlab-cluster.env") == false)
+
+        _ = try? await operations.bootstrapApply(
+            site: site(), configuration: configuration, reviewedPlanHash: plan.planHash,
+            expectedInstalledEnvironment: plan.expectedInstalledEnvironment)
+        #expect(await shell.environmentFileReads().first == expected)
+        #expect(await shell.environmentFileReads().allSatisfy { $0 == expected })
+        #expect(await shell.environmentFileReads().count >= 2)
     }
 
     /// **A1.** A file that IS the render: nothing to install, and the plan
@@ -918,9 +971,9 @@ struct ClusterProvisioningOperationsTests {
         #expect(file.disposition == .keep)
         #expect(file.installedSHA256 == Self.digest(Self.handKeptEnvironment))
         #expect(file.onlyOnSite.map(\.name) == ["STEERLAB_MAX_LOADED_MODELS", "EXAMPLE_API_TOKEN"])
-        #expect(file.onlyOnSite.map(\.profileField) == [
-            "environment.extraExports", "environment.extraExports",
-        ])
+        // The token's name is a secret's: the profile does not carry it, and
+        // nothing says to declare it.
+        #expect(file.onlyOnSite.map(\.profileField) == ["environment.extraExports", nil])
         #expect(file.changed.map(\.name) == ["HF_HOME"])
         #expect(file.changed.first?.profileField == "constraints.storageRoots.hfCache")
         #expect(file.changed.first?.siteValue == #""/work/lab/models""#)

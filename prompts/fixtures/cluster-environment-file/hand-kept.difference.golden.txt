@@ -1,9 +1,10 @@
-  installed sha256 f1d821365d268c9c4f63c7f130bf5e4711f67b632e26860db2e73e17cf0e127c
+  installed sha256 14a157ae20b0b5dd4959ad896fc4fedbf6915efd759df93543681f4b7fd7768f
   render    sha256 b8661fad43e80e993f0086759806d4849b63c40721ac91446dc4010f64b1fd2f
-  set on the site, not declared by the profile (3):
+  set on the site, not declared by the profile (4):
     STEERLAB_MAX_LOADED_MODELS=3 — declare it in environment.extraExports
     STEERLAB_LENS_LIBRARY_ROOT="/work/examplelab/lenses" — declare it as constraints.storageRoots.lensLibrary
-    EXAMPLE_PROVIDER_API_KEY=<masked> — declare it in environment.extraExports
+    EXAMPLE_PROVIDER_API_KEY=<masked> — the profile does not carry it (its name is a secret's): a replacement drops it from the file, and the old file is kept beside the new one
+    TOKENIZERS_PARALLELISM=<masked> — declare it in environment.extraExports; its value is not shown here
   set by the profile's render, not on the site (20):
     STEERLAB_METADATA_REQUIRES_LOCAL_FS=1 (constraints.storage.metadataRequiresLocalFilesystem)
     STEERLAB_SLURM_SCRATCH_GRES="lscratch:100" (constraints.storage.nodeScratchGres)

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "name": "Example HPC (v2 extra exports)",
-  "notes": "FICTIONAL site that declares four variables of its own in environment.extraExports and almost nothing else. The render must state them after the profile's own variables, under a comment, in the order listed: double-quoted by default (so $HOME expands when the site sources the file), single-quoted where literal is true, with quotes inside a value escaped. v2-neutral is the same site without the field, and renders none of these lines.",
+  "notes": "FICTIONAL site that declares six variables of its own in environment.extraExports and almost nothing else. The render must state them after the profile's own variables, under a comment, in the order listed: double-quoted by default (so $HOME expands when the site sources the file, and a leading ~/ is written $HOME/ because a tilde does not expand inside double quotes), single-quoted where literal is true, with quotes inside a value escaped. Two names hold a secret word without being a secret's (TOKENIZERS_PARALLELISM, EXAMPLE_LAB_TOKEN_PATH) and are accepted. v2-neutral is the same site without the field, and renders none of these lines.",
   "transport": {
     "kind": "ssh",
     "host": "slurm.example.edu",
@@ -34,6 +34,14 @@
       {
         "name": "EXAMPLE_LAB_NOTE",
         "value": "the lab's \"shared\" queue, not anyone's own"
+      },
+      {
+        "name": "TOKENIZERS_PARALLELISM",
+        "value": "false"
+      },
+      {
+        "name": "EXAMPLE_LAB_TOKEN_PATH",
+        "value": "~/.example-lab/token"
       }
     ]
   }

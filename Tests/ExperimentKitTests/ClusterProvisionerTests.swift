@@ -38,18 +38,7 @@ private actor ScriptedProvisionRunner: ProvisionCommandRunner {
 
     /// Install `text` as the site's environment file (nil: none installed).
     func installEnvironmentFile(_ text: String?) {
-        guard let text else {
-            installedEnvironmentFile = Response(lines: ["STEERLAB_ENV_FILE_STATE=absent"])
-            return
-        }
-        installedEnvironmentFile = Response(
-            lines: [
-                "STEERLAB_ENV_FILE_STATE=present",
-                "STEERLAB_ENV_FILE_SHA256="
-                    + ClusterSupportPaths.sha256Hex(Data(text.utf8)),
-                "STEERLAB_ENV_FILE_BEGIN",
-            ] + text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-                + ["STEERLAB_ENV_FILE_END"])
+        installedEnvironmentFile = Response(lines: environmentFileReadAnswer(text))
     }
 
     func recordedCalls() -> [[String]] { calls }
