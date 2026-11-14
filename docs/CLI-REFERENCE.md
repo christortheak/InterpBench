@@ -2681,13 +2681,13 @@ id fails with the stable code `unknownSite`.
 | `submit-bundle` | **`--verb` is required**. The request waits up to an hour for the server's answer, which comes only after it has measured every task prompt; a submission that was sent and never answered is `submitOutcomeUnknown` (`pending`, exit 12), never a failure, with the repair to look with `remote jobs` (`result.repeatIsSafe` says whether this server answers the same command with the same flags with the job the first request created, `cluster.submissionKey`; the key is derived from what the staged study contains and every flag, never its packaging time, and a command from the other client is a different request). A success answer this client cannot read is unknown too; a request whose connection was never made (refused, or timed out before it connected, as the request's network timings show) is an ordinary failure. An `alreadySubmitted` answer says so, with a split run's held parts as they are now (`result.alreadySubmitted`, `changed: false`). Without `--executor`, a verb that loads a model gets the server's own executor (`capabilities.profile.executor`: `slurm` on a cluster, `local` on a workstation), and `analyze` and `verify`, which load none, get `local` (the controller). Until 2026-10-20 the default was always `local`, which ran model verbs inside a cluster controller's CPU allocation. `--executor local` for a model verb on a Slurm server warns on stderr. When the server's executor cannot be read, the verb refuses and says to pass `--executor`. The envelope echoes `result.executorSource`: `flag`, `serverProfile`, `loadsNoModel`, or `fallback` (the server declares none). Empty resource values are dropped. `--parallel <n>` fans a Slurm run out across N GPU jobs — see below. `--sample-per-condition <n> --sample-seed <s>` submit a seeded subsample coding (`--verb evaluate` only, both or neither; §3.5), echoed at `result.samplePerConditionRequested` / `result.sampleSeedRequested`. |
 | `jobs` | Job list as JSON. |
 | `status` | `GET /api/jobs/{id}/status` (capability `cluster.jobStatus`): one read that returns. `result.response.scheduler` is the scheduler's view in fixed fields, read through the site's configured `sacct`/`squeue` names — for a waiting job its `reason` and `expectedStartAt`; for a running or ended one `startedAt`, `nodeList`, `elapsed`, `timeLimit`, `walltimeRemainingSeconds`, `endedAt`, `exitCode`. `progress` counts records written the way a resume counts them (`recordsWritten`, `lastRecordAt`) out of `recordsExpected`, exact from a shard's stamp (`shardStamp`) or the submission's planning figure (`preflightEstimate`). `schedulerOutcome` is the scheduler's own word for an ending or interruption that came from outside the job's code (`TIMEOUT`, `OUT_OF_MEMORY`, `PREEMPTED`, `NODE_FAIL`, `CANCELLED` — by a person, SteerLab, or an administrator — `BOOT_FAIL`, `DEADLINE`), beside the unchanged `status` and never on a success; `schedulerOutcomeNote` says it as "The scheduler recorded …", names a cancel SteerLab asked for, and does not call a requeued job ended. `deathDetail` is the scheduler's sentence for a job that ended, from the same accounting row. A split run's parent answers each part under `shards`, asked about at once; the read answers within about 30 seconds, and a part the scheduler did not answer for in time carries `scheduler.timedOut`. A part SteerLab holds because the cluster's job limit is reached (issue #12) reads `pending` with `held` (`reason` `clusterJobLimit`, `since`, the scheduler's `schedulerMessage`) and `heldNote` ("held by SteerLab: the cluster's job limit is reached; it is submitted when a slot frees"), has no scheduler view yet, and the parent's `notes` count the held parts. CONFIGURING reads as starting (its start is real); SUSPENDED shows no remaining time. Only jobs in the server's store: an unknown id is `notFound`/66, an id that could name anything but a job is `usage`/64 before any request, and an engine without the read is `jobStatusUnsupported`/65. |
-| `logs` | Streams the job log until the job ends. With `--json` the lines still go to stderr as they arrive, and the envelope that follows the stream carries them (0.9.25): `result.lines` is the last lines streamed, at most 1000, `result.lineCount` is how many arrived in all, and `result.truncated` says whether earlier ones were let go. Before 0.9.25 the envelope held the job id and none of the log. `--tail N` (1–1000) instead prints the last N controller lines and the tails of the job's own `slurm-<id>.out` and `.err` (each read from at most 256 KiB at the end of the file; a missing file says so) and exits — `GET /api/jobs/{id}/log-tail`, capability `cluster.jobLogTail`, same refusals as `status`. `--tail` is the read for an agent: the stream returns only when the job ends. |
+| `logs` | Streams the job log until the job ends. With `--json` the lines still go to stderr as they arrive, and the envelope that follows the stream carries them (0.9.25): `result.lines` is the last lines streamed, at most 1000, `result.lineCount` is how many arrived in all, and `result.truncated` says whether earlier ones were let go. Before 0.9.25 the envelope held the job id and none of the log. When the stream fails partway, the answer is the error, and it does not carry the lines already printed. `--tail N` (1–1000) instead prints the last N controller lines and the tails of the job's own `slurm-<id>.out` and `.err` (each read from at most 256 KiB at the end of the file; a missing file says so) and exits — `GET /api/jobs/{id}/log-tail`, capability `cluster.jobLogTail`, same refusals as `status`. `--tail` is the read for an agent: the stream returns only when the job ends. |
 | `cancel` | Prints `cancel requested`. |
 | `fetch` | `--out` defaults to `.`. |
 | `import` | Default `--out .steerlab-downloads`. Verifies the hash, imports into local `runs/`, and runs the model-revision adoption reconciliation. |
 | `import-chain` | Whole-chain import: the pipeline ledger dir plus every `stageResults` run dir, each packaged on the server (`POST /api/bundles/evidence`), downloaded, hash-verified, and imported with **verified reuse** — see below. Exit 1 only if a directory actually FAILED. |
 | `variants` | Server-side variant list. |
-| `chat` | `--max-tokens` 512, `--prompt-mode` `chatAssistant`; `--variant` and `--prompt` are both required. The reply is printed as it streams, and with `--json` the envelope carries it whole as `result.completion` (0.9.25; before it the envelope named the variant and not what it said). |
+| `chat` | `--max-tokens` 512, `--prompt-mode` `chatAssistant`; `--variant` and `--prompt` are both required. The reply is printed as it streams, and with `--json` the envelope carries it whole as `result.completion` (0.9.25; before it the envelope named the variant and not what it said). When the stream fails partway, the answer is the error, and it does not carry the text already printed. |
 
 **`submit-bundle --parallel <n>` — the multi-GPU fan-out, headless** (2026-08-28;
 the client and server have shared it since 2026-07-22, and until now only the
@@ -2978,10 +2978,10 @@ Every verb above also accepts `--json` and `--help`. `--site <id>` is required w
 | `bootstrap plan` | Renders the dry run and prints the plan it renders — the materialization line, the exact composed command, and `bootstrap.sh`'s one line per step — then `planHash`. `--json` carries the same lines as `planTranscript`, without the script's trailing JSON report. The review is **durable** — persisted so a later process (or `ensure`) honours it. |
 | `bootstrap apply` | Runs only against the exact reviewed plan; a stale or missing hash refuses **before any command runs** (§3.9.4). On a Slurm site it **submits, records the job, and then polls it** with short separate commands — never one held-open session. A job that is still queued comes back `pending`: rerun the same command to resume following it (nothing is resubmitted). |
 | `bootstrap status` | Environment absent/valid/invalid/unknown. |
-| `validate` | Remote `steerlab-server profile validate --json`. **Every warning and every failure is named** (0.9.25, public issue #19): the message lists the checks (`profile validate passed with 2 warning(s): transfer, quotaCommand`), `advisoryDetails` carries each one as fields (the engine's check name as `code`, `severity`, what it found as `message`, the engine's `repairAction`, and `path` where the check is about one), and `advisories` carries the same findings as sentences, which the text output prints as `ADVISORY:` lines. Before 0.9.25 the answer was the count and an empty `advisories`. Warnings leave the state `ready` (exit 0); a failure is `failed` (exit 70) with `error.code` `validateFailed`, and its `repairAction` points at the failures' own repairs. The same findings ride on every verb that reports the `profileValidation` layer: `status --refresh`, `diagnose`, `ensure`, `plan`, and `connect`. An engine older than 0.9.25 sends no repairs: the findings are still named, each without a `repairAction`, and the message says the engine names none. An engine that does not answer `--json` is read from its text lines, the same way. The verb reads the site and changes nothing, and reports `changed: false` (it reported `true` before 0.9.25). See §3.9.3. |
+| `validate` | Remote `steerlab-server profile validate --json`. **Every warning and every failure is named** (0.9.25, public issue #19): the message lists the checks (`profile validate passed with 2 warning(s): transfer, quotaCommand`), `advisoryDetails` carries each one as fields (the engine's check name as `code`, `severity`, what it found as `message`, the engine's `repairAction`, and `path` where the check is about one), and `advisories` carries the same findings as sentences, which the text output prints as `ADVISORY:` lines. Before 0.9.25 the answer was the count and an empty `advisories`. Warnings leave the state `ready` (exit 0); a failure is `failed` (exit 70) with `error.code` `validateFailed`, and its `repairAction` points at the failures' own repairs. The same findings ride on every verb that runs the validation and reports the `profileValidation` layer: `status --refresh`, `diagnose`, `ensure`, and `connect`. (`plan` runs nothing, so from the command line its layer is `notRun` and it names no finding.) An engine older than 0.9.25 sends no repairs: the findings are still named, each without a `repairAction`; the message says the engine names none, whether the validation passed or failed, and so does a sentence at the end of `advisories` on every verb that reports the layer. An engine that does not answer `--json` is read from its text lines, the same way. **Output that cannot be read is never a pass.** The report is found among the lines a login shell prints, around a banner, a stray brace, or a line from another stream. Where nothing can be read, the answer is the client's own finding, with the last lines of the output and a repair: with exit code 0 it is the warning `profileValidateUnreadable` (the engine found no failure, and its warnings are not known; the state stays `ready`), and otherwise the failure `profileValidateDidNotReport`. A report that lists a failed check fails the validation whatever the exit code, and an error beside a report that lists none is the failure `profileValidateExitedNonzero`. The verb reads the site and changes nothing, and reports `changed: false` (it reported `true` before 0.9.25). See §3.9.3. |
 | `controller start` | Reconciles first, then **submits and returns**. Never waits on the queue. Refuses to submit a second job when one is running, queued, or unreadable. `--render-only` is the render half alone: it refreshes `<metadataRoot>/controller-job.sbatch` from the deployed template and stops before `sbatch` — see §3.9.7. |
 | `controller status` | Scheduler state + `serverd.host` + the log path. |
-| `controller logs` | `tail -n 200` (`-f` with `--follow`) of the controller job's log. The text output prints the lines. With `--json` the envelope carries them as `logLines`, oldest first, beside `logPath` and `logLineCount` (0.9.25, public issue #20; before it the envelope had the path and the count, and not the lines). A tail of exactly 200 lines says in `message` that earlier lines are in the file. A log that cannot be read is `degraded` (exit 13), with what `tail` said in `message` and no `logLines`. **`--follow --json` is refused** (`followWithJSON`, exit 64): following prints lines until it is interrupted, so it cannot be one document. Run the verb without `--follow` and repeat it to read newer lines, or drop `--json` to follow the log in a terminal. |
+| `controller logs` | The last 200 lines of the controller job's log (`tail -n 201`, one more than is carried, to learn whether there are earlier lines; `tail -n 200 -f` with `--follow`). The text output prints the lines. With `--json` the envelope carries them as `logLines`, oldest first, beside `logPath` and `logLineCount` (0.9.25, public issue #20; before it the envelope had the path and the count, and not the lines). `logTruncated` says whether the log holds lines before those: it is `true` only when the extra line came back, the oldest line is then dropped, and `message` says that earlier lines are in the file. The text output prints the same lines the envelope carries. A log that cannot be read is `degraded` (exit 13), with what `tail` said in `message` and no `logLines`. **`--follow --json` is refused** (`followWithJSON`, exit 64): following prints lines until it is interrupted, so it cannot be one document. Run the verb without `--follow` and repeat it to read newer lines, or drop `--json` to follow the log in a terminal. |
 | `controller stop` | `scancel` the recorded job. |
 | `controller adopt` | **Beyond the v1 lifecycle contract.** Records a hand-started controller after verifying it — see §3.9.5. |
 | `tunnel open` | Installs or **adopts** the local forward. Refuses when the controller has published no trustworthy node record. |
@@ -3086,7 +3086,8 @@ optionals: `operationID`, `siteID`, `siteName`, `target`, `step`,
 `retryAfterSeconds`, `nextAction`, `endpoint`, `tokenAvailable`, `tokenSource`,
 `serverBuild`, `schedulerJobID`, `schedulerState`, `layers`, `plan`, `blockers`,
 `advisories`, `advisoryDetails`, `sites`, `command`, `planHash`,
-`planTranscript`, `logPath`, `logLines`, `logLineCount`, `outputPath`,
+`planTranscript`, `logPath`, `logLines`, `logLineCount`, `logTruncated`,
+`outputPath`,
 `operations`, `preview`, `error`.
 
 `advisories` is an array of sentences: findings that do not stop work and that
@@ -3097,7 +3098,7 @@ objects, so that nothing an agent needs is only in a sentence:
 | Key | Meaning |
 |---|---|
 | `layer` | The layer that reported it, as `layers` names it (`profileValidation`). |
-| `code` | A stable id to match on. For a profile-validation finding it is the engine's check name (`transfer`, `slurm:gres`, `quotaCommand`, …). `profileValidateDidNotReport` is the client's own: the remote command ended without a report. |
+| `code` | A stable id to match on. For a profile-validation finding it is the engine's check name (`transfer`, `slurm:gres`, `quotaCommand`, …; the four scheduler commands are `slurm:submit`, `slurm:query`, `slurm:accounting`, and `slurm:cancel` at every site). Three are the client's own: `profileValidateDidNotReport` (the remote command ended with an error and nothing it printed could be read), `profileValidateUnreadable` (it ended without one and nothing it printed could be read), and `profileValidateExitedNonzero` (its report lists no failed check and it still ended with an error). |
 | `severity` | `warning` or `failure`. |
 | `message` | What was found. |
 | `repairAction` | How to repair it, whole, with this site's id in the commands it names. Omitted when the engine sent none. |
@@ -3107,10 +3108,21 @@ Each entry of `advisoryDetails` is also a sentence in `advisories` (`profile
 validation warning, transfer: … — repair: …`). Several repairs end with the
 same sentences, which say how a changed profile field reaches the site;
 `advisories` gives that ending once, as its own entry after the findings, and
-each `repairAction` carries it whole. `diagnose --redact` redacts both.
+each `repairAction` carries it whole. Findings that carry no repair at all are
+followed by one sentence that says the engine on the site names none.
+
+`diagnose --redact` redacts both. It replaces whole, wherever they occur in the
+report, the path each finding is about (`<runRoot path>`) and the storage
+roots the site's profile declares (`<storageRoots.run>`), and then applies the
+general rule (`user@` and the name after `/home/`, `/Users/`, `/scratch/`, or
+`/work/`), which stops a name at the punctuation that follows it. A root the
+profile writes with `$HOME` or `~` cannot be matched in a report, where it
+appears expanded; a finding's own path is the expanded one.
 
 `logLines` and `logLineCount` (from `cluster controller logs` only) are the
-lines read from the log at `logPath`, oldest first, and how many.
+lines read from the log at `logPath`, oldest first, and how many: at most the
+last 200. `logTruncated` is `true` when the log holds lines before them, and
+`false` when these are the whole log.
 
 `planTranscript` (from `cluster bootstrap plan` only) is the dry run that
 `planHash` approves, one string per line: the materialization line, the exact
@@ -3187,9 +3199,11 @@ callers, and both come from the same vocabulary:
   *reported* rather than duplicated (durably — the check survives process exit);
   otherwise exactly one visible Terminal opens. Terminal-window spam is a bug,
   not a retry strategy.
-- **`controller logs --follow` in `--json` mode sends the log lines to stderr**
-  so stdout keeps carrying exactly one JSON document. In human mode they go to
-  stdout.
+- **`controller logs --follow` with `--json` is refused** (`followWithJSON`,
+  exit 64). Following prints lines until it is interrupted, so it cannot be
+  one JSON document. Without `--follow`, `--json` carries the last 200 lines
+  as `logLines`, and the verb can be run again to read newer ones; without
+  `--json`, `--follow` prints the lines to stdout as they arrive.
 - **`status` reports what is true, not what you are allowed to do.** It plans
   with every mutation permitted, so it never answers `needsApproval`.
 - **A second process observes rather than duplicates.** A per-site `flock` means
@@ -4715,7 +4729,30 @@ a check that did not pass, the route once after the checks, and the two counts
 last. The repair is written beside the check in `api/profile.py`, and a test
 changes each named field in a committed profile to confirm that it is the field
 that renders the variable. `steerlab-cli cluster validate` reads the `--json`
-form (§3.9.1).
+form (§3.9.1), and `GET /api/profile/validate` returns the same report.
+
+The route, in the order it is carried out: export the profile, edit the file,
+and import it with `--force`; run `cluster bootstrap plan`, which shows how the
+site's environment file differs from the profile; an environment file already
+on the site is kept unless the plan is made with `--replace-env-file`, so make
+that plan, review the difference, and apply it (the old file is kept beside
+the new one); a controller that is already running keeps the environment it
+started with until it next starts. An engine with no site profile behind it
+sets the variable where the engine is started.
+
+A check's `name` is the code a client matches on, and is the same at every
+site. The four scheduler commands are `slurm:submit`, `slurm:query`,
+`slurm:accounting`, and `slurm:cancel`, whatever the commands are called (the
+message names the command); before 0.9.25 they were named for the command.
+`serviceRole` (0.9.25) fails for a `STEERLAB_SERVICE_ROLE` other than `runner`
+or `workbench`, which the engine refuses to start with. Two checks that warned
+on every cluster site now pass and say what is so: `auth`, where
+`STEERLAB_AUTH_MODE` is not set (the site's environment file never sets it; the
+controller job runs in token mode, and `serve` chooses it by default), and
+`assetRoot`, where no asset folder is declared (the engine needs none). `auth`
+still warns for a mode set to `none`, for a word that is not a mode, and for
+`STEERLAB_DEV_OPEN_LOOPBACK`. The repair for a missing token never replaces a
+token: its command writes one only where the token file is missing or empty.
 
 `housekeeping status --refresh` recomputes rather than reading the cached
 report. `maintenance set --file` reads a JSON file that is either
