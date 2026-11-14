@@ -2220,27 +2220,48 @@ struct ClusterCLIRunnerTests {
     }
 
     /// `diagnose --redact` is pasted into issues. The environment-file block
-    /// carries the site's own paths, so it is redacted like everything else,
-    /// and stays diagnosable: names, fields, and digests survive.
+    /// carries the site's own values, so under redaction every value is one
+    /// placeholder, and the block stays diagnosable: names, fields, digests,
+    /// and counts survive.
     @Test func diagnoseRedactsTheEnvironmentFileBlock() async throws {
         let harness = try makeHarness(
             "env-redact", storedToken: Self.secretToken, tunnel: .up(localPort: 8712))
         await scriptHealthySite(harness)
         try seedControllerJob(harness)
         await installEnvironmentFile(harness, Self.handKeptEnvironment)
+        let plain = await harness.runner.run(invocation(harness, .diagnose))
         let redacted = await harness.runner.run(invocation(harness, .diagnose, redact: true))
         let text = try redacted.envelope.jsonText()
-        #expect(!text.contains("/scratch/someone/"))
-        #expect(text.contains("/scratch/<user>"))
+        #expect(!text.contains("someone"))
+        #expect(!text.contains("old-ws"))
         let file = try #require(redacted.envelope.environmentFile)
+        let shown = try #require(plain.envelope.environmentFile)
         #expect(file.changed.first?.name == "STEERLAB_ROOT")
-        #expect(file.changed.first?.siteValue == #""/scratch/<user>/old-ws""#)
+        #expect(file.changed.first?.siteValue == "<redacted>")
+        #expect(file.changed.first?.profileValue == "<redacted>")
+        #expect(file.changed.first?.profileField == shown.changed.first?.profileField)
+        // Every value is the one placeholder, masked or not, on every list.
+        #expect(!file.onlyOnSite.isEmpty && !file.onlyInProfile.isEmpty)
+        #expect(file.onlyOnSite.allSatisfy { $0.value == "<redacted>" })
+        #expect(file.onlyInProfile.allSatisfy { $0.value == "<redacted>" })
+        #expect(!text.contains("STEERLAB_MAX_LOADED_MODELS=2"))
+        #expect(!text.contains(ClusterEnvironmentFileReport.maskedValue))
+        // What makes the report diagnosable is as it was.
+        #expect(file.onlyOnSite.map(\.name) == shown.onlyOnSite.map(\.name))
+        #expect(file.onlyOnSite.map(\.masked) == shown.onlyOnSite.map(\.masked))
+        #expect(file.onlyOnSite.map(\.profileField) == shown.onlyOnSite.map(\.profileField))
+        #expect(file.onlyInProfile.map(\.name) == shown.onlyInProfile.map(\.name))
+        #expect(file.state == shown.state)
+        #expect(file.uncomparedLineCount == shown.uncomparedLineCount)
         #expect(file.installedSHA256 == Self.digest(Self.handKeptEnvironment))
+        #expect(file.renderSHA256 == shown.renderSHA256)
         #expect(!text.contains(Self.handKeptSecret))
+        // Without --redact the values are shown.
+        #expect(shown.changed.first?.siteValue == #""/scratch/someone/old-ws""#)
     }
 
-    /// A link's target is a path on the site, and a redacted report does not
-    /// carry it as written.
+    /// A link's target is a path on the site. A redacted report replaces it
+    /// whole, in the block and in every sentence that quotes it.
     @Test func diagnoseRedactsWhereALinkedEnvironmentFilePoints() async throws {
         let harness = try makeHarness(
             "env-redact-link", storedToken: Self.secretToken, tunnel: .up(localPort: 8712))
@@ -2253,11 +2274,77 @@ struct ClusterCLIRunnerTests {
         #expect(
             plain.envelope.environmentFile?.linkTarget
                 == "/home/someone/shared/steerlab-cluster.env")
+        #expect((try plain.envelope.jsonText()).contains("a symbolic link to /home/someone/"))
         let redacted = await harness.runner.run(invocation(harness, .diagnose, redact: true))
         #expect(
-            redacted.envelope.environmentFile?.linkTarget
-                == "/home/<user>/shared/steerlab-cluster.env")
-        #expect(!(try redacted.envelope.jsonText()).contains("/home/someone"))
+            redacted.envelope.environmentFile?.linkTarget == "<environmentFile.linkTarget>")
+        let text = try redacted.envelope.jsonText()
+        #expect(!text.contains("someone"))
+        #expect(text.contains("a symbolic link to <environmentFile.linkTarget>"))
+    }
+
+    /// **Final review 2.** A value that differs from the profile is not one
+    /// of the profile's declared paths, so the rule about paths cannot be
+    /// relied on to find an account name in it. With values, a link target,
+    /// and a bootstrap prefix that are under none of the four general roots
+    /// (and one value that is, with the account second), a redacted report
+    /// names the account nowhere: not in the block, and not in the
+    /// validation's own sentences, which quote the prefix.
+    @Test func aRedactedDiagnoseNamesNoAccountThroughTheEnvironmentFileOrThePrefix()
+        async throws
+    {
+        let harness = try makeHarness(
+            "env-redact-outside-roots", storedToken: Self.secretToken,
+            tunnel: .up(localPort: 8712))
+        await scriptHealthySite(harness)
+        try seedControllerJob(harness)
+        let prefix = "/project/lab/someone/envs/steerlab"
+        await harness.shell.on("STEERLAB_PREFIX", exit: 0, lines: [prefix])
+        await installEnvironmentFile(
+            harness,
+            """
+            export STEERLAB_SERVER_PROFILE=cluster
+            export STEERLAB_ROOT="/lustre/lab/someone/ws-old"
+            export HF_HOME=/project/lab/someone/hf-cache
+            export EXAMPLE_CACHE="/work/lab/someone/hf"
+            export EXAMPLE_QUOTA="lfs quota -u someone /lustre"
+
+            """,
+            linkTarget: "/gpfs/group/someone/dotfiles/steerlab.env")
+        // Output that is not a report: the validation's own finding quotes
+        // the command it ran, and so the prefix.
+        await harness.shell.on(
+            "profile validate", exit: 0, lines: ["Welcome to the example cluster"])
+
+        let plain = await harness.runner.run(invocation(harness, .diagnose))
+        let shown = try plain.envelope.jsonText()
+        #expect(shown.contains("\(prefix)/bin/steerlab-server profile validate"))
+        #expect(shown.contains("lfs quota -u someone /lustre"))
+        #expect(plain.envelope.advisoryDetails?.contains {
+            $0.code == "profileValidateUnreadable"
+        } == true)
+
+        let redacted = await harness.runner.run(invocation(harness, .diagnose, redact: true))
+        let text = try redacted.envelope.jsonText()
+        #expect(!text.contains("someone"), "the account name is in the redacted report")
+        #expect(!ClusterCLIRenderer.humanText(redacted.envelope).contains("someone"))
+        #expect(text.contains("<bootstrap prefix>/bin/steerlab-server profile validate"))
+        let file = try #require(redacted.envelope.environmentFile)
+        #expect(file.state == .differs)
+        #expect(file.linkTarget == "<environmentFile.linkTarget>")
+        let names = file.onlyOnSite.map(\.name) + file.changed.map(\.name)
+        for name in ["STEERLAB_ROOT", "HF_HOME", "EXAMPLE_CACHE", "EXAMPLE_QUOTA"] {
+            #expect(names.contains(name), "\(name) is still named")
+        }
+        #expect(file.onlyOnSite.allSatisfy { $0.value == "<redacted>" })
+        #expect(file.changed.allSatisfy {
+            $0.siteValue == "<redacted>" && $0.profileValue == "<redacted>"
+        })
+        // The finding is still a finding, with its code.
+        #expect(redacted.envelope.advisoryDetails?.map(\.code).contains(
+            "profileValidateUnreadable") == true)
+        #expect(redacted.envelope.advisoryDetails?.map(\.code).contains(
+            "environmentFileDrift") == true)
     }
 
     /// An environment-file advisory is a sentence in `advisories` and the same

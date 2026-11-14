@@ -604,12 +604,14 @@ public struct ClusterCLIRunner: Sendable {
         // profile-validate probe, which inspection otherwise remembers rather
         // than re-running on every status call.
         var validation: ClusterProfileValidationObservation = .notRun
+        // The folder whose `bin/steerlab-server` the validation runs. Its
+        // sentences quote it, so a redacted report replaces it whole.
+        var prefix: String?
         if invocation.refresh || invocation.verb == .diagnose {
             let configuration = configuration(invocation, site: site)
             let bootstrap = await operations.observeBootstrap(
                 site: site.profile, configuration: configuration,
                 envFile: ClusterLifecycleInspector.envFile(for: configuration))
-            var prefix: String?
             if case .valid(_, let value) = bootstrap { prefix = value }
             validation = await operations.validate(
                 site: site.profile,
@@ -665,7 +667,8 @@ public struct ClusterCLIRunner: Sendable {
                 }
             if invocation.redact {
                 envelope = envelope.redacted(
-                    storageRoots: site.profile.constraints.storageRoots)
+                    storageRoots: site.profile.constraints.storageRoots,
+                    bootstrapPrefix: prefix)
             }
         }
         return envelope
@@ -1841,13 +1844,37 @@ extension ClusterCLIEnvelope {
     /// Those folders, and the path each finding is about, are replaced whole
     /// wherever they occur: a site's storage is rarely under one of the four
     /// roots the general rule knows, and a validation finding quotes it.
-    func redacted(storageRoots: [String: String] = [:]) -> ClusterCLIEnvelope {
+    ///
+    /// `bootstrapPrefix` is the folder whose `bin/steerlab-server` the
+    /// validation ran. The validation's own sentences quote it, so it is
+    /// replaced whole too, and so are the paths the environment-file block
+    /// names: the file itself, where it points when it is a link, and the
+    /// kept copy of a replaced file. A path that is none of these, and is
+    /// under none of the four general roots, is not found and is not
+    /// redacted.
+    func redacted(
+        storageRoots: [String: String] = [:], bootstrapPrefix: String? = nil
+    ) -> ClusterCLIEnvelope {
         var copy = self
+        var named: [(path: String, placeholder: String)] = []
+        if let bootstrapPrefix {
+            named.append((bootstrapPrefix, ClusterCLIRedaction.bootstrapPrefixPlaceholder))
+        }
+        if let file = environmentFile {
+            if let linkTarget = file.linkTarget {
+                named.append((linkTarget, ClusterCLIRedaction.linkTargetPlaceholder))
+            }
+            if let previousFile = file.previousFile {
+                named.append((previousFile, ClusterCLIRedaction.previousFilePlaceholder))
+            }
+            named.append((file.path, ClusterCLIRedaction.environmentFilePathPlaceholder))
+        }
         let sitePaths = ClusterCLIRedaction.sitePaths(
             storageRoots: storageRoots,
             findings: (advisoryDetails ?? []).compactMap { advisory in
                 advisory.path.map { (code: advisory.code, path: $0) }
-            })
+            },
+            named: named)
         let redact: (String) -> String = {
             ClusterCLIRedaction.redact($0, sitePaths: sitePaths)
         }
@@ -1873,30 +1900,40 @@ extension ClusterCLIEnvelope {
                 return updated
             }
         }
-        // The environment-file findings name remote paths and the site's own
-        // values (a storage root, a cache folder), which are exactly what a
-        // pasted report gives away. Names and digests stay: they are what
+        // The environment-file block holds the site's own values (a storage
+        // root, a cache folder, a quota command), which are exactly what a
+        // pasted report gives away. A value that differs from the profile is
+        // not one of the profile's declared paths, so no rule about paths
+        // finds an account name in it, and a credential that masking did not
+        // recognize would be published. So EVERY value is replaced by one
+        // placeholder, masked or not, and the link's target and the kept
+        // previous file are replaced whole. Names, profile fields, digests,
+        // counts, `state`, `disposition`, and `cause` stay: they are what
         // makes the report diagnosable.
         copy.environmentFile = environmentFile.map { file in
             var updated = file
             updated.path = redact(file.path)
             updated.detail = file.detail.map(redact)
-            updated.previousFile = file.previousFile.map(redact)
-            updated.linkTarget = file.linkTarget.map(redact)
+            updated.previousFile = file.previousFile.map { _ in
+                ClusterCLIRedaction.previousFilePlaceholder
+            }
+            updated.linkTarget = file.linkTarget.map { _ in
+                ClusterCLIRedaction.linkTargetPlaceholder
+            }
             updated.onlyOnSite = file.onlyOnSite.map {
                 var variable = $0
-                variable.value = redact($0.value)
+                variable.value = ClusterCLIRedaction.redactedValue
                 return variable
             }
             updated.onlyInProfile = file.onlyInProfile.map {
                 var variable = $0
-                variable.value = redact($0.value)
+                variable.value = ClusterCLIRedaction.redactedValue
                 return variable
             }
             updated.changed = file.changed.map {
                 var variable = $0
-                variable.siteValue = redact($0.siteValue)
-                variable.profileValue = redact($0.profileValue)
+                variable.siteValue = ClusterCLIRedaction.redactedValue
+                variable.profileValue = ClusterCLIRedaction.redactedValue
                 return variable
             }
             return updated

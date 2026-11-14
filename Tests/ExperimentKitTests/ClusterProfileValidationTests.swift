@@ -805,9 +805,14 @@ struct ClusterValidateEnvelopeTests {
         // A site's storage is usually under `/project` or a parallel
         // filesystem's mount, not under `/home`, `/Users`, `/scratch`, or
         // `/work`. A finding about it kept the account name in the message,
-        // the repair, the path, and the advisory sentence.
+        // the repair, the path, and the advisory sentence. The bootstrap
+        // prefix is under such a root here too (the harness's own is under
+        // `/home`, which the general rule covers), so nothing in this test
+        // is redacted by the general rule.
         let harness = try ClusterJSONHarness.make("diagnose-redact-project")
         await harness.scriptSiteUpToValidation()
+        let prefix = "/project/lab/someone/envs/steerlab"
+        await harness.shell.on("STEERLAB_PREFIX", exit: 0, lines: [prefix])
         await harness.scriptValidation(
             exit: 1,
             lines: try printedReport([
@@ -852,6 +857,23 @@ struct ClusterValidateEnvelopeTests {
         let plain = await harness.runner.run(harness.invocation(.diagnose))
         #expect(plain.envelope.advisoryDetails?.first?.path
             == "/project/lab-someone/steerlab/runs")
+
+        // The validation's OWN sentences quote the command it ran, and so
+        // the bootstrap prefix: with output that is not a report, and with a
+        // command that failed without one. Neither names the account.
+        for (exit, code) in [(Int32(0), "profileValidateUnreadable"), (127, "profileValidateDidNotReport")] {
+            await harness.scriptValidation(exit: exit, lines: ["Welcome to the example cluster"])
+            let shown = await harness.runner.run(harness.invocation(.diagnose))
+            #expect(try shown.envelope.jsonText().contains(
+                "\(prefix)/bin/steerlab-server profile validate"), "\(code)")
+            let redacted = await harness.runner.run(
+                harness.invocation(.diagnose, redact: true))
+            let document = try redacted.envelope.jsonText()
+            #expect(redacted.envelope.advisoryDetails?.map(\.code) == [code])
+            #expect(!document.contains("someone"), "\(code)")
+            #expect(document.contains(
+                "<bootstrap prefix>/bin/steerlab-server profile validate"), "\(code)")
+        }
     }
 
     @Test func ensureNamesTheWarningsOfTheValidationItRan() async throws {
@@ -1015,6 +1037,134 @@ struct ClusterRedactionTests {
         #expect(redact("ssh someone@login and /home/someone/x beside "
             + "/project/lab-someone/steerlab")
             == "ssh <user>@login and /home/<user>/x beside <storageRoots.workspace>")
+    }
+
+    /// **Final review 2.** A component that begins with `$` is a variable,
+    /// not an account name: it is left as written, and the brace of
+    /// `${USER}` is not taken for the end of a name.
+    @Test func aVariableInAPathIsNotTakenForAnAccountName() {
+        let cases: [(String, String)] = [
+            ("/scratch/${USER}/y", "/scratch/${USER}/y"),
+            ("cd /scratch/$USER/x; ls /home/$LOGNAME", "cd /scratch/$USER/x; ls /home/$LOGNAME"),
+            ("export TMP=\"/work/${USER}\"", "export TMP=\"/work/${USER}\""),
+            // A name beside a variable is still a name.
+            ("/scratch/someone/${USER}", "/scratch/<user>/${USER}"),
+            ("/scratch/${USER}/y and /scratch/someone/y",
+             "/scratch/${USER}/y and /scratch/<user>/y"),
+        ]
+        for (text, expected) in cases {
+            #expect(ClusterCLIRedaction.redact(text) == expected)
+            #expect(ClusterCLIRedaction.redact(expected) == expected)
+        }
+    }
+
+    /// **Final review 2.** The review's inputs, on an envelope built by hand:
+    /// values and paths that are under none of the four general roots (and
+    /// one where the account is the second folder under one). Every value of
+    /// the environment-file block is one placeholder; the link's target, the
+    /// previous file, the file's own path, and the bootstrap prefix are
+    /// replaced whole, in the block and in every sentence. What makes the
+    /// report diagnosable is as it was.
+    @Test func aRedactedEnvelopeNamesNoAccountInItsEnvironmentFileBlock() throws {
+        let previous = "/users/someone/steerlab-cluster.env.previous-0123abcd"
+        let target = "/gpfs/group/someone/dotfiles/steerlab.env"
+        let prefix = "/project/lab/someone/envs/steerlab"
+        let path = "/lustre/lab/someone/steerlab-cluster.env"
+        var envelope = ClusterCLIEnvelope(
+            verb: "cluster bootstrap apply", state: .failed,
+            message: "the environment file \(path) was replaced; the old file is kept as "
+                + "\(previous).")
+        let file = ClusterEnvironmentFileReport(
+            state: .differs, disposition: .replaced, path: path,
+            installedSHA256: String(repeating: "a", count: 64),
+            renderSHA256: String(repeating: "b", count: 64),
+            onlyOnSite: [
+                .init(
+                    name: "EXAMPLE_HF", value: #""/work/lab/someone/hf""#, masked: false,
+                    profileField: "environment.extraExports"),
+                .init(
+                    name: "EXAMPLE_CACHE", value: "/project/lab/someone/hf-cache",
+                    masked: false, profileField: "environment.extraExports"),
+                .init(
+                    name: "EXAMPLE_QUOTA", value: #""lfs quota -u someone /lustre""#,
+                    masked: false, profileField: "environment.extraExports"),
+                .init(
+                    name: "EXAMPLE_API_TOKEN",
+                    value: ClusterEnvironmentFileReport.maskedValue, masked: true,
+                    profileField: nil),
+            ],
+            onlyInProfile: [
+                .init(
+                    name: "STEERLAB_ARCHIVE_ROOT", value: #""/lustre/lab/someone/archive""#,
+                    masked: false, profileField: "constraints.storageRoots.archive")
+            ],
+            changed: [
+                .init(
+                    name: "STEERLAB_ROOT", siteValue: #""/lustre/lab/someone/ws-old""#,
+                    profileValue: #""/lustre/lab/someone/ws""#, masked: false,
+                    profileField: "constraints.storageRoots.workspace")
+            ],
+            uncomparedLineCount: 2, cause: nil, previousFile: previous, linkTarget: target)
+        envelope.environmentFile = file
+        envelope.advisories = [
+            "The path is a symbolic link to \(target), so the file is kept by something else.",
+            "In a shell there, run `. \(path) && \(prefix)/bin/steerlab-server profile "
+                + "validate`.",
+        ]
+        envelope.error = .init(
+            code: "bootstrapApplyFailed", reason: "the old file is kept as \(previous)",
+            repairAction: "copy \(previous) back over \(path)")
+
+        let redacted = envelope.redacted(
+            storageRoots: ["workspace": "/lustre/lab/someone/ws"], bootstrapPrefix: prefix)
+        let text = try redacted.jsonText()
+        #expect(!text.contains("someone"), "the account name is in the redacted report")
+        for placeholder in ["/work/<user>", "/project/", "/gpfs/", "/users/", "quota"] {
+            #expect(!text.contains(placeholder), "\(placeholder)")
+        }
+
+        let block = try #require(redacted.environmentFile)
+        #expect(block.onlyOnSite.map(\.value) == Array(repeating: "<redacted>", count: 4))
+        #expect(block.onlyInProfile.map(\.value) == ["<redacted>"])
+        #expect(block.changed.map(\.siteValue) == ["<redacted>"])
+        #expect(block.changed.map(\.profileValue) == ["<redacted>"])
+        #expect(block.previousFile == "<environmentFile.previousFile>")
+        #expect(block.linkTarget == "<environmentFile.linkTarget>")
+        #expect(block.path == "<environmentFile.path>")
+        // Names, fields, the masked flag, digests, counts, state, and
+        // disposition are as they were.
+        #expect(block.onlyOnSite.map(\.name) == file.onlyOnSite.map(\.name))
+        #expect(block.onlyOnSite.map(\.masked) == file.onlyOnSite.map(\.masked))
+        #expect(block.onlyOnSite.map(\.profileField) == file.onlyOnSite.map(\.profileField))
+        #expect(block.onlyInProfile.map(\.profileField) == file.onlyInProfile.map(\.profileField))
+        #expect(block.changed.map(\.name) == ["STEERLAB_ROOT"])
+        #expect(block.changed.map(\.profileField) == file.changed.map(\.profileField))
+        #expect(block.installedSHA256 == file.installedSHA256)
+        #expect(block.renderSHA256 == file.renderSHA256)
+        #expect(block.uncomparedLineCount == 2)
+        #expect(block.state == .differs)
+        #expect(block.disposition == .replaced)
+
+        // The sentences that quoted those paths name what each was.
+        #expect(redacted.message
+            == "the environment file <environmentFile.path> was replaced; the old file is "
+            + "kept as <environmentFile.previousFile>.")
+        #expect(redacted.advisories == [
+            "The path is a symbolic link to <environmentFile.linkTarget>, so the file is "
+                + "kept by something else.",
+            "In a shell there, run `. <environmentFile.path> && <bootstrap prefix>/bin/"
+                + "steerlab-server profile validate`.",
+        ])
+        #expect(redacted.error?.repairAction
+            == "copy <environmentFile.previousFile> back over <environmentFile.path>")
+
+        // A path that is none of those, and is under none of the four
+        // general roots, is not found: the limit the reference states.
+        var other = ClusterCLIEnvelope(
+            verb: "cluster diagnose", state: .ready,
+            message: "see /gpfs/group/someone/notes.txt")
+        other = other.redacted(storageRoots: ["workspace": "/lustre/lab/someone/ws"])
+        #expect(other.message == "see /gpfs/group/someone/notes.txt")
     }
 
     @Test func aRedactedEnvelopeCarriesNoAccountNameInItsLogLines() {
