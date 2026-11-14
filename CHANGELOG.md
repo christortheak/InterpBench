@@ -137,7 +137,10 @@ migration that rewrites frozen bytes.
       `inputFileNotFound` (or `inputFileUnreadable`), where it answered
       `diagnosticTransportRefused`. Policy settings that are not valid JSON
       answer `diagnosticTransportRefused`, where they answered
-      `probeArtifactRefused`.
+      `probeArtifactRefused`. A roster or a qualification record that does
+      not validate (`sae-check`, `sae-show`, `sae-pin-plan`, `sae-pin`)
+      answers 409 with `diagnosticTransportRefused` and the action's repair,
+      where it answered `500 Internal Server Error`.
     - The Mac's local web service, on the same path. A `requestFile` or an
       `archivePath` that is not there answers `404 Not Found` with the code
       `inputFileNotFound` (or `inputFileUnreadable`), where it answered

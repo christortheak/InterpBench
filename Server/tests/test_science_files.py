@@ -937,6 +937,35 @@ def test_the_workspace_route_says_which_workspace_it_serves(route):
                         'engine that serves that workspace.'}
 
 
+def test_the_workspace_route_refuses_a_roster_that_does_not_validate(route):
+    """The roster reader and the qualification-record reader raise classes
+    that are not a `ValueError`. The route answered 500 for them: a server
+    error, for a document a person can correct. It answers what both command
+    lines answer."""
+    prompts = route.root / 'prompts'
+    prompts.mkdir(parents=True, exist_ok=True)
+    (prompts / 'roster.json').write_text('{"schemaVersion": 1, "surprise": true}')
+    (prompts / 'record.json').write_text('{not json')
+    for action, file, said in (('sae-check', 'prompts/roster.json', 'the candidate manifest has unknown key(s) surprise'),
+                               ('sae-show', 'prompts/record.json', 'the qualification record is not valid JSON')):
+        code, reason, repair = refused(route.post(action, path=file))
+        assert code == 'diagnosticTransportRefused', action
+        assert reason.startswith(said), reason
+        assert repair == diagnostic_commands.ACTION_REPAIRS[action]
+
+
+def test_the_workspace_route_still_fails_for_what_is_not_a_refusal(route, monkeypatch):
+    """Only the SAE actions read a roster. The same class from any other
+    action, and any other exception, is the server error it was."""
+    from steerlab_server.experiment.sae_candidates import CandidateManifestError
+
+    def raises(*_):
+        raise CandidateManifestError('not a roster action')
+    monkeypatch.setattr(diagnostic_commands, 'workspace_action', raises)
+    with pytest.raises(CandidateManifestError):
+        route.post('custody')
+
+
 def test_no_other_route_of_the_engine_uses_the_chooser():
     """The stage, export, cleanup, campaign, and fitting-round routes are the
     engine's own. They send what they sent: the exception's repair, or the

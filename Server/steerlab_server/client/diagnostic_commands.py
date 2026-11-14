@@ -359,7 +359,7 @@ def _lens_action(action, payload):
     return lens_transfer.copy(root, payload['lensID'], payload['fromWorkspace'], payload.get('planSHA256'))
 
 
-def _roster_errors():
+def roster_errors():
     """The classes the SAE roster reader and the qualification-record reader
     raise for a document that does not validate. Neither is a ``ValueError``."""
     from ..experiment import sae_candidates, sae_qualification
@@ -458,7 +458,7 @@ def local(invocation):
         # readers raise classes of their own, which the Mac's bridge already
         # answers as a refusal and this client let through as a failure (70).
         # Only the SAE verbs read one; everything else is raised as it was.
-        if not (invocation.spec.verb.startswith('sae-') and isinstance(exc, _roster_errors())):
+        if not (invocation.spec.verb.startswith('sae-') and isinstance(exc, roster_errors())):
             raise
         raise ClientRefusal(reason=reason_for(exc), repair_action=repair_for(exc, invocation.spec.verb),
                             **refusal_fields(exc)) from exc

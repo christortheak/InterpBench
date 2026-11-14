@@ -26,7 +26,16 @@ def build_router(state):
     @router.post('/api/science/workspace/{action}')
     def workspace(action: str, body: dict):
         from pathlib import Path
-        from ..client.diagnostic_commands import workspace_action, reason_for, repair_for
+        from ..client.diagnostic_commands import workspace_action, reason_for, repair_for, roster_errors
+
+        def refusal(exc):
+            # This route runs the local actions both command lines run, so it
+            # says what they say: the sentence and the repair are chosen where
+            # theirs are (`reason_for`, `repair_for`), by the action that was
+            # asked. The status is 409 for every refusal, and the code is the
+            # exception's own, as before. No other route here does this: the
+            # routes below are the engine's, and send what they sent.
+            return HTTPException(409, detail={'code': getattr(exc, 'code', 'diagnosticTransportRefused'), 'reason': reason_for(exc), 'repairAction': repair_for(exc, action)})
         try:
             with submitting():
                 root = ServerProfile.from_env().root
@@ -40,13 +49,16 @@ def build_router(state):
                     description_path(body.get('descriptionFile'), root)
                 return workspace_action(action, body)
         except (ValueError, OSError, KeyError, TypeError) as exc:
-            # This route runs the local actions both command lines run, so it
-            # says what they say: the sentence and the repair are chosen where
-            # theirs are (`reason_for`, `repair_for`), by the action that was
-            # asked. The status is 409 for every refusal, and the code is the
-            # exception's own, as before. No other route here does this: the
-            # routes below are the engine's, and send what they sent.
-            raise HTTPException(409, detail={'code': getattr(exc, 'code', 'diagnosticTransportRefused'), 'reason': reason_for(exc), 'repairAction': repair_for(exc, action)}) from exc
+            raise refusal(exc) from exc
+        except Exception as exc:
+            # A roster or a qualification record that does not validate. The
+            # two readers raise classes of their own, which are none of the
+            # above, so this route answered 500 for a document a person can
+            # correct. Only the SAE actions read one; anything else is raised
+            # as it was.
+            if not (action.startswith('sae-') and isinstance(exc, roster_errors())):
+                raise
+            raise refusal(exc) from exc
 
     @router.post('/api/science/stage')
     def stage(body: dict):
