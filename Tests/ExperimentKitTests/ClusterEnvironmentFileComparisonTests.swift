@@ -861,6 +861,12 @@ struct ClusterEnvironmentFileComparisonTests {
         // A line that holds one is counted, not read.
         #expect(report.uncomparedLineCount == 2)
         #expect(ClusterEnvironmentFileComparison.displayable("a\u{1B}[31mb\u{7F}c") == "a[31mbc")
+        // A tab is the one control character a line may hold and still be
+        // read. It is not shown either: every shown value is stripped.
+        let tabbed = compare("export A=\"x\ty\"\n", "export A=\"other\"\n")
+        #expect(tabbed.uncomparedLineCount == 0)
+        #expect(tabbed.changed.first?.siteValue == "\"xy\"")
+        #expect(!(try json(tabbed)).contains("\\t"))
     }
 
     /// What is WRITTEN TO DISK on the Mac carries the difference by variable

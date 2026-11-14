@@ -1459,22 +1459,34 @@ def _cp_that_edits(target, *, when, before):
 
 
 def test_the_kept_copy_takes_its_name_only_if_it_is_the_reviewed_file(tmp_path):
-    """The FIRST hash inside the replacement. The step saw the reviewed file;
-    it is edited before the copy of it is made. The copy does not hash to the
-    reviewed digest, so it never takes the kept name, and the file — edit and
-    all — is as it was. (The step's own check passed: this is the one inside
-    ``replace_env_file_from``.)"""
+    """The FIRST hash inside the replacement: the copy that will be kept is
+    hashed before it takes the kept name. The file holds other bytes at the
+    moment it is copied (an editor saving it) and the reviewed bytes again a
+    moment later, so the step's own check before it and the last hash after it
+    both see the reviewed file — and only this hash knows that the copy is
+    NOT it. Without it, bytes nobody reviewed would be kept under the reviewed
+    file's digest, and the file replaced. With it the run refuses, and no copy
+    is left."""
     target = tmp_path / "cluster.env"
+    original = tmp_path / "original.copy"
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    original.write_text(HAND_KEPT_ENV, encoding="utf-8")
+    cp = ('for last in "$@"; do :; done\n'
+          'case "$last" in *.previous-*.tmp.*)\n'
+          f'  printf "export MID_SAVE=1\\n" >> "{target}"\n'
+          '  /bin/cp "$@"; status=$?\n'
+          f'  /bin/cat "{original}" > "{target}"\n'
+          '  exit $status ;;\n'
+          'esac\n/bin/cp "$@"\n')
     proc, env_file, _ = _materialized_run(
         tmp_path, sha256=_sha(RENDERED_ENV), pre_existing_env=HAND_KEPT_ENV,
-        extra=_replace_flags(),
-        fakebin=_cp_that_edits(target, when="*.previous-*.tmp.*", before=True))
+        extra=_replace_flags(), fakebin={"cp": cp})
     assert proc.returncode == 1
     report = _report(proc)
     assert report["steps"]["serverInstall"] == "ok"
     assert report["envFileOutcome"] == "changed"
-    assert env_file.read_text(encoding="utf-8") == HAND_KEPT_ENV + "export LATE_EDIT=1\n"
-    assert report["envFileInstalledSha256"] == _sha(HAND_KEPT_ENV + "export LATE_EDIT=1\n")
+    assert report["envFileInstalledSha256"] == _sha(HAND_KEPT_ENV + "export MID_SAVE=1\n")
+    assert env_file.read_text(encoding="utf-8") == HAND_KEPT_ENV
     assert sorted(p.name for p in tmp_path.glob("cluster.env*")) == ["cluster.env"]
 
 
