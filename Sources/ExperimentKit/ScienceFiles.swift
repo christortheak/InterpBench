@@ -210,10 +210,12 @@ public enum ScienceFiles {
     }
 
     /// The file's text, read as UTF-8 on both clients. A byte-order mark at
-    /// the start is not part of the text, on both.
+    /// the start is not part of the text, on both: Foundation's decoder
+    /// drops it, and the Python client decodes `utf-8-sig`. A test holds it
+    /// here (`aByteOrderMarkIsNotPartOfTheText`).
     static func readText(_ typed: String, role: Role, directory: URL) throws -> String {
         let path = try locate(typed, role: role, directory: directory)
-        var data: Data
+        let data: Data
         do {
             data = try Data(contentsOf: URL(filePath: path))
         } catch {
@@ -221,7 +223,6 @@ public enum ScienceFiles {
                 unreadableCode,
                 unreadableReason(role.noun, typed: typed, absolute: path, cause: cause(of: error)), role)
         }
-        if data.starts(with: [0xEF, 0xBB, 0xBF]) { data.removeFirst(3) }
         guard let text = String(data: data, encoding: .utf8) else {
             throw refusal(unreadableCode, notTextReason(role.noun, typed: typed, absolute: path), role)
         }
