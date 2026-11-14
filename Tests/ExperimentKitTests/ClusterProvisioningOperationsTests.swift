@@ -8,17 +8,71 @@ import Testing
 private actor RecordingShell: ClusterShellRunner {
     private var queued: [ClusterShellResult]
     private var calls: [[String]] = []
+    /// The site's installed environment file, as successive answers to the
+    /// read `bootstrapPlan` / `bootstrapApply` make of it (public issue #18).
+    /// Answered OUT OF BAND — not from the queue, and not counted among the
+    /// commands — so a test scripts and counts the commands it is about. The
+    /// last answer repeats; the default is "no file installed".
+    private var installedFiles: [ClusterShellResult] = [
+        ClusterShellResult(exitCode: 0, lines: ["STEERLAB_ENV_FILE_STATE=absent"])
+    ]
+    private var reads: [[String]] = []
+    private var privateReads = 0
 
     init(_ queued: [ClusterShellResult] = []) { self.queued = queued }
 
+    /// What the read finds, in order: each element is the file's text, or nil
+    /// for "no file installed". The last one repeats.
+    func installEnvironmentFiles(_ texts: [String?]) {
+        installedFiles = texts.map(Self.readAnswer)
+    }
+
+    /// The read fails outright (exit `code`, no answer).
+    func failEnvironmentFileRead(exit code: Int32) {
+        installedFiles = [ClusterShellResult(exitCode: code)]
+    }
+
+    static func readAnswer(_ text: String?) -> ClusterShellResult {
+        guard let text else {
+            return ClusterShellResult(exitCode: 0, lines: ["STEERLAB_ENV_FILE_STATE=absent"])
+        }
+        return ClusterShellResult(
+            exitCode: 0,
+            lines: [
+                "STEERLAB_ENV_FILE_STATE=present",
+                "STEERLAB_ENV_FILE_SHA256=" + ClusterSupportPaths.sha256Hex(Data(text.utf8)),
+                "STEERLAB_ENV_FILE_BEGIN",
+            ] + text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+                + ["STEERLAB_ENV_FILE_END"])
+    }
+
+    private func answerRead(_ argv: [String]) -> ClusterShellResult {
+        reads.append(argv)
+        return installedFiles.count > 1 ? installedFiles.removeFirst() : installedFiles[0]
+    }
+
     func run(_ argv: [String]) async -> ClusterShellResult {
+        if argv.last?.contains("STEERLAB_ENV_FILE_STATE") == true { return answerRead(argv) }
         calls.append(argv)
         guard !queued.isEmpty else { return ClusterShellResult(exitCode: 1) }
         return queued.removeFirst()
     }
 
+    /// The read must come through HERE: the installed file's lines are never
+    /// teed into a transcript. A read arriving through `run` is still
+    /// answered (above), and `privateReadCount` then shows the difference.
+    func runPrivately(_ argv: [String]) async -> ClusterShellResult {
+        if argv.last?.contains("STEERLAB_ENV_FILE_STATE") == true {
+            privateReads += 1
+            return answerRead(argv)
+        }
+        return await run(argv)
+    }
+
     func recordedCalls() -> [[String]] { calls }
     func callCount() -> Int { calls.count }
+    func environmentFileReads() -> [[String]] { reads }
+    func privateReadCount() -> Int { privateReads }
 }
 
 private final class RecordingSecretStore: ClusterSecretStore, @unchecked Sendable {

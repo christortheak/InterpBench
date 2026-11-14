@@ -596,6 +596,11 @@ public enum CLIFlagVocabulary {
         "docs cli-reference --path": "The document to read or rewrite.",
         "cluster controller start --allow-controller-start":
             "Accepted and ignored: typing this verb IS the authorization.",
+        "cluster bootstrap plan --replace-env-file":
+            "Plan to replace the environment file already on the site with the "
+            + "profile's render, instead of keeping it. The plan shows the "
+            + "difference, its hash covers the installed file, and the old file "
+            + "is kept beside the new one.",
         "cluster sites export --out": "Write the profile to this file.",
         "cluster sites import --force":
             "Replace a site the registry already holds (default: refuse).",

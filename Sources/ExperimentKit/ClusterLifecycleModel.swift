@@ -530,6 +530,15 @@ public struct ClusterObservedState: Sendable, Equatable {
     public var controlMaster: ClusterControlMasterObservation
     public var payload: ClusterPayloadObservation
     public var bootstrap: ClusterBootstrapObservation
+    /// The installed environment file against the profile's render (public
+    /// issue #18). A layer of its own: `bootstrap: valid` says the file
+    /// SOURCES, and says nothing about whether it holds what the profile
+    /// declares. A differing file is a warning, never a blocker — a site kept
+    /// by hand keeps working — and it raises the `environmentFileDrift`
+    /// advisory.
+    public var environmentFile: ClusterEnvironmentFileReport = .init(
+        state: .unknown, path: ClusterProvisioningConfiguration.defaultEnvFile,
+        detail: "not inspected")
     public var profileValidation: ClusterProfileValidationObservation
     public var controller: ClusterControllerObservation
     /// The rendered controller script vs the deployed template (§1 field
@@ -595,6 +604,7 @@ public struct ClusterObservedState: Sendable, Equatable {
             ("controlMaster", controlMaster.summary),
             ("payload", payload.summary),
             ("bootstrap", bootstrap.summary),
+            ("environmentFile", environmentFile.summary),
             ("profileValidation", profileValidation.summary),
             ("controller", controller.summary),
             ("controllerScript", controllerScript.summary),
@@ -620,7 +630,10 @@ public struct ClusterObservedState: Sendable, Equatable {
     /// anything, it just means the next hand `sbatch` is a chain-less
     /// controller, and the operator has to know that BEFORE the walltime.
     public var advisories: [String] {
-        [controllerScript.advisory(siteID: siteID), controllerBuildAdvisory].compactMap { $0 }
+        [
+            environmentFile.advisory(code: .environmentFileDrift, siteID: siteID),
+            controllerScript.advisory(siteID: siteID), controllerBuildAdvisory,
+        ].compactMap { $0 }
     }
 }
 
@@ -892,6 +905,17 @@ public enum ClusterLifecycleError: Error, LocalizedError, Equatable {
     /// interactive import says it AT IMPORT TIME and waits to be told to
     /// proceed; the CLI says it in the outcome message.
     case sshLoginMissing(host: String, note: String)
+    /// A reviewed plan replaces the installed environment file, and the file
+    /// installed now is not the one that plan compared (public issue #18).
+    /// Refused before anything is pushed or submitted: nothing has changed.
+    /// `planned` and `found` are digests (or `absent`), never file contents.
+    case environmentFileChanged(path: String, planned: String, found: String)
+
+    /// The one repair for `environmentFileChanged`, wherever it is raised.
+    public static let environmentFileChangedRepair =
+        "plan again: `steerlab-cli cluster bootstrap plan --site <id> "
+        + "--replace-env-file` shows the difference against the file as it is now, "
+        + "and prints the plan hash to apply"
 
     public var code: String {
         switch self {
@@ -906,6 +930,7 @@ public enum ClusterLifecycleError: Error, LocalizedError, Equatable {
         case .siteFileExists: "siteFileExists"
         case .siteFileWouldLeak: "siteFileWouldLeak"
         case .sshLoginMissing: "sshLoginMissing"
+        case .environmentFileChanged: "environmentFileChanged"
         }
     }
 
@@ -948,7 +973,19 @@ public enum ClusterLifecycleError: Error, LocalizedError, Equatable {
                 + "runtime cache"
         case .sshLoginMissing(_, let note):
             note
+        case .environmentFileChanged(let path, let planned, let found):
+            "the environment file \(path) is not the file the reviewed plan saw (the "
+                + "plan saw \(Self.digestWords(planned)); it is now "
+                + "\(Self.digestWords(found))), so it was not replaced and nothing was "
+                + "changed"
         }
+    }
+
+    /// A digest as a reader meets it: `sha256 1a2b3c4d5e6f` for a digest, and
+    /// the word itself (`absent`, `unreadable (…)`) for anything else.
+    static func digestWords(_ value: String) -> String {
+        value.count == 64 && value.allSatisfy(\.isHexDigit)
+            ? "sha256 \(value.prefix(12))" : value
     }
 }
 

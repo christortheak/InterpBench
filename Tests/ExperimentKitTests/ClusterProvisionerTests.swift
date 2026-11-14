@@ -19,6 +19,14 @@ private actor ScriptedProvisionRunner: ProvisionCommandRunner {
 
     private var responses: [Response]
     private(set) var calls: [[String]] = []
+    /// What the site's installed environment file is, as the answer to the
+    /// read `bootstrapPlan` / `bootstrapApply` make of it (public issue #18).
+    /// Answered OUT OF BAND — not from the queue, and not counted among the
+    /// commands — so every test here keeps scripting and asserting the
+    /// commands it is about. Default: no file is installed.
+    private var installedEnvironmentFile: Response = Response(
+        lines: ["STEERLAB_ENV_FILE_STATE=absent"])
+    private var environmentFileReads: [[String]] = []
 
     init(_ responses: [Response] = []) {
         self.responses = responses
@@ -28,12 +36,34 @@ private actor ScriptedProvisionRunner: ProvisionCommandRunner {
         responses.append(Response(lines: lines, exit: exit))
     }
 
+    /// Install `text` as the site's environment file (nil: none installed).
+    func installEnvironmentFile(_ text: String?) {
+        guard let text else {
+            installedEnvironmentFile = Response(lines: ["STEERLAB_ENV_FILE_STATE=absent"])
+            return
+        }
+        installedEnvironmentFile = Response(
+            lines: [
+                "STEERLAB_ENV_FILE_STATE=present",
+                "STEERLAB_ENV_FILE_SHA256="
+                    + ClusterSupportPaths.sha256Hex(Data(text.utf8)),
+                "STEERLAB_ENV_FILE_BEGIN",
+            ] + text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+                + ["STEERLAB_ENV_FILE_END"])
+    }
+
     func recordedCalls() -> [[String]] { calls }
     func callCount() -> Int { calls.count }
+    func environmentFileReadCount() -> Int { environmentFileReads.count }
 
     func run(
         _ argv: [String], onLine: @escaping @Sendable (String) -> Void
     ) async throws -> Int32 {
+        if argv.last?.contains("STEERLAB_ENV_FILE_STATE") == true {
+            environmentFileReads.append(argv)
+            for line in installedEnvironmentFile.lines { onLine(line) }
+            return installedEnvironmentFile.exit
+        }
         calls.append(argv)
         guard !responses.isEmpty else { return 0 }
         let response = responses.removeFirst()
@@ -365,7 +395,7 @@ struct ClusterProvisionerTests {
                 site: site, remoteRepoPath: "~/steerlab", envPrefix: "", pythonVersion: "",
                 executionTarget: .sshHost, jobPartition: "batch", jobCPUs: 4,
                 jobMemory: "16G", jobWalltime: "02:00:00", squeueCommand: "squeue",
-                force: false, hello: false, dryRun: true))
+                hello: false, dryRun: true))
         #expect(
             declared.joined(separator: " ")
                 .contains("--torch-index https://download.pytorch.org/whl/rocm6.2"))
@@ -375,7 +405,7 @@ struct ClusterProvisionerTests {
                 site: slurmSite(), remoteRepoPath: "~/steerlab", envPrefix: "",
                 pythonVersion: "", executionTarget: .sshHost, jobPartition: "batch",
                 jobCPUs: 4, jobMemory: "16G", jobWalltime: "02:00:00",
-                squeueCommand: "squeue", force: false, hello: false, dryRun: true))
+                squeueCommand: "squeue", hello: false, dryRun: true))
         #expect(!undeclared.joined(separator: " ").contains("--torch-index"))
     }
 
@@ -468,7 +498,7 @@ struct ClusterProvisionerTests {
             site: slurmSite(bootstrapPath: "/opt/steerlab/Server/scripts/bootstrap.sh"))
         provisioner.envPrefix = "/home/me/envs/custom"
         provisioner.pythonVersion = "3.12"
-        provisioner.bootstrapForce = true
+        provisioner.bootstrapReplaceEnvironmentFile = true
         provisioner.bootstrapHello = true
         await provisioner.runBootstrap(dryRun: true)
         let calls = await runner.recordedCalls()
@@ -477,9 +507,14 @@ struct ClusterProvisionerTests {
         #expect(remote.contains("--bootstrap-script /opt/steerlab/Server/scripts/bootstrap.sh"))
         #expect(remote.contains("--prefix /home/me/envs/custom"))
         #expect(remote.contains("--python 3.12"))
-        #expect(remote.contains("--force"))
+        // The replacement toggle (public issue #18) composes BOTH flags, with
+        // the installed file as the dry run found it — here, none. It was
+        // `--force`, which replaced a file unseen and is never composed now.
+        #expect(remote.contains("--replace-env-file --expect-installed-env-sha256 absent"))
+        #expect(!remote.contains("--force"))
         #expect(remote.contains("--hello"))
         #expect(remote.contains("--dry-run -- --repo"))
+        #expect(await runner.environmentFileReadCount() == 1)
     }
 
     @Test func realBootstrapRefusesWithoutAMatchingDryRun() async {
@@ -499,7 +534,7 @@ struct ClusterProvisionerTests {
         let provisioner = ClusterProvisioner(runner: runner, site: slurmSite())
         await provisioner.runBootstrap(dryRun: true)
         #expect(provisioner.realBootstrapUnlocked)
-        provisioner.bootstrapForce = true  // plan changed — must re-review
+        provisioner.bootstrapReplaceEnvironmentFile = true  // plan changed — must re-review
         #expect(!provisioner.realBootstrapUnlocked)
         await provisioner.runBootstrap(dryRun: false)
         guard case .failed = provisioner.record(for: .bootstrap).status else {

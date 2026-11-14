@@ -235,6 +235,73 @@ public struct ClusterEnvironmentFileReport: Encodable, Sendable, Equatable {
         return sentence
     }
 
+    /// What a bootstrap PLAN will do to the file, as one sentence. The plan's
+    /// message and its text both carry it: a plan never says "install" for a
+    /// file it will keep.
+    public var planSentence: String {
+        switch state {
+        case .absent:
+            return "no environment file is installed at \(path) yet, so the profile's "
+                + "render will be installed"
+        case .identical:
+            return "the environment file \(path) is identical to the profile's render, "
+                + "so nothing will be installed"
+        case .differs:
+            if disposition == .replace {
+                return "the environment file \(path) differs from the profile's render "
+                    + "(\(differenceCounts)) and will be REPLACED with it"
+                    + (previousFile.map { "; the old file will be kept as \($0)" } ?? "")
+            }
+            return "the environment file \(path) differs from the profile's render "
+                + "(\(differenceCounts)) and will be KEPT, so the profile's values will "
+                + "not reach the server; plan with --replace-env-file to replace it"
+        case .unknown:
+            return "the environment file \(path) could not be compared with the "
+                + "profile's render (\(detail ?? "not read")); if one is installed it "
+                + "will be kept"
+        case .notCompared:
+            return "the environment file \(path) is not compared with the profile "
+                + "(\(detail ?? "no render")); if one is installed it will be kept"
+        case .notApplicable:
+            return "direct transport — the environment file is on the box"
+        }
+    }
+
+    /// What a bootstrap APPLY did to the file, as one sentence. An apply's
+    /// message always ends in it: it is never just "bootstrap ok".
+    public var applySentence: String {
+        switch disposition {
+        case .installed:
+            return state == .notCompared
+                ? "the environment file \(path) was written from the bootstrap "
+                    + "script's built-in fallback values, not from the profile"
+                : "the environment file \(path) was installed from the profile's render"
+        case .unchanged:
+            return "the environment file \(path) is identical to the profile's render "
+                + "and was left as it is"
+        case .replaced:
+            return "the environment file \(path) was replaced with the profile's render"
+                + (previousFile.map { "; the old file is kept as \($0)" } ?? "")
+        case .kept:
+            switch state {
+            case .differs:
+                return "the environment file \(path) differs from the profile's render "
+                    + "and was KEPT, so the profile's values did not reach the server "
+                    + "(\(differingVariablesSentence))"
+            case .identical:
+                return "the environment file \(path) is identical to the profile's "
+                    + "render and was left as it is"
+            default:
+                return "the environment file \(path) already existed and was KEPT; it "
+                    + "could not be compared with the profile's render "
+                    + "(\(detail ?? "not read")), so the profile's values may not have "
+                    + "reached the server"
+            }
+        case .install, .keep, .replace, nil:
+            return "what became of the environment file \(path) was not reported"
+        }
+    }
+
     /// The two repairs for a file that differs, as sentences that can be
     /// carried out: make the profile say what the site says, or replace the
     /// file with the render through a reviewed plan.

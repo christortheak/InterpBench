@@ -83,6 +83,13 @@ public struct ClusterOperationRecord: Codable, Sendable, Equatable, Identifiable
     /// The reviewed bootstrap plan's hash — the durable half of the
     /// dry-run-before-real gate (§7.9), so the review survives process exit.
     public var bootstrapPlanHash: String?
+    /// Whether that reviewed plan REPLACES the environment file installed on
+    /// the site (public issue #18), and the file's digest (or `absent`) as
+    /// the plan saw it. `bootstrap apply` takes only the plan hash, so these
+    /// are how it learns that the plan it was handed is a replacement, and
+    /// which file that plan compared. A digest, never the file's contents.
+    public var bootstrapReplacesEnvironmentFile: Bool?
+    public var bootstrapExpectedInstalledEnvironment: String?
     public var bootstrapJobID: String?
     /// The cluster-side file the bootstrap job writes its exit code into.
     /// Recorded WITH the job id, because polling a job whose status file we
@@ -186,6 +193,10 @@ public struct ClusterOperationRecord: Codable, Sendable, Equatable, Identifiable
                 [ClusterOperationStepRecord].self, forKey: .steps) ?? []
         bootstrapPlanHash = try container.decodeIfPresent(
             String.self, forKey: .bootstrapPlanHash)
+        bootstrapReplacesEnvironmentFile = try container.decodeIfPresent(
+            Bool.self, forKey: .bootstrapReplacesEnvironmentFile)
+        bootstrapExpectedInstalledEnvironment = try container.decodeIfPresent(
+            String.self, forKey: .bootstrapExpectedInstalledEnvironment)
         bootstrapJobID = try container.decodeIfPresent(String.self, forKey: .bootstrapJobID)
         bootstrapStatusFile = try container.decodeIfPresent(
             String.self, forKey: .bootstrapStatusFile)
@@ -450,6 +461,25 @@ public struct ClusterOperationStore: Sendable {
     /// durable half of the dry-run-before-real gate across processes.
     public func lastBootstrapPlanHash(forSite siteID: String) -> String? {
         records(forSite: siteID).compactMap(\.bootstrapPlanHash).first
+    }
+
+    /// What the reviewed plan with this hash said about the environment file
+    /// (public issue #18): whether it replaces the installed one, and the
+    /// digest it was made against. `bootstrap apply` is given only the hash;
+    /// this is the record of the review that hash names. Nil when no PLAN
+    /// with that hash was recorded here — an apply record carries the hash
+    /// too, but not the plan's terms, so it does not answer.
+    public func reviewedBootstrapPlan(
+        forSite siteID: String, planHash: String
+    ) -> (replacesEnvironmentFile: Bool, expectedInstalledEnvironment: String?)? {
+        records(forSite: siteID)
+            .first { $0.bootstrapPlanHash == planHash && $0.bootstrapReplacesEnvironmentFile != nil }
+            .map {
+                (
+                    $0.bootstrapReplacesEnvironmentFile ?? false,
+                    $0.bootstrapExpectedInstalledEnvironment
+                )
+            }
     }
 
     /// The last controller job id this site is known to have submitted.

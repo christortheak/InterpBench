@@ -152,12 +152,32 @@ public enum ClusterLifecyclePlanner {
                     gating: .satisfied),
             ]
         case .valid:
+            // Satisfied either way — a site kept by hand keeps working, so a
+            // differing file never blocks — but never again satisfied in
+            // SILENCE (public issue #18): "sources cleanly" says nothing about
+            // whether the file holds what the profile declares.
+            let sources = "the site's environment file sources cleanly"
+            let reason: String
+            switch observed.environmentFile.state {
+            case .identical, .notApplicable, .absent:
+                reason = sources
+            case .differs:
+                reason = "\(sources), but it DIFFERS from the profile's render "
+                    + "(\(observed.environmentFile.differenceCounts)), so the "
+                    + "profile's values have not reached the server — not blocking; "
+                    + "see the environmentFileDrift advisory"
+            case .unknown:
+                reason = "\(sources); whether it matches the profile's render could "
+                    + "not be checked "
+                    + "(\(observed.environmentFile.detail ?? "not read"))"
+            case .notCompared:
+                reason = "\(sources); it was not compared with the profile "
+                    + "(\(observed.environmentFile.detail ?? "no render"))"
+            }
             return [
                 satisfiedPlan,
                 ClusterLifecycleTransition(
-                    step: .bootstrapApply,
-                    reason: "the site's environment file sources cleanly",
-                    gating: .satisfied),
+                    step: .bootstrapApply, reason: reason, gating: .satisfied),
             ]
         case .absent, .invalid, .unknown:
             let why: String

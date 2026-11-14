@@ -1423,13 +1423,45 @@ public struct SystemProvisionRunner: ProvisionCommandRunner {
 // MARK: - Bootstrap report (the script's final machine-readable JSON line)
 
 /// Parsed form of `bootstrap.sh`'s final stdout line:
-/// `{"ok":bool,"steps":{…},"envFile":"…","prefix":"…"[,"helloJobId":"…"]}`.
+/// `{"ok":bool,"steps":{…},"envFile":"…","prefix":"…"[,"helloJobId":"…"]
+/// [,"envFileOutcome":"…","envFileInstalledSha256":"…",…]}`.
 public struct BootstrapReport: Codable, Equatable, Sendable {
     public var ok: Bool
     public var steps: [String: String]
     public var envFile: String?
     public var prefix: String?
     public var helloJobId: String?
+    /// What became of the environment file (public issue #18): `installed`,
+    /// `unchanged` (it already was the render), `kept` (it differs and was not
+    /// replaced), `replaced` — or `changed` / `unverifiable` when a
+    /// replacement was refused, and `failed`. A dry run reports what the run
+    /// WOULD say. Nil from a script that predates the report, and from a run
+    /// that never reached the step.
+    public var envFileOutcome: String?
+    /// The installed file's SHA-256 as the script found it, `absent`, or
+    /// `unknown` (no sha256 tool on the site).
+    public var envFileInstalledSha256: String?
+    /// The render's SHA-256 the script compared it with.
+    public var envFileRenderSha256: String?
+    /// Where a replaced file's old bytes are kept.
+    public var envFilePrevious: String?
+
+    public init(
+        ok: Bool, steps: [String: String], envFile: String? = nil, prefix: String? = nil,
+        helloJobId: String? = nil, envFileOutcome: String? = nil,
+        envFileInstalledSha256: String? = nil, envFileRenderSha256: String? = nil,
+        envFilePrevious: String? = nil
+    ) {
+        self.ok = ok
+        self.steps = steps
+        self.envFile = envFile
+        self.prefix = prefix
+        self.helloJobId = helloJobId
+        self.envFileOutcome = envFileOutcome
+        self.envFileInstalledSha256 = envFileInstalledSha256
+        self.envFileRenderSha256 = envFileRenderSha256
+        self.envFilePrevious = envFilePrevious
+    }
 
     /// The script's step order (camelCase names match its ledger).
     /// `manifestCheck` verifies a shipped `deployment-manifest.json` against
@@ -1612,9 +1644,14 @@ public final class ClusterProvisioner {
     /// job. This is explicit because some sites provide a wrapper instead of
     /// exposing raw `squeue` to users.
     public var bootstrapSqueueCommand = "squeue"
-    /// `--force` (rewrite an existing env file) and `--hello` (submit the
-    /// tiny GPU test job) toggles for the bootstrap invocation.
-    public var bootstrapForce = false
+    /// Plan a REPLACEMENT of the environment file already on the site with the
+    /// profile's render (public issue #18). Off, an existing file is kept and
+    /// the plan says so. On, the dry run shows the difference and the plan
+    /// hash covers the installed file's digest, so the apply replaces exactly
+    /// the file that was compared and nothing else; the old file is kept
+    /// beside it. This was `--force`, which overwrote the file unseen.
+    public var bootstrapReplaceEnvironmentFile = false
+    /// `--hello`: submit the tiny GPU test job at the end.
     public var bootstrapHello = false
     /// **WP5 Step 7 — materialization, DEFAULT ON.** The bootstrap step pushes
     /// `ClusterEnvironmentRenderer`'s rendered env file and has `bootstrap.sh`
@@ -1658,6 +1695,14 @@ public final class ClusterProvisioner {
     /// so a review means the same thing in the wizard and in the CLI — and any
     /// site, payload, root, resource, or command change invalidates it.
     private var reviewedPlanHash: String?
+    /// The installed environment file's digest (or `absent`) as the reviewed
+    /// dry run saw it — the other half of a replacement plan. The plan hash
+    /// covers it, and the apply replaces the file only while it still matches.
+    private var reviewedInstalledEnvironment: String?
+    /// What the last dry run (or apply) found about the installed environment
+    /// file against the profile's render: the same block the CLI's envelope
+    /// carries, for the wizard to show beside the plan.
+    public private(set) var environmentFileReport: ClusterEnvironmentFileReport?
 
     @ObservationIgnored private let runner: any ProvisionCommandRunner
 
@@ -1715,6 +1760,10 @@ public final class ClusterProvisioner {
         controllerJobID = nil
         daemonHost = nil
         reviewedPlanHash = nil
+        reviewedInstalledEnvironment = nil
+        environmentFileReport = nil
+        // A replacement is asked for per site, never carried to the next one.
+        bootstrapReplaceEnvironmentFile = false
         let bootstrapDefaults = Self.bootstrapExecutionDefaults(for: profile)
         bootstrapExecutionTarget = bootstrapDefaults.target
         bootstrapJobPartition = bootstrapDefaults.partition
@@ -1883,7 +1932,8 @@ public final class ClusterProvisioner {
         guard bootstrapConfigurationErrors.isEmpty else { return false }
         guard let site,
             let expected = ClusterProvisioningOperations.bootstrapPlanHash(
-                site: site, configuration: provisioningConfiguration)
+                site: site, configuration: provisioningConfiguration,
+                expectedInstalledEnvironment: reviewedInstalledEnvironment)
         else { return false }
         return reviewedPlanHash == expected
     }
@@ -1922,11 +1972,17 @@ public final class ClusterProvisioner {
             records[.bootstrap]?.transcript = plan.outcome.transcript
             dryRunReport = plan.report
             reviewedPlanHash = plan.planHash
+            reviewedInstalledEnvironment = plan.expectedInstalledEnvironment
+            environmentFileReport = plan.environmentFile
             if plan.outcome.succeeded {
+                // What the plan will do to the environment file is part of
+                // what is being confirmed, so it is in the status line too.
+                let environment = plan.environmentFile.map { " — \($0.planSentence)" } ?? ""
                 records[.bootstrap]?.status = .awaitingConfirmation(
-                    bootstrapExecutionTarget == .slurmBatch
+                    (bootstrapExecutionTarget == .slurmBatch
                         ? "dry-run plan ready — review it, then submit the bootstrap job"
                         : "dry-run plan ready — review it, then run on the SSH host")
+                        + environment)
             } else {
                 records[.bootstrap]?.status = .failed(plan.outcome.message)
             }
@@ -1936,11 +1992,13 @@ public final class ClusterProvisioner {
         do {
             let applied = try await operations.bootstrapApply(
                 site: site, configuration: configuration,
-                reviewedPlanHash: reviewedPlanHash)
+                reviewedPlanHash: reviewedPlanHash,
+                expectedInstalledEnvironment: reviewedInstalledEnvironment)
             flusher.cancel()
             records[.bootstrap]?.transcript = applied.outcome.transcript
             realReport = applied.report
             bootstrapJobID = applied.jobID
+            if let report = applied.environmentFile { environmentFileReport = report }
             records[.bootstrap]?.status = applied.outcome.succeeded
                 ? .succeeded(applied.outcome.message)
                 : .failed(applied.outcome.message)
@@ -2140,7 +2198,7 @@ public final class ClusterProvisioner {
             bootstrapJobMemory: bootstrapJobMemory,
             bootstrapJobWalltime: bootstrapJobWalltime,
             squeueCommand: bootstrapSqueueCommand,
-            bootstrapForce: bootstrapForce,
+            replaceEnvironmentFile: bootstrapReplaceEnvironmentFile,
             bootstrapHello: bootstrapHello,
             bootstrapEnvFile: bootstrapEnvFile,
             materializeEnvironmentFile: bootstrapMaterializeEnvironment)
@@ -2205,7 +2263,7 @@ public final class ClusterProvisioner {
             jobMemory: bootstrapJobMemory,
             jobWalltime: bootstrapJobWalltime,
             squeueCommand: bootstrapSqueueCommand,
-            force: bootstrapForce,
+            replaceEnvironmentFile: bootstrapReplaceEnvironmentFile,
             hello: bootstrapHello,
             dryRun: dryRun)
     }
@@ -2598,7 +2656,14 @@ public final class ClusterProvisioner {
         jobMemory: String,
         jobWalltime: String,
         squeueCommand: String,
-        force: Bool,
+        /// Public issue #18. True appends `--replace-env-file`, and with it
+        /// `--expect-installed-env-sha256 <expectedInstalledEnvironment>`:
+        /// the installed file is replaced only while it is still the one the
+        /// plan compared. Both ride in the composed command, hence in the
+        /// reviewed plan hash. With no digest to expect the flag goes out
+        /// alone, which `bootstrap.sh` refuses — a replacement nobody
+        /// compared cannot be composed.
+        replaceEnvironmentFile: Bool = false,
         hello: Bool,
         dryRun: Bool,
         /// WP5 Steps 6–7. Non-nil (what the default configuration now supplies)
@@ -2607,6 +2672,9 @@ public final class ClusterProvisioner {
         /// pre-WP5 argv word for word and leaves `bootstrap.sh` to write its
         /// built-in fallback env file.
         renderedEnvironment: RenderedEnvironmentPlan? = nil,
+        /// The installed environment file's SHA-256 as the plan saw it, or
+        /// `absent`. Consulted only when `replaceEnvironmentFile` is set.
+        expectedInstalledEnvironment: String? = nil,
         /// Submit a second bootstrap job even when one is already in flight
         /// for this workspace. Never set on the dry-run path — the plan hash
         /// must not depend on a recovery decision.
@@ -2659,7 +2727,17 @@ public final class ClusterProvisioner {
                 "--env-file-sha256", renderedEnvironment.sha256,
             ]
         }
-        if force { bootstrapArguments.append("--force") }
+        // `--force` is no longer composed at all: on the rendered path it
+        // overwrote an installed file unseen, and `bootstrap.sh` now refuses
+        // it there. A replacement is the two flags below, or nothing.
+        if replaceEnvironmentFile {
+            bootstrapArguments.append("--replace-env-file")
+            if let expected = expectedInstalledEnvironment?
+                .trimmingCharacters(in: .whitespacesAndNewlines), !expected.isEmpty
+            {
+                bootstrapArguments += ["--expect-installed-env-sha256", expected]
+            }
+        }
         if hello { bootstrapArguments.append("--hello") }
 
         let words: [String]

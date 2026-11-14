@@ -2904,7 +2904,7 @@ steerlab-cli cluster auth open [--help] [--json] --site <id>
 steerlab-cli cluster auth status [--help] [--json] --site <id>
 steerlab-cli cluster auth close [--help] [--json] --site <id>
 steerlab-cli cluster push [--bootstrap-partition <partition>] [--dry-run] [--env-file <path>] [--env-prefix <path>] [--help] [--json] [--materialize-env] [--no-materialize-env] [--payload <path>] [--python-version <version>] [--remote-repo <path>] --site <id> [--squeue <command>]
-steerlab-cli cluster bootstrap plan [--bootstrap-partition <partition>] [--env-file <path>] [--env-prefix <path>] [--help] [--json] [--materialize-env] [--no-materialize-env] [--payload <path>] [--python-version <version>] [--remote-repo <path>] --site <id> [--squeue <command>]
+steerlab-cli cluster bootstrap plan [--bootstrap-partition <partition>] [--env-file <path>] [--env-prefix <path>] [--help] [--json] [--materialize-env] [--no-materialize-env] [--payload <path>] [--python-version <version>] [--remote-repo <path>] [--replace-env-file] --site <id> [--squeue <command>]
 steerlab-cli cluster bootstrap apply [--bootstrap-partition <partition>] [--env-file <path>] [--env-prefix <path>] [--help] [--json] [--materialize-env] [--no-materialize-env] [--payload <path>] [--plan-hash <sha256>] [--python-version <version>] [--remote-repo <path>] --site <id> [--squeue <command>]
 steerlab-cli cluster bootstrap status [--bootstrap-partition <partition>] [--env-file <path>] [--env-prefix <path>] [--help] [--json] [--materialize-env] [--no-materialize-env] [--payload <path>] [--python-version <version>] [--remote-repo <path>] --site <id> [--squeue <command>]
 steerlab-cli cluster validate [--bootstrap-partition <partition>] [--env-file <path>] [--env-prefix <path>] [--help] [--json] [--materialize-env] [--no-materialize-env] [--payload <path>] [--python-version <version>] [--remote-repo <path>] --site <id> [--squeue <command>]
@@ -2940,9 +2940,9 @@ steerlab-cli cluster ensure [--allow-bootstrap] [--allow-controller-start] [--al
 | `cluster auth status` | Check whether the shared SSH session is alive. |
 | `cluster auth close` | Close SteerLab's own SSH session, and no other. |
 | `cluster push` | Deploy the allowlisted server payload and re-stamp its build id. |
-| `cluster bootstrap plan` | Render the bootstrap dry run and print the plan and its hash. |
-| `cluster bootstrap apply` | Run exactly the reviewed bootstrap plan. |
-| `cluster bootstrap status` | Report whether the remote environment is valid. |
+| `cluster bootstrap plan` | Compare the installed environment file with the profile's render, then print the bootstrap plan and its hash. |
+| `cluster bootstrap apply` | Run exactly the reviewed bootstrap plan, and report what became of the environment file. |
+| `cluster bootstrap status` | Report whether the remote environment is valid, and whether its file matches the profile's render. |
 | `cluster validate` | Run the remote engine's own profile validation. |
 | `cluster controller start` | Submit the controller job, then return. |
 | `cluster controller status` | Report the controller job's scheduler state and log path. |

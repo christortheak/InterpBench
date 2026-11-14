@@ -638,10 +638,15 @@ struct ClusterSetupWizard: View {
             }
 
             HStack {
-                Toggle("Rewrite existing environment file", isOn: $provisioner.bootstrapForce)
-                    .help("overwrites the site's env file if one is already "
-                        + "there — off, an existing file is kept and the step "
-                        + "reports it")
+                Toggle(
+                    "Replace existing environment file",
+                    isOn: $provisioner.bootstrapReplaceEnvironmentFile)
+                    .help("plans to replace the site's environment file with "
+                        + "the one this profile renders. The dry run shows "
+                        + "what differs, the real run replaces only the file "
+                        + "the dry run compared, and the old file is kept "
+                        + "beside the new one. Off, an existing file is kept "
+                        + "and the plan says so.")
                 Toggle("Submit GPU hello job afterward", isOn: $provisioner.bootstrapHello)
                     .help("submits a tiny GPU job at the end to prove the "
                         + "environment really sees a GPU — costs one short "
