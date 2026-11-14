@@ -133,14 +133,19 @@ migration that rewrites frozen bytes.
     A job that ended without recording its exit, and that the scheduler no
     longer remembers, is read as gone, so its record closes too. Before, the
     job helper on the site read the scheduler's "Invalid job id" as no
-    answer, and such a record stayed open for good.
+    answer, and such a record stayed open for good. The helper reads it so
+    only for a job it submitted more than five minutes ago, since a
+    scheduler cannot have forgotten a younger one, and only once `cluster
+    push` has put this release's helper on the site.
   - **A failed bootstrap under `cluster ensure` is a failure.** When its
     bootstrap step ran and failed, `ensure` answered `planned`, exit 0,
     "apply the reviewed plan", and pointed at a repeat. It now answers
     `failed` (exit 70) with the step's own message and an `error`: the code
     `bootstrapApplyFailed`, or the code of a refusal the run reported, such
-    as `environmentFileChanged`, and a repair that says to find the cause
-    first and where the job's log is. It names no next action. A repeated
+    as `environmentFileChanged`, and a repair. For `bootstrapApplyFailed`
+    the repair says to find the cause first and where the job's log is; for
+    a refusal it is the refusal's own. Both end with the command to repeat
+    and what a repeat does. The answer names no next action. A repeated
     `ensure` with the bootstrap permission submits a new bootstrap job after
     a failed one, so a repeat is now a decision made with the failure in
     view. A job that is still pending when the poll ends is a wait, as

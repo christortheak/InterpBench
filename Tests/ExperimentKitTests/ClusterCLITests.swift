@@ -1426,6 +1426,7 @@ struct ClusterCLIRunnerTests {
                 + "bootstrap job 4242 is on the site (`/scratch/me/ws/b.log`). Correct it "
                 + "on the site or in the site profile. Then run `steerlab-cli cluster "
                 + "ensure --site test-cluster --target connected --allow-bootstrap` again, "
+                + "with any other option this invocation was given, "
                 + "which submits a new bootstrap job where the site still has no "
                 + "bootstrapped environment. A repeat before the cause is corrected fails "
                 + "the same way.")
@@ -1514,7 +1515,8 @@ struct ClusterCLIRunnerTests {
                     + "--replace-env-file` shows the difference against the file as it is "
                     + "now, and prints the plan hash to apply. Then run `steerlab-cli "
                     + "cluster ensure --site test-cluster --target connected "
-                    + "--allow-bootstrap` again, which submits a new bootstrap job"))
+                    + "--allow-bootstrap` again, with any other option this invocation "
+                    + "was given, which submits a new bootstrap job"))
         #expect(!error.repairAction.contains("<id>"))
         #expect(await submitCount(harness) == 0)
         // `diagnose` lists the operation under the refusal's own code.

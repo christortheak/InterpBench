@@ -296,7 +296,8 @@ public actor ClusterLifecycleCoordinator {
             while first.hasSuffix(".") { first.removeLast() }
             return ClusterLifecycleResult.Failure(
                 code: code, reason: message,
-                repairAction: "\(first). Then run `\(again)` again, which \(repeats) "
+                repairAction: "\(first). Then run `\(again)` again, with any other "
+                    + "option this invocation was given, which \(repeats) "
                     + "where the site still has no bootstrapped environment. A repeat "
                     + "before the cause is corrected fails the same way.")
         }

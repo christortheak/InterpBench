@@ -155,6 +155,17 @@ verdict_word() {
   printf '%s' "$1" | sed -n 's/^STEERLAB_BOOTSTRAP_STATUS=\([^ ]*\).*/\1/p'
 }
 
+# Whether this helper submitted the job less than five minutes ago, by the
+# breadcrumb it wrote at the submit. Five minutes is the time a scheduler
+# keeps a finished job in view by default (Slurm's MinJobAge), so a job
+# younger than that cannot have been forgotten yet. A job with no breadcrumb
+# of its own is not known to be young.
+submitted_within_the_schedulers_memory() {   # job
+  [ -f "$BREADCRUMB" ] || return 1
+  [ "$(read_breadcrumb_field "$BREADCRUMB" jobID)" = "$1" ] || return 1
+  [ -n "$(find "$BREADCRUMB" -mmin -5 2>/dev/null)" ]
+}
+
 # The whole classification, in one place, used by --status AND by the
 # pre-submit guard so both agree on what "still in flight" means.
 classify_job() {            # job [status-file]
@@ -171,7 +182,14 @@ classify_job() {            # job [status-file]
     # is `vanished` and its record can be closed. It used to be `unknown`
     # for good, which nothing could close. The controller probe on the Mac
     # reads the same words the same way.
-    if printf '%s' "$_queue" | grep -qi 'invalid job id'; then
+    #
+    # Not for a job this helper submitted within the last few minutes: a
+    # scheduler remembers a job at least that long after it ends, so those
+    # words about so young a job mean the query's view lags the submission
+    # (a cached or wrapped query), and the job may be alive. That stays
+    # `unknown`, as every failed query was before.
+    if printf '%s' "$_queue" | grep -qi 'invalid job id' \
+        && ! submitted_within_the_schedulers_memory "$_jid"; then
       _queue=""
     else
       # Any other broken or restricted query is NOT evidence the job ended.

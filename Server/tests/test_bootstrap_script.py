@@ -595,12 +595,31 @@ def test_a_job_the_scheduler_has_forgotten_has_left_the_queue(tmp_path):
     answer about the job, not a failed query. A job that ended without
     recording its exit (cancelled, or killed at its walltime) was `unknown`
     from then on: the caller polled it for hours and no verb could close the
-    record of it. It is `vanished`, as a job the queue has dropped is."""
+    record of it. It is `vanished`, as a job the queue has dropped is.
+
+    Not for a job submitted within the last five minutes: a scheduler keeps a
+    finished job in view at least that long, so those words about so young a
+    job mean the query's view lags the submission, and the job may be alive."""
     bindir, fake_bootstrap = _detached_slurm(tmp_path)
     workspace = tmp_path / "workspace"
     _submit(tmp_path, bindir, fake_bootstrap, workspace, FAKE_STATE="PENDING")
+    crumb = workspace / "steerlab-bootstrap.pending"
     status_file = pathlib.Path(_breadcrumb(workspace)["statusFile"])
+    calls = tmp_path / "sbatch.calls"
 
+    def submissions():
+        return len(calls.read_text(encoding="utf-8").splitlines())
+
+    # Just submitted: the job cannot have been forgotten yet. Unknown, as
+    # every failed query is, and a retry adopts it and submits nothing.
+    assert _verdict(_status(tmp_path, bindir, workspace,
+                            FAKE_SQUEUE_FORGOT="1")) == "unknown"
+    _submit(tmp_path, bindir, fake_bootstrap, workspace, FAKE_SQUEUE_FORGOT="1")
+    assert submissions() == 1
+
+    # Ten minutes on, the same answer is the scheduler having forgotten it.
+    then = time.time() - 600
+    os.utime(crumb, (then, then))
     assert _verdict(_status(tmp_path, bindir, workspace,
                             FAKE_SQUEUE_FORGOT="1")) == "vanished"
     # The job's own status file still outranks the queue.
@@ -611,18 +630,19 @@ def test_a_job_the_scheduler_has_forgotten_has_left_the_queue(tmp_path):
     # Any other failed query is still no evidence that the job ended.
     assert _verdict(_status(tmp_path, bindir, workspace,
                             FAKE_SQUEUE_FAILS="1")) == "unknown"
+    # A job named by id that is not the breadcrumb's is not known to be young.
+    assert _verdict(_status(tmp_path, bindir, workspace, "--job-id", "77",
+                            FAKE_SQUEUE_FORGOT="1")) == "vanished"
 
-    # The pre-submit guard reads the same answer: a retry does not adopt a job
-    # the scheduler has forgotten, and it does adopt one whose query failed.
-    calls = tmp_path / "sbatch.calls"
-    assert len(calls.read_text(encoding="utf-8").splitlines()) == 1
+    # The pre-submit guard reads the same answers: a retry adopts a job whose
+    # query failed, and does not adopt one the scheduler has forgotten.
     held = _submit(tmp_path, bindir, fake_bootstrap, workspace,
                    FAKE_SQUEUE_FAILS="1")
-    assert len(calls.read_text(encoding="utf-8").splitlines()) == 1, held.stdout
+    assert submissions() == 1, held.stdout
     again = _submit(tmp_path, bindir, fake_bootstrap, workspace,
                     FAKE_SQUEUE_FORGOT="1")
     assert again.returncode == 0, (again.stdout, again.stderr)
-    assert len(calls.read_text(encoding="utf-8").splitlines()) == 2
+    assert submissions() == 2
 
 
 def test_bootstrap_status_forwards_the_job_log_so_the_report_survives(tmp_path):
