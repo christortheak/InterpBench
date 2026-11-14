@@ -589,12 +589,24 @@ PROFILE_FIELDS: dict[str, str] = {
 #: repairs can print the route once (the text form here does). Its last
 #: sentence is for an engine with no site profile behind it: an environment
 #: file kept by hand, a local engine, or a runner.
+#:
+#: The middle of it follows what `cluster bootstrap` does with an environment
+#: file that is already on the site (public issue #18): the plan compares the
+#: file with the profile and keeps it, and only a plan made with
+#: `--replace-env-file` replaces it, with the old file kept beside the new one.
 PROFILE_ROUTE = (
     "To change a field of the site profile: on the Mac, run `steerlab-cli "
     "cluster sites export --site <id> --out <file>`, edit the file, and run "
-    "`steerlab-cli cluster sites import <file> --force`; then run "
-    "`steerlab-cli cluster bootstrap plan --site <id>`, read what it says "
-    "about the site's environment file, and apply the plan. Where this "
+    "`steerlab-cli cluster sites import <file> --force`. Then run "
+    "`steerlab-cli cluster bootstrap plan --site <id>`, which shows how the "
+    "site's environment file differs from the profile. An environment file "
+    "already on the site is kept unless the plan is made with "
+    "`--replace-env-file`, so make that plan (`steerlab-cli cluster bootstrap "
+    "plan --site <id> --replace-env-file`), review the difference it shows, "
+    "and apply it with `steerlab-cli cluster bootstrap apply --site <id> "
+    "--plan-hash <sha256>`, giving the hash that plan printed; the old file "
+    "is kept beside the new one. A controller that is already running keeps "
+    "the environment it started with until it next starts. Where this "
     "engine's environment is not rendered from a site profile, set the "
     "variable itself where the engine is started.")
 
@@ -713,44 +725,105 @@ def validate_profile(profile: ServerProfile | None = None) -> dict[str, Any]:
         if os.environ.get("STEERLAB_AUTH_TOKEN"):
             add("auth", "ok", "bearer token configured")
         else:
+            # The repair must never replace a token that exists: the Mac holds
+            # a copy of it, and a controller that is running was started with
+            # it. So the command it gives writes only where there is no token
+            # (`bootstrap.sh` makes the same test before it creates one), and
+            # the first thing it says is how the variable is normally set,
+            # because the usual cause is a shell that did not source the
+            # site's environment file.
             add("auth", "fail", "STEERLAB_AUTH_TOKEN is required for token auth",
                 repair=(
-                    "Put a token in the file the site's environment file "
-                    "reads it from: `$HOME/.steerlab-token` unless "
+                    "The site's environment file exports STEERLAB_AUTH_TOKEN "
+                    "from the token file each time it is sourced: "
+                    "`$HOME/.steerlab-token`, unless "
                     "`environment.tokenFilePath` in the site profile names "
-                    "another. On the site, run `umask 077 && openssl rand "
-                    "-hex 32 > \"$HOME/.steerlab-token\"` (writing to that "
-                    "other file where the profile names one); the "
-                    "environment file exports STEERLAB_AUTH_TOKEN from the "
-                    "file each time it is sourced. Never write the token "
-                    "itself into the environment file or the profile."))
+                    "another. If this check was run in a shell that had not "
+                    "sourced that file, run it again in one that has "
+                    "(`steerlab-cli cluster validate --site <id>` on the Mac "
+                    "does so). If it fails there too, the token file is "
+                    "missing or empty, so make a token on the site, only "
+                    "where there is none: `[ -s \"$HOME/.steerlab-token\" ] "
+                    "|| (umask 077 && openssl rand -hex 32 > "
+                    "\"$HOME/.steerlab-token\")`, naming that other file in "
+                    "both places where the profile names one. The command "
+                    "leaves a token that is already there as it is. A "
+                    "controller that is already running keeps the token it "
+                    "started with until it next starts. After making a new "
+                    "token, run `steerlab-cli cluster connect --site <id>` "
+                    "on the Mac, which imports the site's token into the "
+                    "Keychain when the Mac holds none, or holds one the "
+                    "controller no longer accepts. An engine with no "
+                    "environment file exports STEERLAB_AUTH_TOKEN itself "
+                    "where it is started, or leaves it unset and keeps the "
+                    "token in the file `steerlab-server serve` reads "
+                    "(`~/.steerlab-token`, or the file "
+                    "STEERLAB_AUTH_TOKEN_FILE names); this check reads the "
+                    "variable only. Never write the token itself into the "
+                    "environment file or the profile."))
     elif profile.profile == "cluster" and profile.auth_mode == "none":
         # What this check can see is the environment it was run in. The
         # site's environment file never sets the mode: the controller job
         # exports token mode itself, and `serve` chooses it by default
-        # (`posture.resolve_posture`). So an unset mode is the usual finding
-        # where the file alone was sourced, and only a mode set on purpose is
-        # something to change.
+        # (`posture.resolve_posture`). So an unset mode is what every site
+        # shows where the file alone was sourced, and it is not a finding: a
+        # warning whose repair is "nothing needs changing" would stand on
+        # every site for ever. What is worth a warning is a setting that makes
+        # `serve` leave the routes open: a mode set on purpose, or the open
+        # loopback tier, which is asked of `posture.resolve_posture` itself so
+        # that this check and `serve` cannot read the setting differently.
+        from .posture import resolve_posture
         if (os.environ.get("STEERLAB_AUTH_MODE") or "").strip():
-            repair = (
-                "Set STEERLAB_AUTH_MODE to `token` where this engine is "
-                "started, or remove the variable, after which "
-                "`steerlab-server serve` chooses token mode by default. "
-                "Token mode asks for the bearer token on every route.")
+            add("auth", "warn",
+                "cluster profile should use token or external auth",
+                repair=(
+                    "Set STEERLAB_AUTH_MODE to `token` where this engine is "
+                    "started, or remove the variable, after which "
+                    "`steerlab-server serve` chooses token mode by default. "
+                    "Token mode asks for the bearer token on every route."))
+        elif resolve_posture(os.environ, host=profile.bind).source == "dev-open":
+            add("auth", "warn",
+                "STEERLAB_DEV_OPEN_LOOPBACK is set, which asks "
+                "`steerlab-server serve` to leave every route open with no "
+                "token; a cluster profile should use token or external auth",
+                repair=(
+                    "Remove STEERLAB_DEV_OPEN_LOOPBACK where this engine is "
+                    "started, and do not pass `--dev-open-loopback`; "
+                    "`steerlab-server serve` then chooses token mode by "
+                    "default. Token mode asks for the bearer token on every "
+                    "route."))
         else:
-            repair = (
-                "Nothing needs changing when this engine is started by "
-                "`steerlab-cli cluster controller start`, which always runs "
-                "it in token mode, or by `steerlab-server serve`, which does "
-                "so by default. This check reads only the environment it was "
-                "run in, and nothing there sets STEERLAB_AUTH_MODE (the "
-                "site's environment file never does). If this engine is "
-                "started some other way, export STEERLAB_AUTH_MODE=token "
-                "where it starts.")
-        add("auth", "warn", "cluster profile should use token or external auth",
-            repair=repair)
+            add("auth", "ok",
+                "STEERLAB_AUTH_MODE is not set in this environment; the "
+                "controller job runs in token mode, and `steerlab-server "
+                "serve` chooses token mode by default")
     else:
         add("auth", "ok", f"auth mode {profile.auth_mode}")
+
+    # The engine refuses a role it does not know: `serve` exits 64, and an app
+    # built with one answers every request `invalid_service_role`. Asked
+    # through `service_authority.service_role` itself, so that this check and
+    # the engine cannot disagree about which roles there are.
+    from .service_authority import service_role
+    declared_role = os.environ.get("STEERLAB_SERVICE_ROLE")
+    try:
+        role = service_role()
+    except ValueError:
+        add("serviceRole", "fail",
+            f"STEERLAB_SERVICE_ROLE is {declared_role!r}, and the engine "
+            "takes only `runner` or `workbench`: `steerlab-server serve` "
+            "refuses to start with it",
+            repair=(
+                "Set STEERLAB_SERVICE_ROLE to `runner` or `workbench` where "
+                "this engine is started, or remove the variable, after which "
+                "the engine is a workbench; then start the engine again. A "
+                "workbench serves every route; a runner refuses workspace "
+                "authoring and interactive workbench operations."))
+    else:
+        add("serviceRole", "ok",
+            role if declared_role is not None else
+            f"{role} (STEERLAB_SERVICE_ROLE is not set, and {role} is the "
+            "default)")
 
     _check_root(add, "workspaceRoot", profile.root, "STEERLAB_ROOT",
                 must_write=False)
@@ -780,15 +853,11 @@ def validate_profile(profile: ServerProfile | None = None) -> dict[str, Any]:
     elif profile.profile == "cluster":
         # Nothing the engine does needs this folder: it is passed to the jobs
         # the engine starts and can be reported by housekeeping, and that is
-        # all. The repair says so, so that a site with no such folder is not
-        # sent to invent one.
-        add("assetRoot", "warn", "cluster profile should set STEERLAB_ASSET_ROOT",
-            repair=_profile_repair(
-                "STEERLAB_ASSET_ROOT",
-                "If this site keeps shared assets in a folder of their own, "
-                f"set {_field('STEERLAB_ASSET_ROOT')} to that folder",
-                also="A site with no such folder can leave it unset: the "
-                     "engine works without it, and this warning then stands."))
+        # all. So a site that declares none has nothing to repair, and the
+        # check says what is so instead of warning every such site for ever.
+        add("assetRoot", "ok",
+            "no asset root is declared (STEERLAB_ASSET_ROOT is not set), and "
+            "the engine needs none")
     if profile.archive_root:
         _check_root(add, "archiveRoot", profile.archive_root,
                     "STEERLAB_ARCHIVE_ROOT", must_write=False)
@@ -809,39 +878,38 @@ def validate_profile(profile: ServerProfile | None = None) -> dict[str, Any]:
                 f"{profile.lens_library_root} can be written by the account "
                 "running this engine", path=profile.lens_library_root)
         else:
-            # The probe (`lens_library.writable`) passes when the folder can
-            # be written, or when the nearest folder above it that exists can
-            # create it. So the repair is to make one of those true.
+            found, instruction = _lens_library_unwritable(
+                profile.lens_library_root)
             add("lensLibraryRoot", "warn",
-                f"{profile.lens_library_root} cannot be written by the account "
-                "running this engine, so no lens can be added to it and "
+                f"{found}, so no lens can be added to it and "
                 "`lensLibrary.available` is false",
                 path=profile.lens_library_root,
                 repair=_profile_repair(
                     "STEERLAB_LENS_LIBRARY_ROOT",
-                    "Create the folder where this engine runs (`mkdir -p "
-                    f"{shlex.quote(profile.lens_library_root)}`), or make it "
-                    "writable for the account that runs this engine; where "
-                    "that account may not create it, the site's "
-                    "administrators can. If the folder itself is the wrong "
-                    f"one, correct {_field('STEERLAB_LENS_LIBRARY_ROOT')}"))
+                    f"{instruction} If the folder itself is the wrong one, "
+                    f"correct {_field('STEERLAB_LENS_LIBRARY_ROOT')}"))
 
     if profile.executor == "slurm":
         # All four scheduler binaries are site data (WP5 G5, audit c6-c8 —
         # some sites teach wrapper commands); check what will actually
         # run, not the raw names.
+        #
+        # Each check is named for what the command does, never for the
+        # command: a name is the code a client matches on, and a site that
+        # teaches a wrapper would otherwise have codes no other site has. The
+        # roles are the keys of `scheduler.slurm.commands` in a site profile.
         from .executors import SlurmResources, scheduler_commands
         commands = scheduler_commands()
-        for binary, variable in (
-                (commands.submit, "STEERLAB_SLURM_SBATCH"),
-                (commands.query, "STEERLAB_SLURM_SQUEUE"),
-                (commands.accounting, "STEERLAB_SLURM_SACCT"),
-                (commands.cancel, "STEERLAB_SLURM_SCANCEL")):
+        for role, binary, variable in (
+                ("submit", commands.submit, "STEERLAB_SLURM_SBATCH"),
+                ("query", commands.query, "STEERLAB_SLURM_SQUEUE"),
+                ("accounting", commands.accounting, "STEERLAB_SLURM_SACCT"),
+                ("cancel", commands.cancel, "STEERLAB_SLURM_SCANCEL")):
             path = shutil.which(binary)
             if path:
-                add(f"slurm:{binary}", "ok", path)
+                add(f"slurm:{role}", "ok", f"{binary}: {path}")
             else:
-                add(f"slurm:{binary}", "warn", f"{binary} not found on PATH",
+                add(f"slurm:{role}", "warn", f"{binary} not found on PATH",
                     repair=_profile_repair(
                         variable,
                         f"Make `{binary}` available on PATH in the shell "
@@ -858,12 +926,26 @@ def validate_profile(profile: ServerProfile | None = None) -> dict[str, Any]:
                 "STEERLAB_SLURM_GPU_TYPES is unset — this site declares no GPU "
                 "vocabulary, so a typed gres cannot be validated and will be "
                 "refused (the site profile's scheduler.slurm.gpus renders it)",
+                # Both decoders fill the older `gpuTypes` and `gpuVRAMGB`
+                # from `gpus` only where those keys are absent, and an
+                # exported profile writes all three. So a file edited in
+                # `gpus` alone would be imported with the older pair still
+                # empty, and the repair has to say to delete them.
                 repair=_profile_repair(
                     "STEERLAB_SLURM_GPU_TYPES",
                     f"List this site's GPU types in {_field('STEERLAB_SLURM_GPU_TYPES')}: "
                     "one entry for each type, with its `name` as the "
                     "scheduler spells it in `--gres` and its `vramGB` where "
-                    "that is known"))
+                    "that is known",
+                    also="An exported profile also carries the older "
+                         "`gpuTypes` and `gpuVRAMGB` keys beside `gpus`: "
+                         "delete those two keys from the file, and they are "
+                         "filled from `gpus` when the file is imported. "
+                         "Where the environment file is kept by hand, "
+                         "STEERLAB_SLURM_GPU_TYPES is the names separated by "
+                         "commas (`<type>,<type>`), and the memory of each "
+                         "type goes in STEERLAB_SLURM_GPU_VRAM, as "
+                         "`<type>:<GB>` pairs separated by commas."))
         else:
             add("slurm:gpuTypes", "ok", ", ".join(vocabulary))
         if not profile.slurm_gres:
@@ -924,7 +1006,9 @@ def validate_profile(profile: ServerProfile | None = None) -> dict[str, Any]:
                     f"without, chosen from {tokens}",
                     also="If its sbatch requires none of them, list `ntasks`, "
                          "which every job carries: an empty list reads as "
-                         "undeclared."))
+                         "undeclared. Where the environment file is kept by "
+                         "hand, STEERLAB_SLURM_REQUIRED_HEADERS is the same "
+                         "names separated by commas (`partition,mem`)."))
             for token in ("partition", "mem"):
                 if declared[token]:
                     add(f"slurm:{token}", "ok", declared[token])
@@ -1033,6 +1117,48 @@ def validate_profile(profile: ServerProfile | None = None) -> dict[str, Any]:
         "profile": profile.to_dict(),
         "checks": checks,
     }
+
+
+def _lens_library_unwritable(path: str) -> tuple[str, str]:
+    """Why `lens_library.writable` said no for ``path``: what was found, for
+    the message, and what makes the probe pass, for the repair.
+
+    The probe passes when the folder exists and can be written, or when the
+    nearest thing above it that exists is a folder that can create it. Each
+    way of failing that has its own repair, because `mkdir -p` answers only
+    one of them: it does nothing for a file at the path, and fails for an
+    account that may not write the folder above. Nothing above the path is
+    named, so the sentences quote the declared path and no other."""
+    from pathlib import Path
+    quoted = shlex.quote(path)
+    account = "the account that runs this engine"
+    if os.path.exists(path):
+        if not os.path.isdir(path):
+            return (
+                f"{path} is not a folder",
+                "Something that is not a folder is at this path: move it "
+                f"away and create the folder (`mkdir -p {quoted}`).")
+        return (
+            f"{path} cannot be written by the account running this engine",
+            f"Make the folder writable for {account} (`chmod u+wx {quoted}` "
+            "where that account owns it; where it does not, the site's "
+            "administrators can).")
+    probe = Path(path)
+    while not probe.exists() and probe.parent != probe:
+        probe = probe.parent
+    if not probe.is_dir():
+        return (
+            f"{path} does not exist and cannot be created, because "
+            "something above it is not a folder",
+            "Something that is not a folder is above this path, and `mkdir "
+            f"-p {quoted}` names it in its error: move it away and create "
+            "the folder.")
+    return (
+        f"{path} does not exist, and the account running this engine may "
+        "not create it in the nearest folder above it that exists",
+        f"Create the folder as an account that may (`mkdir -p {quoted}`), "
+        f"and make it writable for {account}; the site's administrators can "
+        "do both.")
 
 
 def _check_metadata_locking(add, path: str) -> None:

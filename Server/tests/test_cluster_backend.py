@@ -553,13 +553,18 @@ def test_profile_validate_checks_configured_poll_binaries(tmp_path, monkeypatch)
     # that only ships wrappers is validated against what will actually run.
     monkeypatch.setenv("STEERLAB_EXECUTOR", "slurm")
     monkeypatch.setenv("STEERLAB_ROOT", str(tmp_path))
+    # Each check is named for what the command does (`slurm:accounting`), so
+    # the name is the same at every site; the message names the command that
+    # was looked for, which is where the site's own wrapper shows.
     monkeypatch.setenv("STEERLAB_SLURM_SACCT", "sacct-site")
     monkeypatch.setenv("STEERLAB_SLURM_SQUEUE", "sq")
-    names = {c["name"] for c in validate_profile()["checks"]}
-    assert "slurm:sacct-site" in names
-    assert "slurm:sq" in names
-    assert "slurm:sacct" not in names
-    assert "slurm:squeue" not in names
+    checks = {c["name"]: c for c in validate_profile()["checks"]}
+    assert checks["slurm:accounting"]["message"].startswith("sacct-site")
+    assert checks["slurm:query"]["message"].startswith("sq")
+    assert not checks["slurm:accounting"]["message"].startswith("sacct ")
+    assert not checks["slurm:query"]["message"].startswith("squeue")
+    assert not {"slurm:sacct-site", "slurm:sq", "slurm:sacct",
+                "slurm:squeue"} & set(checks)
 
 
 def test_profile_validate_endpoint(tmp_path, monkeypatch):
