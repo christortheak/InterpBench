@@ -223,7 +223,15 @@ struct DiagnosticArguments {
         while index < args.count {
             let word = args[index]
             if spec.valueFlags.contains(word) || spec.booleanFlags.contains(word) {
-                guard flags[word] == nil else { throw ExperimentError(reason: "Supply each flag once.") }
+                guard flags[word] == nil else {
+                    // A malformed command line (64), in the Python client's
+                    // words; it used to be an untyped failure (70).
+                    let command = namespace + " " + verb
+                    throw ExperimentError.malformed(
+                        ScienceFiles.usageReason(
+                            command: command, positional: "", given: 0, missing: [], repeated: [word]),
+                        repair: ScienceFiles.usageRepair(command: command, verb: nil, planMissing: false))
+                }
                 if spec.valueFlags.contains(word) {
                     guard args.indices.contains(index + 1), !args[index + 1].hasPrefix("--") else { throw ExperimentError(reason: "Missing value for " + word) }
                     flags[word] = args[index + 1]; index += 2

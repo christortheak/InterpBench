@@ -1,5 +1,6 @@
 """Local custody owners and remote transport adapters for the portable client."""
 import json
+import os
 from pathlib import Path
 from ..cli_envelope import CLIResult
 from ..experiment import diagnostic_archives as archives, paths, science_catalog
@@ -86,9 +87,10 @@ ACTION_REPAIRS = {
 }
 #: For an action that is not a ``science`` verb (the app and the bridge have a few).
 GENERIC_REPAIR = 'Correct what the reason names, then run the command again.'
-#: For a request in the wrong shape that names no repair of its own.
-SHAPE_REPAIR = ('Use the `science` verbs, which build this request: `science --help` lists them, and `science '
-                '<verb> --help` shows what one takes.')
+#: For a request in the wrong shape that names no repair of its own, to an
+#: action that is not a ``science`` verb.
+SHAPE_REPAIR = ('Use the command-line verb for this action, which builds its request. `--help` on a verb shows '
+                'what it takes, and `science --help` lists the science verbs.')
 
 
 def _is_science_verb(action):
@@ -270,7 +272,6 @@ def workspace_action(action, payload):
         # false is carry mode, called exactly as before the flag existed.
         mode = {'lens_reference': True} if payload.get('lensReference') is True else {}
         if action == 'input-plan': return diagnostic_inputs.plan(request, root, **mode)
-        import os
         if os.path.lexists(science_files.absolute(payload['archivePath'])):
             # The archive owner refuses this too, in the same sentence. It is
             # said here first so that the repair is about `--archive`.

@@ -129,9 +129,10 @@ import Testing
             let verb: String? = if case .string(let text)? = fields["verb"] { text } else { nil }
             guard case .number(let given)? = fields["given"] else { Issue.record("no count"); continue }
             let note = try Self.text(item, "note")
+            let repeated = try fields["repeated"].map { try Self.texts($0) } ?? []
             let reason = ScienceFiles.usageReason(
                 command: command, positional: try Self.text(item, "positional"), given: Int(given),
-                missing: missing)
+                missing: missing, repeated: repeated)
             #expect(reason == (try Self.text(item, "reason")), "\(note)")
             let repair = ScienceFiles.usageRepair(
                 command: command, verb: verb, planMissing: missing.contains(ScienceFiles.planFlag))
@@ -301,6 +302,12 @@ import Testing
         #expect(archive.reason.hasPrefix("No evidence archive was found at evidence.tar.gz (looked for at "))
         let answers = try refused(["draft", "jlens-fit", "--answers", "answers.json"])
         #expect(answers.code == "inputFileNotFound" && answers.repairAction == ScienceFiles.answers.repair)
+        // An empty path is said as the Python client says it.
+        let unnamed = try refused(["input-plan", ""])
+        #expect(unnamed.code == "inputFileNotFound")
+        #expect(unnamed.reason == "No request file was named: the path given is empty.")
+        let unnamedArchive = try refused(["import", "", "--sha256", "abc"])
+        #expect(unnamedArchive.reason == "No evidence archive was named: the path given is empty.")
 
         try Data([0xFF, 0xFE, 0x00, 0x41]).write(to: here.appending(component: "binary.json"))
         let binary = try refused(["policy-review", "binary.json"])
@@ -388,6 +395,12 @@ import Testing
         let imported = try malformed(["import", "evidence.tar.gz"])
         #expect(imported.reason == "science import needs --sha256.")
         #expect(imported.malformedInvocation?.repairAction == "`science import --help` shows everything the command takes.")
+        // A flag given twice is a malformed command line too (it was an
+        // untyped failure, 70), in the Python client's words.
+        let twice = try malformed(
+            ["package", "request.json", "--archive", "a.tar.gz", "--archive", "b.tar.gz", "--plan-sha256", "abc"])
+        #expect(twice.reason == "--archive was given more than once.")
+        #expect(twice.malformedInvocation?.repairAction == "`science package --help` shows everything the command takes.")
         // The same words serve the `remote` verbs this parser also reads.
         let cleanup = try malformed(
             ["cleanup-apply", "example-job", "--receipt-sha256", "a", "--plan-sha256", "b"], namespace: "remote")

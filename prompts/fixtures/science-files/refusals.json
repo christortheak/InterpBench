@@ -164,6 +164,17 @@
       "repairAction": "Run `science draft <operation> --answers <answers.json>`, review what it shows, and pass its planSHA256 as --plan-sha256. `science publish --help` shows everything the command takes."
     },
     {
+      "note": "a flag given twice",
+      "command": "science package",
+      "verb": "package",
+      "positional": "<request.json>",
+      "given": 1,
+      "missing": [],
+      "repeated": ["--plan-sha256"],
+      "reason": "--plan-sha256 was given more than once.",
+      "repairAction": "`science package --help` shows everything the command takes."
+    },
+    {
       "note": "a verb outside the science family names no review",
       "command": "remote cleanup-apply",
       "verb": null,

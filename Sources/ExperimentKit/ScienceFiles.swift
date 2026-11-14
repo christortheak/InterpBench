@@ -203,7 +203,7 @@ public enum ScienceFiles {
     /// (`<request.json>`, or empty when it takes none), `given` how many
     /// positional arguments were typed. Python twin: `usage_reason`.
     static func usageReason(
-        command: String, positional: String, given count: Int, missing: [String]
+        command: String, positional: String, given count: Int, missing: [String], repeated: [String] = []
     ) -> String {
         var sentences: [String] = []
         if !positional.isEmpty, count != 1 {
@@ -213,6 +213,9 @@ public enum ScienceFiles {
         }
         if !missing.isEmpty {
             sentences.append("\(command) needs \(listed(missing.sorted())).")
+        }
+        for flag in repeated.sorted() {
+            sentences.append("\(flag) was given more than once.")
         }
         return sentences.isEmpty ? "\(command) was not given what it takes." : sentences.joined(separator: " ")
     }

@@ -49,6 +49,71 @@ migration that rewrites frozen bytes.
     stale token (401), and an engine failure (5xx) are reported as before, on
     both clients. So is every route outside `/api/science/`.
 
+- **A `science` command reads a path from the folder it was run in, and a
+  refusal's repair is about what went wrong** (public issue #21).
+  - **Paths on the Mac.** `steerlab-cli science input-plan
+    requests/<name>/request.json`, run from the workspace folder where the
+    file was, was refused with "No such file or directory". The Mac command
+    line hands this work to its Python helper, which runs in a temporary
+    folder, and it handed the path over as typed. A path typed on a `science`
+    command line is now read from the folder the command was run in, unless
+    it is absolute, as it always was on the Python client. This covers the
+    request file of `science input-plan` and `science package`, the archive
+    `science import` reads, and the archive `science package --archive`
+    writes (a relative one used to be written into that temporary folder and
+    lost). The files the Mac reads itself were already read from there: the
+    settings file of the policy verbs and of `--settings`, the corpus
+    specification of `science corpus-preview`, and `--answers`. The help of
+    each of these verbs now says that the path is relative to the current
+    directory, or absolute. Every other path a `science` verb takes (a probe,
+    a policy, a roster, a report, a `--destination`) is read from the
+    workspace folder, as before.
+  - **A file that is not there.** On both clients, a file named on a
+    `science` command line that is not there is reported in words, with the
+    path as it was typed and the full path that was looked for: "No request
+    file was found at requests/pilot/request.json (looked for at …)". It is a
+    request in the wrong shape (exit 64) with the code `inputFileNotFound`,
+    or `inputFileUnreadable` for a folder, a file that may not be read, or a
+    file that is not text. The repair says what to give; for a request file,
+    the path `science publish` printed.
+  - **Repairs that fit.** Every refusal in this family that named no repair
+    of its own carried one sentence, about keeping the originals of a remote
+    archive until custody verifies. That sentence now stays on the commands
+    it is about: `science import`, `science verify-custody`, `science
+    custody`, and the commands that stage, export, fetch, and clean up
+    through an engine. Elsewhere the repair is about the command that was
+    asked. A command line that lacks something names it ("science package
+    needs --archive and --plan-sha256."), and a missing or empty plan hash
+    says which review gives it ("Run `science input-plan <request.json>`,
+    review what it shows, and pass its planSHA256 as --plan-sha256."). A
+    file that is not valid JSON says which file, and where in it. A reason no
+    longer starts with Python's `[Errno 2]`.
+  - **If a script matches on the code or the exit.**
+    - A file that is not there. On the Python client it was
+      `diagnosticTransportRefused` with exit 65 (exit 64 for the request
+      document of `runner science-call --request`), and is now
+      `inputFileNotFound` (or `inputFileUnreadable`) with exit 64. On the
+      Mac with `--json`, the request file and the import archive were
+      `diagnosticTransportRefused` with exit 65, and the settings, corpus
+      specification, and answers files were `notFound` with exit 66; all are
+      now `inputFileNotFound` (or `inputFileUnreadable`) with exit 64. The
+      Mac without `--json` exits 1, as it did.
+    - On the Python client, `runner science-stage`, `science-export`,
+      `science-fetch`, `science-call`, `cleanup-plan`, and `cleanup-apply`
+      given too few arguments or flags answered `diagnosticTransportRefused`.
+      They now answer `usage`. The exit was 64 and is 64.
+    - The sentence of a usage error on these verbs changed on both clients:
+      it now names what is missing. A script should match the code `usage`,
+      not the sentence.
+    - Every other refusal keeps its code and its exit.
+  - **The engine.** No engine route was changed. `POST
+    /api/science/workspace/{action}` runs the same local actions, so a
+    refusal that carries its own sentence and repair (a file that is not
+    there, a usage error, a plan that changed) reads the same there; a
+    refusal that names no repair still gets that route's own fallback
+    sentence. The routes that stage, plan, submit, export, and clean up send
+    what they sent.
+
 ## [0.9.24] — 2026-11-11
 
 - **A site keeps each lens once, and a request can refer to it** (public

@@ -89,9 +89,10 @@ def test_the_sentences_are_the_fixtures():
         assert 'Errno' not in case['reason']
     assert science_files.PLAN_SOURCES == FIXTURE['planSources']
     for case in FIXTURE['usage']:
-        assert science_files.usage_reason(case['command'], case['positional'], case['given'], case['missing']) == case['reason'], case['note']
+        repeated = case.get('repeated', [])
+        assert science_files.usage_reason(case['command'], case['positional'], case['given'], case['missing'], repeated) == case['reason'], case['note']
         assert science_files.usage_repair(case['command'], case['verb'], science_files.PLAN_FLAG in case['missing']) == case['repairAction'], case['note']
-        refusal = science_files.usage(case['command'], case['positional'], case['given'], case['missing'], verb=case['verb'])
+        refusal = science_files.usage(case['command'], case['positional'], case['given'], case['missing'], repeated, verb=case['verb'])
         assert (str(refusal), refusal.repair_action, refusal.code) == (case['reason'], case['repairAction'], 'usage')
     for case in FIXTURE['pathNotes']:
         assert science_commands.path_note(*case['arguments']) == case['note']
@@ -158,8 +159,9 @@ def test_a_relative_archive_is_written_in_the_current_directory(battery, monkeyp
     monkeypatch.chdir(elsewhere)
     code, planned = cli(capsys, '--root', str(root), 'science', 'input-plan', str(file))
     assert code == 0
+    # Named the long way round: the answer gives the path the Mac gives, with the dots folded.
     code, packed = cli(capsys, '--root', str(root), 'science', 'package', str(file),
-                       '--archive', 'out/request.tar.gz', '--plan-sha256', planned['result']['planSHA256'])
+                       '--archive', 'out/../out/request.tar.gz', '--plan-sha256', planned['result']['planSHA256'])
     assert code == 0, packed
     assert packed['result']['bundlePath'] == str(elsewhere / 'out/request.tar.gz')
     assert (elsewhere / 'out/request.tar.gz').is_file() and not (root / 'out').exists()
@@ -243,7 +245,11 @@ def test_a_missing_or_unreadable_file_is_said_in_words(tmp_path, monkeypatch, ca
     assert refused(absolute) == ('inputFileNotFound', f'No request file was found at {absolute}.')
     assert refused('requests') == ('inputFileUnreadable', (
         f"The request file must be a file, and requests (looked for at {root.resolve() / 'requests'}) is a folder."))
+    # An empty path is said the way the Mac says it, before any field is checked.
     assert refused('') == ('inputFileNotFound', 'No request file was named: the path given is empty.')
+    code, document = cli(capsys, '--root', str(root), 'science', 'import', '', '--sha256', 'a' * 64)
+    assert (code, document['error']['code'], document['error']['reason']) == (
+        64, 'inputFileNotFound', 'No evidence archive was named: the path given is empty.')
 
     locked = root / 'locked.json'
     locked.write_text('{}')
