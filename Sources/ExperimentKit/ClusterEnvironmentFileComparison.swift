@@ -453,21 +453,154 @@ public enum ClusterEnvironmentFileComparison {
         if raw.isEmpty {
             return Assignment(name: name, raw: raw, text: "", quoting: .bare)
         }
-        for (quote, quoting) in [
-            (Character("\""), Assignment.Quoting.double), ("'", .single),
-        ] where raw.first == quote {
-            guard raw.count >= 2, raw.last == quote else { return nil }
-            let inner = String(raw.dropFirst().dropLast())
-            // A double-quoted string whose last quote is escaped has not ended.
-            if quote == "\"" {
-                let trailingBackslashes = inner.reversed().prefix { $0 == "\\" }.count
-                guard trailingBackslashes % 2 == 0 else { return nil }
+        // The value is read to its REAL end, and the line is a plain export
+        // only when nothing follows it. "Begins and ends with a quote" is not
+        // that test: `export A="x" B_TOKEN="…"` begins and ends with one, and
+        // would be shown as A's value, secret included.
+        let characters = Array(raw)
+        switch characters[0] {
+        case "'":
+            // Nothing is special inside single quotes: a piece ends at the
+            // next one. The only continuation read is `'\''`, the way a single
+            // quote is written inside such a value (the renderer writes it so).
+            var text = ""
+            var start = 1
+            while true {
+                guard let close = characters[start...].firstIndex(of: "'") else { return nil }
+                text += String(characters[start..<close])
+                if close == characters.count - 1 {
+                    return Assignment(name: name, raw: raw, text: text, quoting: .single)
+                }
+                guard close + 3 < characters.count, characters[close + 1] == "\\",
+                    characters[close + 2] == "'", characters[close + 3] == "'"
+                else { return nil }
+                text += "'"
+                start = close + 4
             }
-            return Assignment(name: name, raw: raw, text: inner, quoting: quoting)
+        case "\"":
+            guard let close = endOfDoubleQuoted(characters, from: 1),
+                close == characters.count - 1
+            else { return nil }
+            return Assignment(
+                name: name, raw: raw, text: String(characters[1..<close]), quoting: .double)
+        default:
+            // A bare word: no whitespace (so no second word and no trailing
+            // comment), nothing that ends or joins a command, and no quote
+            // (a word glued from quoted and unquoted pieces is not read here).
+            guard !characters.contains(where: { $0.isWhitespace || notInABareWord.contains($0) })
+            else { return nil }
+            return Assignment(name: name, raw: raw, text: raw, quoting: .bare)
         }
-        // A bare word: no whitespace, so no second word and no trailing comment.
-        guard !raw.contains(where: { $0 == " " || $0 == "\t" }) else { return nil }
-        return Assignment(name: name, raw: raw, text: raw, quoting: .bare)
+    }
+
+    /// What a bare (unquoted) value cannot hold and still be one plain value.
+    static let notInABareWord: Set<Character> = [
+        ";", "&", "|", "<", ">", "(", ")", "#", "\"", "'", "`",
+    ]
+
+    /// The index of the quote that closes a double-quoted string whose first
+    /// character is at `start`; nil when it does not close on this line.
+    ///
+    /// Inside double quotes a backslash escapes the next character, and
+    /// `$(…)`, `${…}`, and backquotes open a region with quoting of its own —
+    /// the render's own `"$(cat "$HOME/.steerlab-token")"` has two quotes
+    /// inside it that close nothing.
+    static func endOfDoubleQuoted(_ characters: [Character], from start: Int) -> Int? {
+        var index = start
+        while index < characters.count {
+            switch characters[index] {
+            case "\\":
+                index += 2
+            case "\"":
+                return index
+            case "`":
+                guard let close = endOfBackquoted(characters, from: index + 1) else { return nil }
+                index = close + 1
+            case "$" where index + 1 < characters.count && characters[index + 1] == "(":
+                guard
+                    let close = endOfSubstitution(
+                        characters, from: index + 2, open: "(", close: ")")
+                else { return nil }
+                index = close + 1
+            case "$" where index + 1 < characters.count && characters[index + 1] == "{":
+                guard
+                    let close = endOfSubstitution(
+                        characters, from: index + 2, open: "{", close: "}")
+                else { return nil }
+                index = close + 1
+            default:
+                index += 1
+            }
+        }
+        return nil
+    }
+
+    /// The index of the `)` that closes a `$(`, or the `}` that closes a `${`,
+    /// whose body begins at `start`; nil when it does not close on this line.
+    static func endOfSubstitution(
+        _ characters: [Character], from start: Int, open: Character, close: Character
+    ) -> Int? {
+        var index = start
+        var depth = 0
+        while index < characters.count {
+            let character = characters[index]
+            switch character {
+            case "\\":
+                index += 2
+                continue
+            case "'" where close == ")":
+                // Single quotes quote inside `$(…)`; inside `${…}` within
+                // double quotes they are ordinary characters.
+                guard let end = characters[(index + 1)...].firstIndex(of: "'") else { return nil }
+                index = end + 1
+                continue
+            case "\"":
+                guard let end = endOfDoubleQuoted(characters, from: index + 1) else { return nil }
+                index = end + 1
+                continue
+            case "`":
+                guard let end = endOfBackquoted(characters, from: index + 1) else { return nil }
+                index = end + 1
+                continue
+            case "$" where index + 1 < characters.count && characters[index + 1] == "(":
+                guard
+                    let end = endOfSubstitution(
+                        characters, from: index + 2, open: "(", close: ")")
+                else { return nil }
+                index = end + 1
+                continue
+            case "$" where index + 1 < characters.count && characters[index + 1] == "{":
+                guard
+                    let end = endOfSubstitution(
+                        characters, from: index + 2, open: "{", close: "}")
+                else { return nil }
+                index = end + 1
+                continue
+            default:
+                if character == open {
+                    depth += 1
+                } else if character == close {
+                    if depth == 0 { return index }
+                    depth -= 1
+                }
+                index += 1
+            }
+        }
+        return nil
+    }
+
+    /// The index of the backquote that closes a backquoted command whose body
+    /// begins at `start`; nil when it does not close on this line.
+    static func endOfBackquoted(_ characters: [Character], from start: Int) -> Int? {
+        var index = start
+        while index < characters.count {
+            switch characters[index] {
+            case "\\": index += 2
+            case "`": return index
+            default: index += 1
+            }
+        }
+        return nil
     }
 
     /// Whether two assignments give the variable the same value.
@@ -512,12 +645,18 @@ public enum ClusterEnvironmentFileComparison {
             masked ? ClusterEnvironmentFileReport.maskedValue : assignment.raw
         }
         // Masked by the variable's NAME — the rule — or, behind it, because a
-        // value on either side has the shape of a credential. One decision
-        // per variable: if either side must not be shown, neither is.
+        // value on either side has the shape of a credential, or holds a
+        // secret-like `NAME=` of its own (the guard behind the parser: a
+        // second assignment that reached a value must still not be shown).
+        // One decision per variable: if either side must not be shown,
+        // neither is.
         func mustMask(_ name: String, _ assignments: Assignment?...) -> Bool {
             ClusterEnvironmentRenderer.isSecretLikeName(name)
                 || assignments.contains {
-                    $0.map { ClusterEnvironmentRenderer.looksLikeCredential($0.raw) } ?? false
+                    $0.map {
+                        ClusterEnvironmentRenderer.looksLikeCredential($0.raw)
+                            || ClusterEnvironmentRenderer.holdsSecretLikeAssignment($0.raw)
+                    } ?? false
                 }
         }
 

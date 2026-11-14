@@ -332,6 +332,7 @@ struct ClusterEnvironmentFileComparisonTests {
         #expect(parsed.assignments["DOUBLE"]?.text == "two words")
         #expect(parsed.assignments["DOUBLE"]?.quoting == .double)
         #expect(parsed.assignments["SINGLE"]?.quoting == .single)
+        #expect(parsed.assignments["SINGLE"]?.text == "it's")
         #expect(parsed.assignments["INDIRECT"]?.text == #"$(cat "$HOME/.file")"#)
         #expect(parsed.assignments["TRAILING_SPACE"]?.raw == "1")
         #expect(parsed.uncomparedLineCount == 10)
@@ -341,6 +342,111 @@ struct ClusterEnvironmentFileComparisonTests {
         #expect(crlf.order == ["A", "B"])
         #expect(crlf.assignments["B"]?.text == "2")
         #expect(crlf.uncomparedLineCount == 0)
+    }
+
+    /// The value is read to its real end. A line that holds anything after
+    /// its first value — a second assignment, a comment, another command — is
+    /// counted and never shown, QUOTED first value or not: "begins and ends
+    /// with a quote" is true of `export A="x" B_TOKEN="…"` too.
+    @Test func aLineThatHoldsMoreThanItsFirstValueIsCountedAndNeverShown() throws {
+        let secret = "abc123" + "supersecret"
+        let lines = [
+            "export FOO=\"x\" MY_TOKEN=\"\(secret)\"",
+            "export FOO='x' API_KEY='\(secret)'",
+            "export A=\"x\" # the password is \"\(secret)\"",
+            "export A='x' # the password is '\(secret)'",
+            "export A=1;TOKEN=\(secret)",
+            "export A=\"x\";TOKEN=\"\(secret)\"",
+            "export A=\"x\"&&TOKEN=\"\(secret)\"",
+            "export A=\"x\"\"\(secret)\"",
+            "export A='x''\(secret)'",
+            "export A=\"x\"\(secret)",
+            "export A=x\"\(secret)\"",
+            "export A=1#\(secret)",
+            "export A=1|\(secret)",
+            "export A=1>\(secret)",
+            "export A=$(echo)\(secret)",
+            "export A=\"$(echo \"x\" MY_TOKEN=\"\(secret)\"",
+            "export A=\"${B:-\"x\" MY_TOKEN=\"\(secret)\"",
+            "export A=\"`echo x\" MY_TOKEN=\"\(secret)\"",
+            "export A=\"x\\\" MY_TOKEN=\"\(secret)",
+            "export A='x'\\'' MY_TOKEN=\(secret)",
+        ]
+        for line in lines {
+            #expect(
+                ClusterEnvironmentFileComparison.assignment(fromLine: line) == nil,
+                "read as one value: \(line.replacingOccurrences(of: secret, with: "…"))")
+        }
+        let report = compare(
+            lines.joined(separator: "\n") + "\n", "export OTHER=1\n")
+        #expect(report.uncomparedLineCount == lines.count)
+        #expect(report.onlyOnSite.isEmpty)
+        #expect(report.changed.isEmpty)
+        let everything = try json(report) + report.differenceLines.joined(separator: "\n")
+            + (report.advisory(code: .environmentFileDrift, siteID: "s") ?? "")
+            + report.planSentence + report.observedSentence
+        #expect(!everything.contains(secret))
+
+        // What IS one value still reads as one, whatever it holds.
+        let plain: [(line: String, text: String)] = [
+            (#"export T="$(cat "$HOME/.steerlab-token")""#, #"$(cat "$HOME/.steerlab-token")"#),
+            (#"export A="a \"quoted\" word""#, #"a \"quoted\" word"#),
+            (#"export A="${B:-"c d"}""#, #"${B:-"c d"}"#),
+            (#"export A="$(echo ')' "(" $(echo "x y"))""#, #"$(echo ')' "(" $(echo "x y"))"#),
+            (#"export A="`echo "x y"` z""#, #"`echo "x y"` z"#),
+            (#"export A="x # not a comment; nor a second = command""#,
+             "x # not a comment; nor a second = command"),
+            (#"export A='it is "fine" # here; too'"#, #"it is "fine" # here; too"#),
+            (#"export A='a'\''b'\''c'"#, "a'b'c"),
+            ("export A=/a/b-c_d.e:f,g=h+i%j@k", "/a/b-c_d.e:f,g=h+i%j@k"),
+            ("export A=$HOME/x${Y}z", "$HOME/x${Y}z"),
+        ]
+        for (line, text) in plain {
+            #expect(
+                ClusterEnvironmentFileComparison.assignment(fromLine: line)?.text == text,
+                "\(line)")
+        }
+        // Every line the renderer writes is one of them: a render is compared
+        // whole, with nothing left uncounted.
+        for fixture in [
+            "v1-maximal", "v2-maximal", "v2-neutral", "v2-lens-library", "example-slurm-site",
+            "v2-extra-exports",
+        ] {
+            let rendered = ClusterEnvironmentFileComparison.parse(
+                try self.fixture("cluster-site-profile", "\(fixture).env.golden.txt"))
+            #expect(rendered.uncomparedLineCount == 0, "\(fixture)")
+            #expect(!rendered.order.isEmpty, "\(fixture)")
+        }
+    }
+
+    /// The guard behind the parser. A value that holds a secret-like `NAME=`
+    /// of its own is masked whole, under whatever name it sits and on
+    /// whichever side — so text that reads as a second assignment is not
+    /// shown even where it IS, to a shell, part of one quoted value.
+    @Test func aValueThatHoldsASecretLikeAssignmentIsMasked() throws {
+        let secret = "abc123" + "supersecret"
+        #expect(ClusterEnvironmentRenderer.holdsSecretLikeAssignment("x\" MY_TOKEN=\"\(secret)"))
+        #expect(ClusterEnvironmentRenderer.holdsSecretLikeAssignment("--api_key=\(secret)"))
+        #expect(ClusterEnvironmentRenderer.holdsSecretLikeAssignment("a=1 Password=\(secret)"))
+        #expect(!ClusterEnvironmentRenderer.holdsSecretLikeAssignment("--partition=gpu --mem=8G"))
+        #expect(!ClusterEnvironmentRenderer.holdsSecretLikeAssignment("/work/token/store"))
+        #expect(!ClusterEnvironmentRenderer.holdsSecretLikeAssignment("TOKEN"))
+
+        let only = compare(
+            "export EXAMPLE_ARGS=\"--user=me MY_TOKEN=\(secret)\"\n", "export OTHER=1\n")
+        #expect(only.onlyOnSite.first?.name == "EXAMPLE_ARGS")
+        #expect(only.onlyOnSite.first?.masked == true)
+        #expect(only.onlyOnSite.first?.value == "<masked>")
+        let both = compare(
+            "export EXAMPLE_ARGS=\"--user=me MY_TOKEN=\(secret)\"\n",
+            "export EXAMPLE_ARGS=\"--user=me\"\n")
+        #expect(both.changed.first?.masked == true)
+        #expect(both.changed.first?.siteValue == "<masked>")
+        #expect(both.changed.first?.profileValue == "<masked>")
+        for report in [only, both] {
+            let text = try json(report) + report.differenceLines.joined(separator: "\n")
+            #expect(!text.contains(secret))
+        }
     }
 
     @Test func quotingAloneIsNotADifferenceUnlessItChangesTheMeaning() {

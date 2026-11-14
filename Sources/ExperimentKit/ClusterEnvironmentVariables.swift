@@ -166,6 +166,20 @@ extension ClusterEnvironmentRenderer {
         }
     }
 
+    /// Whether `value` holds a `NAME=` whose name looks like a secret — text
+    /// that reads as a second assignment inside what was taken for one value.
+    /// Such a value is masked whole.
+    public static func holdsSecretLikeAssignment(_ value: String) -> Bool {
+        var remaining = value.startIndex..<value.endIndex
+        while let match = value.range(
+            of: #"[A-Za-z_][A-Za-z0-9_]*="#, options: .regularExpression, range: remaining)
+        {
+            if isSecretLikeName(String(value[match].dropLast())) { return true }
+            remaining = match.upperBound..<value.endIndex
+        }
+        return false
+    }
+
     /// Whether `name` can be the left side of a shell `export NAME=value`.
     public static func isShellVariableName(_ name: String) -> Bool {
         guard let first = name.unicodeScalars.first else { return false }
