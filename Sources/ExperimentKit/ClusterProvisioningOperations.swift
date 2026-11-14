@@ -1663,6 +1663,15 @@ public struct ClusterProvisioningOperations: Sendable {
         process.standardInput = input
         process.standardOutput = FileHandle.nullDevice
         process.standardError = errors
+        // `bash -n` stops reading at the first line it cannot parse and
+        // exits. A render larger than the pipe's buffer is then written to a
+        // pipe nobody reads, and that write raises SIGPIPE, which ends THIS
+        // process. The signal is turned off for this one descriptor (the
+        // process-wide disposition is untouched), so the write fails with an
+        // error instead, which is ignored: what bash said is still read.
+        #if canImport(Darwin)
+        _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        #endif
         do { try process.run() } catch { return nil }
         try? input.fileHandleForWriting.write(contentsOf: Data(text.utf8))
         try? input.fileHandleForWriting.close()

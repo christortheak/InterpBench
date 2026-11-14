@@ -1827,6 +1827,35 @@ struct ClusterProvisioningOperationsTests {
                 inRender: ClusterEnvironmentRenderer.renderEnvFile(declared)) == nil)
     }
 
+    /// **Final review 14.** `bash -n` stops reading at the first line it
+    /// cannot parse and exits. A render larger than the pipe's buffer was
+    /// then written to a pipe nobody reads, which raised SIGPIPE and ended
+    /// this process. The write now fails quietly, and what bash said is
+    /// still the answer. (With the signal back, this test does not fail: the
+    /// whole test process ends on signal 13.)
+    @Test func aLargeRenderWhoseFirstLineDoesNotParseDoesNotEndTheProcess() {
+        /// What this process does on SIGPIPE, as a number that can be compared.
+        func disposition() -> Int {
+            var current = sigaction()
+            sigaction(SIGPIPE, nil, &current)
+            return unsafeBitCast(current.__sigaction_u.__sa_handler, to: Int.self)
+        }
+        let before = disposition()
+        let line = "export EXAMPLE_LAB_VALUE=\"a value that is long enough to fill a pipe\"\n"
+        let render = ")\n" + String(repeating: line, count: 40_000)
+        #expect(render.utf8.count > 2_000_000, "well past any pipe buffer")
+        let problem = ClusterProvisioningOperations.shellSyntaxProblem(inRender: render)
+        #expect(problem?.contains("syntax error near unexpected token") == true)
+        #expect(problem?.hasPrefix("line 1: ") == true)
+        // A large render that parses is read to its end and has no problem.
+        #expect(
+            ClusterProvisioningOperations.shellSyntaxProblem(
+                inRender: String(repeating: line, count: 40_000)) == nil)
+        // The signal's disposition for the process is as it was: only the
+        // one descriptor was changed.
+        #expect(disposition() == before)
+    }
+
     /// **AF6.** A bootstrap job recorded for ANOTHER plan is not followed as
     /// if it were this one's: refused before anything runs, by name, with the
     /// job and the plan it belongs to. A job recorded for THIS plan is
