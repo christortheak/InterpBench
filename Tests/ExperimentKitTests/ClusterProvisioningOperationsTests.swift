@@ -1244,6 +1244,45 @@ struct ClusterProvisioningOperationsTests {
         #expect(!olderSame.outcome.message.contains("KEPT"))
     }
 
+    /// A job whose own report could not be read back (a log that is gone) has
+    /// still succeeded. What it did to the file is not known, but what the
+    /// file IS can be read — so even then the result is not just "bootstrap
+    /// ok", and a file that differs after a successful run is named as kept.
+    @Test func anApplyWhoseReportIsGoneStillSaysWhatTheEnvironmentFileIs() async throws {
+        func applied(_ installed: String?) async throws -> ClusterBootstrapApplyOutcome {
+            let shell = RecordingShell([
+                ClusterShellResult(exitCode: 0),   // the push
+                submitResult(jobID: "31"),
+                ClusterShellResult(
+                    exitCode: 0,
+                    lines: ["STEERLAB_BOOTSTRAP_STATUS=completed-ok job=31 exit=0"]),
+            ])
+            await shell.installEnvironmentFiles([installed])
+            let hash = try #require(
+                ClusterProvisioningOperations.bootstrapPlanHash(
+                    site: site(), configuration: materializing()))
+            return try await pollingOperations(shell: shell).bootstrapApply(
+                site: site(), configuration: materializing(), reviewedPlanHash: hash)
+        }
+        let kept = try await applied(Self.handKeptEnvironment)
+        #expect(kept.outcome.succeeded)
+        #expect(kept.report == nil)
+        #expect(kept.outcome.message.contains("the job's own report could not be read back"))
+        #expect(kept.outcome.message.contains("was KEPT"))
+        #expect(kept.outcome.message.contains("STEERLAB_MAX_LOADED_MODELS"))
+        #expect(kept.environmentFile?.disposition == .kept)
+        #expect(!kept.outcome.message.contains(Self.handKeptSecret))
+
+        let same = try await applied(ClusterEnvironmentRenderer.renderEnvFile(site()))
+        #expect(same.outcome.succeeded)
+        #expect(
+            same.outcome.message.hasSuffix(
+                "; the environment file ~/steerlab-cluster.env is identical to the "
+                    + "profile's render"))
+        #expect(same.environmentFile?.state == .identical)
+        #expect(same.environmentFile?.disposition == nil)
+    }
+
     /// **A3 — the first of the two checks.** The client reads the file again
     /// before it applies. If it is no longer the file the plan saw, the apply
     /// is refused by name and NOTHING has run: no push, no submit.

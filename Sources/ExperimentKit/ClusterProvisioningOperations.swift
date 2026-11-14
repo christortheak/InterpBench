@@ -1662,8 +1662,23 @@ public struct ClusterProvisioningOperations: Sendable {
         site: ClusterSiteProfile, configuration: ClusterProvisioningConfiguration,
         envFile: String
     ) async -> ClusterBootstrapApplyOutcome {
-        guard site.isSSHTransport, let report = applied.report else { return applied }
+        guard site.isSSHTransport else { return applied }
         var applied = applied
+        guard let report = applied.report else {
+            // The run succeeded but its report could not be read back (a job
+            // log that is gone). What it DID to the file is not known; what
+            // the file IS can still be read, and is said. A file that differs
+            // after a successful run can only have been kept.
+            guard applied.outcome.succeeded else { return applied }
+            var observed = await observeEnvironmentFile(
+                site: site, configuration: configuration, envFile: envFile)
+            if observed.state == .differs { observed.disposition = .kept }
+            applied.environmentFile = observed
+            applied.outcome.message += "; " + (
+                observed.disposition == .kept
+                    ? observed.applySentence : observed.observedSentence)
+            return applied
+        }
         let render = Self.renderedEnvironment(site: site, configuration: configuration)
         let step = report.steps["envFile"]
 

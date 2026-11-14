@@ -267,6 +267,28 @@ public struct ClusterEnvironmentFileReport: Encodable, Sendable, Equatable {
         }
     }
 
+    /// What the file IS, as one sentence, where what was done to it is not
+    /// known (an apply whose own report could not be read back).
+    public var observedSentence: String {
+        switch state {
+        case .absent:
+            return "no environment file is installed at \(path)"
+        case .identical:
+            return "the environment file \(path) is identical to the profile's render"
+        case .differs:
+            return "the environment file \(path) differs from the profile's render "
+                + "(\(differingVariablesSentence))"
+        case .unknown:
+            return "the environment file \(path) could not be compared with the "
+                + "profile's render (\(detail ?? "not read"))"
+        case .notCompared:
+            return "the environment file \(path) is not compared with the profile "
+                + "(\(detail ?? "no render"))"
+        case .notApplicable:
+            return "direct transport — the environment file is on the box"
+        }
+    }
+
     /// What a bootstrap APPLY did to the file, as one sentence. An apply's
     /// message always ends in it: it is never just "bootstrap ok".
     public var applySentence: String {
