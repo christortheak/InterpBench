@@ -1542,7 +1542,10 @@ public struct ProfileValidateLine: Equatable, Sendable, Identifiable {
     public var id: String { text }
 
     public static func classify(_ line: String) -> ProfileValidateLine {
-        let firstToken = line.split(separator: " ", maxSplits: 1).first.map(String.init) ?? ""
+        // The first word, without a carriage return a terminal may have left
+        // at the end of a line that is one word.
+        let firstToken = (line.split(separator: " ", maxSplits: 1).first.map(String.init) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         switch firstToken {
         case "OK": return ProfileValidateLine(kind: .ok, text: line)
         case "WARN": return ProfileValidateLine(kind: .warn, text: line)
