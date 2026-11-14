@@ -1616,7 +1616,7 @@ public struct ClusterProvisioningOperations: Sendable {
         let named = failures.isEmpty
             ? [
                 ProfileValidationReading.didNotReport(
-                    exitCode: result.exitCode, outputLines: result.lines)
+                    exitCode: result.exitCode, outputLines: reading.displayLines)
             ] : failures
         return ClusterValidateOutcome(
             observation: .fail(findings: named + warnings),

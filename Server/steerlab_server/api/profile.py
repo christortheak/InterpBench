@@ -719,10 +719,11 @@ def validate_profile(profile: ServerProfile | None = None) -> dict[str, Any]:
                     "reads it from: `$HOME/.steerlab-token` unless "
                     "`environment.tokenFilePath` in the site profile names "
                     "another. On the site, run `umask 077 && openssl rand "
-                    "-hex 32 > \"$HOME/.steerlab-token\"`; the environment "
-                    "file exports STEERLAB_AUTH_TOKEN from that file each "
-                    "time it is sourced. Never write the token itself into "
-                    "the environment file or the profile."))
+                    "-hex 32 > \"$HOME/.steerlab-token\"` (writing to that "
+                    "other file where the profile names one); the "
+                    "environment file exports STEERLAB_AUTH_TOKEN from the "
+                    "file each time it is sourced. Never write the token "
+                    "itself into the environment file or the profile."))
     elif profile.profile == "cluster" and profile.auth_mode == "none":
         # What this check can see is the environment it was run in. The
         # site's environment file never sets the mode: the controller job
@@ -1005,10 +1006,10 @@ def validate_profile(profile: ServerProfile | None = None) -> dict[str, Any]:
                 f"{profile.quota_command}: {binary} not found on PATH",
                 repair=_profile_repair(
                     "STEERLAB_QUOTA_COMMAND",
-                    f"Correct {_field('STEERLAB_QUOTA_COMMAND')} to a command "
-                    "that exists on this site, or make "
-                    f"`{binary}` available on PATH in the shell that starts "
-                    "this engine"))
+                    f"Make `{binary}` available on PATH in the shell that "
+                    "starts this engine, or correct "
+                    f"{_field('STEERLAB_QUOTA_COMMAND')} to a command that "
+                    "exists on this site"))
     elif profile.profile == "cluster":
         add("quotaCommand", "warn",
             "no constraints.storage.quotaCommand — housekeeping can only report "
@@ -1057,9 +1058,10 @@ def _check_metadata_locking(add, path: str) -> None:
             repair=_profile_repair(
                 "STEERLAB_METADATA_ROOT",
                 f"Set {_field('STEERLAB_METADATA_ROOT')} to a folder on a "
-                "filesystem that grants POSIX record locks; the site's "
-                "administrators can say which of its filesystems does (a "
-                "parallel scratch filesystem often does not)"))
+                "filesystem that grants POSIX record locks",
+                also="The site's administrators can say which of its "
+                     "filesystems does; a parallel scratch filesystem often "
+                     "does not."))
         return
     add("metadataLocking", "ok", f"{path} takes POSIX record locks", path=path)
 
