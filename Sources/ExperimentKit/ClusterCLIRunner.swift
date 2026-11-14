@@ -1098,6 +1098,10 @@ public struct ClusterCLIRunner: Sendable {
         var envelope = operationEnvelope(
             invocation, site: site, step: .validate, target: .validated,
             outcome: outcome.outcome)
+        // A validation reads the site and changes nothing on it. The shared
+        // shaping marks any operation that succeeded as a change, which for
+        // this one was not true (`ensure` already reports it unchanged).
+        envelope.changed = false
         envelope.layers = [
             .init(
                 layer: ClusterCLIEnvelope.profileValidationLayer,

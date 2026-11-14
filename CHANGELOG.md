@@ -121,7 +121,9 @@ migration that rewrites frozen bytes.
   - **If a script reads these.** Exit codes and `error.code` values are
     unchanged, except for the new refusal above. `cluster validate`'s
     `message` continues after the count, so match its beginning; on a failure
-    its `error.repairAction` now points at the failures' own repairs.
+    its `error.repairAction` now points at the failures' own repairs. Its
+    `changed` is now `false`: a validation reads the site and changes
+    nothing, and it reported `true` whenever it passed.
     `advisories` is still an array of strings, and verbs that left it out
     can now carry it. `remote logs` without `--tail` ends its message with
     the line count. In the engine's text form, a line that begins with

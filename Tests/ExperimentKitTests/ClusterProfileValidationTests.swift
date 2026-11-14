@@ -344,6 +344,8 @@ struct ClusterValidateEnvelopeTests {
             == "profile validate passed with 2 warning(s): quotaCommand, auth")
         let layers = try #require(document["layers"] as? [[String: String]])
         #expect(layers == [["layer": "profileValidation", "state": "warn (2)"]])
+        // A validation reads the site: it changed nothing, and says so.
+        #expect(document["changed"] as? Bool == false)
 
         // The fields: a code to match on, what was found, and the repair,
         // with this site's id where the engine could only write `<id>`.
