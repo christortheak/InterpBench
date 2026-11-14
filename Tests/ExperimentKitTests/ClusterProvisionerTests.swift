@@ -873,7 +873,8 @@ struct ClusterProvisionerTests {
             #"{"checks":[{"name":"quotaCommand","status":"warn","message":"none declared","#
             + #""repair":"Set the field. On the Mac, run `steerlab-cli cluster sites export "#
             + #"--site <id> --out <file>`.","repairRoute":"On the Mac, run `steerlab-cli "#
-            + #"cluster sites export --site <id> --out <file>`."}],"ok":true}"#
+            + #"cluster sites export --site <id> --out <file>`."}],"failures":0,"ok":true,"#
+            + #""profile":{"profile":"cluster"},"warnings":1}"#
         let runner = ScriptedProvisionRunner([.init(lines: [report], exit: 0)])
         let provisioner = ClusterProvisioner(runner: runner, site: slurmSite())
         await provisioner.runValidate(siteID: "example-cluster")

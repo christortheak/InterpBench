@@ -276,9 +276,19 @@ public actor ClusterLifecycleCoordinator {
 
         case .bootstrapApply:
             record.note(step: step, status: .running, now: now())
-            // Prefer this invocation's own plan hash; fall back to the newest
-            // durable one so a review from an earlier process still counts.
-            let reviewed = record.bootstrapPlanHash
+            // A bootstrap job this Mac already submitted is followed to its
+            // result before anything new is applied, so the hash supplied is
+            // the one that job was submitted for. The plan made in this
+            // invocation may be another one (the profile has changed since),
+            // and supplying it would be refused for as long as the record is
+            // open, with nothing here able to close it.
+            // Otherwise: prefer this invocation's own plan hash, and fall
+            // back to the newest durable one so a review from an earlier
+            // process still counts.
+            let pendingJobPlanHash =
+                operationStore.pendingBootstrapJob(forSite: site.id)?.planHash
+            let reviewed = pendingJobPlanHash
+                ?? record.bootstrapPlanHash
                 ?? reviewedBootstrapPlanHash
                 ?? operationStore.lastBootstrapPlanHash(forSite: site.id)
             do {
@@ -295,10 +305,13 @@ public actor ClusterLifecycleCoordinator {
                 // The record names the plan the job was submitted for — the one
                 // this apply ran under — so a later apply can tell whose job
                 // it is. A job adopted from the site was not submitted for
-                // this plan (or not knowably), and is recorded under none.
+                // this plan (or not knowably), and is recorded under none. A
+                // pending job that was followed is recorded under its own
+                // plan, never under the one this invocation made.
                 if outcome.jobID != nil {
                     record.bootstrapPlanHash =
-                        outcome.adoptedFromSite ? nil : (record.bootstrapPlanHash ?? reviewed)
+                        outcome.adoptedFromSite
+                        ? nil : (pendingJobPlanHash ?? record.bootstrapPlanHash ?? reviewed)
                 }
                 record.note(
                     step: step,

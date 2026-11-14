@@ -627,24 +627,35 @@ public enum ClusterEnvironmentFileComparison {
         return parsed
     }
 
+    /// A line is read as UNICODE SCALARS, never as Characters. A shell reads
+    /// bytes, and a quote is a quote to it whatever follows; to Swift, a
+    /// quote followed by a combining mark (U+0301) or a joiner (U+200D) is
+    /// one Character that is not a quote, so the closing quote was not seen,
+    /// and the comment after it was shown as part of the value.
     static func assignment(fromLine line: String) -> Assignment? {
-        guard line.hasPrefix("export"),
-            let afterKeyword = line.dropFirst("export".count).first,
-            afterKeyword == " " || afterKeyword == "\t"
+        func string(_ scalars: ArraySlice<Unicode.Scalar>) -> String {
+            String(String.UnicodeScalarView(scalars))
+        }
+        func isBlank(_ scalar: Unicode.Scalar) -> Bool { scalar == " " || scalar == "\t" }
+        let scalars = Array(line.unicodeScalars)
+        let keyword = Array("export".unicodeScalars)
+        guard scalars.count > keyword.count, Array(scalars[..<keyword.count]) == keyword,
+            isBlank(scalars[keyword.count])
         else { return nil }
-        let rest = line.dropFirst("export".count).drop { $0 == " " || $0 == "\t" }
-        guard let equals = rest.firstIndex(of: "=") else { return nil }
-        let name = String(rest[rest.startIndex..<equals])
+        var nameStart = keyword.count
+        while nameStart < scalars.count, isBlank(scalars[nameStart]) { nameStart += 1 }
+        guard let equals = scalars[nameStart...].firstIndex(of: "=") else { return nil }
+        let name = string(scalars[nameStart..<equals])
         guard ClusterEnvironmentRenderer.isShellVariableName(name) else { return nil }
-        let raw = String(rest[rest.index(after: equals)...])
-        if raw.isEmpty {
+        let characters = Array(scalars[(equals + 1)...])
+        let raw = string(characters[...])
+        if characters.isEmpty {
             return Assignment(name: name, raw: raw, text: "", quoting: .bare)
         }
         // The value is read to its REAL end, and the line is a plain export
         // only when nothing follows it. "Begins and ends with a quote" is not
         // that test: `export A="x" B_TOKEN="…"` begins and ends with one, and
         // would be shown as A's value, secret included.
-        let characters = Array(raw)
         switch characters[0] {
         case "'":
             // Nothing is special inside single quotes: a piece ends at the
@@ -654,7 +665,7 @@ public enum ClusterEnvironmentFileComparison {
             var start = 1
             while true {
                 guard let close = characters[start...].firstIndex(of: "'") else { return nil }
-                text += String(characters[start..<close])
+                text += string(characters[start..<close])
                 if close == characters.count - 1 {
                     return Assignment(name: name, raw: raw, text: text, quoting: .single)
                 }
@@ -669,19 +680,22 @@ public enum ClusterEnvironmentFileComparison {
                 close == characters.count - 1
             else { return nil }
             return Assignment(
-                name: name, raw: raw, text: String(characters[1..<close]), quoting: .double)
+                name: name, raw: raw, text: string(characters[1..<close]), quoting: .double)
         default:
             // A bare word: no whitespace (so no second word and no trailing
             // comment), nothing that ends or joins a command, and no quote
             // (a word glued from quoted and unquoted pieces is not read here).
-            guard !characters.contains(where: { $0.isWhitespace || notInABareWord.contains($0) })
+            guard
+                !characters.contains(where: {
+                    $0.properties.isWhitespace || notInABareWord.contains($0)
+                })
             else { return nil }
             return Assignment(name: name, raw: raw, text: raw, quoting: .bare)
         }
     }
 
     /// What a bare (unquoted) value cannot hold and still be one plain value.
-    static let notInABareWord: Set<Character> = [
+    static let notInABareWord: Set<Unicode.Scalar> = [
         ";", "&", "|", "<", ">", "(", ")", "#", "\"", "'", "`",
     ]
 
@@ -692,7 +706,7 @@ public enum ClusterEnvironmentFileComparison {
     /// `$(…)`, `${…}`, and backquotes open a region with quoting of its own —
     /// the render's own `"$(cat "$HOME/.steerlab-token")"` has two quotes
     /// inside it that close nothing.
-    static func endOfDoubleQuoted(_ characters: [Character], from start: Int) -> Int? {
+    static func endOfDoubleQuoted(_ characters: [Unicode.Scalar], from start: Int) -> Int? {
         var index = start
         while index < characters.count {
             switch characters[index] {
@@ -724,8 +738,15 @@ public enum ClusterEnvironmentFileComparison {
 
     /// The index of the `)` that closes a `$(`, or the `}` that closes a `${`,
     /// whose body begins at `start`; nil when it does not close on this line.
+    ///
+    /// Parentheses nest inside `$(…)`: `$( (a) )` closes at the second `)`.
+    /// A plain `{` inside `${…}` does not: the first `}` that is not inside
+    /// a quote or a nested `${`, `$(`, or backquote closes it, so
+    /// `"${B:-{}"` is the value `{` and whatever follows it on the line is
+    /// not part of the value.
     static func endOfSubstitution(
-        _ characters: [Character], from start: Int, open: Character, close: Character
+        _ characters: [Unicode.Scalar], from start: Int, open: Unicode.Scalar,
+        close: Unicode.Scalar
     ) -> Int? {
         var index = start
         var depth = 0
@@ -764,7 +785,7 @@ public enum ClusterEnvironmentFileComparison {
                 index = end + 1
                 continue
             default:
-                if character == open {
+                if character == open, open == "(" {
                     depth += 1
                 } else if character == close {
                     if depth == 0 { return index }
@@ -778,7 +799,7 @@ public enum ClusterEnvironmentFileComparison {
 
     /// The index of the backquote that closes a backquoted command whose body
     /// begins at `start`; nil when it does not close on this line.
-    static func endOfBackquoted(_ characters: [Character], from start: Int) -> Int? {
+    static func endOfBackquoted(_ characters: [Unicode.Scalar], from start: Int) -> Int? {
         var index = start
         while index < characters.count {
             switch characters[index] {
@@ -813,18 +834,41 @@ public enum ClusterEnvironmentFileComparison {
     ///   single quotes, so text that holds one agrees only under the same
     ///   quoting;
     /// * a `~` expands only in a bare value;
+    /// * braces expand only in a bare value: `export A={a,b}` is
+    ///   `export A=a A=b`, which leaves `b`, and `"{a,b}"` is the text;
     /// * `$`, a backquote, and a quote are literal only in single quotes.
     static func sameValue(_ lhs: Assignment, _ rhs: Assignment) -> Bool {
         guard lhs.endsInCarriageReturn == rhs.endsInCarriageReturn else { return false }
         if lhs.raw == rhs.raw { return true }
         guard lhs.text == rhs.text else { return false }
         if lhs.quoting == rhs.quoting { return true }
-        let text = lhs.text
+        // Scalars, as in the parser: a mark after a backslash or a quote
+        // must not hide it.
+        let text = lhs.text.unicodeScalars
+        let oneIsBare = lhs.quoting == .bare || rhs.quoting == .bare
         if text.contains("\\") { return false }
-        if text.contains("~"), lhs.quoting == .bare || rhs.quoting == .bare { return false }
-        let expands = text.contains { "$`\"'".contains($0) }
+        if text.contains("~"), oneIsBare { return false }
+        if oneIsBare, holdsBraceExpansion(lhs.text) { return false }
+        let expands = text.contains { "$`\"'".unicodeScalars.contains($0) }
         if !expands { return true }
         return (lhs.quoting == .single) == (rhs.quoting == .single)
+    }
+
+    /// Whether a bare word with this text could be brace-expanded by a
+    /// shell: it holds a `{` that does not begin a `${…}`, and a `,` or a
+    /// `..` (`{a,b}`, `{1..3}`). Wider than a shell's own test on purpose:
+    /// a wrong "yes" can only report a difference.
+    static func holdsBraceExpansion(_ text: String) -> Bool {
+        let scalars = Array(text.unicodeScalars)
+        let opens = scalars.indices.contains { index in
+            scalars[index] == "{" && (index == 0 || scalars[index - 1] != "$")
+        }
+        let separates = scalars.indices.contains { index in
+            scalars[index] == ","
+                || (scalars[index] == "." && index + 1 < scalars.count
+                    && scalars[index + 1] == ".")
+        }
+        return opens && separates
     }
 
     /// Compare an installed environment file with the profile's render.

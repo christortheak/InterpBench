@@ -3087,13 +3087,21 @@ said so. Now:
   and where the old one is. An apply whose job is still pending says nothing
   about the file yet.
 - **One job, one plan.** On a Slurm site an apply follows a job that is
-  already submitted, and only one that was submitted for the same plan. A job
-  recorded for another plan is refused as `bootstrapJobForAnotherPlan` before
-  anything runs; the repair names the command that follows that job to its
-  end. A job the site had in flight that this Mac has no record of is
-  followed, and every message about it says that it was adopted and was
-  submitted earlier, so what is said about the environment file is that job's
-  run.
+  already submitted, and only one that was submitted for the plan whose hash
+  it is given. A job recorded for another plan is refused as
+  `bootstrapJobForAnotherPlan` before anything runs; the repair names the
+  command that follows that job to its end, which is the apply with the
+  pending job's own plan hash. That command is accepted even after the
+  profile has changed and that plan is no longer the current one: it follows
+  the job to its result and closes the record, submits nothing, and pushes
+  nothing. Its message says that the result is that job's, and where that job
+  wrote the file the `environmentFile` state is `unknown`, not `identical`,
+  unless the job's report names the profile's current render. `ensure`
+  follows a pending job in the same way before it applies a plan of its own,
+  and a job that has finished is not pending. A job the site had in flight
+  that this Mac has no record of is followed, and every message about it says
+  that it was adopted and was submitted earlier, so what is said about the
+  environment file is that job's run.
 - **A file that is installed and does not source.** The `bootstrap` layer is
   `invalid (an environment file is installed at … and does not source
   cleanly)`, not `absent`, and `plan`, `ensure`, and `bootstrap status` say
@@ -3148,7 +3156,7 @@ The codes this adds, each with the state and exit code it is reported with:
 | `environmentRenderInvalid` | `bootstrap plan` | `blocked`, 64 | The profile's render is not valid shell. |
 | `bootstrapPlanDisagrees` | `bootstrap plan` | `blocked`, 64 | The script's dry run reports another outcome for the file than the plan states. |
 | `bootstrapScriptOutdated` | `bootstrap plan` | `blocked`, 64 | The deployed script does not know `--replace-env-file`, or reports nothing about the file. |
-| `bootstrapJobForAnotherPlan` | `bootstrap apply`, `ensure` | `failed`, 70 | A pending bootstrap job on this Mac's record was submitted for another plan. |
+| `bootstrapJobForAnotherPlan` | `bootstrap apply` | `failed`, 70 | A pending bootstrap job on this Mac's record was submitted for another plan than the one whose hash was given. |
 | `extraExportNameDeclared`, `extraExportNameSecret`, `extraExportNameInvalid`, `extraExportNameRepeated`, `extraExportValueInvalid` | `sites import` | `blocked`, 64 | An `environment.extraExports` list that cannot be rendered. |
 
 The `message` of `bootstrap plan` and of `bootstrap apply` ends with a
@@ -3299,13 +3307,29 @@ same sentences, which say how a changed profile field reaches the site;
 each `repairAction` carries it whole. Findings that carry no repair at all are
 followed by one sentence that says the engine on the site names none.
 
-`diagnose --redact` redacts both. It replaces whole, wherever they occur in the
-report, the path each finding is about (`<runRoot path>`) and the storage
-roots the site's profile declares (`<storageRoots.run>`), and then applies the
-general rule (`user@` and the name after `/home/`, `/Users/`, `/scratch/`, or
-`/work/`), which stops a name at the punctuation that follows it. A root the
-profile writes with `$HOME` or `~` cannot be matched in a report, where it
-appears expanded; a finding's own path is the expanded one.
+`diagnose --redact` redacts both. It applies the general rule first (`user@`
+and the name after `/home/`, `/Users/`, `/scratch/`, or `/work/`), which
+stops a name at the punctuation that follows it and leaves a component that
+begins with `$` as written, because that is a variable and not a name. It
+then replaces whole, wherever they occur in the report, the paths this
+client knows are the site's: the path each finding is about
+(`<runRoot path>`), the storage roots the site's profile declares
+(`<storageRoots.run>`), the bootstrap prefix, which is the folder whose
+`bin/steerlab-server` the validation runs (`<bootstrap prefix>`), and, from
+the `environmentFile` block, the file's own path when it is written out in
+full (`<environmentFile.path>`), a link's target
+(`<environmentFile.linkTarget>`), and a replaced file's kept copy
+(`<environmentFile.previousFile>`). A declared root is looked for as it reads
+after the general rule, so a folder of the same name in another account
+under one of those four roots takes this site's label. In the
+`environmentFile` block of a redacted report, every `value`, `siteValue`, and
+`profileValue` is the string `<redacted>`, whether or not it was masked, and
+`linkTarget` and `previousFile` are the placeholders above. The names, the
+profile fields, the digests, the counts, `state`, `disposition`, and `cause`
+are as they were. A path that is none of those above and is under none of
+the four roots is not redacted. A root the profile writes with `$HOME` or `~`
+cannot be matched in a report, where it appears expanded; a finding's own
+path is the expanded one.
 
 `logLines` and `logLineCount` (from `cluster controller logs` only) are the
 lines read from the log at `logPath`, oldest first, and how many: at most the
@@ -3389,7 +3413,8 @@ callers, and both come from the same vocabulary:
   the new plan shows the difference against the file as it is now.
 - **An apply follows only its own plan's job.** A bootstrap job recorded for
   another plan is refused (`bootstrapJobForAnotherPlan`), with the command
-  that follows that job to its end. Nothing is run.
+  that follows that job to its end. Nothing is run. That command is accepted
+  even after the profile has changed, so a pending job can always be closed.
 - **A symbolic link is never replaced.** When the environment file is a link,
   the file is kept by something else. Change the file it points to, or remove
   the link yourself if this account should have its own file.

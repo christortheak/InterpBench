@@ -563,6 +563,12 @@ public enum ClusterCLIRenderer {
 /// Deliberately conservative — it removes the two things a shared cluster
 /// report leaks by accident (the account name and the home-directory path),
 /// and nothing else, so the report stays diagnostic.
+///
+/// Three things are added to that for a site's own report. The paths the
+/// client knows are the site's are replaced whole (`sitePaths`). Every value
+/// of the environment-file block is one placeholder (`redactedValue`). And
+/// the limit is stated: a path that is neither one of those nor under one
+/// of the four general roots is not found, and is left as written.
 public enum ClusterCLIRedaction {
 
     /// Replace `user@host` with `<user>@host` and absolute home paths with
@@ -617,6 +623,10 @@ public enum ClusterCLIRedaction {
     /// name holds. It used to end only at the first two, so "(`mkdir -p
     /// /scratch/someone`). If the path" lost its backtick, its parenthesis,
     /// and its full stop to the name.
+    ///
+    /// A component that begins with `$` is a shell variable (`$USER`,
+    /// `${USER}`), not an account name. It is left as written:
+    /// `/scratch/${USER}/y` used to become `/scratch/<user>}/y`.
     private static func redactFirstPathComponent(
         after root: String, in text: String
     ) -> String {
@@ -625,6 +635,10 @@ public enum ClusterCLIRedaction {
         while let range = remainder.range(of: root) {
             out += remainder[..<range.upperBound]
             let tail = remainder[range.upperBound...]
+            if tail.first == "$" {
+                remainder = tail
+                continue
+            }
             var end = tail.firstIndex {
                 $0.isWhitespace || nameTerminators.contains($0)
             } ?? tail.endIndex
@@ -644,6 +658,37 @@ public enum ClusterCLIRedaction {
     private static let nameTerminators: Set<Character> = [
         "/", "`", ")", "(", "\"", "'", ",", ";", ":", "]", "}", "|", "&", "<", ">",
     ]
+
+    // MARK: The environment-file block
+
+    /// What stands in for every value of the `environmentFile` block in a
+    /// redacted report: a variable only the site sets, one only the profile
+    /// sets, and both sides of one they set differently, masked or not.
+    ///
+    /// A value that differs from the profile is by construction not one of
+    /// the profile's declared paths, so no rule about paths can be relied on
+    /// to find an account name in it (`lfs quota -u someone /lustre`), and a
+    /// credential that masking did not recognize would be published. The
+    /// names, the profile fields, the digests, and the counts stay: they are
+    /// what makes the report diagnosable.
+    public static let redactedValue = "<redacted>"
+
+    /// What stands in for the bootstrap prefix: the folder whose
+    /// `bin/steerlab-server` the validation runs. The validation's own
+    /// sentences quote it.
+    public static let bootstrapPrefixPlaceholder = "<bootstrap prefix>"
+
+    /// What stands in for the environment file's own path, when it is
+    /// written out in full (`--env-file /lustre/lab/someone/x.env`) and no
+    /// finding has already named it. The default `~/steerlab-cluster.env`
+    /// names nobody and stays.
+    public static let environmentFilePathPlaceholder = "<environmentFile.path>"
+
+    /// What stands in for where a linked environment file points.
+    public static let linkTargetPlaceholder = "<environmentFile.linkTarget>"
+
+    /// What stands in for the kept copy of a replaced environment file.
+    public static let previousFilePlaceholder = "<environmentFile.previousFile>"
 
     // MARK: The site's own paths
 
@@ -671,8 +716,12 @@ public enum ClusterCLIRedaction {
     ///     that begins with `$HOME` or `~` reaches the report expanded, where
     ///     the general rule or a finding's own path answers for it.
     ///   - findings: each finding's code and the path it is about.
+    ///   - named: other paths on the site that the report quotes, each with
+    ///     the placeholder that says what it is: the bootstrap prefix, an
+    ///     environment file's link target, and its kept previous file.
     public static func sitePaths(
-        storageRoots: [String: String], findings: [(code: String, path: String)]
+        storageRoots: [String: String], findings: [(code: String, path: String)],
+        named: [(path: String, placeholder: String)] = []
     ) -> [SitePath] {
         var paths: [SitePath] = []
         func add(_ raw: String, placeholder: String) {
@@ -692,6 +741,9 @@ public enum ClusterCLIRedaction {
         }
         for finding in findings {
             add(finding.path, placeholder: "<\(finding.code) path>")
+        }
+        for entry in named {
+            add(entry.path, placeholder: entry.placeholder)
         }
         return paths.sorted {
             $0.key.count != $1.key.count ? $0.key.count > $1.key.count : $0.key < $1.key

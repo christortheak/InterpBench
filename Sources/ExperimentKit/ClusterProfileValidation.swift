@@ -148,8 +148,9 @@ public struct ClusterProfileValidationFinding: Sendable, Equatable {
 // MARK: - The engine's report
 
 /// `steerlab-server profile validate --json`: the engine's validation in its
-/// machine form. Only what this client reads is declared; the report also
-/// carries the profile and the counts.
+/// machine form. Only the checks are kept. The report's other top-level
+/// keys (the profile, the two counts, and the `ok` flag) must be present for
+/// a decoded object to be taken for the report, and are not otherwise read.
 public struct ProfileValidateReport: Decodable, Sendable, Equatable {
 
     public struct Check: Decodable, Sendable, Equatable {
@@ -205,37 +206,131 @@ public struct ProfileValidateReport: Decodable, Sendable, Equatable {
     /// a line that is `}`.
     ///
     /// The first `{` line and the last `}` line are not assumed to be the
-    /// document's: a banner can be either. Each line that is `{` is tried as
-    /// the start against each later line that is `}`, and the run that
-    /// decodes as a report is the report. Only the document's own two braces
-    /// can: a run that starts or ends anywhere else is not JSON, or is an
-    /// object with no `checks`.
+    /// document's: a banner can be either. A line that is `{` is tried as the
+    /// start against a later line that is `}`, and a run that decodes as a
+    /// report is one. Only a report's own two braces can: a run that starts
+    /// or ends anywhere else is not JSON, or is an object without the
+    /// report's own top-level keys (see `init(from:)`), which is what keeps a
+    /// banner that prints some other object with a `checks` key from being
+    /// taken for the report.
+    ///
+    /// The LAST run that decodes is the report: the engine prints after the
+    /// login shell's banner, so the latest start is tried first, against the
+    /// nearest end first.
+    ///
+    /// A document on one line is read too, and when both forms are found the
+    /// later one is the report.
     ///
     /// When no run decodes as it stands, each is tried once more without the
     /// lines in it that begin in the first column. Every line of the document
     /// between its two braces is indented, and a line from the shell that
     /// landed among them usually is not; such lines are returned as
-    /// `interleaved`. (Latest start first and nearest end first, so that the
-    /// document's own braces are found before a banner's.)
+    /// `interleaved`.
     ///
-    /// A document on one line is read too. Returns nil when nothing decodes:
-    /// a document cut short, or one that something was written into.
+    /// The work is bounded. A pair is tried only when a line between its two
+    /// braces names the report's `checks` key (and, in the second pass, when
+    /// there is a foreign line to set aside), which costs nothing to test.
+    /// The pairs that are tried, and the text handed to the decoder, are
+    /// capped (`triedPairLimit`, `decodedByteLimit`), so that a banner of
+    /// thousands of brace lines costs a fraction of a second where it used
+    /// to cost a minute. Past either cap the search stops and nothing is
+    /// found. The caller then treats the output as unreadable, which is
+    /// never a pass.
+    ///
+    /// Returns nil when nothing decodes: a document cut short, or one that
+    /// something was written into.
     public static func find(inLines lines: [String]) -> Located? {
         let trimmed = lines.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         let starts = trimmed.indices.filter { trimmed[$0] == "{" }
         let ends = trimmed.indices.filter { trimmed[$0] == "}" }
-        for start in starts {
-            for end in ends.reversed() where end > start {
+
+        // For each line, the first line at or after it that names the
+        // report's `checks` key, and the first that begins in the first
+        // column; `lines.count` when there is none. And the size of every
+        // run of lines, from a running total.
+        var nextChecksLine = [Int](repeating: lines.count, count: lines.count + 1)
+        var nextForeignLine = [Int](repeating: lines.count, count: lines.count + 1)
+        for index in lines.indices.reversed() {
+            nextChecksLine[index] =
+                lines[index].contains("\"checks\"") ? index : nextChecksLine[index + 1]
+            nextForeignLine[index] =
+                isIndented(lines[index]) ? nextForeignLine[index + 1] : index
+        }
+        var bytesBefore = [0]
+        bytesBefore.reserveCapacity(lines.count + 1)
+        for line in lines { bytesBefore.append((bytesBefore.last ?? 0) + line.utf8.count + 1) }
+
+        var triedPairs = 0
+        var decodedBytes = 0
+        /// Whether one more run of this size may be handed to the decoder.
+        func mayTry(bytes: Int) -> Bool {
+            guard triedPairs < triedPairLimit, decodedBytes + bytes <= decodedByteLimit
+            else { return false }
+            triedPairs += 1
+            decodedBytes += bytes
+            return true
+        }
+        /// The position in `ends` of the first end after `line`.
+        func firstEnd(after line: Int) -> Int {
+            var low = 0
+            var high = ends.count
+            while low < high {
+                let middle = (low + high) / 2
+                if ends[middle] > line { high = middle } else { low = middle + 1 }
+            }
+            return low
+        }
+
+        // 1. The document as it stands: latest start first, nearest end first.
+        var whole: Located?
+        search: for start in starts.reversed() {
+            let checksLine = nextChecksLine[start + 1]
+            guard checksLine < lines.count else { continue }
+            for position in firstEnd(after: checksLine)..<ends.count {
+                let end = ends[position]
+                guard mayTry(bytes: bytesBefore[end + 1] - bytesBefore[start]) else {
+                    break search
+                }
                 if let report = decode(lines[start...end].joined(separator: "\n")) {
-                    return Located(report: report, lines: start..<(end + 1), interleaved: [])
+                    whole = Located(report: report, lines: start..<(end + 1), interleaved: [])
+                    break search
                 }
             }
         }
+
+        // 2. A document on one line, latest first. One that begins before
+        //    the run already found is not the last, and is not looked for.
+        var oneLine: Located?
+        for index in trimmed.indices.reversed() {
+            if let whole, index < whole.lines.lowerBound { break }
+            let line = trimmed[index]
+            guard line.count > 1, line.hasPrefix("{"), line.hasSuffix("}"),
+                line.contains("\"checks\"")
+            else { continue }
+            guard mayTry(bytes: line.utf8.count) else { break }
+            if let report = decode(line) {
+                oneLine = Located(report: report, lines: index..<(index + 1), interleaved: [])
+                break
+            }
+        }
+        if let oneLine, oneLine.lines.lowerBound > (whole?.lines.lowerBound ?? -1) {
+            return oneLine
+        }
+        if let whole { return whole }
+
+        // 3. The document with the shell's lines set aside: a run that holds
+        //    a line in the first column, tried without such lines.
         for start in starts.reversed() {
-            for end in ends where end > start {
+            let checksLine = nextChecksLine[start + 1]
+            let foreignLine = nextForeignLine[start + 1]
+            guard checksLine < lines.count, foreignLine < lines.count else { continue }
+            for position in firstEnd(after: max(checksLine, foreignLine))..<ends.count {
+                let end = ends[position]
+                guard mayTry(bytes: bytesBefore[end + 1] - bytesBefore[start]) else {
+                    return nil
+                }
                 let inside = lines[(start + 1)..<end]
                 let foreign = inside.filter { !Self.isIndented($0) }
-                guard !foreign.isEmpty else { continue }
                 let kept = [lines[start]] + inside.filter(Self.isIndented) + [lines[end]]
                 if let report = decode(kept.joined(separator: "\n")) {
                     return Located(
@@ -243,15 +338,16 @@ public struct ProfileValidateReport: Decodable, Sendable, Equatable {
                 }
             }
         }
-        for index in trimmed.indices.reversed()
-        where trimmed[index].hasPrefix("{") && trimmed[index].hasSuffix("}")
-            && trimmed[index].count > 1 {
-            if let report = decode(trimmed[index]) {
-                return Located(report: report, lines: index..<(index + 1), interleaved: [])
-            }
-        }
         return nil
     }
+
+    /// The most start-and-end pairs `find` hands to the decoder. A report
+    /// among a login shell's lines is found within a few dozen.
+    static let triedPairLimit = 2_000
+
+    /// The most text, in bytes, `find` hands to the decoder in all. A report
+    /// is a few tens of kilobytes.
+    static let decodedByteLimit = 8_000_000
 
     private static func isIndented(_ line: String) -> Bool {
         line.first == " " || line.first == "\t"
@@ -259,6 +355,35 @@ public struct ProfileValidateReport: Decodable, Sendable, Equatable {
 
     private static func decode(_ text: String) -> ProfileValidateReport? {
         try? JSONDecoder().decode(ProfileValidateReport.self, from: Data(text.utf8))
+    }
+
+    /// The keys the engine's report has at its top level
+    /// (`validate_profile` in `Server/steerlab_server/api/profile.py`).
+    private enum ReportKey: String, CodingKey {
+        case checks, failures, warnings, ok, profile
+    }
+
+    /// Any key: `profile` must be an object, and what it holds is not read.
+    private struct AnyKey: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+        init?(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
+    }
+
+    /// A decoded object is the report only when it has the report's OWN
+    /// top-level keys, each of its own kind: the list of `checks`, the two
+    /// counts, the `ok` flag, and the `profile` object. Every engine that
+    /// answers `--json` prints all five. An object that merely has a
+    /// `checks` key (a banner's `{"checks": [], "status": "ok"}`) is not
+    /// one, and used to be read as a report with no findings: a pass.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: ReportKey.self)
+        checks = try container.decode([Check].self, forKey: .checks)
+        _ = try container.decode(Int.self, forKey: .failures)
+        _ = try container.decode(Int.self, forKey: .warnings)
+        _ = try container.decode(Bool.self, forKey: .ok)
+        _ = try container.nestedContainer(keyedBy: AnyKey.self, forKey: .profile)
     }
 
     /// The report as the engine's own text form prints it (`cli.py`,
@@ -327,17 +452,32 @@ struct ProfileValidationReading: Sendable, Equatable {
         }
     }
 
-    /// Whether anything the engine said about its checks was read: its report
-    /// decoded, or at least one line of its text form was a check line (`OK`,
-    /// `WARN`, or `FAIL`). When neither, nothing is known about what the
-    /// validation found, whatever the command's exit code was, and the caller
-    /// must not call it a pass.
+    /// Whether what the engine said about its checks was read WHOLE: its
+    /// report decoded, or its text form was read to the count line that ends
+    /// it (`N failure(s), M warning(s)`). When neither, what the validation
+    /// found is not known, whatever the command's exit code was, and the
+    /// caller must not call it a pass.
+    ///
+    /// A check line alone is not enough. Any output line whose first word is
+    /// `OK` reads as one, so a banner's `OK ready` above a report that was
+    /// cut short used to be a pass. An engine's text form always ends with
+    /// the count line, so an engine older than the machine report is still
+    /// read. (A `FAIL` line fails the validation with or without the count
+    /// line: see `validate`.)
     var wasRead: Bool {
         switch source {
         case .report: return true
         case .textLines:
-            return displayLines.contains { ProfileValidateLine.classify($0).kind != .other }
+            return displayLines.contains(where: Self.isCountLine)
+                && displayLines.contains { ProfileValidateLine.classify($0).kind != .other }
         }
+    }
+
+    /// The line that ends the engine's text form: `2 failure(s), 5 warning(s)`.
+    static func isCountLine(_ line: String) -> Bool {
+        line.trimmingCharacters(in: .whitespaces).range(
+            of: #"^[0-9]+ failure\(s\), [0-9]+ warning\(s\)$"#, options: .regularExpression)
+            != nil
     }
 
     /// The same reading with the engine's `--site <id>` placeholder filled in,

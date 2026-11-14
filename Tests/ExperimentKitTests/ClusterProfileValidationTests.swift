@@ -40,10 +40,17 @@ private struct EngineReportFixture {
     }
 }
 
-/// A report a test writes by hand, as the engine prints one.
+/// A report a test writes by hand, as the engine prints one: with the
+/// report's own top-level keys (`validate_profile`), which is how the client
+/// tells a report from some other object that has a `checks` key.
 private func printedReport(_ checks: [[String: String]]) throws -> [String] {
+    let failures = checks.filter { $0["status"] == "fail" }.count
+    let warnings = checks.filter { $0["status"] == "warn" }.count
     let data = try JSONSerialization.data(
-        withJSONObject: ["checks": checks, "ok": true],
+        withJSONObject: [
+            "checks": checks, "failures": failures, "ok": failures == 0,
+            "profile": ["profile": "cluster"], "warnings": warnings,
+        ] as [String: Any],
         options: [.prettyPrinted, .sortedKeys])
     return String(decoding: data, as: UTF8.self)
         .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
@@ -131,7 +138,8 @@ struct ProfileValidateReportTests {
 
     @Test func aDocumentOnOneLineIsReadToo() throws {
         let line =
-            #"{"checks":[{"name":"transfer","status":"warn","message":"unset","repair":"Leave it."}],"ok":true}"#
+            #"{"checks":[{"name":"transfer","status":"warn","message":"unset","repair":"Leave it."}],"#
+            + #""failures":0,"ok":true,"profile":{"profile":"cluster"},"warnings":1}"#
         let found = try #require(
             ProfileValidateReport.find(inLines: ["banner", line, "bye"]))
         #expect(found.lines == 1..<2)
@@ -148,6 +156,110 @@ struct ProfileValidateReportTests {
             ]) == nil)
         // A JSON object that is not a validation report is not one either.
         #expect(ProfileValidateReport.find(inLines: [#"{"ok": true}"#]) == nil)
+        // Nor is one that merely has a `checks` key, on one line or on
+        // several: the report has its own top-level keys, of their own kinds.
+        for other in [
+            #"{"checks": [], "status": "ok"}"#,
+            #"{"checks": [], "ok": true}"#,
+            #"{"checks": [], "failures": 0, "ok": true, "warnings": 0}"#,
+            #"{"checks": [], "failures": "0", "ok": true, "profile": {}, "warnings": 0}"#,
+            #"{"checks": [], "failures": 0, "ok": true, "profile": "cluster", "warnings": 0}"#,
+        ] {
+            #expect(ProfileValidateReport.find(inLines: [other]) == nil, "\(other)")
+        }
+        #expect(
+            ProfileValidateReport.find(inLines: [
+                "{", #"  "checks": [],"#, #"  "status": "ok""#, "}",
+            ]) == nil)
+    }
+
+    /// **Final review 7.** A banner that prints some other JSON object with
+    /// a `checks` key, before the report or after it, is not taken for the
+    /// report. It used to be, and a report with two failures read as a pass.
+    @Test func aBannersObjectWithAChecksKeyIsNotTakenForTheReport() async throws {
+        let fixture = try EngineReportFixture.load()
+        let banner = ["{", #"  "checks": [],"#, #"  "status": "ok""#, "}"]
+        let oneLine = [#"{"checks": [], "status": "ok"}"#]
+        for (before, after) in [
+            (banner, [String]()), ([], banner), (banner, banner), (oneLine, []), ([], oneLine),
+        ] {
+            let lines = before + fixture.printed + after
+            let found = try #require(ProfileValidateReport.find(inLines: lines))
+            #expect(found.lines == before.count..<(before.count + fixture.printed.count))
+            #expect(found.report.findings.count == 16)
+            let reading = ProfileValidationReading(outputLines: lines)
+            #expect(reading.source == .report)
+            #expect(reading.findings.filter { $0.severity == .failure }.map(\.code)
+                == ["metadataRoot", "runRoot"])
+        }
+    }
+
+    /// **Final review 7.** The LAST run that decodes is the report: what a
+    /// login profile prints comes before what the command prints.
+    @Test func theLastReportInTheOutputIsTheOneThatIsRead() throws {
+        let earlier = try printedReport([
+            ["name": "profile", "status": "ok", "message": "from a banner"]
+        ])
+        let later = try printedReport([
+            ["name": "runRoot", "status": "fail", "message": "unset"]
+        ])
+        let found = try #require(ProfileValidateReport.find(inLines: earlier + later))
+        #expect(found.lines == earlier.count..<(earlier.count + later.count))
+        #expect(found.report.findings.map(\.code) == ["runRoot"])
+        // On one line too, and across the two forms.
+        let single =
+            #"{"checks":[{"name":"auth","status":"warn","message":"m"}],"failures":0,"#
+            + #""ok":true,"profile":{},"warnings":1}"#
+        #expect(
+            ProfileValidateReport.find(inLines: earlier + [single])?.report.findings.map(\.code)
+                == ["auth"])
+        #expect(
+            ProfileValidateReport.find(inLines: [single] + later)?.report.findings.map(\.code)
+                == ["runRoot"])
+    }
+
+    /// **Final review 7.** The search is bounded. A banner of thousands of
+    /// pretty-printed brace lines used to cost eight seconds at 4,000 lines
+    /// and a minute at 8,000. The report after such a banner is still found,
+    /// and where there is no report to find the search ends, with nothing
+    /// found, inside its cap.
+    @Test func aLongBannerOfBraceLinesCostsAFractionOfASecond() throws {
+        var banner: [String] = []
+        for index in 0..<2_000 {
+            banner += ["{", "  \"entry\": \(index),", "  \"checks\": \"none\"", "}"]
+        }
+        #expect(banner.count == 8_000)
+        let fixture = try EngineReportFixture.load()
+        let clock = ContinuousClock()
+
+        var found: ProfileValidateReport.Located?
+        let withReport = clock.measure {
+            found = ProfileValidateReport.find(inLines: banner + fixture.printed)
+        }
+        #expect(found?.lines == banner.count..<(banner.count + fixture.printed.count))
+        #expect(found?.report.findings.count == 16)
+        #expect(withReport < .seconds(2), "took \(withReport)")
+
+        // No report at all, and one that was cut short: every pair straddles
+        // a line that names `checks`, so only the caps end the search.
+        var nothing: ProfileValidateReport.Located?
+        let without = clock.measure {
+            nothing = ProfileValidateReport.find(inLines: banner)
+        }
+        #expect(nothing == nil)
+        #expect(without < .seconds(5), "took \(without)")
+        let cut = Array(fixture.printed.dropLast(30))
+        let withCut = clock.measure {
+            nothing = ProfileValidateReport.find(inLines: banner + cut)
+        }
+        #expect(nothing == nil)
+        #expect(withCut < .seconds(5), "took \(withCut)")
+
+        // A report followed by such a banner is past the cap: it is not
+        // found, and the validation is then unreadable, which is not a pass.
+        let reading = ProfileValidationReading(outputLines: fixture.printed + banner)
+        #expect(reading.source == .textLines)
+        #expect(!reading.wasRead)
     }
 
     @Test func aStatusThisClientDoesNotKnowIsReportedNotDropped() throws {
@@ -457,9 +569,93 @@ struct ClusterValidateOperationTests {
             #expect(result.observation != .pass)
             #expect(result.observation.findings.map(\.code) == ["profileValidateUnreadable"])
         }
-        // A single check line is the engine's text form, and is read.
-        let (read, _) = await validate(exit: 0, lines: ["OK   profile: cluster/local/slurm"])
+        // A check line alone is not the engine's text form read whole: any
+        // line that begins `OK` reads as one. The text form ends with its
+        // count line, and with it the same line is a pass.
+        for lines in [
+            ["OK   profile: cluster/local/slurm"], ["OK ready"],
+            ["OK   profile: cluster/local/slurm", "WARN auth: token or external auth"],
+        ] {
+            let (alone, _) = await validate(exit: 0, lines: lines)
+            #expect(alone.observation != .pass, "\(lines)")
+            #expect(
+                alone.observation.findings.map(\.code) == ["profileValidateUnreadable"],
+                "\(lines)")
+            #expect(!alone.outcome.message.contains("passed"))
+        }
+        let (read, _) = await validate(
+            exit: 0,
+            lines: ["OK   profile: cluster/local/slurm", "0 failure(s), 0 warning(s)"])
         #expect(read.observation == .pass)
+        #expect(read.outcome.message == "profile validate passed")
+    }
+
+    /// **Final review 7.** `OK ready` from a login banner above a report
+    /// that was cut short, with exit 0, was "profile validate passed". It is
+    /// unreadable, which is a warning and not a pass. The same banner above
+    /// a whole report changes nothing, and an older engine's text form, which
+    /// ends with its count line, is still read under it.
+    @Test func aBannersOKLineAboveACutReportIsNotAPass() async throws {
+        let cut = try disturbed { $0.removeLast(30) }
+        let (result, _) = await validate(exit: 0, lines: ["OK ready"] + cut)
+        #expect(result.observation != .pass)
+        #expect(result.observation.findings.map(\.code) == ["profileValidateUnreadable"])
+        #expect(result.observation.summary == "warn (1)")
+        #expect(!result.outcome.message.contains("passed"))
+        #expect(result.outcome.message.hasPrefix(
+            "profile validate exited 0, so no check failed, but its output could not "
+                + "be read as a report"))
+
+        // Above a whole report: the report is the answer.
+        let whole = try EngineReportFixture.load().printed
+        let (failed, _) = await validate(exit: 1, lines: ["OK ready"] + whole)
+        #expect(failed.observation.summary == "fail (2)")
+        #expect(failed.observation.findings.count == 16)
+
+        // Above an older engine's text form: read, to its count line.
+        let (older, _) = await validate(
+            exit: 0,
+            lines: [
+                "OK ready",
+                "OK   profile: cluster/login/slurm",
+                "WARN bind: binds 0.0.0.0 (non-loopback) for the daemon-in-a-job topology",
+                "0 failure(s), 1 warning(s)",
+            ])
+        #expect(older.observation.findings.map(\.code) == ["bind"])
+        #expect(older.outcome.message.hasPrefix("profile validate passed with 1 warning(s): bind"))
+
+        // A text form cut short after a FAIL line is a failure, with or
+        // without its count line, whatever the exit code.
+        for exit in [Int32(0), 1] {
+            let (cutText, _) = await validate(
+                exit: exit,
+                lines: [
+                    "OK   profile: cluster/login/slurm",
+                    "FAIL runRoot: cluster profile should set STEERLAB_RUN_ROOT",
+                ])
+            #expect(!cutText.outcome.succeeded, "exit \(exit)")
+            #expect(cutText.observation.summary == "fail (1)", "exit \(exit)")
+            #expect(cutText.observation.findings.first?.code == "runRoot", "exit \(exit)")
+        }
+        #expect(ProfileValidationReading.isCountLine("2 failure(s), 14 warning(s)"))
+        #expect(ProfileValidationReading.isCountLine("  0 failure(s), 0 warning(s) "))
+        #expect(!ProfileValidationReading.isCountLine("0 failures, 0 warnings"))
+        #expect(!ProfileValidationReading.isCountLine("OK 0 failure(s), 0 warning(s)"))
+    }
+
+    /// **Final review 7.** A banner that prints some other object with a
+    /// `checks` key above the report, with a wrapper that swallows the exit
+    /// code: the report's two failures still fail the validation.
+    @Test func aBannersObjectAboveTheReportDoesNotTurnFailuresIntoAPass() async throws {
+        let lines =
+            ["{", #"  "checks": [],"#, #"  "status": "ok""#, "}"]
+            + (try EngineReportFixture.load().printed)
+        let (result, _) = await validate(exit: 0, lines: lines)
+        #expect(!result.outcome.succeeded)
+        #expect(result.observation.summary == "fail (2)")
+        #expect(result.observation.findings.prefix(2).map(\.code) == ["metadataRoot", "runRoot"])
+        // The banner's lines stay in the transcript, in their place.
+        #expect(Array(result.outcome.transcript[1...4]) == Array(lines.prefix(4)))
     }
 
     @Test func aReportThatListsAFailureFailsWhateverTheExitCode() async throws {
@@ -805,9 +1001,14 @@ struct ClusterValidateEnvelopeTests {
         // A site's storage is usually under `/project` or a parallel
         // filesystem's mount, not under `/home`, `/Users`, `/scratch`, or
         // `/work`. A finding about it kept the account name in the message,
-        // the repair, the path, and the advisory sentence.
+        // the repair, the path, and the advisory sentence. The bootstrap
+        // prefix is under such a root here too (the harness's own is under
+        // `/home`, which the general rule covers), so nothing in this test
+        // is redacted by the general rule.
         let harness = try ClusterJSONHarness.make("diagnose-redact-project")
         await harness.scriptSiteUpToValidation()
+        let prefix = "/project/lab/someone/envs/steerlab"
+        await harness.shell.on("STEERLAB_PREFIX", exit: 0, lines: [prefix])
         await harness.scriptValidation(
             exit: 1,
             lines: try printedReport([
@@ -852,6 +1053,23 @@ struct ClusterValidateEnvelopeTests {
         let plain = await harness.runner.run(harness.invocation(.diagnose))
         #expect(plain.envelope.advisoryDetails?.first?.path
             == "/project/lab-someone/steerlab/runs")
+
+        // The validation's OWN sentences quote the command it ran, and so
+        // the bootstrap prefix: with output that is not a report, and with a
+        // command that failed without one. Neither names the account.
+        for (exit, code) in [(Int32(0), "profileValidateUnreadable"), (127, "profileValidateDidNotReport")] {
+            await harness.scriptValidation(exit: exit, lines: ["Welcome to the example cluster"])
+            let shown = await harness.runner.run(harness.invocation(.diagnose))
+            #expect(try shown.envelope.jsonText().contains(
+                "\(prefix)/bin/steerlab-server profile validate"), "\(code)")
+            let redacted = await harness.runner.run(
+                harness.invocation(.diagnose, redact: true))
+            let document = try redacted.envelope.jsonText()
+            #expect(redacted.envelope.advisoryDetails?.map(\.code) == [code])
+            #expect(!document.contains("someone"), "\(code)")
+            #expect(document.contains(
+                "<bootstrap prefix>/bin/steerlab-server profile validate"), "\(code)")
+        }
     }
 
     @Test func ensureNamesTheWarningsOfTheValidationItRan() async throws {
@@ -1015,6 +1233,134 @@ struct ClusterRedactionTests {
         #expect(redact("ssh someone@login and /home/someone/x beside "
             + "/project/lab-someone/steerlab")
             == "ssh <user>@login and /home/<user>/x beside <storageRoots.workspace>")
+    }
+
+    /// **Final review 2.** A component that begins with `$` is a variable,
+    /// not an account name: it is left as written, and the brace of
+    /// `${USER}` is not taken for the end of a name.
+    @Test func aVariableInAPathIsNotTakenForAnAccountName() {
+        let cases: [(String, String)] = [
+            ("/scratch/${USER}/y", "/scratch/${USER}/y"),
+            ("cd /scratch/$USER/x; ls /home/$LOGNAME", "cd /scratch/$USER/x; ls /home/$LOGNAME"),
+            ("export TMP=\"/work/${USER}\"", "export TMP=\"/work/${USER}\""),
+            // A name beside a variable is still a name.
+            ("/scratch/someone/${USER}", "/scratch/<user>/${USER}"),
+            ("/scratch/${USER}/y and /scratch/someone/y",
+             "/scratch/${USER}/y and /scratch/<user>/y"),
+        ]
+        for (text, expected) in cases {
+            #expect(ClusterCLIRedaction.redact(text) == expected)
+            #expect(ClusterCLIRedaction.redact(expected) == expected)
+        }
+    }
+
+    /// **Final review 2.** The review's inputs, on an envelope built by hand:
+    /// values and paths that are under none of the four general roots (and
+    /// one where the account is the second folder under one). Every value of
+    /// the environment-file block is one placeholder; the link's target, the
+    /// previous file, the file's own path, and the bootstrap prefix are
+    /// replaced whole, in the block and in every sentence. What makes the
+    /// report diagnosable is as it was.
+    @Test func aRedactedEnvelopeNamesNoAccountInItsEnvironmentFileBlock() throws {
+        let previous = "/users/someone/steerlab-cluster.env.previous-0123abcd"
+        let target = "/gpfs/group/someone/dotfiles/steerlab.env"
+        let prefix = "/project/lab/someone/envs/steerlab"
+        let path = "/lustre/lab/someone/steerlab-cluster.env"
+        var envelope = ClusterCLIEnvelope(
+            verb: "cluster bootstrap apply", state: .failed,
+            message: "the environment file \(path) was replaced; the old file is kept as "
+                + "\(previous).")
+        let file = ClusterEnvironmentFileReport(
+            state: .differs, disposition: .replaced, path: path,
+            installedSHA256: String(repeating: "a", count: 64),
+            renderSHA256: String(repeating: "b", count: 64),
+            onlyOnSite: [
+                .init(
+                    name: "EXAMPLE_HF", value: #""/work/lab/someone/hf""#, masked: false,
+                    profileField: "environment.extraExports"),
+                .init(
+                    name: "EXAMPLE_CACHE", value: "/project/lab/someone/hf-cache",
+                    masked: false, profileField: "environment.extraExports"),
+                .init(
+                    name: "EXAMPLE_QUOTA", value: #""lfs quota -u someone /lustre""#,
+                    masked: false, profileField: "environment.extraExports"),
+                .init(
+                    name: "EXAMPLE_API_TOKEN",
+                    value: ClusterEnvironmentFileReport.maskedValue, masked: true,
+                    profileField: nil),
+            ],
+            onlyInProfile: [
+                .init(
+                    name: "STEERLAB_ARCHIVE_ROOT", value: #""/lustre/lab/someone/archive""#,
+                    masked: false, profileField: "constraints.storageRoots.archive")
+            ],
+            changed: [
+                .init(
+                    name: "STEERLAB_ROOT", siteValue: #""/lustre/lab/someone/ws-old""#,
+                    profileValue: #""/lustre/lab/someone/ws""#, masked: false,
+                    profileField: "constraints.storageRoots.workspace")
+            ],
+            uncomparedLineCount: 2, cause: nil, previousFile: previous, linkTarget: target)
+        envelope.environmentFile = file
+        envelope.advisories = [
+            "The path is a symbolic link to \(target), so the file is kept by something else.",
+            "In a shell there, run `. \(path) && \(prefix)/bin/steerlab-server profile "
+                + "validate`.",
+        ]
+        envelope.error = .init(
+            code: "bootstrapApplyFailed", reason: "the old file is kept as \(previous)",
+            repairAction: "copy \(previous) back over \(path)")
+
+        let redacted = envelope.redacted(
+            storageRoots: ["workspace": "/lustre/lab/someone/ws"], bootstrapPrefix: prefix)
+        let text = try redacted.jsonText()
+        #expect(!text.contains("someone"), "the account name is in the redacted report")
+        for placeholder in ["/work/<user>", "/project/", "/gpfs/", "/users/", "quota"] {
+            #expect(!text.contains(placeholder), "\(placeholder)")
+        }
+
+        let block = try #require(redacted.environmentFile)
+        #expect(block.onlyOnSite.map(\.value) == Array(repeating: "<redacted>", count: 4))
+        #expect(block.onlyInProfile.map(\.value) == ["<redacted>"])
+        #expect(block.changed.map(\.siteValue) == ["<redacted>"])
+        #expect(block.changed.map(\.profileValue) == ["<redacted>"])
+        #expect(block.previousFile == "<environmentFile.previousFile>")
+        #expect(block.linkTarget == "<environmentFile.linkTarget>")
+        #expect(block.path == "<environmentFile.path>")
+        // Names, fields, the masked flag, digests, counts, state, and
+        // disposition are as they were.
+        #expect(block.onlyOnSite.map(\.name) == file.onlyOnSite.map(\.name))
+        #expect(block.onlyOnSite.map(\.masked) == file.onlyOnSite.map(\.masked))
+        #expect(block.onlyOnSite.map(\.profileField) == file.onlyOnSite.map(\.profileField))
+        #expect(block.onlyInProfile.map(\.profileField) == file.onlyInProfile.map(\.profileField))
+        #expect(block.changed.map(\.name) == ["STEERLAB_ROOT"])
+        #expect(block.changed.map(\.profileField) == file.changed.map(\.profileField))
+        #expect(block.installedSHA256 == file.installedSHA256)
+        #expect(block.renderSHA256 == file.renderSHA256)
+        #expect(block.uncomparedLineCount == 2)
+        #expect(block.state == .differs)
+        #expect(block.disposition == .replaced)
+
+        // The sentences that quoted those paths name what each was.
+        #expect(redacted.message
+            == "the environment file <environmentFile.path> was replaced; the old file is "
+            + "kept as <environmentFile.previousFile>.")
+        #expect(redacted.advisories == [
+            "The path is a symbolic link to <environmentFile.linkTarget>, so the file is "
+                + "kept by something else.",
+            "In a shell there, run `. <environmentFile.path> && <bootstrap prefix>/bin/"
+                + "steerlab-server profile validate`.",
+        ])
+        #expect(redacted.error?.repairAction
+            == "copy <environmentFile.previousFile> back over <environmentFile.path>")
+
+        // A path that is none of those, and is under none of the four
+        // general roots, is not found: the limit the reference states.
+        var other = ClusterCLIEnvelope(
+            verb: "cluster diagnose", state: .ready,
+            message: "see /gpfs/group/someone/notes.txt")
+        other = other.redacted(storageRoots: ["workspace": "/lustre/lab/someone/ws"])
+        #expect(other.message == "see /gpfs/group/someone/notes.txt")
     }
 
     @Test func aRedactedEnvelopeCarriesNoAccountNameInItsLogLines() {

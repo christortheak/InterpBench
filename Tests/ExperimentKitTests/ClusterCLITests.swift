@@ -700,8 +700,10 @@ struct ClusterCLIRunnerTests {
             "STEERLAB_PREFIX", exit: 0, lines: ["/home/me/envs/steerlab"])
         await harness.shell.on("squeue", exit: 0, lines: [controllerState])
         await harness.shell.on("serverd.host", exit: 0, lines: [daemonHost])
+        // The engine's text form, which always ends with its count line.
         await harness.shell.on(
-            "profile validate", exit: 0, lines: ["OK   profile: cluster/login/slurm"])
+            "profile validate", exit: 0,
+            lines: ["OK   profile: cluster/login/slurm", "0 failure(s), 0 warning(s)"])
         await harness.shell.on(".steerlab-token", exit: 0, lines: [Self.secretToken])
         // The rendered controller script vs the deployed template (§1 field
         // report, 2026-08-20). A healthy site's artifact is the current
@@ -1947,6 +1949,119 @@ struct ClusterCLIRunnerTests {
         #expect(!followed.envelope.message.contains("ADOPTED"))
     }
 
+    /// **Final review 1.** A pending bootstrap job never locks a site out.
+    /// The job waits in the queue under plan H1, and one field of the profile
+    /// then changes, so the current plan is H2. `apply --plan-hash H2` is
+    /// refused by name, and the command its repair prints is accepted:
+    /// `apply --plan-hash H1` follows the job to its result and closes the
+    /// record, submitting and pushing nothing. `apply --plan-hash H2` then
+    /// proceeds. What the followed job installed is not called this
+    /// profile's render, because the profile has changed since.
+    @Test func aPendingJobIsFollowedUnderItsOwnHashAfterTheProfileChanges() async throws {
+        let harness = try makeHarness("env-profile-changed-while-pending")
+        await scriptHealthySite(harness)
+        await installEnvironmentFile(harness, nil)
+        await harness.shell.on("STEERLAB_RENDERED_ENV_EOF", exit: 0)
+        let submits = "submit-bootstrap-job.sh --bootstrap-script"
+
+        // Plan H1, apply it: the job waits in the queue.
+        await scriptDryRun(harness, outcome: "installed", installed: "absent")
+        let earlier = try #require(
+            await harness.runner.run(invocation(harness, .bootstrapPlan)).envelope.planHash)
+        let earlierRender = ClusterEnvironmentRenderer.envFileDigest(slurmProfile())
+        await harness.shell.on(
+            "submit-bootstrap-job.sh", exit: 0,
+            lines: [
+                "STEERLAB_BOOTSTRAP_JOB_ID=4245",
+                "STEERLAB_BOOTSTRAP_STATUS_FILE=/scratch/me/ws/b.status",
+            ])
+        await harness.shell.on(
+            "--status", exit: 0, lines: ["STEERLAB_BOOTSTRAP_STATUS=pending job=4245"])
+        let waiting = await harness.runner.run(
+            invocation(harness, .bootstrapApply, planHash: earlier))
+        #expect(waiting.envelope.state == ClusterLifecycleState.pending.rawValue)
+        #expect(
+            harness.operationStore.pendingBootstrapJob(forSite: "test-cluster")?.planHash
+                == earlier)
+
+        // One field of the profile changes, and a new plan is made: H2.
+        var edited = slurmProfile()
+        edited.constraints.storageRoots["hfCache"] = "/work/examplelab/hf"
+        _ = try harness.repository.upsert(profile: edited)
+        await scriptDryRun(
+            harness, outcome: "installed", installed: "absent", needle: "--dry-run")
+        let current = try #require(
+            await harness.runner.run(invocation(harness, .bootstrapPlan)).envelope.planHash)
+        #expect(current != earlier)
+
+        // H2 is refused while the job is pending, and the repair names H1.
+        let callsBefore = await harness.shell.joinedCalls().count
+        let refused = await harness.runner.run(
+            invocation(harness, .bootstrapApply, planHash: current))
+        #expect(refused.envelope.error?.code == "bootstrapJobForAnotherPlan")
+        let repair = try #require(refused.envelope.error?.repairAction)
+        #expect(
+            repair.contains(
+                "`steerlab-cli cluster bootstrap apply --site test-cluster --plan-hash "
+                    + "\(earlier)` resumes job 4245"))
+        #expect(repair.contains("accepted even if the profile has changed"))
+        #expect(await harness.shell.joinedCalls().count == callsBefore, "nothing ran")
+
+        // The printed repair, as written: the job is followed and the record
+        // is closed. Nothing is submitted and nothing is pushed.
+        await harness.shell.on(
+            "--status", exit: 0,
+            lines: [
+                "STEERLAB_BOOTSTRAP_STATUS=completed-ok job=4245 exit=0",
+                #"{"ok":true,"steps":{"envFile":"ok"},"envFile":"/e","prefix":"/p","#
+                    + #""envFileOutcome":"installed","envFileRenderSha256":"\#(earlierRender)"}"#,
+            ])
+        let submitsBefore = await harness.shell.callCount(containing: submits)
+        let pushesBefore = await harness.shell.callCount(
+            containing: "STEERLAB_RENDERED_ENV_EOF")
+        let followed = await harness.runner.run(
+            invocation(harness, .bootstrapApply, planHash: earlier))
+        #expect(followed.envelope.error == nil, "\(followed.envelope.message)")
+        #expect(followed.exitCode == 0)
+        #expect(followed.envelope.schedulerJobID == "4245")
+        #expect(await harness.shell.callCount(containing: submits) == submitsBefore)
+        #expect(
+            await harness.shell.callCount(containing: "STEERLAB_RENDERED_ENV_EOF")
+                == pushesBefore)
+        #expect(harness.operationStore.pendingBootstrapJob(forSite: "test-cluster") == nil)
+        #expect(
+            followed.envelope.message.contains(
+                "job 4245 was submitted for the reviewed plan \(earlier.prefix(12))"))
+        #expect(followed.envelope.environmentFile?.state == .unknown)
+        #expect(followed.envelope.environmentFile?.disposition == .installed)
+        #expect(
+            followed.envelope.message.contains(
+                "the run installed a render that is not this profile's current one"))
+        #expect(!followed.envelope.message.contains("installed from the profile's render"))
+
+        // With the record closed, the current plan applies.
+        await harness.shell.on(
+            "submit-bootstrap-job.sh", exit: 0,
+            lines: [
+                "STEERLAB_BOOTSTRAP_JOB_ID=4246",
+                "STEERLAB_BOOTSTRAP_STATUS_FILE=/scratch/me/ws/b.status",
+            ])
+        await harness.shell.on(
+            "--status", exit: 0,
+            lines: [
+                "STEERLAB_BOOTSTRAP_STATUS=completed-ok job=4246 exit=0",
+                #"{"ok":true,"steps":{"envFile":"ok"},"envFile":"/e","prefix":"/p","#
+                    + #""envFileOutcome":"installed"}"#,
+            ])
+        let applied = await harness.runner.run(
+            invocation(harness, .bootstrapApply, planHash: current))
+        #expect(applied.exitCode == 0, "\(applied.envelope.message)")
+        #expect(applied.envelope.schedulerJobID == "4246")
+        #expect(await harness.shell.callCount(containing: submits) == submitsBefore + 1)
+        #expect(!applied.envelope.message.contains("was submitted for the reviewed plan"))
+        #expect(harness.operationStore.pendingBootstrapJob(forSite: "test-cluster") == nil)
+    }
+
     /// **AF12.** A file that is installed and does not source is not "no
     /// bootstrapped environment — apply the reviewed plan": an apply keeps
     /// it. `bootstrap status` and `plan` say that a file is there and does
@@ -2107,27 +2222,48 @@ struct ClusterCLIRunnerTests {
     }
 
     /// `diagnose --redact` is pasted into issues. The environment-file block
-    /// carries the site's own paths, so it is redacted like everything else,
-    /// and stays diagnosable: names, fields, and digests survive.
+    /// carries the site's own values, so under redaction every value is one
+    /// placeholder, and the block stays diagnosable: names, fields, digests,
+    /// and counts survive.
     @Test func diagnoseRedactsTheEnvironmentFileBlock() async throws {
         let harness = try makeHarness(
             "env-redact", storedToken: Self.secretToken, tunnel: .up(localPort: 8712))
         await scriptHealthySite(harness)
         try seedControllerJob(harness)
         await installEnvironmentFile(harness, Self.handKeptEnvironment)
+        let plain = await harness.runner.run(invocation(harness, .diagnose))
         let redacted = await harness.runner.run(invocation(harness, .diagnose, redact: true))
         let text = try redacted.envelope.jsonText()
-        #expect(!text.contains("/scratch/someone/"))
-        #expect(text.contains("/scratch/<user>"))
+        #expect(!text.contains("someone"))
+        #expect(!text.contains("old-ws"))
         let file = try #require(redacted.envelope.environmentFile)
+        let shown = try #require(plain.envelope.environmentFile)
         #expect(file.changed.first?.name == "STEERLAB_ROOT")
-        #expect(file.changed.first?.siteValue == #""/scratch/<user>/old-ws""#)
+        #expect(file.changed.first?.siteValue == "<redacted>")
+        #expect(file.changed.first?.profileValue == "<redacted>")
+        #expect(file.changed.first?.profileField == shown.changed.first?.profileField)
+        // Every value is the one placeholder, masked or not, on every list.
+        #expect(!file.onlyOnSite.isEmpty && !file.onlyInProfile.isEmpty)
+        #expect(file.onlyOnSite.allSatisfy { $0.value == "<redacted>" })
+        #expect(file.onlyInProfile.allSatisfy { $0.value == "<redacted>" })
+        #expect(!text.contains("STEERLAB_MAX_LOADED_MODELS=2"))
+        #expect(!text.contains(ClusterEnvironmentFileReport.maskedValue))
+        // What makes the report diagnosable is as it was.
+        #expect(file.onlyOnSite.map(\.name) == shown.onlyOnSite.map(\.name))
+        #expect(file.onlyOnSite.map(\.masked) == shown.onlyOnSite.map(\.masked))
+        #expect(file.onlyOnSite.map(\.profileField) == shown.onlyOnSite.map(\.profileField))
+        #expect(file.onlyInProfile.map(\.name) == shown.onlyInProfile.map(\.name))
+        #expect(file.state == shown.state)
+        #expect(file.uncomparedLineCount == shown.uncomparedLineCount)
         #expect(file.installedSHA256 == Self.digest(Self.handKeptEnvironment))
+        #expect(file.renderSHA256 == shown.renderSHA256)
         #expect(!text.contains(Self.handKeptSecret))
+        // Without --redact the values are shown.
+        #expect(shown.changed.first?.siteValue == #""/scratch/someone/old-ws""#)
     }
 
-    /// A link's target is a path on the site, and a redacted report does not
-    /// carry it as written.
+    /// A link's target is a path on the site. A redacted report replaces it
+    /// whole, in the block and in every sentence that quotes it.
     @Test func diagnoseRedactsWhereALinkedEnvironmentFilePoints() async throws {
         let harness = try makeHarness(
             "env-redact-link", storedToken: Self.secretToken, tunnel: .up(localPort: 8712))
@@ -2140,11 +2276,77 @@ struct ClusterCLIRunnerTests {
         #expect(
             plain.envelope.environmentFile?.linkTarget
                 == "/home/someone/shared/steerlab-cluster.env")
+        #expect((try plain.envelope.jsonText()).contains("a symbolic link to /home/someone/"))
         let redacted = await harness.runner.run(invocation(harness, .diagnose, redact: true))
         #expect(
-            redacted.envelope.environmentFile?.linkTarget
-                == "/home/<user>/shared/steerlab-cluster.env")
-        #expect(!(try redacted.envelope.jsonText()).contains("/home/someone"))
+            redacted.envelope.environmentFile?.linkTarget == "<environmentFile.linkTarget>")
+        let text = try redacted.envelope.jsonText()
+        #expect(!text.contains("someone"))
+        #expect(text.contains("a symbolic link to <environmentFile.linkTarget>"))
+    }
+
+    /// **Final review 2.** A value that differs from the profile is not one
+    /// of the profile's declared paths, so the rule about paths cannot be
+    /// relied on to find an account name in it. With values, a link target,
+    /// and a bootstrap prefix that are under none of the four general roots
+    /// (and one value that is, with the account second), a redacted report
+    /// names the account nowhere: not in the block, and not in the
+    /// validation's own sentences, which quote the prefix.
+    @Test func aRedactedDiagnoseNamesNoAccountThroughTheEnvironmentFileOrThePrefix()
+        async throws
+    {
+        let harness = try makeHarness(
+            "env-redact-outside-roots", storedToken: Self.secretToken,
+            tunnel: .up(localPort: 8712))
+        await scriptHealthySite(harness)
+        try seedControllerJob(harness)
+        let prefix = "/project/lab/someone/envs/steerlab"
+        await harness.shell.on("STEERLAB_PREFIX", exit: 0, lines: [prefix])
+        await installEnvironmentFile(
+            harness,
+            """
+            export STEERLAB_SERVER_PROFILE=cluster
+            export STEERLAB_ROOT="/lustre/lab/someone/ws-old"
+            export HF_HOME=/project/lab/someone/hf-cache
+            export EXAMPLE_CACHE="/work/lab/someone/hf"
+            export EXAMPLE_QUOTA="lfs quota -u someone /lustre"
+
+            """,
+            linkTarget: "/gpfs/group/someone/dotfiles/steerlab.env")
+        // Output that is not a report: the validation's own finding quotes
+        // the command it ran, and so the prefix.
+        await harness.shell.on(
+            "profile validate", exit: 0, lines: ["Welcome to the example cluster"])
+
+        let plain = await harness.runner.run(invocation(harness, .diagnose))
+        let shown = try plain.envelope.jsonText()
+        #expect(shown.contains("\(prefix)/bin/steerlab-server profile validate"))
+        #expect(shown.contains("lfs quota -u someone /lustre"))
+        #expect(plain.envelope.advisoryDetails?.contains {
+            $0.code == "profileValidateUnreadable"
+        } == true)
+
+        let redacted = await harness.runner.run(invocation(harness, .diagnose, redact: true))
+        let text = try redacted.envelope.jsonText()
+        #expect(!text.contains("someone"), "the account name is in the redacted report")
+        #expect(!ClusterCLIRenderer.humanText(redacted.envelope).contains("someone"))
+        #expect(text.contains("<bootstrap prefix>/bin/steerlab-server profile validate"))
+        let file = try #require(redacted.envelope.environmentFile)
+        #expect(file.state == .differs)
+        #expect(file.linkTarget == "<environmentFile.linkTarget>")
+        let names = file.onlyOnSite.map(\.name) + file.changed.map(\.name)
+        for name in ["STEERLAB_ROOT", "HF_HOME", "EXAMPLE_CACHE", "EXAMPLE_QUOTA"] {
+            #expect(names.contains(name), "\(name) is still named")
+        }
+        #expect(file.onlyOnSite.allSatisfy { $0.value == "<redacted>" })
+        #expect(file.changed.allSatisfy {
+            $0.siteValue == "<redacted>" && $0.profileValue == "<redacted>"
+        })
+        // The finding is still a finding, with its code.
+        #expect(redacted.envelope.advisoryDetails?.map(\.code).contains(
+            "profileValidateUnreadable") == true)
+        #expect(redacted.envelope.advisoryDetails?.map(\.code).contains(
+            "environmentFileDrift") == true)
     }
 
     /// An environment-file advisory is a sentence in `advisories` and the same

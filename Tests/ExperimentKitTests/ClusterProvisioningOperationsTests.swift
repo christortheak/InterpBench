@@ -1827,6 +1827,35 @@ struct ClusterProvisioningOperationsTests {
                 inRender: ClusterEnvironmentRenderer.renderEnvFile(declared)) == nil)
     }
 
+    /// **Final review 14.** `bash -n` stops reading at the first line it
+    /// cannot parse and exits. A render larger than the pipe's buffer was
+    /// then written to a pipe nobody reads, which raised SIGPIPE and ended
+    /// this process. The write now fails quietly, and what bash said is
+    /// still the answer. (With the signal back, this test does not fail: the
+    /// whole test process ends on signal 13.)
+    @Test func aLargeRenderWhoseFirstLineDoesNotParseDoesNotEndTheProcess() {
+        /// What this process does on SIGPIPE, as a number that can be compared.
+        func disposition() -> Int {
+            var current = sigaction()
+            sigaction(SIGPIPE, nil, &current)
+            return unsafeBitCast(current.__sigaction_u.__sa_handler, to: Int.self)
+        }
+        let before = disposition()
+        let line = "export EXAMPLE_LAB_VALUE=\"a value that is long enough to fill a pipe\"\n"
+        let render = ")\n" + String(repeating: line, count: 40_000)
+        #expect(render.utf8.count > 2_000_000, "well past any pipe buffer")
+        let problem = ClusterProvisioningOperations.shellSyntaxProblem(inRender: render)
+        #expect(problem?.contains("syntax error near unexpected token") == true)
+        #expect(problem?.hasPrefix("line 1: ") == true)
+        // A large render that parses is read to its end and has no problem.
+        #expect(
+            ClusterProvisioningOperations.shellSyntaxProblem(
+                inRender: String(repeating: line, count: 40_000)) == nil)
+        // The signal's disposition for the process is as it was: only the
+        // one descriptor was changed.
+        #expect(disposition() == before)
+    }
+
     /// **AF6.** A bootstrap job recorded for ANOTHER plan is not followed as
     /// if it were this one's: refused before anything runs, by name, with the
     /// job and the plan it belongs to. A job recorded for THIS plan is
@@ -1872,6 +1901,190 @@ struct ClusterProvisioningOperationsTests {
         #expect(applied.outcome.succeeded)
         #expect(!applied.adoptedFromSite)
         #expect(!applied.outcome.message.contains("ADOPTED"))
+    }
+
+    /// **Final review 1.** A pending job outlives the plan it was submitted
+    /// for. After one field of the profile changes, the current plan is
+    /// another one: applying it is refused with a repair that names the
+    /// pending job's own hash, that hash follows the job and closes the
+    /// record (one status probe: nothing is pushed, submitted, or read), and
+    /// the current plan then applies. What the followed job installed is not
+    /// called this profile's render.
+    @Test func aPendingJobIsFollowedUnderItsOwnPlanAfterTheProfileChanges() async throws {
+        let configuration = materializing()
+        let original = site()
+        var edited = original
+        edited.constraints.storageRoots["hfCache"] = "/work/lab/another-hf"
+        let earlier = try #require(
+            ClusterProvisioningOperations.bootstrapPlanHash(
+                site: original, configuration: configuration))
+        let current = try #require(
+            ClusterProvisioningOperations.bootstrapPlanHash(
+                site: edited, configuration: configuration))
+        #expect(earlier != current)
+        let earlierRender = ClusterEnvironmentRenderer.envFileDigest(original)
+        #expect(earlierRender != ClusterEnvironmentRenderer.envFileDigest(edited))
+
+        let journal = FakeBootstrapJournal()
+        journal.pending = ClusterPendingBootstrapJob(
+            siteID: "site-1", jobID: "4242", statusFile: "/s", planHash: earlier)
+
+        // The current plan: refused, and the repair names the job's own hash.
+        let untouched = RecordingShell()
+        do {
+            _ = try await pollingOperations(shell: untouched).bootstrapApply(
+                site: edited, configuration: configuration, reviewedPlanHash: current,
+                journal: journal, siteID: "site-1")
+            Issue.record("a job of another plan was followed as this plan's")
+        } catch let error as ClusterLifecycleError {
+            #expect(
+                error
+                    == .bootstrapJobForAnotherPlan(
+                        siteID: "site-1", jobID: "4242", jobPlanHash: earlier))
+            #expect(
+                ClusterCLIRunner.repairAction(for: error).contains(
+                    "`steerlab-cli cluster bootstrap apply --site site-1 --plan-hash "
+                        + "\(earlier)` resumes job 4242"))
+        }
+        #expect(await untouched.callCount() == 0)
+        #expect(journal.finished.isEmpty)
+
+        // The job's own hash: followed, although it is no longer the current
+        // plan's. The one command is the status probe.
+        let following = RecordingShell([
+            ClusterShellResult(
+                exitCode: 0,
+                lines: [
+                    "STEERLAB_BOOTSTRAP_STATUS=completed-ok job=4242 exit=0",
+                    #"{"ok":true,"steps":{"envFile":"ok"},"envFile":"/e","prefix":"/p","#
+                        + #""envFileOutcome":"installed","#
+                        + #""envFileRenderSha256":"\#(earlierRender)"}"#,
+                ])
+        ])
+        let followed = try await pollingOperations(shell: following).bootstrapApply(
+            site: edited, configuration: configuration, reviewedPlanHash: earlier,
+            journal: journal, siteID: "site-1")
+        #expect(followed.outcome.succeeded)
+        #expect(followed.jobID == "4242")
+        #expect(!followed.stillPending)
+        #expect(!followed.adoptedFromSite)
+        let calls = await following.recordedCalls().map { $0.joined(separator: " ") }
+        #expect(calls.count == 1)
+        #expect(calls.first?.contains("--status") == true)
+        #expect(!calls.contains { $0.contains("STEERLAB_RENDERED_ENV_EOF") })
+        #expect(!calls.contains { $0.contains("--bootstrap-script") })
+        #expect(await following.environmentFileReads().isEmpty)
+        #expect(journal.finished.map(\.jobID) == ["4242"])
+        #expect(journal.pending == nil, "the record is closed")
+        #expect(journal.recorded.isEmpty, "nothing was submitted")
+        // The result is that job's, and says so.
+        #expect(
+            followed.outcome.message.contains(
+                "job 4242 was submitted for the reviewed plan \(earlier.prefix(12)), and "
+                    + "that is not the plan this site's profile and settings give now"))
+        #expect(followed.environmentFile?.state == .unknown)
+        #expect(followed.environmentFile?.disposition == .installed)
+        #expect(
+            followed.outcome.message.contains(
+                "was installed by that run — but the run installed a render that is not "
+                    + "this profile's current one"))
+        #expect(!followed.outcome.message.contains("was installed from the profile's render"))
+        #expect(journal.finished.first?.message == followed.outcome.message)
+
+        // With the record closed, the current plan applies: push, submit, poll.
+        let proceeding = RecordingShell([
+            ClusterShellResult(exitCode: 0),
+            submitResult(jobID: "4300"),
+            completedResult(jobID: "4300", exitCode: 0),
+        ])
+        let applied = try await pollingOperations(shell: proceeding).bootstrapApply(
+            site: edited, configuration: configuration, reviewedPlanHash: current,
+            journal: journal, siteID: "site-1")
+        #expect(applied.outcome.succeeded)
+        #expect(applied.jobID == "4300")
+        #expect(journal.recorded.map(\.planHash) == [current])
+        #expect(!applied.outcome.message.contains("was submitted for the reviewed plan"))
+    }
+
+    /// **Final review 1.** The rule is about the pending job's OWN hash and
+    /// nothing wider. A job still in the queue stays pending under it, with
+    /// the same note. A report that names no render is not taken for the
+    /// current one. A hash that is neither the job's nor the current plan's
+    /// is the mismatch it always was, and so is a stale hash against a job
+    /// that was adopted from the site (recorded under no plan).
+    @Test func onlyThePendingJobsOwnHashFollowsItPastTheCurrentPlanGate() async throws {
+        let configuration = materializing()
+        let original = site()
+        var edited = original
+        edited.constraints.storageRoots["hfCache"] = "/work/lab/another-hf"
+        let earlier = try #require(
+            ClusterProvisioningOperations.bootstrapPlanHash(
+                site: original, configuration: configuration))
+        let journal = FakeBootstrapJournal()
+        journal.pending = ClusterPendingBootstrapJob(
+            siteID: "site-1", jobID: "4242", statusFile: "/s", planHash: earlier)
+
+        // Still queued: pending, the record stays open, and the note is there.
+        let queued = RecordingShell([statusResult("pending", jobID: "4242")])
+        let waiting = try await pollingOperations(shell: queued, pollLimit: 1).bootstrapApply(
+            site: edited, configuration: configuration, reviewedPlanHash: earlier,
+            journal: journal, siteID: "site-1")
+        #expect(waiting.stillPending)
+        #expect(journal.finished.isEmpty)
+        #expect(waiting.outcome.message.contains("resumes following this job"))
+        #expect(waiting.outcome.message.contains("was submitted for the reviewed plan"))
+        #expect(await queued.callCount() == 1)
+
+        // Neither the job's hash nor the current plan's: a mismatch, as ever.
+        let stranger = RecordingShell()
+        do {
+            _ = try await pollingOperations(shell: stranger).bootstrapApply(
+                site: edited, configuration: configuration,
+                reviewedPlanHash: String(repeating: "f", count: 64),
+                journal: journal, siteID: "site-1")
+            Issue.record("a hash that is no plan was accepted")
+        } catch let error as ClusterLifecycleError {
+            #expect(error.code == "bootstrapPlanMismatch")
+        }
+        #expect(await stranger.callCount() == 0)
+
+        // A report from a script that names no render: the job was handed the
+        // EARLIER plan's render, so the file is not called the current one.
+        let silent = RecordingShell([
+            ClusterShellResult(
+                exitCode: 0,
+                lines: [
+                    "STEERLAB_BOOTSTRAP_STATUS=completed-ok job=4242 exit=0",
+                    reportLine(step: "ok", outcome: "installed"),
+                ])
+        ])
+        let followed = try await pollingOperations(shell: silent).bootstrapApply(
+            site: edited, configuration: configuration, reviewedPlanHash: earlier,
+            journal: journal, siteID: "site-1")
+        #expect(followed.outcome.succeeded)
+        #expect(followed.environmentFile?.state == .unknown)
+        #expect(
+            followed.outcome.message.contains(
+                "was installed by that run — but the run was submitted for an earlier "
+                    + "plan and does not say which render it was handed"))
+        #expect(!followed.outcome.message.contains("was installed from the profile's render"))
+
+        // An adopted job has no plan of its own to be followed under: a stale
+        // hash is refused before anything runs, as it is today.
+        let adopted = FakeBootstrapJournal()
+        adopted.pending = ClusterPendingBootstrapJob(
+            siteID: "site-1", jobID: "5150", statusFile: "/s")
+        let idle = RecordingShell()
+        do {
+            _ = try await pollingOperations(shell: idle).bootstrapApply(
+                site: edited, configuration: configuration, reviewedPlanHash: earlier,
+                journal: adopted, siteID: "site-1")
+            Issue.record("a stale hash followed an adopted job")
+        } catch let error as ClusterLifecycleError {
+            #expect(error.code == "bootstrapPlanMismatch")
+        }
+        #expect(await idle.callCount() == 0)
+        #expect(adopted.finished.isEmpty)
     }
 
     /// **AF6.** A job the SITE had in flight that this Mac has no record of

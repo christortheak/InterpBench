@@ -107,13 +107,20 @@ migration that rewrites frozen bytes.
     in its message, in its repair, and in the text output. An apply whose job
     is still pending says nothing about the file yet.
   - **One job, one plan.** On a Slurm site an apply follows a job that is
-    already submitted. It now follows only a job submitted for the same plan:
-    a job recorded for another plan is refused as
+    already submitted. It now follows only a job submitted for the plan whose
+    hash it is given: a job recorded for another plan is refused as
     `bootstrapJobForAnotherPlan`, before anything runs, naming the job and how
-    to follow or cancel it. A job the site had in flight that this Mac has no
-    record of is followed, and the message says that it was adopted and was
-    submitted earlier, so what it says about the environment file is that
-    job's run.
+    to follow or cancel it. Applying with the pending job's own plan hash
+    follows that job to its result and closes the record, even after the
+    profile has changed and that plan is no longer the current one. Such an
+    apply submits nothing and pushes nothing, its message says that the
+    result is that job's, and it does not call the file the profile's render
+    unless the job's report names the current render. `cluster ensure`
+    follows a pending job in the same way before it applies a plan of its
+    own, and a job that has finished is not pending. A job the site had in
+    flight that this Mac has no record of is followed, and the message says
+    that it was adopted and was submitted earlier, so what it says about the
+    environment file is that job's run.
   - **A file that is installed and does not source.** `cluster bootstrap
     status`, `cluster plan`, and `cluster ensure` no longer call such a site
     "absent" or say "apply the reviewed plan", since an apply keeps the file.
@@ -334,7 +341,22 @@ migration that rewrites frozen bytes.
     site's storage is rarely under `/home`, `/Users`, `/scratch`, or `/work`,
     which were the only places an account name was looked for. That rule
     also stops a name at the punctuation after it, where it used to take a
-    backtick, a parenthesis, or a full stop with the name.
+    backtick, a parenthesis, or a full stop with the name, and it leaves a
+    component that begins with `$` as written, because that is a variable
+    and not a name. In the `environmentFile` block of a redacted report,
+    every `value`, `siteValue`, and `profileValue` is the string
+    `<redacted>`, whether or not it was masked: a value that differs from
+    the profile is not one of the profile's declared paths, so no rule about
+    paths can be relied on to find an account name in it. The names, the
+    profile fields, the digests, and the counts stay. `linkTarget` and
+    `previousFile` are replaced whole (`<environmentFile.linkTarget>`,
+    `<environmentFile.previousFile>`), in the block and wherever a sentence
+    quotes them, and so are the file's own path when it is written out in
+    full (`<environmentFile.path>`) and the bootstrap prefix, the folder
+    whose `bin/steerlab-server` the validation runs (`<bootstrap prefix>`).
+    A path that is none of these, is not a declared storage root or a
+    finding's path, and is not under one of those four roots is not
+    redacted.
   - **If a script reads these.** Exit codes and `error.code` values are
     unchanged, except for the new refusal above. `cluster validate`'s
     `message` continues after the count, so match its beginning; on a failure

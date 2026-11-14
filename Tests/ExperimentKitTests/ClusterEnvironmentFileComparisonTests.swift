@@ -741,6 +741,75 @@ struct ClusterEnvironmentFileComparisonTests {
         }
     }
 
+    /// **Final review 5.** The seven installed lines the review found shown
+    /// as written, each as a whole line of a file. Five are now masked: a
+    /// password after an empty user in a URL, a token given as a URL's user,
+    /// a `--token` flag with a space, an authorization header's scheme, and
+    /// a name with `CRED` in it. (The shapes are assembled here, so that
+    /// this file holds nothing a secret scanner would stop on.)
+    @Test func theReviewsCredentialShapesAreMasked() throws {
+        let word = "hunter" + "2"
+        let asUser = "gl" + "pat-abcdefghij0123456789"
+        let masked: [(line: String, secret: String)] = [
+            ("export REDIS_URL=redis://:\(word)@cache.example:6379/0", word),
+            ("export GIT_URL=https://\(asUser)@gitlab.example/x.git", asUser),
+            ("export EXTRA_ARGS=\"--token \(word)\(word)\"", word),
+            ("export HDR=\"Authorization: Bearer abc123def456\"", "abc123def456"),
+            ("export CREDS=user:\(word)", word),
+        ]
+        for (line, secret) in masked {
+            let report = compare(line + "\n", "export OTHER=1\n")
+            let variable = try #require(report.onlyOnSite.first, "\(line.prefix(18))")
+            #expect(variable.masked, "\(variable.name)")
+            #expect(variable.value == "<masked>", "\(variable.name)")
+            let text = try json(report) + report.differenceLines.joined(separator: "\n")
+                + (report.advisory(code: .environmentFileDrift, siteID: "s") ?? "")
+            #expect(!text.contains(secret), "\(variable.name) leaked")
+        }
+        // The rule behind each, on its own.
+        for value in [
+            "redis://:\(word)@cache.example:6379/0",
+            "https://\(asUser)@gitlab.example/x.git",
+            "--token \(word)\(word)", "--password=\(word)", "--api-token \(word)",
+            "Authorization: Bearer abc123def456", "Authorization: Basic dXNlcjpwYXNz",
+        ] {
+            #expect(ClusterEnvironmentRenderer.looksLikeCredential(value), "\(value.prefix(14))")
+        }
+        #expect(ClusterEnvironmentRenderer.isSecretLikeName("CREDS"))
+        #expect(ClusterEnvironmentRenderer.isSecretLikeName("aws_creds_profile"))
+        // `CRED` masks for display only: what `environment.extraExports`
+        // refuses is as it was.
+        #expect(ClusterEnvironmentRenderer.secretWord(inDeclaredName: "CREDS") == nil)
+        #expect(!ClusterEnvironmentRenderer.secretNameWords.contains("CRED"))
+        #expect(ClusterEnvironmentRenderer.secretWord(inDeclaredName: "AWS_CREDENTIALS")
+            == "CREDENTIAL")
+
+        // Not caught by the new rules: a flag that names where a secret is,
+        // a short user in a URL, a host and port, and ordinary words.
+        for value in [
+            "--token-file /work/examplelab/token", "--password-stdin", "--partition=gpu",
+            "https://someone@git.example/x.git", "https://proxy.example:3128",
+            "http://user@proxy.example", "a basic-auth proxy", "a basic setup", "Basic",
+            "Bearer", "BasicAuth on",
+        ] {
+            #expect(!ClusterEnvironmentRenderer.looksLikeCredential(value), "\(value)")
+        }
+
+        // Two of the review's seven have no shape that a rule here
+        // recognizes, and are still shown as written: a password that holds
+        // a slash, and a secret that is a folder of a URL. Masking is a
+        // fence, not a detector. A rule that catches either changes these
+        // two lines knowingly.
+        for line in [
+            "export IDX=https://user:pa/ss@host/simple",
+            "export HOOK=https://hooks.chat.example/services/T00000000/B00000000/"
+                + "abcdefghijklmnopqrstuvwx",
+        ] {
+            let report = compare(line + "\n", "export OTHER=1\n")
+            #expect(report.onlyOnSite.first?.masked == false, "\(line.prefix(18))")
+        }
+    }
+
     /// What the plan tells a person to do must be possible. A variable only
     /// the site sets is told to be declared only when the profile would
     /// accept its name; one the profile refuses is said to be dropped by a
@@ -845,6 +914,70 @@ struct ClusterEnvironmentFileComparisonTests {
         let bareCR = compare("export A=1\rexport B=2\n", "export OTHER=1\n")
         #expect(bareCR.onlyOnSite.isEmpty)
         #expect(bareCR.uncomparedLineCount == 1)
+    }
+
+    /// **Final review 6.** Three lines the comparison read differently from
+    /// a shell. In the first two, bash ends the value early and the rest of
+    /// the line is a comment, and the client showed the comment as part of
+    /// the value: a plain `{` inside `${…}` was counted as nesting, and a
+    /// quote followed by a combining mark or a joiner was one Character that
+    /// is not a quote. Each is now a line that is counted and never shown.
+    /// In the third, a bare `{a,b}` was said to agree with a quoted one.
+    @Test func aLineIsReadAsAShellReadsItInThreeMoreCases() throws {
+        let secret = "hunter" + "2"
+        let lines = [
+            "export A=\"${B:-{}\" # pw \(secret) \"}\"",
+            "export A='x'\u{301} # the password is \(secret)'",
+            "export A='x'\u{200D} # the password is \(secret)'",
+            "export A=\"x\"\u{301} # the password is \(secret)\"",
+            "export A=\"x\"\u{200D} # the password is \(secret)\"",
+        ]
+        for line in lines {
+            #expect(
+                ClusterEnvironmentFileComparison.assignment(fromLine: line) == nil,
+                "read as one value: \(line.replacingOccurrences(of: secret, with: "…"))")
+        }
+        let report = compare(lines.joined(separator: "\n") + "\n", "export OTHER=1\n")
+        #expect(report.uncomparedLineCount == lines.count)
+        #expect(report.onlyOnSite.isEmpty)
+        let everything = try json(report) + report.differenceLines.joined(separator: "\n")
+            + (report.advisory(code: .environmentFileDrift, siteID: "s") ?? "")
+            + report.planSentence + report.observedSentence
+        #expect(!everything.contains(secret))
+
+        // What is one value to a shell is still read as one: a brace inside
+        // `${…}` that the first `}` closes, with a literal `}` after it, and
+        // a mark that is inside the quotes.
+        let plain: [(line: String, text: String)] = [
+            (#"export A="${B:-{}""#, "${B:-{}"),
+            (#"export A="${B:-{x}}""#, "${B:-{x}}"),
+            (#"export A="${B:-${C:-{}}}""#, "${B:-${C:-{}}}"),
+            (#"export A="$( (echo a) )""#, "$( (echo a) )"),
+            ("export A='caf\u{65}\u{301}'", "caf\u{65}\u{301}"),
+            ("export A=\"x\u{301}\"", "x\u{301}"),
+            ("export A=x\u{301}", "x\u{301}"),
+        ]
+        for (line, text) in plain {
+            let read = ClusterEnvironmentFileComparison.assignment(fromLine: line)?.text
+            #expect(
+                read.map { Array($0.unicodeScalars) } == Array(text.unicodeScalars), "\(line)")
+        }
+
+        // Braces expand only in a bare value: `export A={a,b}` leaves `b`.
+        func changed(_ site: String, _ profile: String) -> Bool {
+            !compare("export V=\(site)\n", "export V=\(profile)\n# render\n").changed.isEmpty
+        }
+        #expect(changed("{a,b}", #""{a,b}""#))
+        #expect(changed("{a,b}", "'{a,b}'"))
+        #expect(changed("x{1..3}", #""x{1..3}""#))
+        #expect(!changed("{a,b}", "{a,b}"))
+        #expect(!changed(#""{a,b}""#, "'{a,b}'"))
+        // A comma or a brace alone expands nothing, and `${…}` is not a brace
+        // expansion.
+        #expect(!changed("a,b", #""a,b""#))
+        #expect(!changed("{a}", #""{a}""#))
+        #expect(!changed("L4:24,A100:80", #""L4:24,A100:80""#))
+        #expect(!changed("${HOME}/a,b", #""${HOME}/a,b""#))
     }
 
     /// No control character of the installed file reaches a shown value: an

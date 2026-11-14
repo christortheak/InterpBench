@@ -263,8 +263,10 @@ struct ClusterLifecycleCoordinatorTests {
             "STEERLAB_PREFIX", exit: 0, lines: ["/home/me/envs/steerlab"])
         await harness.shell.on("squeue", exit: 0, lines: [controllerState])
         await harness.shell.on("serverd.host", exit: 0, lines: [daemonHost])
+        // The engine's text form, which always ends with its count line.
         await harness.shell.on(
-            "profile validate", exit: 0, lines: ["OK   profile: cluster/login/slurm"])
+            "profile validate", exit: 0,
+            lines: ["OK   profile: cluster/login/slurm", "0 failure(s), 0 warning(s)"])
         await harness.shell.on(
             ".steerlab-token", exit: 0, lines: [Self.secretToken])
     }
@@ -373,6 +375,119 @@ struct ClusterLifecycleCoordinatorTests {
         #expect(result.step == .controllerStart)
         #expect(result.nextAction?.missingPermissionFlags == ["--allow-controller-start"])
         #expect(await harness.shell.callCount(containing: "&& sbatch ") == 0)
+    }
+
+    // MARK: A pending bootstrap job never locks the bootstrap rung
+
+    /// A site that is not bootstrapped yet, whose dry run answers and whose
+    /// rendered environment can be pushed.
+    private func scriptUnbootstrappedSite(_ harness: Harness) async {
+        await scriptHealthySite(harness)
+        await harness.shell.on("STEERLAB_PREFIX", exit: 1)
+        await harness.shell.on("STEERLAB_RENDERED_ENV_EOF", exit: 0)
+        await harness.shell.on(
+            "--dry-run", exit: 0,
+            lines: [#"{"ok":true,"steps":{"condaDetect":"planned"},"envFile":"/e","prefix":"/p"}"#])
+    }
+
+    /// How many bootstrap jobs were SUBMITTED. The dry run goes through the
+    /// same helper, and is not one.
+    private func submitCount(_ harness: Harness) async -> Int {
+        await harness.shell.joinedCalls().filter {
+            $0.contains("submit-bootstrap-job.sh --bootstrap-script")
+                && !$0.contains("--dry-run")
+        }.count
+    }
+
+    /// **Final review 1.** `ensure` makes its own plan and then applies. A
+    /// job this Mac submitted for an EARLIER plan (the profile has changed
+    /// since) is still recorded as pending, so applying the new plan is
+    /// refused, and nothing in `ensure` could close the record. `ensure`
+    /// now follows that job under its own plan's hash: nothing is submitted
+    /// and nothing is pushed, and the record is closed.
+    @Test func ensureFollowsAPendingBootstrapJobUnderItsOwnPlan() async throws {
+        let harness = try makeHarness("ensure-pending-job")
+        await scriptUnbootstrappedSite(harness)
+        try harness.operationStore.recordPendingBootstrapJob(
+            ClusterPendingBootstrapJob(
+                siteID: "test-cluster", jobID: "4242",
+                statusFile: "/scratch/me/ws/b.status", planHash: "the-earlier-plan",
+                submittedAt: Date(timeIntervalSince1970: 900)))
+        await harness.shell.on(
+            "--status", exit: 0,
+            lines: [
+                "STEERLAB_BOOTSTRAP_STATUS=completed-ok job=4242 exit=0",
+                #"{"ok":true,"steps":{"envFile":"ok"},"envFile":"/e","prefix":"/p","#
+                    + #""envFileOutcome":"installed"}"#,
+            ])
+
+        let result = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .bootstrapped, permissions: [.bootstrap])
+        #expect(result.step == .bootstrapApply)
+        // The job was followed to its result…
+        let probes = await harness.shell.joinedCalls().filter { $0.contains("--status") }
+        #expect(probes.count == 1)
+        #expect(probes.first?.contains("--job-id 4242") == true)
+        // …and nothing new was submitted or pushed.
+        #expect(await submitCount(harness) == 0)
+        #expect(await harness.shell.callCount(containing: "STEERLAB_RENDERED_ENV_EOF") == 0)
+
+        let record = try #require(
+            harness.operationStore.records(forSite: "test-cluster")
+                .first { $0.operationID == result.operationID })
+        #expect(record.failureCode == nil, "the apply was refused: \(record.failureCode ?? "")")
+        let step = try #require(record.steps.first { $0.step == .bootstrapApply })
+        #expect(step.status == .succeeded)
+        #expect(step.message.hasPrefix("bootstrap ok — job 4242"))
+        #expect(
+            step.message.contains(
+                "job 4242 was submitted for the reviewed plan the-earlier-, and that is "
+                    + "not the plan this site's profile and settings give now"))
+        // The job is recorded under ITS plan, never under the one this
+        // invocation made, and no job is pending any more.
+        #expect(record.bootstrapJobID == "4242")
+        #expect(record.bootstrapPlanHash == "the-earlier-plan")
+        #expect(harness.operationStore.pendingBootstrapJob(forSite: "test-cluster") == nil)
+    }
+
+    /// A bootstrap job that has reached its verdict is not pending, whatever
+    /// state the `ensure` that saw it finish ended in. `ensure`'s own record
+    /// names the job and usually ends in a state that is not terminal
+    /// (`planned`, when the rung is still not satisfied), and that record
+    /// used to be read as a pending job: every later `ensure` followed the
+    /// finished job again and never submitted another.
+    @Test func aBootstrapJobThatFinishedIsNotFollowedAgainByTheNextEnsure() async throws {
+        let harness = try makeHarness("ensure-finished-job")
+        await scriptUnbootstrappedSite(harness)
+        await harness.shell.on(
+            "submit-bootstrap-job.sh --bootstrap-script", exit: 0,
+            lines: [
+                "STEERLAB_BOOTSTRAP_JOB_ID=4242",
+                "STEERLAB_BOOTSTRAP_STATUS_FILE=/scratch/me/ws/b.status",
+            ])
+        await harness.shell.on(
+            "--status", exit: 0,
+            lines: [
+                "STEERLAB_BOOTSTRAP_STATUS=completed-code-1 job=4242 exit=1",
+                #"{"ok":false,"steps":{"condaDetect":"failed"},"envFile":"/e","prefix":"/p"}"#,
+            ])
+        // The dry run goes through the same helper, and must keep its answer.
+        await harness.shell.on(
+            "--dry-run", exit: 0,
+            lines: [#"{"ok":true,"steps":{"condaDetect":"planned"},"envFile":"/e","prefix":"/p"}"#])
+
+        let first = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .bootstrapped, permissions: [.bootstrap])
+        #expect(first.step == .bootstrapApply)
+        #expect(first.state != .ready)
+        #expect(await submitCount(harness) == 1)
+        // The job failed, and is finished: nothing is pending.
+        #expect(harness.operationStore.pendingBootstrapJob(forSite: "test-cluster") == nil)
+
+        // The next ensure submits a new job. It used to follow job 4242 again.
+        _ = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .bootstrapped, permissions: [.bootstrap])
+        #expect(await submitCount(harness) == 2)
     }
 
     // MARK: Controller reconciliation
