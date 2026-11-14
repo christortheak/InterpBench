@@ -491,6 +491,10 @@ def _detached_slurm(tmp_path):
                ' ; [ -n "${FAKE_BY_NAME:-}" ] && echo ; exit 0 ;; esac\n'
                '[ "${FAKE_SQUEUE_FAILS:-0}" = "1" ] && '
                '{ echo unavailable >&2; exit 2; }\n'
+               # What Slurm answers for a job it no longer remembers.
+               '[ "${FAKE_SQUEUE_FORGOT:-0}" = "1" ] && '
+               '{ echo "slurm_load_jobs error: Invalid job id specified" >&2;'
+               ' exit 1; }\n'
                'printf "%s" "${FAKE_STATE:-}"\n'
                '[ -n "${FAKE_STATE:-}" ] && echo\nexit 0\n')
     return bindir, fake_bootstrap
@@ -583,6 +587,42 @@ def test_bootstrap_status_reads_the_queue_then_the_status_file(tmp_path):
     # A FAILED query is never proof of death — the repository's standing rule.
     assert _verdict(_status(tmp_path, bindir, workspace,
                             FAKE_SQUEUE_FAILS="1")) == "unknown"
+
+
+def test_a_job_the_scheduler_has_forgotten_has_left_the_queue(tmp_path):
+    """Slurm forgets a finished job within minutes, and then answers a query
+    by id with "Invalid job id specified" and a non-zero status. That is an
+    answer about the job, not a failed query. A job that ended without
+    recording its exit (cancelled, or killed at its walltime) was `unknown`
+    from then on: the caller polled it for hours and no verb could close the
+    record of it. It is `vanished`, as a job the queue has dropped is."""
+    bindir, fake_bootstrap = _detached_slurm(tmp_path)
+    workspace = tmp_path / "workspace"
+    _submit(tmp_path, bindir, fake_bootstrap, workspace, FAKE_STATE="PENDING")
+    status_file = pathlib.Path(_breadcrumb(workspace)["statusFile"])
+
+    assert _verdict(_status(tmp_path, bindir, workspace,
+                            FAKE_SQUEUE_FORGOT="1")) == "vanished"
+    # The job's own status file still outranks the queue.
+    status_file.write_text("0\n", encoding="utf-8")
+    assert _verdict(_status(tmp_path, bindir, workspace,
+                            FAKE_SQUEUE_FORGOT="1")) == "completed-ok"
+    status_file.unlink()
+    # Any other failed query is still no evidence that the job ended.
+    assert _verdict(_status(tmp_path, bindir, workspace,
+                            FAKE_SQUEUE_FAILS="1")) == "unknown"
+
+    # The pre-submit guard reads the same answer: a retry does not adopt a job
+    # the scheduler has forgotten, and it does adopt one whose query failed.
+    calls = tmp_path / "sbatch.calls"
+    assert len(calls.read_text(encoding="utf-8").splitlines()) == 1
+    held = _submit(tmp_path, bindir, fake_bootstrap, workspace,
+                   FAKE_SQUEUE_FAILS="1")
+    assert len(calls.read_text(encoding="utf-8").splitlines()) == 1, held.stdout
+    again = _submit(tmp_path, bindir, fake_bootstrap, workspace,
+                    FAKE_SQUEUE_FORGOT="1")
+    assert again.returncode == 0, (again.stdout, again.stderr)
+    assert len(calls.read_text(encoding="utf-8").splitlines()) == 2
 
 
 def test_bootstrap_status_forwards_the_job_log_so_the_report_survives(tmp_path):

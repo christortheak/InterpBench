@@ -1148,12 +1148,15 @@ def with_capabilities_check(report: dict[str, Any]) -> dict[str, Any]:
             "message": ("this engine cannot describe itself to a client: building "
                         f"its capability snapshot raised {type(exc).__name__}: {exc}"),
             "repair": (
-                "A setting this engine reads cannot be used as it is written, "
-                "and the engine's capabilities route fails the same way for "
-                "every client. Find the value the message quotes among the "
-                "STEERLAB_ variables where this engine is started (`env | grep "
-                "STEERLAB_` lists them in that shell), correct it there, or in "
-                "the site profile field that renders it, and run the validation "
+                "The engine's capabilities route fails the same way for every "
+                "client until this is corrected. Where the message quotes a "
+                "value, a setting this engine reads cannot be used as it is "
+                "written: find the value among the STEERLAB_ variables where "
+                "this engine is started (`env | grep STEERLAB_` lists them in "
+                "that shell), and correct it there, or in the site profile "
+                "field that renders it. Where the message names a module that "
+                "could not be imported, the engine's installation is "
+                "incomplete: run the bootstrap again. Then run the validation "
                 "again."),
         })
     else:

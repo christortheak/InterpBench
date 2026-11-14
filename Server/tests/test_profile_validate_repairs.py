@@ -480,13 +480,14 @@ def test_a_setting_the_capability_snapshot_cannot_read_fails_the_command(
     assert check["status"] == "fail"
     assert "8GiB" in check["message"] and "ValueError" in check["message"]
     assert check["repair"].startswith(
-        "A setting this engine reads cannot be used as it is written")
+        "The engine's capabilities route fails the same way for every client")
     assert "env | grep STEERLAB_" in check["repair"]
+    assert "run the bootstrap again" in check["repair"]
 
     assert cli.main(["profile", "validate"]) == 1
     text = capsys.readouterr().out
     assert "FAIL capabilities: this engine cannot describe itself to a client" in text
-    assert "     repair: A setting this engine reads cannot be used as it is written" in text
+    assert "     repair: The engine's capabilities route fails the same way" in text
     assert text.rstrip().endswith("1 failure(s), 0 warning(s)")
 
 

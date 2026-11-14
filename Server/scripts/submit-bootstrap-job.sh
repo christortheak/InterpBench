@@ -164,9 +164,20 @@ classify_job() {            # job [status-file]
   if [ -n "$_code" ]; then emit_completed "$_jid" "$_code" "$_sfile"; return 0; fi
   _queue="$("$SQUEUE_COMMAND" -h -j "$_jid" -o '%T' 2>&1)"
   if [ $? -ne 0 ]; then
-    # A broken/restricted query is NOT evidence the job ended.
-    emit_verdict "unknown" "$_jid" "" "$_sfile"
-    return 0
+    # A scheduler forgets a finished job within minutes, and then answers a
+    # query by id with "Invalid job id specified" and a non-zero status. That
+    # is an answer about the job: it has left the queue. It is read as the
+    # empty answer below is, so a job that ended without recording its exit
+    # is `vanished` and its record can be closed. It used to be `unknown`
+    # for good, which nothing could close. The controller probe on the Mac
+    # reads the same words the same way.
+    if printf '%s' "$_queue" | grep -qi 'invalid job id'; then
+      _queue=""
+    else
+      # Any other broken or restricted query is NOT evidence the job ended.
+      emit_verdict "unknown" "$_jid" "" "$_sfile"
+      return 0
+    fi
   fi
   _state="$(printf '%s\n' "$_queue" | sed -n '1p' | tr -d '[:space:]')"
   case "$_state" in

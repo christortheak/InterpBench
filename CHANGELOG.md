@@ -357,13 +357,15 @@ migration that rewrites frozen bytes.
     paths can be relied on to find an account name in it. The names, the
     profile fields, the digests, and the counts stay. `linkTarget` and
     `previousFile` are replaced whole (`<environmentFile.linkTarget>`,
-    `<environmentFile.previousFile>`), in the block and wherever a sentence
-    quotes them, and so are the file's own path when it is written out in
-    full (`<environmentFile.path>`) and the bootstrap prefix, the folder
-    whose `bin/steerlab-server` the validation runs (`<bootstrap prefix>`).
-    A path that is none of these, is not a declared storage root or a
-    finding's path, and is not under one of those four roots is not
-    redacted.
+    `<environmentFile.previousFile>`), in the block and, where they are
+    absolute paths, wherever a sentence quotes them. So are the file's own
+    path when it is written out in full (`<environmentFile.path>`, or the
+    drift finding's `<environmentFileDrift path>` when the file differs) and
+    the bootstrap prefix, the folder whose `bin/steerlab-server` the
+    validation runs (`<bootstrap prefix>`). A path that is none of these, is
+    not a declared storage root or a finding's path, and is not under one of
+    those four roots is not redacted; nor is a command that a finding
+    quotes, such as a declared quota command.
   - **If a script reads these.** Exit codes and `error.code` values are
     unchanged, except for the new refusal above. `cluster validate`'s
     `message` continues after the count, so match its beginning; on a failure
@@ -427,9 +429,11 @@ migration that rewrites frozen bytes.
     "not valid JSON", `diagnosticTransportRefused`, exit 65.) The repair says
     what to give; for a request file, the path `science publish` printed. A
     pipe or a device is refused without being opened. `runner science-plan`
-    and `runner science-submit` on the Python client answer the same for
-    their request file, where they answered `usage` (exit 64) with Python's
-    `[Errno 2]` sentence. Where an engine's own route finds the file missing
+    and `runner science-submit` on the Python client answer the same for a
+    request file that is not there or cannot be read, where they answered
+    `usage` (exit 64) with Python's `[Errno 2]` sentence. For a request file
+    that is not valid JSON those two keep `usage` (exit 64), with the
+    sentence that names the file. Where an engine's own route finds the file missing
     and the client relays its answer (`runner science-call`), the code is
     `inputFileNotFound` and the exit is the relayed refusal's, 65.
   - **Repairs that fit.** Every refusal in this family that named no repair
