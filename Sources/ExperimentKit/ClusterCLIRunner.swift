@@ -131,11 +131,30 @@ public struct ClusterCLIRunner: Sendable {
         // channel before any verb runs (`emit` is stdout in human mode and
         // stderr in JSON mode, so the one-document invariant survives).
         // Offline coauthoring neither consults nor migrates the private registry.
+        var migrationNote: String?
         if invocation.verb != .sitesGuide, invocation.verb != .sitesReview, invocation.verb != .sitesAccept,
             let summary = (try? repository.migrateLegacyStoresIfNeeded(now: now()))?
             .summary {
             emit("site registry: \(summary)")
+            migrationNote = "site registry: \(summary)"
         }
+        var outcome = await answer(invocation, emit: emit)
+        // The line above is printed before the verb's own output. With
+        // `--json` it went to stderr only, so the one invocation that moved a
+        // researcher's sites said nothing about it in its document (the
+        // defect of public issue #20, here). In text mode it has been
+        // printed already, and is not printed twice.
+        if invocation.json, let migrationNote {
+            outcome.envelope.advisories = [migrationNote] + (outcome.envelope.advisories ?? [])
+        }
+        return outcome
+    }
+
+    /// Dispatch one invocation and turn every refusal into an envelope.
+    private func answer(
+        _ invocation: ClusterCLIInvocation,
+        emit: @escaping @Sendable (String) -> Void
+    ) async -> ClusterCLIOutcome {
         do {
             return ClusterCLIOutcome(envelope: try await dispatch(invocation, emit: emit))
         } catch let error as ClusterLifecycleError {

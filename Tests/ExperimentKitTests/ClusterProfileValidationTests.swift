@@ -464,14 +464,14 @@ struct ClusterValidateEnvelopeTests {
             lines: try printedReport([
                 [
                     "name": "assetRoot", "status": "warn",
-                    "message": "/home/researcher/assets does not exist",
-                    "path": "/home/researcher/assets",
-                    "repair": "Create the folder (`mkdir -p /home/researcher/assets`).",
+                    "message": "/home/someone/assets does not exist",
+                    "path": "/home/someone/assets",
+                    "repair": "Create the folder (`mkdir -p /home/someone/assets`).",
                 ]
             ]))
         let outcome = await harness.runner.run(harness.invocation(.diagnose, redact: true))
         let text = try outcome.envelope.jsonText()
-        #expect(!text.contains("/home/researcher/"))
+        #expect(!text.contains("/home/someone/"))
         #expect(text.contains("/home/<user>/assets does not exist"))
         // Still a finding with a code and a repair.
         let detail = try #require(outcome.envelope.advisoryDetails?.first)

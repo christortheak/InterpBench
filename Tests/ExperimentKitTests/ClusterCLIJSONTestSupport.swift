@@ -103,8 +103,12 @@ struct ClusterJSONHarness {
     var payloadRoot: URL
 
     /// A fictional Slurm site with a controller job, saved in a registry of
-    /// its own under the temporary directory.
-    static func make(_ name: String) throws -> ClusterJSONHarness {
+    /// its own under the temporary directory. With `legacyRegistry`, the
+    /// registry starts empty beside an older store holding those bytes, which
+    /// the first verb to run absorbs.
+    static func make(
+        _ name: String, legacyRegistry: Data? = nil
+    ) throws -> ClusterJSONHarness {
         let root = FileManager.default.temporaryDirectory
             .appending(components: "steerlab-cluster-json", "\(name)-\(UUID().uuidString)")
         let payloadRoot = root.appending(component: "payload")
@@ -116,20 +120,10 @@ struct ClusterJSONHarness {
 
         let repository = ClusterSiteRepository(
             directory: root.appending(component: "cluster-sites"),
-            legacyRegistryData: { nil })
-        _ = try repository.upsert(
-            profile: ClusterSiteProfile(
-                name: "Example Cluster",
-                transport: .ssh(
-                    host: "login.example.edu", proxyJump: nil, remotePort: 8080,
-                    vpnExpected: false),
-                topology: .daemonInJob,
-                scheduler: .slurm(
-                    ClusterSiteProfile.SlurmSiteData(
-                        partitions: [.init(name: "batch", maxWalltimeHours: 168)],
-                        defaultPartition: "batch")),
-                constraints: ClusterSiteProfile.SiteConstraints(
-                    storageRoots: ["workspace": "/scratch/researcher/ws"])))
+            legacyRegistryData: { legacyRegistry })
+        if legacyRegistry == nil {
+            _ = try repository.upsert(profile: exampleSite)
+        }
         let operationStore = ClusterOperationStore(
             rootDirectory: root.appending(component: "cluster-operations"))
         let shell = ScriptedClusterShell()
@@ -145,6 +139,21 @@ struct ClusterJSONHarness {
             operationStore: operationStore, payloadRoot: payloadRoot)
     }
 
+    static var exampleSite: ClusterSiteProfile {
+        ClusterSiteProfile(
+            name: "Example Cluster",
+            transport: .ssh(
+                host: "login.example.edu", proxyJump: nil, remotePort: 8080,
+                vpnExpected: false),
+            topology: .daemonInJob,
+            scheduler: .slurm(
+                ClusterSiteProfile.SlurmSiteData(
+                    partitions: [.init(name: "batch", maxWalltimeHours: 168)],
+                    defaultPartition: "batch")),
+            constraints: ClusterSiteProfile.SiteConstraints(
+                storageRoots: ["workspace": "/scratch/researcher/ws"]))
+    }
+
     private static let manifest = #"{"schemaVersion":1,"files":[]}"#
 
     /// Everything below the validation rung answers as a site in good order:
@@ -157,7 +166,7 @@ struct ClusterJSONHarness {
             ClusterProvisioner.deploymentManifestFileName, exit: 0,
             lines: [Self.manifest])
         await shell.on(
-            "STEERLAB_PREFIX", exit: 0, lines: ["/home/researcher/envs/steerlab"])
+            "STEERLAB_PREFIX", exit: 0, lines: ["/home/someone/envs/steerlab"])
     }
 
     /// Script what `steerlab-server profile validate --json` prints.

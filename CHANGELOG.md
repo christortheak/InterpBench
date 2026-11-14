@@ -49,6 +49,88 @@ migration that rewrites frozen bytes.
     stale token (401), and an engine failure (5xx) are reported as before, on
     both clients. So is every route outside `/api/science/`.
 
+- **`cluster validate` names its warnings, and `cluster controller logs
+  --json` carries the lines** (public issues #19 and #20). Both verbs knew
+  more than they said. `cluster validate` answered "profile validate passed
+  with 5 warning(s)", with the layer `profileValidation: warn (5)` and an
+  empty `advisories`, in text and in JSON. `cluster controller logs` printed
+  the log's lines in text and left them out of the JSON envelope.
+  - **Every warning and every failure of a validation is named, with its
+    repair** (#19). The message lists the checks (`profile validate passed
+    with 2 warning(s): transfer, quotaCommand`). `advisoryDetails` is new: one
+    object for each finding, with the engine's check name as `code`, a
+    `severity` (`warning` or `failure`), what was found as `message`, the
+    repair as `repairAction`, the `layer` that reported it, and a `path`
+    where the check is about one. `advisories` carries the same findings as
+    sentences, and the text output prints each as an `ADVISORY:` line. The
+    same holds on every verb that reports the layer: `cluster status
+    --refresh`, `cluster diagnose`, `cluster ensure`, `cluster plan`, and
+    `cluster connect`.
+  - **The repairs are the engine's.** `steerlab-server profile validate` now
+    gives a repair with every check that does not pass: `repair` on the check
+    in the `--json` form, and a `repair:` line under the check in the text
+    form. Where the repair is a change to the site profile, it names the
+    field as a profile's JSON spells it (for example
+    `scheduler.slurm.requiredHeaders`), the environment variable the field
+    is rendered as, and how the change reaches the site. A test changes each
+    named field in a committed profile and reads the variable out of the
+    renderer, so a field name is never a guess. The Mac asks for the `--json`
+    form. Against an engine older than this release the findings are still
+    named, each without a repair, and the message says that the engine names
+    none.
+  - **Two warnings said something that was not true.** The transfer warning
+    read "set STEERLAB_TRANSFER_METHOD for bulk artifact movement". Setting
+    a method other than `http` makes the engine and both clients refuse to
+    move bundles, evidence, and lens files over HTTP, which is how they move
+    when nothing is declared. The warning now says that, and its repair says
+    to leave the method undeclared, or to set `policy.transferMethod` to
+    `http` to put that on record. `http` now passes the check; before, the
+    check looked for a program named `http`. The authentication warning
+    ("cluster profile should use token or external auth") is raised wherever
+    the site's environment file alone is read, because that file never sets
+    the mode: the controller job always runs in token mode, and `serve`
+    does by default. Its repair now says that nothing needs changing there.
+  - **A failed validation under `cluster ensure` is reported as one.** The
+    answer said that the profile "has not been validated … yet", beside
+    `profileValidation: notRun`, of a validation that had just run and
+    failed. It now carries the layer `fail (N)`, a message that names the
+    failures, and each failure with its repair. The state (`planned`) and
+    the exit code (0) are as they were.
+  - **The log's lines are in the envelope** (#20). `cluster controller logs
+    --json` carries them as `logLines`, oldest first, with `logLineCount`,
+    beside `logPath`. A tail of exactly 200 lines says in `message` that
+    earlier lines are in the file. A log that cannot be read says in
+    `message` what `tail` said.
+  - **`--follow --json` is refused.** Following prints lines until it is
+    interrupted, so it cannot be one document: the pair held a caller until
+    the session ended and then gave it nothing to parse. It is now refused
+    at once (`followWithJSON`, exit 64), and the repair is the command to run
+    instead: the same verb without `--follow`, repeated to read newer lines.
+    `--follow` without `--json` streams as it did.
+  - **The same defect in three other places.** `remote logs <job-id>`
+    without `--tail` printed the job's log and answered `--json` with the job
+    id alone: the envelope now carries `result.lines` (the last lines
+    streamed, at most 1000), `result.lineCount`, and `result.truncated`.
+    `remote chat` printed the reply and answered `--json` with the variant's
+    path alone: the envelope now carries `result.completion`. The first
+    `cluster` verb to run on a machine moves the older site stores into the
+    Sites registry and says what it moved; with `--json` that sentence went
+    to stderr only, and it is now also the first entry of `advisories`.
+  - **`cluster diagnose --redact` redacts `advisories`.** It did not, and a
+    validation finding quotes paths on the site.
+  - **If a script reads these.** Exit codes and `error.code` values are
+    unchanged, except for the new refusal above. `cluster validate`'s
+    `message` continues after the count, so match its beginning; on a failure
+    its `error.repairAction` now points at the failures' own repairs.
+    `advisories` is still an array of strings, and verbs that left it out
+    can now carry it. `remote logs` without `--tail` ends its message with
+    the line count. In the engine's text form, a line that begins with
+    `     repair:` follows a check that did not pass, and one sentence about
+    changing a profile field can come before the two counts, which are still
+    the last line. The check named `transfer` has a new message, and the
+    messages of `slurm:gpuTypes`, `slurm:requiredHeaders`, and `quotaCommand`
+    name the profile field by its whole path.
+
 ## [0.9.24] — 2026-11-11
 
 - **A site keeps each lens once, and a request can refer to it** (public
