@@ -212,10 +212,13 @@ extension ClusterEnvironmentRenderer {
         // kept in a variable. The scheme as it is written in a header, as a
         // word of its own, with something after it.
         #"(^|[^A-Za-z0-9])(Bearer|Basic)[ \t]+[^\s"']"#,
-        // `--token <value>`, `--password=<value>`, and a flag that ends in
-        // either word (`--api-token`). A flag that goes on (`--token-file`,
-        // `--password-stdin`) names where a secret is, and is not one.
-        #"(^|[^A-Za-z0-9-])--(?i:[a-z0-9_-]*(token|password))(=|[ \t]+)[^\s"']"#,
+        // `--token <value>`, `--password=<value>`, `--pass`, `--secret`, and
+        // `--api-key`, and a flag whose last part is one of those words
+        // (`--api-token`), with the value bare or inside quotes of its own
+        // (`--token "value"`). A flag that goes on (`--token-file`,
+        // `--password-stdin`, `--max-tokens`) is not one of them: it names
+        // where a secret is, or something else.
+        #"(^|[^A-Za-z0-9-])--(?i:(?:[a-z0-9]+[-_])*(?:token|password|pass|secret|api[-_]?key))(=|[ \t]+)["']?[^\s"']"#,
         // A long run of hexadecimal: a digest-shaped key.
         #"(^|[^0-9A-Fa-f])[0-9A-Fa-f]{32,}([^0-9A-Fa-f]|$)"#,
     ]

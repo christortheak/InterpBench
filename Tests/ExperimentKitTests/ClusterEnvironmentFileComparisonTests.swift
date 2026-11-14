@@ -810,6 +810,51 @@ struct ClusterEnvironmentFileComparisonTests {
         }
     }
 
+    /// **Second review 7.** Two more forms of a secret after a flag. The
+    /// value may be inside quotes of its own (`--token "…"`, `--token '…'`),
+    /// which the rule used to stop at. And `--pass`, `--secret`, and
+    /// `--api-key` are flags of the same kind as `--token` and `--password`,
+    /// with `=` or a space. A flag that goes on is still not one of them.
+    @Test func aSecretAfterAFlagIsMaskedInItsOtherForms() throws {
+        let word = "hunter" + "2"
+        let lines: [String] = [
+            "export EXTRA_ARGS='--token \"\(word)\(word)\"'",
+            "export EXTRA_ARGS=\"--token '\(word)\(word)'\"",
+            "export EXTRA_ARGS=\"--verbose --pass \(word)\"",
+            "export EXTRA_ARGS=\"--secret \(word) --verbose\"",
+            "export EXTRA_ARGS=\"--api-key \(word)\"",
+        ]
+        for line in lines {
+            let report = compare(line + "\n", "export OTHER=1\n")
+            let variable = try #require(report.onlyOnSite.first, "\(line.prefix(26))")
+            #expect(variable.masked, "\(line.prefix(26))")
+            #expect(variable.value == "<masked>", "\(line.prefix(26))")
+            let text = try json(report) + report.differenceLines.joined(separator: "\n")
+            #expect(!text.contains(word), "\(line.prefix(26)) leaked")
+        }
+        for value in [
+            "--token \"\(word)\(word)\"", "--token '\(word)\(word)'",
+            "--password=\"\(word)\"", "--password '\(word)'",
+            "--pass \(word)", "--pass=\(word)", "--secret \(word)", "--secret=\(word)",
+            "--api-key \(word)", "--api-key=\(word)", "--api_key \(word)", "--apikey \(word)",
+            "--db-pass \(word)", "--client-secret '\(word)'", "--API-KEY \(word)",
+            // What was masked before still is.
+            "--token \(word)\(word)", "--password=\(word)", "--api-token \(word)",
+        ] {
+            #expect(ClusterEnvironmentRenderer.looksLikeCredential(value), "\(value.prefix(16))")
+        }
+        // A flag that goes on, a flag that merely holds one of the words,
+        // and a flag with nothing after it are not masked.
+        for value in [
+            "--token-file /work/examplelab/token", "--password-stdin", "--max-tokens 100",
+            "--pass-through x", "--secret-file /work/examplelab/s", "--api-key-file /x",
+            "--bypass x", "--compass north", "--passes 3", "--tokens 4", "--token \"\"",
+            "--token", "--partition=gpu --mem=8G",
+        ] {
+            #expect(!ClusterEnvironmentRenderer.looksLikeCredential(value), "\(value)")
+        }
+    }
+
     /// What the plan tells a person to do must be possible. A variable only
     /// the site sets is told to be declared only when the profile would
     /// accept its name; one the profile refuses is said to be dropped by a
