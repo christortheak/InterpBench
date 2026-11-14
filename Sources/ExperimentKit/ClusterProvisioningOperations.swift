@@ -1746,7 +1746,9 @@ public struct ClusterProvisioningOperations: Sendable {
     /// submitted for. The hash of that plan follows the job to its result
     /// whatever has changed since, the profile included: a resume submits
     /// nothing and pushes nothing, so the current-plan gate has nothing to
-    /// protect, and the record can always be closed. Any other hash is
+    /// protect, and the record is closed as soon as the job's end can be
+    /// read (its status file, the queue, or the scheduler's answer that it
+    /// no longer knows the job). Any other hash is
     /// refused as `bootstrapJobForAnotherPlan` while the record is open
     /// (after the current-plan gate, so a hash that is no plan at all is
     /// still `bootstrapPlanMismatch`). A record with no plan hash is a job

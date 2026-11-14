@@ -70,7 +70,8 @@ migration that rewrites frozen bytes.
     `CREDENTIAL` (or `CRED`), `KEY`, `PASS`, `PWD`, or `AUTH`, in any case;
     when the value itself has the shape of a common credential (an API-token
     prefix, a private-key header, a password or a long token inside a URL, a
-    `Bearer` or `Basic` header, a `--token` or `--password` flag, or a long
+    `Bearer` or `Basic` header, a flag such as `--token`, `--password`,
+    `--secret`, or `--api-key` with its value, or a long
     run of hexadecimal or base64); and when the value holds a secret-like
     `NAME=` of its own. Masking recognizes shapes and is not a detector: a
     credential with none of them, under an ordinary name, is shown to the
@@ -115,15 +116,35 @@ migration that rewrites frozen bytes.
     `bootstrapJobForAnotherPlan`, before anything runs, naming the job and how
     to follow or cancel it. Applying with the pending job's own plan hash
     follows that job to its result and closes the record, even after the
-    profile has changed and that plan is no longer the current one. Such an
-    apply submits nothing and pushes nothing, its message says that the
-    result is that job's, and it does not call the file the profile's render
-    unless the job's report names the current render. `cluster ensure`
-    follows a pending job in the same way before it applies a plan of its
-    own, and a job that has finished is not pending. A job the site had in
-    flight that this Mac has no record of is followed, and the message says
-    that it was adopted and was submitted earlier, so what it says about the
-    environment file is that job's run.
+    profile has changed and that plan is no longer the current one. A resume
+    submits nothing and pushes nothing, whichever plan the job was submitted
+    for. Its message says that the result is that job's, and it does not
+    call the file the profile's render unless the job's report names the
+    current render. Where the bootstrap is a scheduler job, `cluster ensure`
+    follows a pending job in the same way when its bootstrap rung is not yet
+    satisfied, and a plan of its own is applied by a later invocation. When
+    the job it followed succeeds, its message says that the bootstrap step
+    followed a job this invocation did not submit. A job that has finished
+    is not pending: the invocation that reads its verdict closes the record.
+    A job the site had in flight that this Mac has no record of is followed,
+    and the message says that it was adopted and was submitted earlier, so
+    what it says about the environment file is that job's run, and what such
+    a job installed is `unknown` unless its report names the current render.
+    A job that ended without recording its exit, and that the scheduler no
+    longer remembers, is read as gone, so its record closes too. Before, the
+    job helper on the site read the scheduler's "Invalid job id" as no
+    answer, and such a record stayed open for good.
+  - **A failed bootstrap under `cluster ensure` is a failure.** When its
+    bootstrap step ran and failed, `ensure` answered `planned`, exit 0,
+    "apply the reviewed plan", and pointed at a repeat. It now answers
+    `failed` (exit 70) with the step's own message and an `error`: the code
+    `bootstrapApplyFailed`, or the code of a refusal the run reported, such
+    as `environmentFileChanged`, and a repair that says to find the cause
+    first and where the job's log is. It names no next action. A repeated
+    `ensure` with the bootstrap permission submits a new bootstrap job after
+    a failed one, so a repeat is now a decision made with the failure in
+    view. A job that is still pending when the poll ends is a wait, as
+    before. The other steps of `ensure` answer as they did.
   - **A file that is installed and does not source.** `cluster bootstrap
     status`, `cluster plan`, and `cluster ensure` no longer call such a site
     "absent" or say "apply the reviewed plan", since an apply keeps the file.
@@ -179,6 +200,9 @@ migration that rewrites frozen bytes.
     `bootstrapPlanDisagrees` (`blocked`, 64),
     `bootstrapScriptOutdated` (`blocked`, 64),
     `bootstrapJobForAnotherPlan` (`failed`, 70, as `operationInProgress` is),
+    `bootstrapApplyFailed` (`failed`, 70; `cluster ensure`, whose bootstrap
+    step ran and failed, which used to answer `planned` with exit 0; the
+    environment-file codes above reach `ensure` the same way),
     and, from `cluster sites import`, `extraExportNameDeclared`,
     `extraExportNameSecret`, `extraExportNameInvalid`,
     `extraExportNameRepeated`, and `extraExportValueInvalid` (`blocked`, 64).
@@ -314,7 +338,8 @@ migration that rewrites frozen bytes.
     `profileValidation: notRun`, of a validation that had just run and
     failed. It now carries the layer `fail (N)`, a message that names the
     failures, and each failure with its repair. The state (`planned`) and
-    the exit code (0) are as they were.
+    the exit code (0) are as they were, which is not so for a failed
+    bootstrap step (see the entry for issue #18).
   - **The log's lines are in the envelope** (#20). `cluster controller logs
     --json` carries them as `logLines`, oldest first, with `logLineCount`,
     beside `logPath`. It carries the last 200 lines, and `logTruncated` says

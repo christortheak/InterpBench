@@ -2991,7 +2991,7 @@ Every verb above also accepts `--json` and `--help`. `--site <id>` is required w
 | `disconnect` | Closes the forward and clears the registered endpoint. **Leaves the Keychain token alone** — it is the user's credential for a server that is still there. |
 | `import` | Brings run directories home under `WorkspaceImportPolicy` and is **runs-only by decision** (open-issues §8 residual (a), 2026-08-20): it never writes `experiments/`. It verifies by content (byte drift refuses; nothing is ever overwritten), reports purge ELIGIBILITY without deleting anything, and — since 2026-08-20 — compares every imported run's `experiment.json` snapshot against the live workspace manifest and prints an **AUTHORING DIVERGENCE** section (envelope `degraded`, exit 13, `importSummary.authoringDivergences`) for any study whose live copy holds fewer concepts/conditions than its own run evidence: cluster-side authoring that never came home. Adopting the snapshot into `experiments/` stays a deliberate hand edit on a DRAFT, followed by `experiment verify`. Since 2026-09-05 a directory whose stage has **not finished** — no completion artifact on the cluster yet (`report.json` for a run or a shard merge, `validation-report.json` for a validate, `coding-report.json` / `judge-report.json` for an evaluate, `recommendations.json` for a sweep) — is **skipped as in progress** (`importSummary.skippedInProgress`, an IN PROGRESS section naming the reason) and is expected to transfer on a later import: the transfer fills gaps and never rewrites, so a record file copied mid-write would be frozen locally for good. The judgement is by content, never by asking the scheduler, so a merge the controller died under and a run still executing read the same way. This hold-back takes precedence over the **INCOMPLETE** outcome (`importSummary.incompleteRuns`, envelope `degraded`), which stays in the vocabulary for a report-less merged run the server's own reconcile has named. Upload staging directories (`<stamp>-uploaded-bundle`) hold only the bundle a client sent and are skipped by policy. Since 2026-09-06 the same hold-back covers **submission receipts** (`<stamp>-submit-bundle-<experiment>-<verb>`, `<stamp>-submit-…`): a receipt names its Slurm jobs by the scheduler's own captures inside its bundle directories (`slurm/slurm-<jobid>.out`, `slurm-shard-<k>/slurm-<jobid>.out`, …), and those captures keep growing until the job ends — a receipt copied while its shards ran (2026-09-04) froze 143-byte logs in `runs/` that were 14 KB on the cluster by the next import, an immutability violation no re-import could clear. A directory naming a job that has not ended is now **skipped as in progress** (same `importSummary.skippedInProgress` key, an IN PROGRESS line naming each job and its state). "Ended" is proved, in order, by content — the engine's rendered sbatch script writes `slurm-<jobid>.exit` beside the capture from its EXIT trap, after everything else, carrying the exit status — and otherwise by the scheduler: one `squeue -h -u $USER` listing plus one `sacct -n -X -P -j <ids>` for the whole pass, run directly over the shared SSH session (never `steerlab-server jobs list`, which sweeps a live controller's jobs). A job `squeue` lists is live; a terminal `sacct` state is ended; an id neither knows after both answered is ended (positive absence); a query that failed leaves the job **unknown, which holds** — the gate refuses to guess in the direction that freezes a growing file. **Repairing an existing drift** (the pre-gate receipts): a drifted directory is never rewritten, so the only import that can happen is of the cluster's copy under another name. `--reimport-drifted` brings it home beside the local one as `<name>-reimport` (then `-reimport2`, …; a new directory, verified by content, classified exactly as its original), reported as `importSummary.reimported`; the VIOLATIONS text and the envelope's `repairAction` name that exact command with the site id. A later import reads a copy that matches the cluster as **drift resolved** (`importSummary.driftResolved`, not a violation), fills a copy the cluster has since added files to, and names a copy that itself drifted before using the next ordinal. |
 | `plan` | Pure observation + planning. Executes nothing. A `bootstrapApply` step that is satisfied because the site's environment file sources cleanly says so, and says when that file differs from the profile's render. |
-| `ensure` | The principal idempotent command. |
+| `ensure` | The principal idempotent command: it observes, plans, and takes the next permitted step toward the target, and a repeat after a wait resumes. When its bootstrap step ran and failed it answers `failed` (70) with `error`; read `error.repairAction` before a repeat, because a repeat then submits a new bootstrap job. |
 
 Configuration overrides, accepted by every verb that issues a remote command
 (they layer onto the site's own defaults; unset keeps the default):
@@ -3037,9 +3037,10 @@ said so. Now:
   `PASSWD`, `CREDENTIAL` (or `CRED`), `KEY`, `PASS`, `PWD`, or `AUTH`, in any
   case; when the value itself has the shape of a common credential (an
   API-token prefix such as `hf_`, a private-key header, a password or a long
-  token inside a URL, a `Bearer` or `Basic` header, a `--token` or
-  `--password` flag, or a long run of hexadecimal or base64); and when the
-  value holds a secret-like `NAME=` of its own. Masking is liberal on purpose,
+  token inside a URL, a `Bearer` or `Basic` header, a flag such as `--token`,
+  `--password`, `--secret`, or `--api-key` with its value, or a long run of
+  hexadecimal or base64); and when the value holds a secret-like `NAME=` of
+  its own. Masking is liberal on purpose,
   and a masked variable still has its name and field printed. It recognizes
   shapes and is not a detector: a credential with none of them, under an
   ordinary name, is shown to the person who asked. A line of the installed file is
@@ -3099,12 +3100,23 @@ said so. Now:
   the job to its result and closes the record, submits nothing, and pushes
   nothing. Its message says that the result is that job's, and where that job
   wrote the file the `environmentFile` state is `unknown`, not `identical`,
-  unless the job's report names the profile's current render. `ensure`
-  follows a pending job in the same way before it applies a plan of its own,
-  and a job that has finished is not pending. A job the site had in flight
-  that this Mac has no record of is followed, and every message about it says
-  that it was adopted and was submitted earlier, so what is said about the
-  environment file is that job's run.
+  unless the job's report names the profile's current render. Every resume
+  submits nothing and pushes nothing. Where the bootstrap is a scheduler job,
+  `ensure` follows a pending job in the same way when its bootstrap rung is
+  not yet satisfied, and a plan of its own is applied by a later invocation;
+  when the job it followed succeeds, its message says that the bootstrap step
+  followed a job this invocation did not submit. A job that has finished is
+  not pending: the invocation that reads its verdict closes the record. A job
+  the site had in flight that this Mac has no record of is followed, every
+  message about it says that it was adopted and was submitted earlier, and
+  what it installed is `unknown` unless its report names the current render.
+- **A failed bootstrap under `ensure` is a failure.** When its bootstrap step
+  ran and failed, `ensure` answers `failed` (70) with the step's own message
+  and an `error`: the code `bootstrapApplyFailed`, or the code of a refusal
+  the run reported, and a repair that says to find the cause first. It names
+  no next action. A repeat with the bootstrap permission submits a new
+  bootstrap job after a failed one. A job still pending when the poll ends is
+  a wait, and the other steps of `ensure` answer as they did.
 - **A file that is installed and does not source.** The `bootstrap` layer is
   `invalid (an environment file is installed at … and does not source
   cleanly)`, not `absent`, and `plan`, `ensure`, and `bootstrap status` say
@@ -3160,6 +3172,7 @@ The codes this adds, each with the state and exit code it is reported with:
 | `bootstrapPlanDisagrees` | `bootstrap plan` | `blocked`, 64 | The script's dry run reports another outcome for the file than the plan states. |
 | `bootstrapScriptOutdated` | `bootstrap plan` | `blocked`, 64 | The deployed script does not know `--replace-env-file`, or reports nothing about the file. |
 | `bootstrapJobForAnotherPlan` | `bootstrap apply` | `failed`, 70 | A pending bootstrap job on this Mac's record was submitted for another plan than the one whose hash was given. |
+| `bootstrapApplyFailed` | `bootstrap apply`, `ensure` | `failed`, 70 | The bootstrap ran and failed without a code of its own. Under `ensure`, the environment-file codes above are carried the same way when the run it followed reported one. |
 | `extraExportNameDeclared`, `extraExportNameSecret`, `extraExportNameInvalid`, `extraExportNameRepeated`, `extraExportValueInvalid` | `sites import` | `blocked`, 64 | An `environment.extraExports` list that cannot be rendered. |
 
 The `message` of `bootstrap plan` and of `bootstrap apply` ends with a
@@ -3220,6 +3233,7 @@ will not apply the other, which is the gate working.
 **`watch` does not exist in this cut.** Polling `ensure`/`status`
 and honouring `retryAfterSeconds` is the v1 contract; a caller must always be
 able to recover by repeating `ensure` after process exit, sleep, or network loss.
+A `failed` answer is not one of those: read its `error` before a repeat.
 
 #### 3.9.2 Targets and permissions
 
@@ -3421,7 +3435,9 @@ callers, and both come from the same vocabulary:
 - **An apply follows only its own plan's job.** A bootstrap job recorded for
   another plan is refused (`bootstrapJobForAnotherPlan`), with the command
   that follows that job to its end. Nothing is run. That command is accepted
-  even after the profile has changed, so a pending job can always be closed.
+  even after the profile has changed, so a pending job is closed as soon as
+  its end can be read: from its status file, from the queue, or from the
+  scheduler's answer that it no longer knows the job.
 - **A symbolic link is never replaced.** When the environment file is a link,
   the file is kept by something else. Change the file it points to, or remove
   the link yourself if this account should have its own file.
@@ -3430,6 +3446,8 @@ callers, and both come from the same vocabulary:
   connection RESUMES it; the cluster-side helper independently refuses to
   queue a second bootstrap for the same workspace and prints
   `STEERLAB_BOOTSTRAP_ADOPT=<id>` instead. `pending` is a wait, not an error.
+  A resume pushes nothing. A job that has finished is not resumed: after a
+  failed job `ensure` answers `failed`, and a repeat submits a new one.
   To force a genuinely new job, run
   `Server/scripts/submit-bootstrap-job.sh --force-new …` on the login host.
 - **`auth open` is idempotent, in three steps**: a live master returns `ready`
