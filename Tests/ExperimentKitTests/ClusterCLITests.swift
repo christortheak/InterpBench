@@ -1324,6 +1324,472 @@ struct ClusterCLIRunnerTests {
         #expect(harness.operationStore.pendingBootstrapJob(forSite: "test-cluster") == nil)
     }
 
+    // MARK: the installed environment file (public issue #18)
+
+    /// A file kept by hand: a variable the profile does not declare, a value
+    /// under a secret-like name, and a line that is not an export.
+    private static let handKeptEnvironment = """
+        # kept by hand since first setup
+        export STEERLAB_SERVER_PROFILE=cluster
+        export STEERLAB_ROOT="/scratch/someone/old-ws"
+        export STEERLAB_MAX_LOADED_MODELS=2
+        export EXAMPLE_API_TOKEN="never-show-this-value-73"
+        module load CUDA/12.8
+
+        """
+    private static let handKeptSecret = "never-show-this-value-73"
+
+    private static func digest(_ text: String) -> String {
+        ClusterSupportPaths.sha256Hex(Data(text.utf8))
+    }
+
+    /// Answer the read of the installed environment file (nil: none there).
+    private func installEnvironmentFile(_ harness: Harness, _ text: String?) async {
+        guard let text else {
+            await harness.shell.on(
+                "STEERLAB_ENV_FILE_STATE", exit: 0, lines: ["STEERLAB_ENV_FILE_STATE=absent"])
+            return
+        }
+        await harness.shell.on(
+            "STEERLAB_ENV_FILE_STATE", exit: 0,
+            lines: [
+                "STEERLAB_ENV_FILE_STATE=present",
+                "STEERLAB_ENV_FILE_SHA256=\(Self.digest(text))",
+                "STEERLAB_ENV_FILE_BEGIN",
+            ] + text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+                + ["STEERLAB_ENV_FILE_END"])
+    }
+
+    /// The dry run of a CURRENT script, which reports the outcome it plans.
+    private func scriptDryRun(_ harness: Harness, outcome: String, installed: String) async {
+        await harness.shell.on(
+            "bootstrap", exit: 0,
+            lines: [
+                "bootstrap.sh plan (dry run — nothing executed):",
+                #"{"ok":true,"steps":{"condaDetect":"planned","envFile":"planned"},"#
+                    + #""envFile":"/home/me/steerlab-cluster.env","prefix":"/p","#
+                    + #""envFileOutcome":"\#(outcome)","envFileInstalledSha256":"\#(installed)"}"#,
+            ])
+    }
+
+    /// **A1, A2, A9.** `bootstrap plan` on a site whose file differs: the plan
+    /// says KEPT, shows the difference in the text and carries it in the
+    /// envelope, raises the drift advisory — and neither the output nor the
+    /// operation journal holds a masked value or a line of the file.
+    @Test func bootstrapPlanSaysADifferingFileWillBeKeptAndCarriesTheDifference()
+        async throws
+    {
+        let harness = try makeHarness("env-plan-keep", storedToken: Self.secretToken)
+        await scriptHealthySite(harness)
+        await installEnvironmentFile(harness, Self.handKeptEnvironment)
+        await scriptDryRun(
+            harness, outcome: "kept", installed: Self.digest(Self.handKeptEnvironment))
+
+        let planned = await harness.runner.run(invocation(harness, .bootstrapPlan))
+        #expect(planned.exitCode == 0)
+        #expect(planned.envelope.state == ClusterLifecycleState.planned.rawValue)
+        #expect(planned.envelope.message.contains("will be KEPT"))
+        #expect(!planned.envelope.message.contains("will be installed"))
+        let file = try #require(planned.envelope.environmentFile)
+        #expect(file.state == .differs)
+        #expect(file.disposition == .keep)
+        #expect(file.onlyOnSite.map(\.name) == ["STEERLAB_MAX_LOADED_MODELS", "EXAMPLE_API_TOKEN"])
+        #expect(file.changed.map(\.name) == ["STEERLAB_ROOT"])
+        #expect(file.uncomparedLineCount == 1)
+        let advisory = try #require(planned.envelope.advisories?.first)
+        #expect(advisory.hasPrefix("environmentFileDrift: "))
+        #expect(advisory.contains("STEERLAB_MAX_LOADED_MODELS"))
+        #expect(advisory.contains("--site test-cluster --replace-env-file"))
+        #expect(planned.envelope.bootstrapSteps?.map(\.step) == ["condaDetect", "envFile"])
+
+        // --json: the structured block, with both digests and the three lists.
+        let json = try planned.envelope.jsonText()
+        let object = try #require(
+            try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        let block = try #require(object["environmentFile"] as? [String: Any])
+        #expect(block["state"] as? String == "differs")
+        #expect(block["disposition"] as? String == "keep")
+        #expect(block["installedSHA256"] as? String == Self.digest(Self.handKeptEnvironment))
+        #expect(
+            block["renderSHA256"] as? String
+                == ClusterEnvironmentRenderer.envFileDigest(slurmProfile()))
+        #expect((block["onlyOnSite"] as? [[String: Any]])?.count == 2)
+        #expect((block["onlyInProfile"] as? [[String: Any]])?.isEmpty == false)
+        #expect((block["changed"] as? [[String: Any]])?.count == 1)
+        #expect(block["uncomparedLineCount"] as? Int == 1)
+
+        // Text: the difference is under the plan's preamble, once.
+        let text = ClusterCLIRenderer.humanText(planned.envelope)
+        #expect(text.contains("will be KEPT"))
+        #expect(
+            text.contains(
+                "bootstrap:    STEERLAB_MAX_LOADED_MODELS=2 — declare it in "
+                    + "environment.extraExports"))
+        #expect(text.contains("EXAMPLE_API_TOKEN=<masked>"))
+        #expect(text.components(separatedBy: "STEERLAB_MAX_LOADED_MODELS=2").count == 2)
+        #expect(text.contains("ADVISORY: environmentFileDrift: "))
+
+        // Nothing of the installed file but the masked difference, anywhere.
+        var written = json + text
+        for record in harness.operationStore.records(forSite: "test-cluster") {
+            written += record.transcript.joined(separator: "\n")
+            written += record.steps.map(\.message).joined(separator: "\n")
+        }
+        #expect(!written.contains(Self.handKeptSecret))
+        #expect(!written.contains("kept by hand since first setup"))
+        #expect(!written.contains("module load"))
+
+        // The durable review says what it is: a plan that keeps the file.
+        let planHash = try #require(planned.envelope.planHash)
+        let reviewed = try #require(
+            harness.operationStore.reviewedBootstrapPlan(
+                forSite: "test-cluster", planHash: planHash))
+        #expect(reviewed.replacesEnvironmentFile == false)
+        #expect(reviewed.expectedInstalledEnvironment == nil)
+        let dryRun = try #require(
+            await harness.shell.joinedCalls().last { $0.contains("--dry-run") })
+        #expect(!dryRun.contains("--replace-env-file"))
+    }
+
+    /// **A3.** A replacement is asked for on `bootstrap plan` and nowhere
+    /// else. The apply takes only that plan's hash, and learns from the
+    /// recorded review that it replaces, and which file.
+    @Test func aReplacementIsAppliedOnlyThroughThePlanThatShowedIt() async throws {
+        // The flag exists on `bootstrap plan` alone.
+        #expect(
+            try ClusterCLIParser.parse(["bootstrap", "plan", "--site", "s", "--replace-env-file"])
+                .replaceEnvironmentFile)
+        #expect(
+            try !ClusterCLIParser.parse(["bootstrap", "plan", "--site", "s"])
+                .replaceEnvironmentFile)
+        for arguments in [
+            ["bootstrap", "apply", "--site", "s", "--plan-hash", "h", "--replace-env-file"],
+            ["ensure", "--site", "s", "--replace-env-file"],
+            ["bootstrap", "apply", "--site", "s", "--plan-hash", "h", "--force"],
+        ] {
+            do {
+                _ = try ClusterCLIParser.parse(arguments)
+                Issue.record("\(arguments) must not parse")
+            } catch let error as ClusterCLIError {
+                #expect(error.code == "unknownFlag")
+            }
+        }
+
+        let harness = try makeHarness("env-replace")
+        await scriptHealthySite(harness)
+        await installEnvironmentFile(harness, Self.handKeptEnvironment)
+        let installed = Self.digest(Self.handKeptEnvironment)
+        await scriptDryRun(harness, outcome: "replaced", installed: installed)
+        await harness.shell.on("STEERLAB_RENDERED_ENV_EOF", exit: 0)
+
+        var replacing = invocation(harness, .bootstrapPlan)
+        replacing.replaceEnvironmentFile = true
+        let planned = await harness.runner.run(replacing)
+        #expect(planned.exitCode == 0)
+        let planHash = try #require(planned.envelope.planHash)
+        #expect(planned.envelope.environmentFile?.disposition == .replace)
+        #expect(planned.envelope.message.contains("will be REPLACED"))
+        // A replacement is not a drift to be warned about: it is the repair.
+        #expect(planned.envelope.advisories == nil)
+        let dryRun = try #require(
+            await harness.shell.joinedCalls().last { $0.contains("--dry-run") })
+        #expect(dryRun.contains("--replace-env-file --expect-installed-env-sha256 \(installed)"))
+        let reviewed = try #require(
+            harness.operationStore.reviewedBootstrapPlan(
+                forSite: "test-cluster", planHash: planHash))
+        #expect(reviewed.replacesEnvironmentFile)
+        #expect(reviewed.expectedInstalledEnvironment == installed)
+
+        // A keep-plan made for the same site has a different hash.
+        let kept = await harness.runner.run(invocation(harness, .bootstrapPlan))
+        #expect(kept.envelope.planHash != nil)
+        #expect(kept.envelope.planHash != planHash)
+
+        // Apply: the hash alone. The submit carries both flags.
+        let previous = "/home/me/steerlab-cluster.env.previous-\(installed.prefix(8))"
+        await harness.shell.on(
+            "submit-bootstrap-job.sh", exit: 0,
+            lines: [
+                "STEERLAB_BOOTSTRAP_JOB_ID=4242",
+                "STEERLAB_BOOTSTRAP_STATUS_FILE=/scratch/me/ws/b.status",
+            ])
+        await harness.shell.on(
+            "--status", exit: 0,
+            lines: [
+                "STEERLAB_BOOTSTRAP_STATUS=completed-ok job=4242 exit=0",
+                #"{"ok":true,"steps":{"condaDetect":"ok","envFile":"ok"},"envFile":"/e","#
+                    + #""prefix":"/p","envFileOutcome":"replaced","#
+                    + #""envFilePrevious":"\#(previous)"}"#,
+            ])
+        let applied = await harness.runner.run(
+            invocation(harness, .bootstrapApply, planHash: planHash))
+        #expect(applied.exitCode == 0)
+        #expect(applied.envelope.state == ClusterLifecycleState.ready.rawValue)
+        #expect(applied.envelope.environmentFile?.disposition == .replaced)
+        #expect(applied.envelope.environmentFile?.previousFile == previous)
+        #expect(applied.envelope.message.contains("was replaced with the profile's render"))
+        #expect(applied.envelope.message.contains(previous))
+        #expect(applied.envelope.advisories == nil)
+        let submit = try #require(
+            await harness.shell.joinedCalls().last {
+                $0.contains("submit-bootstrap-job.sh --bootstrap-script")
+            })
+        #expect(submit.contains("--replace-env-file --expect-installed-env-sha256 \(installed)"))
+        #expect(!submit.contains("--dry-run"))
+    }
+
+    /// **A3.** Between the plan and the apply the file is edited. The apply
+    /// is refused by name, with the repair to run, and nothing is pushed or
+    /// submitted. And a replacement's hash with no recorded review of it
+    /// replaces nothing: it is simply not this site's reviewed plan.
+    @Test func aReplacementIsRefusedWhenTheFileChangedAfterThePlan() async throws {
+        let harness = try makeHarness("env-changed")
+        await scriptHealthySite(harness)
+        await installEnvironmentFile(harness, Self.handKeptEnvironment)
+        await scriptDryRun(
+            harness, outcome: "replaced", installed: Self.digest(Self.handKeptEnvironment))
+        await harness.shell.on("STEERLAB_RENDERED_ENV_EOF", exit: 0)
+        var replacing = invocation(harness, .bootstrapPlan)
+        replacing.replaceEnvironmentFile = true
+        let planned = await harness.runner.run(replacing)
+        let planHash = try #require(planned.envelope.planHash)
+
+        // The hand edit.
+        await installEnvironmentFile(
+            harness, Self.handKeptEnvironment + "export EDITED_SINCE=1\n")
+        let pushesBefore = await harness.shell.callCount(containing: "STEERLAB_RENDERED_ENV_EOF")
+        let refused = await harness.runner.run(
+            invocation(harness, .bootstrapApply, planHash: planHash))
+        #expect(refused.exitCode == 70)
+        #expect(refused.envelope.state == ClusterLifecycleState.failed.rawValue)
+        let error = try #require(refused.envelope.error)
+        #expect(error.code == "environmentFileChanged")
+        #expect(error.reason.contains("is not the file the reviewed plan saw"))
+        #expect(error.reason.contains("nothing was changed"))
+        #expect(
+            error.repairAction
+                == "plan again: `steerlab-cli cluster bootstrap plan --site test-cluster "
+                + "--replace-env-file` shows the difference against the file as it is now, "
+                + "and prints the plan hash to apply")
+        #expect(
+            await harness.shell.callCount(containing: "STEERLAB_RENDERED_ENV_EOF")
+                == pushesBefore, "the render was not pushed")
+        #expect(
+            await harness.shell.joinedCalls().filter {
+                $0.contains("submit-bootstrap-job.sh --bootstrap-script")
+                    && !$0.contains("--dry-run")
+            }.isEmpty, "nothing was submitted")
+
+        // The same hash on a machine that never recorded the review: there is
+        // nothing to say it replaces anything, so it is a mismatch.
+        let elsewhere = try makeHarness("env-changed-elsewhere")
+        await scriptHealthySite(elsewhere)
+        await installEnvironmentFile(elsewhere, Self.handKeptEnvironment)
+        let stranger = await elsewhere.runner.run(
+            invocation(elsewhere, .bootstrapApply, planHash: planHash))
+        #expect(stranger.envelope.error?.code == "bootstrapPlanMismatch")
+        #expect(
+            await elsewhere.shell.joinedCalls().filter { $0.contains("bootstrap.sh") }.isEmpty)
+    }
+
+    /// **A4.** An apply that keeps a differing file leaves the site `ready`
+    /// with the `environmentFileKept` advisory, naming the variables and both
+    /// repairs, and carries each step's state from the script's own report.
+    @Test func aKeptFileIsReadyWithAnAdvisoryAndTheScriptsOwnSteps() async throws {
+        let harness = try makeHarness("env-kept")
+        await scriptHealthySite(harness)
+        await installEnvironmentFile(harness, Self.handKeptEnvironment)
+        await scriptDryRun(
+            harness, outcome: "kept", installed: Self.digest(Self.handKeptEnvironment))
+        await harness.shell.on("STEERLAB_RENDERED_ENV_EOF", exit: 0)
+        let planned = await harness.runner.run(invocation(harness, .bootstrapPlan))
+        let planHash = try #require(planned.envelope.planHash)
+
+        await harness.shell.on(
+            "submit-bootstrap-job.sh", exit: 0,
+            lines: [
+                "STEERLAB_BOOTSTRAP_JOB_ID=4242",
+                "STEERLAB_BOOTSTRAP_STATUS_FILE=/scratch/me/ws/b.status",
+            ])
+        await harness.shell.on(
+            "--status", exit: 0,
+            lines: [
+                "STEERLAB_BOOTSTRAP_STATUS=completed-ok job=4242 exit=0",
+                #"{"ok":true,"steps":{"condaDetect":"ok","envCreate":"ok","#
+                    + #""serverInstall":"ok","envFile":"skipped","profileValidate":"ok"},"#
+                    + #""envFile":"/e","prefix":"/p","envFileOutcome":"kept"}"#,
+            ])
+        let applied = await harness.runner.run(
+            invocation(harness, .bootstrapApply, planHash: planHash))
+        #expect(applied.exitCode == 0)
+        #expect(applied.envelope.state == ClusterLifecycleState.ready.rawValue)
+        #expect(applied.envelope.error == nil)
+        #expect(applied.envelope.message.hasPrefix("bootstrap ok — job 4242 — env /p; "))
+        #expect(applied.envelope.message.contains("was KEPT"))
+        #expect(applied.envelope.environmentFile?.disposition == .kept)
+        let advisory = try #require(applied.envelope.advisories?.first)
+        #expect(advisory.hasPrefix("environmentFileKept: "))
+        #expect(advisory.contains("STEERLAB_MAX_LOADED_MODELS"))
+        #expect(advisory.contains("STEERLAB_ROOT"))
+        #expect(advisory.contains("declare the site's variables in the profile"))
+        #expect(advisory.contains("--site test-cluster --replace-env-file"))
+        #expect(
+            applied.envelope.bootstrapSteps
+                == [
+                    .init(step: "condaDetect", state: "ok"),
+                    .init(step: "envCreate", state: "ok"),
+                    .init(step: "serverInstall", state: "ok"),
+                    .init(step: "envFile", state: "skipped"),
+                    .init(step: "profileValidate", state: "ok"),
+                ])
+
+        let text = ClusterCLIRenderer.humanText(applied.envelope)
+        #expect(text.contains("  bootstrap steps:\n    condaDetect: ok"))
+        #expect(text.contains("    envFile: skipped"))
+        #expect(text.contains("differs from the profile's render:"))
+        #expect(text.contains("STEERLAB_MAX_LOADED_MODELS=2"))
+        #expect(text.contains("ADVISORY: environmentFileKept: "))
+        let json = try applied.envelope.jsonText()
+        #expect(!(json + text).contains(Self.handKeptSecret))
+        for record in harness.operationStore.records(forSite: "test-cluster") {
+            #expect(!record.transcript.joined().contains(Self.handKeptSecret))
+            #expect(!record.steps.map(\.message).joined().contains(Self.handKeptSecret))
+        }
+    }
+
+    /// **A5.** Drift is reported by every read-only verb, as a WARNING: the
+    /// layer says so, the advisory names the variables, the state does not
+    /// move, and `plan` no longer calls `bootstrapApply` satisfied without
+    /// saying the file differs.
+    @Test func everyReadOnlyVerbReportsDriftAsAWarningThatBlocksNothing() async throws {
+        func site(_ name: String, file: String?) async throws -> Harness {
+            let harness = try makeHarness(
+                name, storedToken: Self.secretToken, tunnel: .up(localPort: 8712))
+            await scriptHealthySite(harness)
+            try seedControllerJob(harness)
+            _ = try harness.repository.noteConnection(
+                siteID: "test-cluster", endpoint: "http://127.0.0.1:8712",
+                serverBuild: "steerlab-server 0.1.0")
+            await installEnvironmentFile(harness, file)
+            return harness
+        }
+        let drifted = try await site("env-drift", file: Self.handKeptEnvironment)
+        let inStep = try await site(
+            "env-in-step", file: ClusterEnvironmentRenderer.renderEnvFile(slurmProfile()))
+
+        for verb in [ClusterCLIVerb.status, .plan, .ensure, .diagnose] {
+            let outcome = await drifted.runner.run(
+                invocation(drifted, verb, permissions: .allMutations))
+            let same = await inStep.runner.run(
+                invocation(inStep, verb, permissions: .allMutations))
+            // Not a failure and not blocking: the same state, the same exit.
+            #expect(outcome.exitCode == same.exitCode, "\(verb.displayName)")
+            #expect(outcome.envelope.state == same.envelope.state, "\(verb.displayName)")
+            #expect(outcome.exitCode == 0, "\(verb.displayName)")
+
+            let layer = try #require(
+                outcome.envelope.layers?.first { $0.layer == "environmentFile" })
+            #expect(
+                layer.state.hasPrefix("warn (differs from the profile's render: "),
+                "\(verb.displayName): \(layer.state)")
+            let advisory = try #require(
+                outcome.envelope.advisories?.first { $0.hasPrefix("environmentFileDrift: ") },
+                "\(verb.displayName)")
+            #expect(advisory.contains("STEERLAB_MAX_LOADED_MODELS"))
+            #expect(advisory.contains("STEERLAB_ROOT"))
+            #expect(outcome.envelope.environmentFile?.state == .differs)
+            #expect(outcome.envelope.environmentFile?.disposition == nil)
+            let text = ClusterCLIRenderer.humanText(outcome.envelope)
+            #expect(text.contains("    environmentFile: warn (differs"))
+            #expect(text.contains("differs from the profile's render:"))
+            #expect(text.contains("STEERLAB_MAX_LOADED_MODELS=2"))
+            #expect(!(try outcome.envelope.jsonText() + text).contains(Self.handKeptSecret))
+
+            // In step: as today — the layer says `identical`, nothing is advised.
+            #expect(
+                same.envelope.layers?.first { $0.layer == "environmentFile" }?.state
+                    == "identical")
+            #expect(
+                same.envelope.advisories?.contains { $0.contains("environmentFile") } != true)
+            #expect(same.envelope.environmentFile?.state == .identical)
+
+            // The plan: satisfied either way, and never again in silence.
+            let step = try #require(
+                outcome.envelope.plan?.first { $0.step == "bootstrapApply" })
+            #expect(step.satisfied, "drift blocks nothing")
+            #expect(step.reason.contains("DIFFERS from the profile's render"))
+            #expect(step.reason.contains("not blocking"))
+            #expect(
+                same.envelope.plan?.first { $0.step == "bootstrapApply" }?.reason
+                    == "the site's environment file sources cleanly")
+        }
+        // `ensure` reported it and did nothing about it: nothing was planned,
+        // pushed, or bootstrapped on a site that is ready.
+        #expect(await drifted.shell.joinedCalls().filter { $0.contains("bootstrap.sh") }.isEmpty)
+
+        // `bootstrap status` says both things: the environment is valid, and
+        // its file is not the profile's.
+        let status = await drifted.runner.run(invocation(drifted, .bootstrapStatus))
+        #expect(status.exitCode == 0)
+        #expect(status.envelope.state == ClusterLifecycleState.ready.rawValue)
+        #expect(status.envelope.message.hasPrefix("bootstrap environment: valid; environment file: warn"))
+        #expect(
+            status.envelope.layers?.map(\.layer) == ["bootstrap", "environmentFile"])
+        #expect(status.envelope.advisories?.first?.hasPrefix("environmentFileDrift: ") == true)
+        let same = await inStep.runner.run(invocation(inStep, .bootstrapStatus))
+        #expect(same.envelope.message == "bootstrap environment: valid; environment file: identical")
+        #expect(same.envelope.advisories == nil)
+    }
+
+    /// **A5.** With no authenticated session the layer says it could not be
+    /// checked — the same words the other remote layers use — and no advisory
+    /// is invented from a file nobody read.
+    @Test func withoutASessionTheEnvironmentFileLayerSaysItCouldNotBeChecked() async throws {
+        let harness = try makeHarness("env-cold")
+        let status = await harness.runner.run(invocation(harness, .status))
+        #expect(
+            status.envelope.layers?.first { $0.layer == "environmentFile" }?.state
+                == "unknown (no SSH ControlMaster — authenticate first)")
+        #expect(status.envelope.advisories?.contains { $0.contains("environmentFile") } != true)
+        #expect(status.envelope.environmentFile?.state == .unknown)
+
+        // A session, but a read that fails: unknown again, and the plan says
+        // the comparison was not made rather than calling the rung satisfied
+        // as if it had been.
+        let unread = try makeHarness("env-unread")
+        await scriptHealthySite(unread)
+        let planned = await unread.runner.run(invocation(unread, .plan))
+        let layer = try #require(
+            planned.envelope.layers?.first { $0.layer == "environmentFile" })
+        #expect(layer.state.hasPrefix("unknown (the site did not answer the read"))
+        let step = try #require(planned.envelope.plan?.first { $0.step == "bootstrapApply" })
+        #expect(step.satisfied)
+        #expect(
+            step.reason.hasPrefix(
+                "the site's environment file sources cleanly; whether it matches the "
+                    + "profile's render could not be checked"))
+    }
+
+    /// `diagnose --redact` is pasted into issues. The environment-file block
+    /// carries the site's own paths, so it is redacted like everything else,
+    /// and stays diagnosable: names, fields, and digests survive.
+    @Test func diagnoseRedactsTheEnvironmentFileBlock() async throws {
+        let harness = try makeHarness(
+            "env-redact", storedToken: Self.secretToken, tunnel: .up(localPort: 8712))
+        await scriptHealthySite(harness)
+        try seedControllerJob(harness)
+        await installEnvironmentFile(harness, Self.handKeptEnvironment)
+        let redacted = await harness.runner.run(invocation(harness, .diagnose, redact: true))
+        let text = try redacted.envelope.jsonText()
+        #expect(!text.contains("/scratch/someone/"))
+        #expect(text.contains("/scratch/<user>"))
+        let file = try #require(redacted.envelope.environmentFile)
+        #expect(file.changed.first?.name == "STEERLAB_ROOT")
+        #expect(file.changed.first?.siteValue == #""/scratch/<user>/old-ws""#)
+        #expect(file.installedSHA256 == Self.digest(Self.handKeptEnvironment))
+        #expect(!text.contains(Self.handKeptSecret))
+    }
+
     // MARK: controller
 
     @Test func controllerStartNeverSubmitsASecondJob() async throws {

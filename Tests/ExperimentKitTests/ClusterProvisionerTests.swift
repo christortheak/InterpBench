@@ -544,6 +544,111 @@ struct ClusterProvisionerTests {
         #expect(await runner.callCount() == 1)  // only the dry-run ever ran
     }
 
+    // MARK: The installed environment file in the wizard (public issue #18)
+
+    /// A file kept by hand, with a value under a secret-like name.
+    private static let handKeptEnvironment = """
+        # kept by hand since first setup
+        export STEERLAB_SERVER_PROFILE=cluster
+        export HF_HOME="/work/lab/models"
+        export STEERLAB_MAX_LOADED_MODELS=2
+        export EXAMPLE_API_TOKEN="never-show-this-value-55"
+
+        """
+
+    /// **A9.** The wizard runs the same operations, so its dry run says the
+    /// same true thing where the plan text is already shown: the file will be
+    /// KEPT, and here is how it differs — with no line of the file, and no
+    /// masked value, in the transcript a person is looking at.
+    @Test func theWizardsDryRunSaysADifferingFileWillBeKeptAndShowsTheDifference() async {
+        let runner = ScriptedProvisionRunner([.init(lines: [dryRunReportLine()])])
+        await runner.installEnvironmentFile(Self.handKeptEnvironment)
+        let provisioner = ClusterProvisioner(runner: runner, site: slurmSite())
+        await provisioner.runBootstrap(dryRun: true)
+
+        guard case .awaitingConfirmation(let note) = provisioner.record(for: .bootstrap).status
+        else {
+            Issue.record("expected a plan awaiting confirmation")
+            return
+        }
+        #expect(note.contains("dry-run plan ready"))
+        #expect(note.contains("will be KEPT"))
+        #expect(!note.contains("will be installed"))
+        let report = provisioner.environmentFileReport
+        #expect(report?.state == .differs)
+        #expect(report?.disposition == .keep)
+        #expect(report?.changed.map(\.name) == ["HF_HOME"])
+
+        let transcript = provisioner.record(for: .bootstrap).transcript
+        #expect(transcript.contains { $0.contains("will be KEPT") })
+        #expect(transcript.contains {
+            $0.contains("STEERLAB_MAX_LOADED_MODELS=2 — declare it in environment.extraExports")
+        })
+        #expect(transcript.contains { $0.contains("EXAMPLE_API_TOKEN=<masked>") })
+        let shown = transcript.joined(separator: "\n") + note
+        #expect(!shown.contains("never-show-this-value-55"))
+        #expect(!shown.contains("kept by hand since first setup"))
+        // A keep-plan is unlocked as it always was, and replaces nothing.
+        #expect(provisioner.realBootstrapUnlocked)
+        #expect(await runner.recordedCalls().first?.last?.contains("--replace-env-file") == false)
+    }
+
+    /// **A3, A9.** The toggle plans a replacement; the real run replaces only
+    /// the file the dry run compared. Edited in between, it is refused, and
+    /// nothing runs.
+    @Test func theWizardReplacesOnlyTheFileItsDryRunCompared() async {
+        let installed = ClusterSupportPaths.sha256Hex(Data(Self.handKeptEnvironment.utf8))
+        let runner = ScriptedProvisionRunner([.init(lines: [dryRunReportLine()])])
+        await runner.installEnvironmentFile(Self.handKeptEnvironment)
+        let provisioner = ClusterProvisioner(runner: runner, site: slurmSite())
+        provisioner.bootstrapPollInterval = .zero
+        provisioner.bootstrapPollAttempts = 3
+        provisioner.bootstrapReplaceEnvironmentFile = true
+        await provisioner.runBootstrap(dryRun: true)
+        #expect(provisioner.environmentFileReport?.disposition == .replace)
+        #expect(provisioner.realBootstrapUnlocked)
+        let dry = await runner.recordedCalls().first?.last ?? ""
+        #expect(dry.contains("--replace-env-file --expect-installed-env-sha256 \(installed)"))
+
+        // Edited by hand after the dry run.
+        await runner.installEnvironmentFile(Self.handKeptEnvironment + "export LATER=1\n")
+        await provisioner.runBootstrap(dryRun: false)
+        guard case .failed(let refusal) = provisioner.record(for: .bootstrap).status else {
+            Issue.record("a file the dry run did not compare must not be replaced")
+            return
+        }
+        #expect(refusal.contains("is not the file the reviewed plan saw"))
+        #expect(refusal.contains("nothing was changed"))
+        #expect(await runner.callCount() == 1, "only the dry run ever ran")
+
+        // Put back as it was, the same reviewed plan applies — with both flags.
+        await runner.installEnvironmentFile(Self.handKeptEnvironment)
+        await runner.enqueue()   // the push
+        await runner.enqueue(lines: [
+            "STEERLAB_BOOTSTRAP_JOB_ID=7788",
+            "STEERLAB_BOOTSTRAP_STATUS_FILE=/scratch/me/ws/b.status",
+        ])
+        await runner.enqueue(lines: [
+            "STEERLAB_BOOTSTRAP_STATUS=completed-ok job=7788 exit=0",
+            #"{"ok":true,"steps":{"envFile":"ok"},"envFile":"/home/me/steerlab-cluster.env","#
+                + #""prefix":"/p","envFileOutcome":"replaced","#
+                + #""envFilePrevious":"/home/me/steerlab-cluster.env.previous-\#(installed.prefix(8))"}"#,
+        ])
+        await provisioner.runBootstrap(dryRun: false)
+        guard case .succeeded(let note) = provisioner.record(for: .bootstrap).status else {
+            Issue.record("expected .succeeded, got \(provisioner.record(for: .bootstrap).status)")
+            return
+        }
+        #expect(note.contains("was replaced with the profile's render"))
+        #expect(note.contains("previous-\(installed.prefix(8))"))
+        let calls = await runner.recordedCalls()
+        #expect(calls.count == 4)
+        #expect(
+            calls[2].last?.contains(
+                "--replace-env-file --expect-installed-env-sha256 \(installed)") == true)
+        #expect(provisioner.environmentFileReport?.disposition == .replaced)
+    }
+
     @Test func realBootstrapReRunsTheReviewedPlanMinusDryRunAndParsesTheReport() async {
         let realReport = """
             {"ok":true,"steps":{"condaDetect":"ok","envCreate":"ok","manifestCheck":"ok",\
