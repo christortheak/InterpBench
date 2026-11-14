@@ -102,6 +102,10 @@ migration that rewrites frozen bytes.
       `science-fetch`, `science-call`, `cleanup-plan`, and `cleanup-apply`
       given too few arguments or flags answered `diagnosticTransportRefused`.
       They now answer `usage`. The exit was 64 and is 64.
+    - On the Mac with `--json`, a flag given twice on a `science` verb, or
+      on one of the `setup` and `remote` verbs that read their arguments the
+      same way, answered `verbFailed` with exit 70. It now answers `usage`
+      with exit 64, as the Python client does.
     - The sentence of a usage error on these verbs changed on both clients:
       it now names what is missing. A script should match the code `usage`,
       not the sentence.
