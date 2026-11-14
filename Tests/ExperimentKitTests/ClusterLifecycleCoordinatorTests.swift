@@ -836,6 +836,39 @@ struct ClusterLifecycleCoordinatorTests {
         #expect(await harness.shell.callCount(containing: "--status") == 0)
     }
 
+    /// **Second review 1.** The apply's own failure, where there is no job:
+    /// the bootstrap ran on the SSH host and a step failed. `ensure` ends as
+    /// `failed` with the step's message, and the repair says that a repeat
+    /// runs the bootstrap again, not that it submits a job.
+    @Test func aBootstrapThatFailedOnTheSSHHostEndsEnsureAsFailedToo() async throws {
+        let harness = try makeHarness("ensure-ssh-host-failed", bootstrapTarget: .sshHost)
+        await scriptHealthySite(harness)
+        await harness.shell.on("STEERLAB_PREFIX", exit: 1)
+        await harness.shell.on("STEERLAB_RENDERED_ENV_EOF", exit: 0)
+        await harness.shell.on(
+            "bootstrap.sh", exit: 1,
+            lines: [#"{"ok":false,"steps":{"pipInstall":"failed"},"envFile":"/e","prefix":"/p"}"#])
+        await harness.shell.on(
+            "--dry-run", exit: 0,
+            lines: [#"{"ok":true,"steps":{"condaDetect":"planned"},"envFile":"/e","prefix":"/p"}"#])
+
+        let result = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .bootstrapped, permissions: [.bootstrap])
+        #expect(result.state == .failed)
+        #expect(result.exitCode == 70)
+        #expect(result.message == "bootstrap step(s) failed: pipInstall")
+        #expect(result.nextAction == nil)
+        let failure = try #require(result.failure)
+        #expect(failure.code == "bootstrapApplyFailed")
+        #expect(
+            failure.repairAction
+                == "Find the cause first: the message says what failed. Correct it on the "
+                + "site or in the site profile. Then run `steerlab-cli cluster ensure "
+                + "--site test-cluster --target bootstrapped --allow-bootstrap` again, "
+                + "which runs the bootstrap again where the site still has no bootstrapped "
+                + "environment. A repeat before the cause is corrected fails the same way.")
+    }
+
     // MARK: Idempotence
 
     @Test func repeatingEnsureAtReadyIsANoOp() async throws {
