@@ -32,9 +32,29 @@ Two values in the installed file sit under secret-like names
 (`STEERLAB_AUTH_TOKEN`, `EXAMPLE_PROVIDER_API_KEY`). They are made-up strings,
 not credentials, and the test asserts that neither appears in any golden: a
 value is masked whenever its variable's name contains `TOKEN`, `SECRET`,
-`PASSWORD`, `PASSWD`, `CREDENTIAL`, or `KEY`, in any case. A value is also
-masked when it has the shape of a common credential, whatever its variable is
-called; no fixture here holds such a value, and the test assembles them.
+`PASSWORD`, `PASSWD`, `CREDENTIAL`, `KEY`, `PASS`, `PWD`, or `AUTH`, in any
+case. A value is also masked when it has the shape of a common credential, or
+holds a secret-like `NAME=` of its own, whatever its variable is called; no
+fixture here holds such a value, and the tests assemble them.
+
+Masking for display is liberal; what the profile will carry is decided
+precisely, and the two are kept apart so that the difference never tells a
+person to do something the profile refuses:
+
+- `EXAMPLE_PROVIDER_API_KEY` is a secret's name. The profile does not carry
+  it (`environment.extraExports` refuses it), so its line names no field and
+  says that a replacement drops it from the file.
+- `TOKENIZERS_PARALLELISM` is masked for display, because its name holds
+  `TOKEN`, and is not a secret's name. Its line says to declare it in
+  `environment.extraExports`, and that its value is not shown.
+
+## What is recorded
+
+The goldens here are what is SHOWN: the difference with its values. What is
+written to disk on the Mac is the same difference by variable name and
+profile field only (`recordedDifferenceLines`, tested by
+`theRecordedDifferenceHoldsNoValue`); it has no golden, because it holds
+nothing these do not.
 
 ## Regenerating
 

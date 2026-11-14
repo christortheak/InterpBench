@@ -3029,16 +3029,32 @@ said so. Now:
   and the variables both set to different values, with both values. Each
   variable names the profile field that declares it (`HF_HOME` is
   `constraints.storageRoots.hfCache`, and so on), or
-  `environment.extraExports` when no field does. A value is shown as
+  `environment.extraExports` when no field does. A variable whose name the
+  profile refuses (a secret's name, below) names no field: the line says that
+  the profile does not carry it and that a replacement drops it from the
+  file, and its `profileField` is absent from the block. A value is shown as
   `<masked>` when the variable's name contains `TOKEN`, `SECRET`, `PASSWORD`,
-  `PASSWD`, `CREDENTIAL`, or `KEY`, in any case, and also when the value
-  itself has the shape of a common credential (an API-token prefix such as
-  `hf_`, or a private-key header). Lines of the installed file
-  that are not blank, a comment, or a plain `export NAME=value` are counted
-  and said to be uncompared. The same difference is in the JSON envelope as
-  `environmentFile`. The installed file's text is read into memory, compared,
-  and dropped: it is never written to disk on the Mac, and only the masked
-  difference reaches the operation journal.
+  `PASSWD`, `CREDENTIAL`, `KEY`, `PASS`, `PWD`, or `AUTH`, in any case; when
+  the value itself has the shape of a common credential (an API-token prefix
+  such as `hf_`, a private-key header, a user and password inside a URL, or a
+  long run of hexadecimal or base64); and when the value holds a secret-like
+  `NAME=` of its own. Masking is liberal on purpose, and a masked variable
+  still has its name and field printed. A line of the installed file is
+  compared only when it is one plain `export NAME=value` with nothing after
+  the value; a line with a second assignment, a trailing comment, another
+  command, or a control character is counted and said to be uncompared, and
+  none of its text is shown. Two values are said to agree only when a shell
+  would give the variable the same value: a `~` or a backslash under different
+  quoting differs, and so does a line that ends in a carriage return. The same
+  difference is in the JSON envelope as `environmentFile`.
+- **No value of the installed file is kept on the Mac.** The file travels as
+  base64 with its size and SHA-256, and what arrives is checked against both,
+  so a read is either the file or `unknown`. It is held in memory, compared,
+  and dropped. The difference is shown with its values to the person who
+  asked, in the text and in the `--json` document. What is written to disk
+  (the operation record of a plan and of an apply) names each variable and
+  its profile field, on lines that begin `bootstrap (names only):`, and holds
+  no value from either side.
 - **A replacement is reviewed.** `bootstrap plan --replace-env-file` plans to
   replace a file that differs. The plan hash then covers the flag, the render,
   and the installed file's SHA-256 as the plan saw it. `bootstrap apply
@@ -3049,14 +3065,40 @@ said so. Now:
   If the installed file is no longer the one the plan compared, the apply is
   refused as `environmentFileChanged` before anything is pushed or submitted,
   and the repair is to plan again. `bootstrap.sh` checks again immediately
-  before it replaces. A controller that is already running keeps the
-  environment it started with, and the new file takes effect when one next
-  starts.
-- **The apply says what happened.** Its message ends with what became of the
-  file: installed, unchanged, kept, or replaced. A file that differs and was
-  kept leaves the site `ready` with the advisory `environmentFileKept`, which
-  names the variables and gives both repairs: declare the site's variables in
-  the profile, or plan with `--replace-env-file`.
+  before it replaces; a refusal there leaves the file as it was, though the
+  earlier steps of that run have been carried out. The new file has the old
+  file's mode. A symbolic link is never replaced, because the file is kept by
+  something else: a replacement of one is refused as `environmentFileIsLink`,
+  naming where it points, and a plan that keeps it says that it is a link. A
+  plan is issued only when the script's own dry run reports the outcome the
+  plan states (`bootstrapPlanDisagrees` otherwise), and a replacement plan
+  needs that report (`bootstrapScriptOutdated`). A controller that is already
+  running keeps the environment it started with, and the new file takes effect
+  when one next starts.
+- **The apply says what happened.** The message of an apply that finished
+  ends with what became of the file: installed, unchanged, kept, or replaced.
+  A file that differs and was kept leaves the site `ready` with the advisory
+  `environmentFileKept`, which names the variables and gives both repairs:
+  declare the site's variables in the profile, or plan with
+  `--replace-env-file`. An apply that replaced the file and then failed a
+  later step says so after the failure ("…; BEFORE it failed, the environment
+  file … was replaced …; the old file is kept as …"), its repair says how to
+  put the old file back, and the text output prints what was done to the file
+  and where the old one is. An apply whose job is still pending says nothing
+  about the file yet.
+- **One job, one plan.** On a Slurm site an apply follows a job that is
+  already submitted, and only one that was submitted for the same plan. A job
+  recorded for another plan is refused as `bootstrapJobForAnotherPlan` before
+  anything runs; the repair names the command that follows that job to its
+  end. A job the site had in flight that this Mac has no record of is
+  followed, and every message about it says that it was adopted and was
+  submitted earlier, so what is said about the environment file is that job's
+  run.
+- **A file that is installed and does not source.** The `bootstrap` layer is
+  `invalid (an environment file is installed at … and does not source
+  cleanly)`, not `absent`, and `plan`, `ensure`, and `bootstrap status` say
+  that an apply keeps the file and that the repair is to correct it on the
+  site or to replace it through `bootstrap plan --replace-env-file`.
 - **Drift is reported.** `bootstrap status`, `status`, `diagnose`, `plan`, and
   `ensure` compare the installed file with the render. A file that differs is
   a warning on the `environmentFile` layer, with the advisory
@@ -3068,26 +3110,67 @@ said so. Now:
   profile field declares, such as `STEERLAB_MAX_LOADED_MODELS`. They are
   rendered after the profile's own variables, under a comment, inside double
   quotes (so `$HOME` expands when the site sources the file); `"literal":
-  true` writes one inside single quotes instead. A name another field already
-  declares is refused, and the refusal names that field. A name that looks
-  like a secret is refused, because a secret never goes in a profile or in
-  the environment file. A profile that is refused is not imported (`cluster
-  sites import` exits 64 with the code, the sentence, and the repair).
+  true` writes one inside single quotes instead. A leading `~/` in a value is
+  rendered as `$HOME/` (a tilde does not expand inside double quotes), unless
+  the entry is `literal`. A name another field already declares is refused,
+  and the refusal names that field. A name that is a secret's is refused,
+  because a secret never goes in a profile or in the environment file: one
+  whose `_`-separated components include `TOKEN`, `SECRET`, `PASSWORD`,
+  `PASSWD`, `CREDENTIAL`, `KEY`, `PASS`, or `PWD` (or its plural), in any
+  case. A name that ends in `_PATH`, `_FILE`, or `_DIR` says where a secret is
+  kept and is accepted. So `TOKENIZERS_PARALLELISM`, `PYTHON_KEYRING_BACKEND`,
+  and `HF_TOKEN_PATH` can be declared, and `HF_TOKEN` and `MYSQL_PWD` cannot.
+  A profile that is refused is not imported (`cluster sites import` exits 64
+  with the code, the sentence, and the repair). The render is checked with
+  `bash -n` when a plan is made: a value with an unclosed `$(`, `${`, or quote
+  is refused at the plan as `environmentRenderInvalid`.
   `prompts/fixtures/cluster-site-profile/v2-extra-exports.json` is a worked
   example.
 
 To bring a site that was kept by hand under its profile: run `bootstrap plan`,
 declare what the difference lists in the profile (each line names the field),
 import the profile again, and run `bootstrap plan --replace-env-file`. When the
-difference holds nothing you want to lose, apply that plan.
+difference holds nothing you want to lose, apply that plan. A variable the
+profile does not carry (its name is a secret's) is dropped by the replacement;
+its value stays in the kept copy, and belongs in a file of its own on the
+site.
 
-`bootstrap.sh` itself: `--replace-env-file` takes
+The codes this adds, each with the state and exit code it is reported with:
+
+| Code | Verb | State, exit | When |
+|---|---|---|---|
+| `environmentFileChanged` | `bootstrap plan`, `bootstrap apply` | `failed`, 70 | The installed file is not the one the plan compared, or the script acts on another file than the one that was read (`--env-file`). |
+| `environmentFileUnreadable` | `bootstrap plan`, `bootstrap apply` | `failed`, 70 | The file could not be read: no session, no permission, or a read that did not arrive whole. The repair follows from the cause. |
+| `environmentFileUnverifiable` | `bootstrap plan`, `bootstrap apply` | `failed`, 70 | The site has no sha256 tool to identify the file with. |
+| `environmentFileIsLink` | `bootstrap plan`; `bootstrap apply` | `blocked`, 64; `failed`, 70 | The path is a symbolic link and the run would put a file of its own in its place. |
+| `environmentFileIsDirectory` | `bootstrap plan`; `bootstrap apply` | `blocked`, 64; `failed`, 70 | The path is a directory. |
+| `environmentFileReplaceNeedsRender` | `bootstrap plan` | `blocked`, 64 | `--replace-env-file` with `--no-materialize-env`. |
+| `environmentRenderInvalid` | `bootstrap plan` | `blocked`, 64 | The profile's render is not valid shell. |
+| `bootstrapPlanDisagrees` | `bootstrap plan` | `blocked`, 64 | The script's dry run reports another outcome for the file than the plan states. |
+| `bootstrapScriptOutdated` | `bootstrap plan` | `blocked`, 64 | The deployed script does not know `--replace-env-file`, or reports nothing about the file. |
+| `bootstrapJobForAnotherPlan` | `bootstrap apply`, `ensure` | `failed`, 70 | A pending bootstrap job on this Mac's record was submitted for another plan. |
+| `extraExportNameDeclared`, `extraExportNameSecret`, `extraExportNameInvalid`, `extraExportNameRepeated`, `extraExportValueInvalid` | `sites import` | `blocked`, 64 | An `environment.extraExports` list that cannot be rendered. |
+
+The `message` of `bootstrap plan` and of `bootstrap apply` ends with a
+sentence about the environment file for every SSH site, in every state, so a
+script must not test either for equality. With `--no-materialize-env` the file
+is not read from the Mac, and the plan takes what will become of it from the
+script's own dry run: it says "will be KEPT" for a file that is there, and
+does not say "write".
+
+`bootstrap.sh` itself: `--replace-env-file` takes `--env-file-sha256` and
 `--expect-installed-env-sha256 <sha256|absent>` and is the only way to replace
 a file on the rendered path. `--force` keeps its meaning on the manual path (no
 `--env-file-from`) and is a usage error with `--env-file-from`. The script's
-report line gains `envFileOutcome` (`installed`, `unchanged`, `kept`,
-`replaced`), `envFileInstalledSha256`, `envFileRenderSha256`, and, for a
-replacement, `envFilePrevious`.
+report line gains `envFileOutcome`, `envFileInstalledSha256` (a digest,
+`absent`, `unknown`, or `unreadable`), `envFileRenderSha256`, `envFilePrevious`
+for a replacement, and `envFileLinkTarget` for a symbolic link. The outcomes
+are `installed`, `unchanged`, `kept`, and `replaced`, and, when the step
+refused or failed and the file is as it was, `changed`, `unverifiable`,
+`unreadable`, `isLink`, `isDirectory`, and `failed`. A refusal before anything
+ran says that nothing was changed; a refusal at the step says that the file is
+as it was. The script removes its temporary files when it exits and on the
+signals a shell can catch.
 
 **Pinned dependencies (WP6 R1, 2026-08-18).** `bootstrap.sh` installs the
 committed platform lock — `Server/requirements-linux-x86_64.lock` on a CUDA
@@ -3175,8 +3258,13 @@ read-only verbs), `path`, `installedSHA256`, `renderSHA256`, `onlyOnSite`,
 `onlyInProfile` (each `[{name, value, masked, profileField}]`), `changed`
 (`[{name, siteValue, profileValue, masked, profileField}]`),
 `uncomparedLineCount`, `detail` (why the state is `unknown` or
-`notCompared`), and `previousFile` (where a replaced file's old bytes are
-kept). A masked value is the string `<masked>`. Its two advisories are
+`notCompared`), `cause` (with `unknown`, the kind of reason: `connection`,
+`unreadable`, `directory`, `noDigestTool`, or `notIntact`), `previousFile`
+(where a replaced file's old bytes are kept), and `linkTarget` (where the
+path points, when it is a symbolic link). A masked value is the string
+`<masked>`. In `onlyOnSite`, `profileField` is absent for a variable the
+profile will not carry, because its name is a secret's: nothing says to
+declare it, and a replacement drops it from the file. Its two advisories are
 strings in `advisories` that begin with their code and a colon:
 `environmentFileKept: …` and `environmentFileDrift: …`.
 
@@ -3256,8 +3344,16 @@ callers, and both come from the same vocabulary:
   read-only verbs report it (`environmentFileDrift`).
 - **A replacement applies to the file that was compared, and to no other.**
   If the installed file changed after the plan, the apply refuses with
-  `environmentFileChanged` and nothing is changed. Plan again: the new plan
-  shows the difference against the file as it is now.
+  `environmentFileChanged` and the file is left as it was. When this Mac's
+  own check refuses, nothing has run; when the script refuses at its
+  env-file step, the earlier steps of that run (conda, pip) have. Plan again:
+  the new plan shows the difference against the file as it is now.
+- **An apply follows only its own plan's job.** A bootstrap job recorded for
+  another plan is refused (`bootstrapJobForAnotherPlan`), with the command
+  that follows that job to its end. Nothing is run.
+- **A symbolic link is never replaced.** When the environment file is a link,
+  the file is kept by something else. Change the file it points to, or remove
+  the link yourself if this account should have its own file.
 - **A submitted bootstrap job is never resubmitted** (2026-08-13). The job id
   is persisted before the first poll, so a rerun after a sleep or a dropped
   connection RESUMES it; the cluster-side helper independently refuses to

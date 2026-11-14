@@ -1365,7 +1365,8 @@ public struct ClusterProvisioningOperations: Sendable {
                 linkTarget: linkTarget, atPlan: true)
         {
             return Self.refusedPlan(
-                refusal.message, code: refusal.code, repair: refusal.repair, exitCode: 64,
+                refusal.message, code: refusal.code, repair: refusal.repair,
+                exitCode: Self.planRefusalExitCode(refusal.code),
                 environmentFile: environmentFile)
         }
         var expected: String?
@@ -1403,7 +1404,8 @@ public struct ClusterProvisioningOperations: Sendable {
                         + "(\(environmentFile.detail ?? "not read")), so a replacement "
                         + "cannot be planned against it — nothing was planned",
                     code: code, repair: repair,
-                    exitCode: 70, environmentFile: environmentFile)
+                    exitCode: Self.planRefusalExitCode(code),
+                    environmentFile: environmentFile)
             }
             expected = digest
         }
@@ -1545,7 +1547,7 @@ public struct ClusterProvisioningOperations: Sendable {
                 planHash: nil, report: report,
                 outcome: ClusterOperationOutcome(
                     succeeded: false, message: refusal.message, transcript: transcript,
-                    exitCode: refusal.code == "environmentFileChanged" ? 70 : 64,
+                    exitCode: Self.planRefusalExitCode(refusal.code),
                     failureCode: refusal.code, repairAction: refusal.repair),
                 environmentFile: environmentFile)
         }
@@ -1634,6 +1636,15 @@ public struct ClusterProvisioningOperations: Sendable {
                 transcript: transcript),
             environmentFile: environmentFile,
             expectedInstalledEnvironment: expected)
+    }
+
+    /// The exit code a refused PLAN carries, by its code — the same whoever
+    /// found the cause (this Mac's read, or the script's dry run). 64, which
+    /// the envelope reports as `blocked`: the request cannot be carried out
+    /// on this site as it stands (a link, a directory). 70, `failed`: the
+    /// file could not be read, identified, or was not the one compared.
+    static func planRefusalExitCode(_ code: String) -> Int32 {
+        ["environmentFileIsLink", "environmentFileIsDirectory"].contains(code) ? 64 : 70
     }
 
     /// What `bash -n` says is wrong with a rendered environment file, or nil

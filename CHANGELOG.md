@@ -67,25 +67,59 @@ migration that rewrites frozen bytes.
     variables both set to different values, with both values and the profile
     field that declares each. A value is shown as `<masked>` when its
     variable's name contains `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`,
-    `CREDENTIAL`, or `KEY`, or when the value itself has the shape of a
-    common credential. Lines that are not a plain `export NAME=value`
-    are counted and said to be uncompared. The JSON envelope carries the same
-    comparison as `environmentFile`. The installed file's text is compared in
-    memory and is not written to disk on the Mac.
+    `CREDENTIAL`, `KEY`, `PASS`, `PWD`, or `AUTH`, in any case; when the value
+    itself has the shape of a common credential (an API-token prefix, a
+    private-key header, a user and password inside a URL, or a long run of
+    hexadecimal or base64); and when the value holds a secret-like `NAME=` of
+    its own. Masking is liberal on purpose: a masked value still has its name
+    and its field printed. A line is compared only when it is one plain
+    `export NAME=value` and nothing follows the value; every other line is
+    counted and said to be uncompared, and none of its text is shown. Two
+    values are said to agree only when a shell would give the variable the
+    same value. The JSON envelope carries the same comparison as
+    `environmentFile`.
+  - **No value of the installed file is kept on the Mac.** The file is read
+    into memory, compared, and dropped. The difference, with its values, is
+    shown to the person who asked, in the text and in the `--json` document.
+    What is written to disk (the operation record of a plan and of an apply)
+    names each variable that differs and its profile field, and holds no
+    value from either side.
   - **A reviewed replacement.** `cluster bootstrap plan --replace-env-file`
     plans to replace a file that differs. Applying that plan's hash replaces
     the file and keeps the old one beside it, as `<the file>.previous-<first 8
-    hex of its SHA-256>`. If the installed file changed after the plan, the
-    apply is refused as `environmentFileChanged`, nothing is changed, and the
-    repair is to plan again. Without the flag, no apply replaces a file. A
+    hex of its SHA-256>`, with the old file's mode. If the installed file
+    changed after the plan, the apply is refused as `environmentFileChanged`,
+    the file is left as it was, and the repair is to plan again. Without the
+    flag, no apply replaces a file. A symbolic link is never replaced, because
+    the file is kept by something else: a replacement of one is refused as
+    `environmentFileIsLink`, and a plan that keeps it says that it is a link
+    and where it points. A plan is issued only when the bootstrap script's own
+    dry run reports the same outcome for the file as the plan states. A
     controller that is already running keeps the environment it started with
     until it next starts.
-  - **An apply that says what happened.** The apply's message says what became
-    of the environment file (installed, unchanged, kept, or replaced), and its
-    envelope carries each step's state from the script's own report as
+  - **An apply that says what happened.** A finished apply's message says what
+    became of the environment file (installed, unchanged, kept, or replaced),
+    and its envelope carries each step's state from the script's own report as
     `bootstrapSteps`. A file that differs and was kept leaves the site `ready`
     with the advisory `environmentFileKept`, which names the variables and
-    gives both repairs.
+    gives both repairs. An apply that replaced the file and then failed a
+    later step says that it replaced the file, and where the old file is kept,
+    in its message, in its repair, and in the text output. An apply whose job
+    is still pending says nothing about the file yet.
+  - **One job, one plan.** On a Slurm site an apply follows a job that is
+    already submitted. It now follows only a job submitted for the same plan:
+    a job recorded for another plan is refused as
+    `bootstrapJobForAnotherPlan`, before anything runs, naming the job and how
+    to follow or cancel it. A job the site had in flight that this Mac has no
+    record of is followed, and the message says that it was adopted and was
+    submitted earlier, so what it says about the environment file is that
+    job's run.
+  - **A file that is installed and does not source.** `cluster bootstrap
+    status`, `cluster plan`, and `cluster ensure` no longer call such a site
+    "absent" or say "apply the reviewed plan", since an apply keeps the file.
+    They say that a file is installed and does not source, and that the repair
+    is to correct it on the site or to replace it through `cluster bootstrap
+    plan --replace-env-file`.
   - **Drift is reported.** `cluster bootstrap status`, `cluster status`,
     `cluster diagnose`, `cluster plan`, and `cluster ensure` compare the
     installed file with the render. A file that differs is a warning on a new
@@ -95,9 +129,19 @@ migration that rewrites frozen bytes.
     is an ordered list of name and value for variables no other profile field
     declares, such as `STEERLAB_MAX_LOADED_MODELS`. They are rendered after the
     profile's own variables. A name another field declares is refused, and the
-    refusal names the field. A name that looks like a secret is refused. Both
-    engines decode and render the field, and a profile without it renders and
-    hashes as it did.
+    refusal names the field. A name that is a secret's is refused: one whose
+    `_`-separated components include `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`,
+    `CREDENTIAL`, `KEY`, `PASS`, or `PWD`. A name that ends in `_PATH`,
+    `_FILE`, or `_DIR` says where a secret is kept and is accepted, so
+    `HF_TOKEN_PATH` and `TOKENIZERS_PARALLELISM` can be declared and `HF_TOKEN`
+    cannot. The plan never tells a person to declare a name the profile
+    refuses: it says that the profile does not carry that variable and that a
+    replacement drops it from the file. A leading `~/` in a value is rendered
+    as `$HOME/`, unless the entry is `literal`. The render is checked with
+    `bash -n` when a plan is made, so a value with an unclosed `$(` or quote
+    is refused at the plan (`environmentRenderInvalid`). Both engines decode
+    and render the field, and a profile without it renders and hashes as it
+    did.
   - **The 0.9.24 lens library on a site that was already bootstrapped.** The
     0.9.24 upgrade note said that a site has a lens library once its profile
     declares a `lensLibrary` folder and its engine is started again. On a site
@@ -105,19 +149,45 @@ migration that rewrites frozen bytes.
     environment file, because the apply kept the old file. `cluster bootstrap
     plan --replace-env-file`, then the apply of that plan, is now the reviewed
     way.
-  - **If a script reads the output.** A plan or an apply made by 0.9.24 for a
-    site whose file differs printed a message that is now different: match on
-    `environmentFile.state` and `environmentFile.disposition`, not on the
-    words. `bootstrap.sh --force` no longer replaces a file when it is given
+  - **If a script reads the output.** The `message` of `cluster bootstrap
+    plan` and of `cluster bootstrap apply` changed for every SSH site, in
+    every state: it now ends with a sentence about the environment file
+    ("bootstrap plan ready for review — …", "bootstrap ok — env … ; …"). A
+    script must not test either message for equality: match on `state`,
+    `error.code`, `environmentFile.state`, and `environmentFile.disposition`.
+    A plan made with `--env-file <other path>` is now refused
+    (`environmentFileChanged`) when that file and the file the bootstrap
+    script acts on are not the same file. The new codes, each with its state
+    and exit code:
+    `environmentFileChanged` (`failed`, 70; a plan or an apply),
+    `environmentFileUnreadable` (`failed`, 70),
+    `environmentFileUnverifiable` (`failed`, 70; the site has no sha256 tool),
+    `environmentFileIsLink` (`blocked`, 64 at a plan; `failed`, 70 at an
+    apply), `environmentFileIsDirectory` (the same),
+    `environmentFileReplaceNeedsRender` (`blocked`, 64),
+    `environmentRenderInvalid` (`blocked`, 64),
+    `bootstrapPlanDisagrees` (`blocked`, 64),
+    `bootstrapScriptOutdated` (`blocked`, 64),
+    `bootstrapJobForAnotherPlan` (`failed`, 70, as `operationInProgress` is),
+    and, from `cluster sites import`, `extraExportNameDeclared`,
+    `extraExportNameSecret`, `extraExportNameInvalid`,
+    `extraExportNameRepeated`, and `extraExportValueInvalid` (`blocked`, 64).
+    `bootstrap.sh --force` no longer replaces a file when it is given
     `--env-file-from`: it is a usage error there (exit 64), and
-    `--replace-env-file` with `--expect-installed-env-sha256` replaces it. On
+    `--replace-env-file` with `--env-file-sha256` and
+    `--expect-installed-env-sha256` replaces it. On
     the manual path, with no `--env-file-from`, `--force` means what it did.
-    The script's report line gains `envFileOutcome`, `envFileInstalledSha256`,
-    `envFileRenderSha256`, and `envFilePrevious`, and a file that is already
+    The script's report line gains `envFileOutcome` (`installed`, `unchanged`,
+    `kept`, `replaced`, and, when the step refused or failed, `changed`,
+    `unverifiable`, `unreadable`, `isLink`, `isDirectory`, or `failed`),
+    `envFileInstalledSha256`, `envFileRenderSha256`, `envFilePrevious`, and
+    `envFileLinkTarget`, and a file that is already
     identical to the render is now reported as `"envFile": "ok"` where it was
     `"skipped"`. Its dry run reports `"envFile": "skipped"` for a file that
     will be kept, where it reported `"planned"`, and exits 1 when it is asked
-    to plan a replacement of a file that is not the one named. In the Mac
+    to plan a replacement of a file that is not the one named. A directory at
+    the environment-file path is a failure of the step, where the render used
+    to be moved into it. In the Mac
     app's cluster setup, "Rewrite existing environment
     file" is now "Replace existing environment file": its dry run shows the
     difference, and its real run replaces only the file the dry run compared.
