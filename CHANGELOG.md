@@ -67,11 +67,14 @@ migration that rewrites frozen bytes.
     variables both set to different values, with both values and the profile
     field that declares each. A value is shown as `<masked>` when its
     variable's name contains `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`,
-    `CREDENTIAL`, `KEY`, `PASS`, `PWD`, or `AUTH`, in any case; when the value
-    itself has the shape of a common credential (an API-token prefix, a
-    private-key header, a user and password inside a URL, or a long run of
-    hexadecimal or base64); and when the value holds a secret-like `NAME=` of
-    its own. Masking is liberal on purpose: a masked value still has its name
+    `CREDENTIAL` (or `CRED`), `KEY`, `PASS`, `PWD`, or `AUTH`, in any case;
+    when the value itself has the shape of a common credential (an API-token
+    prefix, a private-key header, a password or a long token inside a URL, a
+    `Bearer` or `Basic` header, a `--token` or `--password` flag, or a long
+    run of hexadecimal or base64); and when the value holds a secret-like
+    `NAME=` of its own. Masking recognizes shapes and is not a detector: a
+    credential with none of them, under an ordinary name, is shown to the
+    person who asked. Masking is liberal on purpose: a masked value still has its name
     and its field printed. A line is compared only when it is one plain
     `export NAME=value` and nothing follows the value; every other line is
     counted and said to be uncompared, and none of its text is shown. Two
@@ -302,6 +305,10 @@ migration that rewrites frozen bytes.
     `profileValidateDidNotReport`, a failure, when it did not. A report that
     lists a failed check fails the validation whatever the exit code, and an
     error beside a report that lists none is `profileValidateExitedNonzero`.
+    Only the engine's own report is taken for the report: an object a banner
+    prints is not, and when the output holds more than one, the last is read.
+    An older engine's text lines are read as a report only with the engine's
+    closing count line, so one `OK` line from a banner is not a pass.
   - **A failed validation under `cluster ensure` is reported as one.** The
     answer said that the profile "has not been validated … yet", beside
     `profileValidation: notRun`, of a validation that had just run and
