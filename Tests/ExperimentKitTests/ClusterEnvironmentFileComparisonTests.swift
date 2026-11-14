@@ -209,6 +209,15 @@ struct ClusterEnvironmentFileComparisonTests {
         #expect(commented.differenceLines.contains {
             $0.contains("no compared variable differs")
         })
+        // This is where a site lands once its profile has been brought up to
+        // it: nothing left to declare, so the advisory names the one step
+        // that remains — and says that it changes no value.
+        let advisory = try #require(
+            commented.advisory(code: .environmentFileDrift, siteID: "example-site"))
+        #expect(advisory.contains("Every variable agrees"))
+        #expect(advisory.contains("changes no value"))
+        #expect(advisory.contains("--site example-site --replace-env-file"))
+        #expect(!advisory.contains("declare the site's variables"))
     }
 
     @Test func theLayerSummarySaysWhatDiffersAndIsAWarning() throws {
@@ -358,6 +367,13 @@ struct ClusterEnvironmentFileComparisonTests {
                 envFile: path)
         }
 
+        // One line: it rides as a single quoted argument through the account's
+        // login shell, and a csh-family shell refuses a quoted string that
+        // spans lines.
+        #expect(
+            !ClusterEnvironmentFileComparison.readCommand(envFile: "~/steerlab-cluster.env")
+                .contains("\n"))
+
         let withNewline = "# kept by hand\nexport A=\"$HOME/x\"\n\nexport B='two words'\n"
         let first = directory.appending(component: "with newline.env")
         try withNewline.write(to: first, atomically: true, encoding: .utf8)
@@ -374,6 +390,48 @@ struct ClusterEnvironmentFileComparisonTests {
         guard case .unknown = try read(directory.path) else {
             Issue.record("a directory is not a readable regular file")
             return
+        }
+
+        // …and as it really travels: the last word of the ssh argv is what
+        // the account's LOGIN shell is handed, whatever that shell is. Run it
+        // through `sh` and through `tcsh` (a csh-family login shell is common
+        // on clusters), with an empty HOME so no start-up file of this
+        // machine's is read.
+        let site = ClusterSiteProfile(
+            name: "Read",
+            transport: .ssh(
+                host: "login.example.edu", proxyJump: nil, remotePort: 8080,
+                vpnExpected: false),
+            topology: .loginDaemon)
+        let remote = try #require(
+            ClusterProvisioner.sshRemoteArgv(
+                site: site,
+                remoteWords: [
+                    "bash", "-lc",
+                    ClusterEnvironmentFileComparison.readCommand(envFile: first.path),
+                ]
+            ).last)
+        for loginShell in ["/bin/sh", "/bin/tcsh"]
+        where FileManager.default.isExecutableFile(atPath: loginShell) {
+            let process = Process()
+            process.executableURL = URL(filePath: loginShell)
+            process.arguments = ["-c", remote]
+            process.environment = ["HOME": directory.path, "PATH": "/usr/bin:/bin"]
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            process.standardError = Pipe()
+            try process.run()
+            let output = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            var lines = String(decoding: output, as: UTF8.self)
+                .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            if lines.last == "" { lines.removeLast() }
+            #expect(
+                ClusterEnvironmentFileComparison.installedFile(
+                    from: ClusterShellResult(exitCode: process.terminationStatus, lines: lines),
+                    envFile: first.path)
+                    == .present(text: withNewline, sha256: sha(withNewline)),
+                "through \(loginShell)")
         }
     }
 }

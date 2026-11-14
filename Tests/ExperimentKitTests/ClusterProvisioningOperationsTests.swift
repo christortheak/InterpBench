@@ -1185,7 +1185,7 @@ struct ClusterProvisioningOperationsTests {
         #expect(keptFile.disposition == .kept)
         #expect(kept.outcome.message.hasPrefix("bootstrap ok — env /p; the environment file"))
         #expect(kept.outcome.message.contains("was KEPT"))
-        #expect(kept.outcome.message.contains("the profile's values did not reach the server"))
+        #expect(kept.outcome.message.contains("so the profile's values are not in it"))
         #expect(kept.outcome.message.contains("STEERLAB_MAX_LOADED_MODELS"))
         #expect(kept.outcome.message.contains("HF_HOME"))
         #expect(!kept.outcome.message.contains(Self.handKeptSecret))
@@ -1213,8 +1213,14 @@ struct ClusterProvisioningOperationsTests {
         #expect(replaced.environmentFile?.disposition == .replaced)
         #expect(replaced.environmentFile?.previousFile == previous)
         #expect(
-            replaced.outcome.message.hasSuffix(
+            replaced.outcome.message.contains(
                 "was replaced with the profile's render; the old file is kept as \(previous)"))
+        // "Replaced" is about the FILE. A controller that is already running
+        // has not read it, and the message says so rather than implying it has.
+        #expect(
+            replaced.outcome.message.hasSuffix(
+                "a controller that is already running keeps the environment it started "
+                    + "with, and the new file takes effect when one next starts"))
         // Both flags reached the real command, with the reviewed digest.
         let run = try #require(await replacedShell.recordedCalls().last?.last)
         #expect(

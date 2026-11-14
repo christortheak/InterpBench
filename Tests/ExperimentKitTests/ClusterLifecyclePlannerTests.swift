@@ -116,8 +116,8 @@ struct ClusterLifecyclePlannerTests {
             differs?.reason
                 == "the site's environment file sources cleanly, but it DIFFERS from the "
                 + "profile's render (1 set only on the site and 1 with different values), "
-                + "so the profile's values have not reached the server — not blocking; see "
-                + "the environmentFileDrift advisory")
+                + "so the profile's values are not in it — not blocking; see the "
+                + "environmentFileDrift advisory")
 
         let unknown = bootstrapApply(
             .init(state: .unknown, path: path, detail: "the SSH connection failed"))

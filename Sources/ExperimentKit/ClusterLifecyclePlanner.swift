@@ -164,8 +164,8 @@ public enum ClusterLifecyclePlanner {
             case .differs:
                 reason = "\(sources), but it DIFFERS from the profile's render "
                     + "(\(observed.environmentFile.differenceCounts)), so the "
-                    + "profile's values have not reached the server — not blocking; "
-                    + "see the environmentFileDrift advisory"
+                    + "profile's values are not in it — not blocking; see the "
+                    + "environmentFileDrift advisory"
             case .unknown:
                 reason = "\(sources); whether it matches the profile's render could "
                     + "not be checked "

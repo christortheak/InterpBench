@@ -254,7 +254,7 @@ public struct ClusterEnvironmentFileReport: Encodable, Sendable, Equatable {
             }
             return "the environment file \(path) differs from the profile's render "
                 + "(\(differenceCounts)) and will be KEPT, so the profile's values will "
-                + "not reach the server; plan with --replace-env-file to replace it"
+                + "not be installed; plan with --replace-env-file to replace it"
         case .unknown:
             return "the environment file \(path) could not be compared with the "
                 + "profile's render (\(detail ?? "not read")); if one is installed it "
@@ -280,13 +280,18 @@ public struct ClusterEnvironmentFileReport: Encodable, Sendable, Equatable {
             return "the environment file \(path) is identical to the profile's render "
                 + "and was left as it is"
         case .replaced:
+            // True of any change to the file, and the one thing a reader of
+            // "replaced" would otherwise get wrong: the file is new, and a
+            // controller that was already running has not read it.
             return "the environment file \(path) was replaced with the profile's render"
                 + (previousFile.map { "; the old file is kept as \($0)" } ?? "")
+                + "; a controller that is already running keeps the environment it "
+                + "started with, and the new file takes effect when one next starts"
         case .kept:
             switch state {
             case .differs:
                 return "the environment file \(path) differs from the profile's render "
-                    + "and was KEPT, so the profile's values did not reach the server "
+                    + "and was KEPT, so the profile's values are not in it "
                     + "(\(differingVariablesSentence))"
             case .identical:
                 return "the environment file \(path) is identical to the profile's "
@@ -294,8 +299,8 @@ public struct ClusterEnvironmentFileReport: Encodable, Sendable, Equatable {
             default:
                 return "the environment file \(path) already existed and was KEPT; it "
                     + "could not be compared with the profile's render "
-                    + "(\(detail ?? "not read")), so the profile's values may not have "
-                    + "reached the server"
+                    + "(\(detail ?? "not read")), so the profile's values may not be "
+                    + "in it"
             }
         case .install, .keep, .replace, nil:
             return "what became of the environment file \(path) was not reported"
@@ -306,12 +311,21 @@ public struct ClusterEnvironmentFileReport: Encodable, Sendable, Equatable {
     /// carried out: make the profile say what the site says, or replace the
     /// file with the render through a reviewed plan.
     public func repairs(siteID: String) -> String {
-        "To make them agree, either declare the site's variables in the profile "
+        let replace = "`steerlab-cli cluster bootstrap plan --site \(siteID) "
+            + "--replace-env-file`"
+        // Every variable already agrees (the profile has been brought up to
+        // the site): what is left differs in comments or spacing only, so the
+        // one remaining step is the replacement, and it changes no value.
+        if differingVariableNames.isEmpty, uncomparedLineCount == 0 {
+            return "Every variable agrees, so replacing the file with the profile's "
+                + "render changes no value: run \(replace), review it, and apply that "
+                + "plan (the old file is kept beside it)."
+        }
+        return "To make them agree, either declare the site's variables in the profile "
             + "(the `environmentFile` block names the field for each, and "
             + "\(ClusterEnvironmentRenderer.extraExportsField) takes the rest), or run "
-            + "`steerlab-cli cluster bootstrap plan --site \(siteID) --replace-env-file`, "
-            + "review the difference, and apply that plan to replace the file with the "
-            + "profile's render (the old file is kept beside it)."
+            + "\(replace), review the difference, and apply that plan to replace the "
+            + "file with the profile's render (the old file is kept beside it)."
     }
 
     /// The advisory a kept or drifted file raises: `<code>: <what was found>.
@@ -322,10 +336,11 @@ public struct ClusterEnvironmentFileReport: Encodable, Sendable, Equatable {
         switch code {
         case .environmentFileKept:
             found = "the environment file \(path) on the site differs from the profile's "
-                + "render and was kept, so the profile's values did not reach the server"
+                + "render and was kept, so the profile's values are not in it"
         case .environmentFileDrift:
             found = "the environment file \(path) on the site differs from the profile's "
-                + "render, so the server is not running on the profile's values"
+                + "render, so a server started from it does not have the profile's "
+                + "values"
         }
         return "\(code.rawValue): \(found) (\(differingVariablesSentence)). "
             + repairs(siteID: siteID)
@@ -537,25 +552,33 @@ extension ClusterEnvironmentFileComparison {
     ///
     /// Read-only. `envFile` is passed through `shellQuoted`, which leaves a
     /// leading `~` and a `$HOME` live for the remote shell to expand.
+    ///
+    /// ONE LINE, on purpose. It travels as a single quoted argument to
+    /// `bash -lc` through whatever the account's login shell is, and a login
+    /// shell of the csh family refuses a quoted string that spans lines.
     static func readCommand(envFile: String) -> String {
         let file = ClusterProvisioner.shellQuoted(envFile)
-        return [
-            "f=\(file)",
-            "if [ -f \"$f\" ] && [ -r \"$f\" ]; then",
+        let digest = [
+            "if command -v sha256sum >/dev/null 2>&1; "
+                + "then d=$(sha256sum \"$f\" 2>/dev/null | awk '{print $1}')",
+            "elif command -v shasum >/dev/null 2>&1; "
+                + "then d=$(shasum -a 256 \"$f\" 2>/dev/null | awk '{print $1}')",
+            "elif command -v openssl >/dev/null 2>&1; "
+                + "then d=$(openssl dgst -sha256 \"$f\" 2>/dev/null | awk '{print $NF}')",
+            "fi",
+        ].joined(separator: "; ")
+        let present = [
             "printf '\(stateMarker)present\\n'",
             "d=''",
-            "if command -v sha256sum >/dev/null 2>&1; then d=$(sha256sum \"$f\" 2>/dev/null | awk '{print $1}')",
-            "elif command -v shasum >/dev/null 2>&1; then d=$(shasum -a 256 \"$f\" 2>/dev/null | awk '{print $1}')",
-            "elif command -v openssl >/dev/null 2>&1; then d=$(openssl dgst -sha256 \"$f\" 2>/dev/null | awk '{print $NF}')",
-            "fi",
+            digest,
             "printf '\(digestMarker)%s\\n' \"$d\"",
             "printf '\(beginMarker)\\n'",
             "cat \"$f\"",
             "printf '\\n\(endMarker)\\n'",
-            "elif [ -e \"$f\" ]; then printf '\(stateMarker)unreadable\\n'",
-            "else printf '\(stateMarker)absent\\n'",
-            "fi",
-        ].joined(separator: "\n")
+        ].joined(separator: "; ")
+        return "f=\(file); if [ -f \"$f\" ] && [ -r \"$f\" ]; then \(present); "
+            + "elif [ -e \"$f\" ]; then printf '\(stateMarker)unreadable\\n'; "
+            + "else printf '\(stateMarker)absent\\n'; fi"
     }
 
     /// Read the answer to `readCommand`.
