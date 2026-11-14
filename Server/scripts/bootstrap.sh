@@ -41,11 +41,23 @@
 #        unchanged   the file there is byte-identical to the render
 #        kept        the file there differs and was not replaced
 #        replaced    the file there was replaced (the old one kept beside it)
-#      On the rendered path, replacing takes --replace-env-file AND
-#      --expect-installed-env-sha256: the file is replaced only while it still
-#      hashes to the digest the reviewed plan saw, so nobody's hand edits are
-#      overwritten unseen. On the manual path, --force regenerates the
-#      fallback file as it always has.
+#      and, when the step refused or failed (the file is then as it was):
+#        changed       a replacement was asked for, and the file is not the
+#                      one the reviewed plan saw
+#        unverifiable  a replacement was asked for, and no sha256 tool is on
+#                      PATH to show that it is
+#        unreadable    a replacement was asked for, and this account cannot
+#                      read the file
+#        isLink        the path is a symbolic link, which is never replaced
+#        isDirectory   the path is a directory
+#        failed        the write itself failed
+#      On the rendered path, replacing takes --replace-env-file,
+#      --env-file-sha256, AND --expect-installed-env-sha256: the file is
+#      replaced only with the reviewed render, and only while it still hashes
+#      to the digest the reviewed plan saw, so nobody's hand edits are
+#      overwritten unseen. A symbolic link is never replaced: the file is kept
+#      by something else. On the manual path, --force regenerates the fallback
+#      file as it always has.
 #   6. steerlab-server profile validate, sourcing that env file
 #   7. optional --hello: submit a tiny GPU sbatch test job
 #
@@ -58,7 +70,7 @@
 #    "envFileOutcome":"installed","envFileInstalledSha256":"absent",...}
 #
 # --dry-run prints the planned steps (marked "planned") without executing; its
-# envFile line says which of the four outcomes the run would report.
+# envFile line says which of those outcomes the run would report.
 
 usage() {
   cat <<'EOF'
@@ -117,8 +129,10 @@ usage: bootstrap.sh [flags]
   --replace-env-file   with --env-file-from: replace an env file that already
                        exists and differs from the render. The old file is
                        kept beside it as <env file>.previous-<first 8 hex of
-                       its sha256>. Requires --expect-installed-env-sha256.
-                       Without this flag an existing file is always kept.
+                       its sha256>, with the old file's mode. Requires
+                       --env-file-sha256 and --expect-installed-env-sha256.
+                       A symbolic link is never replaced. Without this flag an
+                       existing file is always kept.
   --expect-installed-env-sha256 HEX|absent
                        the sha256 of the installed env file as the reviewed
                        plan saw it ("absent" when there was none). A file that
@@ -280,6 +294,12 @@ if [ "$REPLACE_ENV_FILE" -eq 1 ] && [ -z "$EXPECT_INSTALLED_ENV" ]; then
   echo "  shows the difference and composes both flags." >&2
   exit 64
 fi
+if [ "$REPLACE_ENV_FILE" -eq 1 ] && [ -z "$ENV_FILE_SHA256" ]; then
+  echo "bootstrap.sh: --replace-env-file requires --env-file-sha256 <sha256 of the" >&2
+  echo "  render>: an installed file is replaced only with the bytes that were" >&2
+  echo "  reviewed. 'steerlab-cli cluster bootstrap plan --replace-env-file' composes it." >&2
+  exit 64
+fi
 if [ -n "$EXPECT_INSTALLED_ENV" ] && [ "$REPLACE_ENV_FILE" -ne 1 ]; then
   echo "bootstrap.sh: --expect-installed-env-sha256 requires --replace-env-file (without it" >&2
   echo "  an existing env file is kept, so there is nothing to check the digest for)" >&2
@@ -302,6 +322,23 @@ if [ "$FORCE" -eq 1 ] && [ -n "$ENV_FILE_FROM" ]; then
   exit 64
 fi
 
+# This script's own temporary files: the render on its way to the env file's
+# name, and the copy of the old file on its way to the kept name. They are
+# removed when the script exits, however it exits, and on the signals a shell
+# can catch (SIGKILL cannot be caught: a file left by it carries this run's pid
+# in its name and is safe to delete).
+cleanup_temporary_files() {
+  rm -f "$ENV_FILE.tmp.$$" 2>/dev/null
+  for leftover in "$ENV_FILE".previous-*".tmp.$$"; do
+    [ -e "$leftover" ] && rm -f "$leftover" 2>/dev/null
+  done
+  return 0
+}
+trap cleanup_temporary_files EXIT
+trap 'cleanup_temporary_files; trap - EXIT; exit 129' HUP
+trap 'cleanup_temporary_files; trap - EXIT; exit 130' INT
+trap 'cleanup_temporary_files; trap - EXIT; exit 143' TERM
+
 env_file_digest() {  # env_file_digest <path> — prints lowercase hex, or nothing
   if command -v sha256sum >/dev/null 2>&1; then
     sha256sum "$1" 2>/dev/null | awk '{print $1}'
@@ -316,8 +353,11 @@ env_file_digest() {  # env_file_digest <path> — prints lowercase hex, or nothi
 # for the early check before anything is installed, and for the step itself —
 # so a plan cannot say one thing and the run do another.
 #
-#   ENV_INSTALLED_DIGEST  the installed file's sha256, "absent", or "unknown"
-#                         (it exists and no sha256 tool is on PATH)
+#   ENV_INSTALLED_DIGEST  the installed file's sha256, "absent", "unknown"
+#                         (it exists and no sha256 tool is on PATH), or
+#                         "unreadable" (it exists and this account cannot
+#                         read it, or it is not a regular file)
+#   ENV_LINK_TARGET       where the path points when it is a symbolic link
 #   ENV_RENDER_DIGEST     the render's sha256 on the --env-file-from path:
 #                         --env-file-sha256 when given (the reviewed digest;
 #                         the render itself is pushed only at apply), else the
@@ -333,36 +373,66 @@ env_file_digest() {  # env_file_digest <path> — prints lowercase hex, or nothi
 #                    NOT the one the reviewed plan saw — refuse
 #       unverifiable a replacement was asked for and no sha256 tool is on
 #                    PATH, so "still the file the plan saw" cannot be shown
+#       unreadable   a replacement was asked for and this account cannot read
+#                    the file, so it cannot be shown either
+#       link         the path is a symbolic link and the run would write a
+#                    file of its own in its place — never done: the file is
+#                    kept by something else
+#       directory    the path is a directory
 #       overwrite    manual path, --force: regenerate the fallback file
 ENV_INSTALLED_DIGEST="absent"
 ENV_RENDER_DIGEST=""
+ENV_LINK_TARGET=""
 ENV_FILE_CASE="install"
 env_file_case() {
   ENV_INSTALLED_DIGEST="absent"
   ENV_RENDER_DIGEST=""
-  if [ -f "$ENV_FILE" ]; then
-    ENV_INSTALLED_DIGEST="$(env_file_digest "$ENV_FILE" | tr 'A-Z' 'a-z')"
-    [ -n "$ENV_INSTALLED_DIGEST" ] || ENV_INSTALLED_DIGEST="unknown"
+  ENV_LINK_TARGET=""
+  if [ -L "$ENV_FILE" ]; then
+    ENV_LINK_TARGET="$(readlink "$ENV_FILE" 2>/dev/null)"
+    [ -n "$ENV_LINK_TARGET" ] || ENV_LINK_TARGET="an unreadable target"
+  fi
+  if [ -n "$ENV_FILE_SHA256" ]; then
+    ENV_RENDER_DIGEST="$(printf '%s' "$ENV_FILE_SHA256" | tr 'A-Z' 'a-z')"
+  elif [ -n "$ENV_FILE_FROM" ] && [ -f "$ENV_FILE_FROM" ]; then
+    ENV_RENDER_DIGEST="$(env_file_digest "$ENV_FILE_FROM" | tr 'A-Z' 'a-z')"
+  fi
+  if [ -d "$ENV_FILE" ]; then
+    ENV_INSTALLED_DIGEST="unreadable"
+    ENV_FILE_CASE="directory"
+    return 0
+  fi
+  if [ -e "$ENV_FILE" ]; then
+    if [ -f "$ENV_FILE" ] && [ -r "$ENV_FILE" ]; then
+      ENV_INSTALLED_DIGEST="$(env_file_digest "$ENV_FILE" | tr 'A-Z' 'a-z')"
+      [ -n "$ENV_INSTALLED_DIGEST" ] || ENV_INSTALLED_DIGEST="unknown"
+    else
+      ENV_INSTALLED_DIGEST="unreadable"
+    fi
   fi
   if [ -z "$ENV_FILE_FROM" ]; then
-    if [ "$ENV_INSTALLED_DIGEST" = "absent" ]; then ENV_FILE_CASE="install"
-    elif [ "$FORCE" -eq 1 ]; then ENV_FILE_CASE="overwrite"
+    if [ "$ENV_INSTALLED_DIGEST" = "absent" ]; then
+      # A link whose target is gone: writing here would put a file of this
+      # run's in the link's place.
+      if [ -n "$ENV_LINK_TARGET" ]; then ENV_FILE_CASE="link"; else ENV_FILE_CASE="install"; fi
+    elif [ "$FORCE" -eq 1 ]; then
+      if [ -n "$ENV_LINK_TARGET" ]; then ENV_FILE_CASE="link"; else ENV_FILE_CASE="overwrite"; fi
     else ENV_FILE_CASE="keep"
     fi
     return 0
   fi
-  if [ -n "$ENV_FILE_SHA256" ]; then
-    ENV_RENDER_DIGEST="$(printf '%s' "$ENV_FILE_SHA256" | tr 'A-Z' 'a-z')"
-  elif [ -f "$ENV_FILE_FROM" ]; then
-    ENV_RENDER_DIGEST="$(env_file_digest "$ENV_FILE_FROM" | tr 'A-Z' 'a-z')"
-  fi
   if [ "$ENV_INSTALLED_DIGEST" = "absent" ]; then
-    ENV_FILE_CASE="install"
-  elif [ "$ENV_INSTALLED_DIGEST" != "unknown" ] && [ -n "$ENV_RENDER_DIGEST" ] \
+    if [ -n "$ENV_LINK_TARGET" ]; then ENV_FILE_CASE="link"; else ENV_FILE_CASE="install"; fi
+  elif [ "$ENV_INSTALLED_DIGEST" != "unknown" ] && [ "$ENV_INSTALLED_DIGEST" != "unreadable" ] \
+      && [ -n "$ENV_RENDER_DIGEST" ] \
       && [ "$ENV_INSTALLED_DIGEST" = "$ENV_RENDER_DIGEST" ]; then
     ENV_FILE_CASE="unchanged"
   elif [ "$REPLACE_ENV_FILE" -ne 1 ]; then
     ENV_FILE_CASE="keep"
+  elif [ -n "$ENV_LINK_TARGET" ]; then
+    ENV_FILE_CASE="link"
+  elif [ "$ENV_INSTALLED_DIGEST" = "unreadable" ]; then
+    ENV_FILE_CASE="unreadable"
   elif [ "$ENV_INSTALLED_DIGEST" = "unknown" ]; then
     ENV_FILE_CASE="unverifiable"
   elif [ "$ENV_INSTALLED_DIGEST" = "$EXPECT_INSTALLED_ENV" ]; then
@@ -379,7 +449,19 @@ env_file_previous_path() {  # prints the path for the CURRENT installed digest
   printf '%s.previous-%s' "$ENV_FILE" "$(printf '%s' "$ENV_INSTALLED_DIGEST" | cut -c1-8)"
 }
 
-env_file_changed_message() {
+# What a refusal left behind, in words that are TRUE of where it happened:
+# before anything ran ("early": the dry run and check 0), nothing was changed;
+# at the env-file step, conda and pip have already run, and what is true is
+# that the FILE is as it was.
+env_file_untouched_words() {
+  if [ "${1:-early}" = "step" ]; then
+    printf '%s' "the file is as it was"
+  else
+    printf '%s' "nothing was changed"
+  fi
+}
+
+env_file_changed_message() {  # env_file_changed_message early|step
   if [ "$EXPECT_INSTALLED_ENV" = "absent" ]; then
     plan_saw="no file there"
   else
@@ -387,14 +469,36 @@ env_file_changed_message() {
   fi
   printf '%s' "environmentFileChanged — $ENV_FILE is not the file the reviewed plan saw \
 (the plan saw $plan_saw; it is now sha256 $ENV_INSTALLED_DIGEST), so it was \
-not replaced and nothing was changed. Plan again: 'steerlab-cli cluster bootstrap plan \
+not replaced and $(env_file_untouched_words "$1"). Plan again: 'steerlab-cli cluster bootstrap plan \
 --site <id> --replace-env-file' shows the difference against the file as it is now."
 }
 
-env_file_unverifiable_message() {
-  printf '%s' "$ENV_FILE exists and no sha256 tool (sha256sum/shasum/openssl) is on PATH \
-here, so it cannot be shown to be the file the reviewed plan saw. It was not replaced and \
-nothing was changed. Run the bootstrap where one of those tools is available."
+env_file_unverifiable_message() {  # env_file_unverifiable_message early|step
+  printf '%s' "environmentFileUnverifiable — $ENV_FILE exists and no sha256 tool \
+(sha256sum/shasum/openssl) is on PATH here, so it cannot be shown to be the file the \
+reviewed plan saw. It was not replaced and $(env_file_untouched_words "$1"). Run the \
+bootstrap where one of those tools is available."
+}
+
+env_file_unreadable_message() {  # env_file_unreadable_message early|step
+  printf '%s' "environmentFileUnreadable — $ENV_FILE exists and this account cannot read \
+it, so it cannot be shown to be the file the reviewed plan saw. It was not replaced and \
+$(env_file_untouched_words "$1"). Make the file readable by this account (or move it \
+aside), then plan again."
+}
+
+env_file_link_message() {  # env_file_link_message early|step
+  printf '%s' "environmentFileIsLink — $ENV_FILE is a symbolic link to $ENV_LINK_TARGET, \
+so the file is kept by something else and this run does not put a file of its own in \
+its place: $(env_file_untouched_words "$1"). To change what it holds, change the file \
+the link points to. If this account should have its own file, remove the link yourself, \
+then plan again."
+}
+
+env_file_directory_message() {  # env_file_directory_message early|step
+  printf '%s' "environmentFileIsDirectory — $ENV_FILE is a directory, not a file, so \
+no env file was installed and $(env_file_untouched_words "$1"). Move the directory \
+aside (or pass --env-file with the path of a file), then plan again."
 }
 
 # ------------------------------------------------------- dependency lock --
@@ -523,6 +627,10 @@ report() {  # the LAST stdout line: machine-readable JSON
     extra="$extra,\"envFileInstalledSha256\":\"$ENV_INSTALLED_DIGEST\""
     [ -n "$ENV_RENDER_DIGEST" ] && extra="$extra,\"envFileRenderSha256\":\"$ENV_RENDER_DIGEST\""
     [ -n "$ENV_PREVIOUS" ] && extra="$extra,\"envFilePrevious\":\"$ENV_PREVIOUS\""
+    # Where the path points when it is a symbolic link (quotes and
+    # backslashes dropped: this is a line of JSON, and the value is for a
+    # person to read).
+    [ -n "$ENV_LINK_TARGET" ] && extra="$extra,\"envFileLinkTarget\":\"$(printf '%s' "$ENV_LINK_TARGET" | tr -d '"\\' | tr -d '[:cntrl:]')\""
   fi
   printf '{"ok":%s,"steps":{%s},"envFile":"%s","prefix":"%s"%s}\n' \
     "$OK" "$steps_json" "$ENV_FILE" "$PREFIX" "$extra"
@@ -589,10 +697,16 @@ if [ "$DRY_RUN" -eq 1 ]; then
         ENV_OUTCOME="unchanged"
         echo "  [envFile]         unchanged: $ENV_FILE is already identical to the render"
         echo "                    (sha256 $ENV_INSTALLED_DIGEST) — nothing to install"
+        [ -n "$ENV_LINK_TARGET" ] && echo "                    (it is a symbolic link to $ENV_LINK_TARGET)"
         ;;
       keep)
         ENV_OUTCOME="kept"
-        if [ "$ENV_INSTALLED_DIGEST" = "unknown" ] || [ -z "$ENV_RENDER_DIGEST" ]; then
+        [ -n "$ENV_LINK_TARGET" ] && echo "  [envFile]         $ENV_FILE is a symbolic link to $ENV_LINK_TARGET"
+        if [ "$ENV_INSTALLED_DIGEST" = "unreadable" ]; then
+          echo "  [envFile]         KEEP $ENV_FILE — it exists, and this account cannot read it,"
+          echo "                    so it could not be compared with the render. This plan does"
+          echo "                    not replace it."
+        elif [ "$ENV_INSTALLED_DIGEST" = "unknown" ] || [ -z "$ENV_RENDER_DIGEST" ]; then
           echo "  [envFile]         KEEP $ENV_FILE — it exists, and it could not be compared with"
           echo "                    the render here (no sha256 tool on PATH, or no render digest"
           echo "                    was given). This plan does not replace it."
@@ -602,9 +716,14 @@ if [ "$DRY_RUN" -eq 1 ]; then
           echo "                    installed sha256 $ENV_INSTALLED_DIGEST"
           echo "                    render    sha256 $ENV_RENDER_DIGEST"
         fi
-        echo "                    The render will NOT reach this site. To replace the file, plan"
-        echo "                    with --replace-env-file ('steerlab-cli cluster bootstrap plan"
-        echo "                    --replace-env-file' shows the difference first)."
+        if [ -n "$ENV_LINK_TARGET" ]; then
+          echo "                    The render will NOT reach this site. A symbolic link is never"
+          echo "                    replaced: the file is kept by something else."
+        else
+          echo "                    The render will NOT reach this site. To replace the file, plan"
+          echo "                    with --replace-env-file ('steerlab-cli cluster bootstrap plan"
+          echo "                    --replace-env-file' shows the difference first)."
+        fi
         ;;
       replace)
         ENV_OUTCOME="replaced"
@@ -617,15 +736,35 @@ if [ "$DRY_RUN" -eq 1 ]; then
         ;;
       changed)
         ENV_OUTCOME="changed"
-        echo "  [envFile]         REFUSED: $(env_file_changed_message)"
+        echo "  [envFile]         REFUSED: $(env_file_changed_message early)"
         ;;
       unverifiable)
         ENV_OUTCOME="unverifiable"
-        echo "  [envFile]         REFUSED: $(env_file_unverifiable_message)"
+        echo "  [envFile]         REFUSED: $(env_file_unverifiable_message early)"
+        ;;
+      unreadable)
+        ENV_OUTCOME="unreadable"
+        echo "  [envFile]         REFUSED: $(env_file_unreadable_message early)"
+        ;;
+      link)
+        ENV_OUTCOME="isLink"
+        echo "  [envFile]         REFUSED: $(env_file_link_message early)"
+        ;;
+      directory)
+        ENV_OUTCOME="isDirectory"
+        echo "  [envFile]         REFUSED: $(env_file_directory_message early)"
         ;;
     esac
   else
     case "$ENV_FILE_CASE" in
+      link)
+        ENV_OUTCOME="isLink"
+        echo "  [envFile]         REFUSED: $(env_file_link_message early)"
+        ;;
+      directory)
+        ENV_OUTCOME="isDirectory"
+        echo "  [envFile]         REFUSED: $(env_file_directory_message early)"
+        ;;
       keep)
         ENV_OUTCOME="kept"
         echo "  [envFile]         KEEP $ENV_FILE — it exists, and this run does not rewrite it"
@@ -665,7 +804,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
   # dry run says so in the ledger and in its exit code, not only in prose.
   case "$ENV_OUTCOME" in
     kept) set_step envFile "skipped" ;;
-    changed|unverifiable) set_step envFile "failed"; OK=false ;;
+    changed|unverifiable|unreadable|isLink|isDirectory) set_step envFile "failed"; OK=false ;;
   esac
   report
   if [ "$OK" = "true" ]; then exit 0; else exit 1; fi
@@ -774,19 +913,32 @@ fi
 # it is no longer the file the reviewed plan saw, stop here, with the site
 # exactly as it was: the same check runs again at the env-file step, but by
 # then conda and pip have already done their work.
-if [ "$REPLACE_ENV_FILE" -eq 1 ]; then
-  env_file_case
-  case "$ENV_FILE_CASE" in
-    changed)
-      ENV_OUTCOME="changed"
-      fail_step envFile "$(env_file_changed_message)"
-      report; exit 1 ;;
-    unverifiable)
-      ENV_OUTCOME="unverifiable"
-      fail_step envFile "$(env_file_unverifiable_message)"
-      report; exit 1 ;;
-  esac
-fi
+# A symbolic link or a directory at the path is looked at here too, whatever
+# was asked: the run could not finish its env-file step, and it is better
+# known now than after conda and pip.
+env_file_case
+case "$ENV_FILE_CASE" in
+  changed)
+    ENV_OUTCOME="changed"
+    fail_step envFile "$(env_file_changed_message early)"
+    report; exit 1 ;;
+  unverifiable)
+    ENV_OUTCOME="unverifiable"
+    fail_step envFile "$(env_file_unverifiable_message early)"
+    report; exit 1 ;;
+  unreadable)
+    ENV_OUTCOME="unreadable"
+    fail_step envFile "$(env_file_unreadable_message early)"
+    report; exit 1 ;;
+  link)
+    ENV_OUTCOME="isLink"
+    fail_step envFile "$(env_file_link_message early)"
+    report; exit 1 ;;
+  directory)
+    ENV_OUTCOME="isDirectory"
+    fail_step envFile "$(env_file_directory_message early)"
+    report; exit 1 ;;
+esac
 
 # ------------------------------------------------------- 1. conda detection --
 if command -v module >/dev/null 2>&1 && [ -n "$MODULES" ]; then
@@ -1212,10 +1364,28 @@ verify_env_file_from() {
   return 0
 }
 
+# Whether the copy at <path> is the reviewed render: a copy that returned 0
+# after a short write is caught here, before it takes the env file's name.
+# With no digest to hold it to (no --env-file-sha256 and no sha256 tool), the
+# copy is compared with its source byte for byte.
+copy_is_the_render() {  # copy_is_the_render <path>
+  if [ -n "$ENV_RENDER_DIGEST" ]; then
+    copied="$(env_file_digest "$1" | tr 'A-Z' 'a-z')"
+    [ -n "$copied" ] && [ "$copied" = "$ENV_RENDER_DIGEST" ] && return 0
+    [ -n "$copied" ] && return 1
+  fi
+  cmp -s "$ENV_FILE_FROM" "$1"
+}
+
 install_env_file_from() {
   verify_env_file_from || return 1
   tmp="$ENV_FILE.tmp.$$"
-  cp "$ENV_FILE_FROM" "$tmp" && mv "$tmp" "$ENV_FILE"
+  if ! cp "$ENV_FILE_FROM" "$tmp" || ! copy_is_the_render "$tmp"; then
+    rm -f "$tmp"
+    echo "bootstrap.sh: the copy of $ENV_FILE_FROM did not arrive whole — nothing was installed" >&2
+    return 1
+  fi
+  mv "$tmp" "$ENV_FILE"
 }
 
 # One dispatch point: with no --env-file-from this is the manual fallback,
@@ -1238,14 +1408,23 @@ materialize_env_file() {
 #   2. the old bytes are kept beside it, under a name made from their own
 #      digest, created once: an existing file of that name is accepted only if
 #      it IS those bytes, and is never written over;
-#   3. the installed file is hashed AGAIN, immediately before the rename. A
+#   3. the render is copied to its temporary name — with the OLD file's mode —
+#      and that copy is hashed, so a short write is caught;
+#   4. the installed file is hashed AGAIN, and the rename follows at once. A
 #      hand edit made while conda and pip ran is caught here, not overwritten.
+#      Everything slow is done before this hash, so the window in which an
+#      edit could still be lost is the hash and the rename, as small as
+#      portable shell allows.
 #
-# Returns 0 replaced, 1 failed (nothing changed), 2 changed since the plan
-# (nothing changed). Sets ENV_PREVIOUS on success.
+# A run that refuses or fails removes the kept copy IT made, so a refusal
+# leaves the folder as it found it.
+#
+# Returns 0 replaced, 1 failed (the file is as it was), 2 changed since the
+# plan (the file is as it was). Sets ENV_PREVIOUS on success.
 replace_env_file_from() {
   verify_env_file_from || return 1
   previous="$(env_file_previous_path)"
+  made_previous=0
   if [ -e "$previous" ]; then
     kept_digest="$(env_file_digest "$previous" | tr 'A-Z' 'a-z')"
     if [ "$kept_digest" != "$ENV_INSTALLED_DIGEST" ]; then
@@ -1265,6 +1444,7 @@ replace_env_file_from() {
     # a file that changed under the copy never lands under the old digest.
     kept_digest="$(env_file_digest "$previous_tmp" | tr 'A-Z' 'a-z')"
     if [ "$kept_digest" != "$ENV_INSTALLED_DIGEST" ]; then
+      # The file changed between the step's own hash and this copy.
       rm -f "$previous_tmp"
       ENV_INSTALLED_DIGEST="${kept_digest:-unknown}"
       return 2
@@ -1279,18 +1459,42 @@ replace_env_file_from() {
       fi
     fi
     rm -f "$previous_tmp"
+    made_previous=1
   fi
+  # The render, under its temporary name, with the old file's mode: the copy
+  # starts as a copy of the OLD file (so it has its mode), and the render is
+  # then written into it. A read-only old file is opened for the write and
+  # closed again.
+  tmp="$ENV_FILE.tmp.$$"
+  copied=0
+  if cp -p "$ENV_FILE" "$tmp" 2>/dev/null; then
+    if cat "$ENV_FILE_FROM" > "$tmp" 2>/dev/null; then
+      copied=1
+    elif chmod u+w "$tmp" 2>/dev/null && cat "$ENV_FILE_FROM" > "$tmp" 2>/dev/null \
+        && chmod u-w "$tmp" 2>/dev/null; then
+      copied=1
+    fi
+  fi
+  if [ "$copied" -ne 1 ] || ! copy_is_the_render "$tmp"; then
+    rm -f "$tmp"
+    [ "$made_previous" -eq 1 ] && rm -f "$previous"
+    echo "bootstrap.sh: the copy of $ENV_FILE_FROM did not arrive whole — nothing was replaced" >&2
+    return 1
+  fi
+  # The LAST look at the installed file; the rename follows at once.
   now_digest="$(env_file_digest "$ENV_FILE" | tr 'A-Z' 'a-z')"
   if [ "$now_digest" != "$EXPECT_INSTALLED_ENV" ]; then
+    rm -f "$tmp"
+    [ "$made_previous" -eq 1 ] && rm -f "$previous"
     ENV_INSTALLED_DIGEST="${now_digest:-unknown}"
     return 2
   fi
-  tmp="$ENV_FILE.tmp.$$"
-  if cp "$ENV_FILE_FROM" "$tmp" && mv "$tmp" "$ENV_FILE"; then
+  if mv "$tmp" "$ENV_FILE"; then
     ENV_PREVIOUS="$previous"
     return 0
   fi
   rm -f "$tmp"
+  [ "$made_previous" -eq 1 ] && rm -f "$previous"
   return 1
 }
 
@@ -1318,8 +1522,13 @@ case "$ENV_FILE_CASE" in
   keep)
     ENV_OUTCOME="kept"
     set_step envFile "skipped"
+    [ -n "$ENV_LINK_TARGET" ] && echo "bootstrap.sh: $ENV_FILE is a symbolic link to $ENV_LINK_TARGET"
     if [ -z "$ENV_FILE_FROM" ]; then
       echo "bootstrap.sh: $ENV_FILE exists — keeping it (pass --force to regenerate)"
+    elif [ "$ENV_INSTALLED_DIGEST" = "unreadable" ]; then
+      echo "bootstrap.sh: $ENV_FILE exists — keeping it. This account cannot read it, so it"
+      echo "  could not be compared with the render, and the render may NOT have reached"
+      echo "  this site."
     elif [ "$ENV_INSTALLED_DIGEST" = "unknown" ] || [ -z "$ENV_RENDER_DIGEST" ]; then
       echo "bootstrap.sh: $ENV_FILE exists — keeping it. It could not be compared with the"
       echo "  render here (no sha256 tool on PATH, or no render digest was given), so the"
@@ -1335,11 +1544,23 @@ case "$ENV_FILE_CASE" in
     ;;
   changed)
     ENV_OUTCOME="changed"
-    fail_step envFile "$(env_file_changed_message)"
+    fail_step envFile "$(env_file_changed_message step)"
     ;;
   unverifiable)
     ENV_OUTCOME="unverifiable"
-    fail_step envFile "$(env_file_unverifiable_message)"
+    fail_step envFile "$(env_file_unverifiable_message step)"
+    ;;
+  unreadable)
+    ENV_OUTCOME="unreadable"
+    fail_step envFile "$(env_file_unreadable_message step)"
+    ;;
+  link)
+    ENV_OUTCOME="isLink"
+    fail_step envFile "$(env_file_link_message step)"
+    ;;
+  directory)
+    ENV_OUTCOME="isDirectory"
+    fail_step envFile "$(env_file_directory_message step)"
     ;;
   replace)
     replace_env_file_from
@@ -1352,7 +1573,7 @@ case "$ENV_FILE_CASE" in
         ;;
       2)
         ENV_OUTCOME="changed"
-        fail_step envFile "$(env_file_changed_message)"
+        fail_step envFile "$(env_file_changed_message step)"
         ;;
       *)
         ENV_OUTCOME="failed"

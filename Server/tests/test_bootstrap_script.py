@@ -8,8 +8,10 @@ import os
 import pathlib
 import re
 import shutil
+import signal
 import stat
 import subprocess
+import time
 
 import pytest
 
@@ -1108,13 +1110,27 @@ RENDERED_ENV = (
 
 def _materialized_run(tmp_path, *, source_text=RENDERED_ENV, write_source=True,
                       sha256=None, extra=(), pre_existing_env=None,
-                      materialize=True, python_body="exit 0\n"):
+                      materialize=True, python_body="exit 0\n", fakebin=None):
     """Drive bootstrap.sh all the way to the env-file step with fake tooling.
 
     conda, the env prefix's python, and the repo are all stand-ins: the steps
     before the env file must merely SUCCEED, so that what the test observes is
-    the env-file step and nothing else.
+    the env-file step and nothing else. ``fakebin`` adds stand-ins (name →
+    shell body) ahead of the real tools on PATH.
     """
+    argv, env, env_file, source = _materialized_command(
+        tmp_path, source_text=source_text, write_source=write_source, sha256=sha256,
+        extra=extra, pre_existing_env=pre_existing_env, materialize=materialize,
+        python_body=python_body, fakebin=fakebin)
+    proc = subprocess.run(
+        argv, text=True, capture_output=True, check=False, env=env, timeout=60)
+    return proc, env_file, source
+
+
+def _materialized_command(tmp_path, *, source_text=RENDERED_ENV, write_source=True,
+                          sha256=None, extra=(), pre_existing_env=None,
+                          materialize=True, python_body="exit 0\n", fakebin=None):
+    """The command, environment, and files ``_materialized_run`` runs."""
     tmp_path.mkdir(parents=True, exist_ok=True)
     home = tmp_path / "home"
     home.mkdir(parents=True, exist_ok=True)
@@ -1124,6 +1140,8 @@ def _materialized_run(tmp_path, *, source_text=RENDERED_ENV, write_source=True,
     _scriptbin(prefix / "bin", "python", python_body)
     bindir = tmp_path / "fakebin"
     _scriptbin(bindir, "conda", "exit 0\n")
+    for name, body in (fakebin or {}).items():
+        _scriptbin(bindir, name, body)
 
     source = tmp_path / "rendered.env"
     if write_source:
@@ -1138,13 +1156,11 @@ def _materialized_run(tmp_path, *, source_text=RENDERED_ENV, write_source=True,
     env = {k: v for k, v in os.environ.items() if not k.startswith("STEERLAB_")}
     env.update({"PATH": f"{bindir}:/usr/bin:/bin", "HOME": str(home),
                 "USER": "tester", "SLURM_JOB_ID": "424242"})
-    proc = subprocess.run(
-        [bash, BOOTSTRAP, "--no-torch",
-         "--prefix", str(prefix), "--repo", str(repo),
-         "--workspace", str(tmp_path / "ws"), "--hf-cache", str(tmp_path / "hf"),
-         "--env-file", str(env_file), *flags, *extra],
-        text=True, capture_output=True, check=False, env=env, timeout=60)
-    return proc, env_file, source
+    argv = [bash, BOOTSTRAP, "--no-torch",
+            "--prefix", str(prefix), "--repo", str(repo),
+            "--workspace", str(tmp_path / "ws"), "--hf-cache", str(tmp_path / "hf"),
+            "--env-file", str(env_file), *flags, *extra]
+    return argv, env, env_file, source
 
 
 def _report(proc):
@@ -1422,13 +1438,355 @@ def test_replace_env_file_refuses_a_file_that_appeared_after_the_plan(tmp_path):
     assert env_file.read_text(encoding="utf-8") == HAND_KEPT_ENV
 
 
+# ---- the fix round: inside the replacement, and what it will not replace -----
+
+def _replace_flags(installed=HAND_KEPT_ENV):
+    return ("--replace-env-file", "--expect-installed-env-sha256", _sha(installed))
+
+
+def _cp_that_edits(target, *, when, before):
+    """A stand-in ``cp`` that appends a hand edit to ``target`` when it is
+    asked to make the copy whose destination matches ``when`` — before or
+    after the real copy — and is otherwise the real ``cp``."""
+    edit = f'printf "export LATE_EDIT=1\\n" >> "{target}"'
+    body = ('for last in "$@"; do :; done\n'
+            f'case "$last" in {when}) hit=1 ;; *) hit=0 ;; esac\n')
+    if before:
+        body += f'[ "$hit" -eq 1 ] && {edit}\n/bin/cp "$@"\n'
+    else:
+        body += f'/bin/cp "$@"; status=$?\n[ "$hit" -eq 1 ] && {edit}\nexit $status\n'
+    return {"cp": body}
+
+
+def test_the_kept_copy_takes_its_name_only_if_it_is_the_reviewed_file(tmp_path):
+    """The FIRST hash inside the replacement. The step saw the reviewed file;
+    it is edited before the copy of it is made. The copy does not hash to the
+    reviewed digest, so it never takes the kept name, and the file — edit and
+    all — is as it was. (The step's own check passed: this is the one inside
+    ``replace_env_file_from``.)"""
+    target = tmp_path / "cluster.env"
+    proc, env_file, _ = _materialized_run(
+        tmp_path, sha256=_sha(RENDERED_ENV), pre_existing_env=HAND_KEPT_ENV,
+        extra=_replace_flags(),
+        fakebin=_cp_that_edits(target, when="*.previous-*.tmp.*", before=True))
+    assert proc.returncode == 1
+    report = _report(proc)
+    assert report["steps"]["serverInstall"] == "ok"
+    assert report["envFileOutcome"] == "changed"
+    assert env_file.read_text(encoding="utf-8") == HAND_KEPT_ENV + "export LATE_EDIT=1\n"
+    assert report["envFileInstalledSha256"] == _sha(HAND_KEPT_ENV + "export LATE_EDIT=1\n")
+    assert sorted(p.name for p in tmp_path.glob("cluster.env*")) == ["cluster.env"]
+
+
+def test_the_last_hash_catches_an_edit_made_after_the_copy_and_removes_the_copy(tmp_path):
+    """The LAST hash inside the replacement. The kept copy is made and is the
+    reviewed file; the file is then edited, before the rename. The last hash
+    refuses, the edit survives, and the copy this run made is removed, so a
+    refusal leaves the folder as it found it."""
+    target = tmp_path / "cluster.env"
+    proc, env_file, _ = _materialized_run(
+        tmp_path, sha256=_sha(RENDERED_ENV), pre_existing_env=HAND_KEPT_ENV,
+        extra=_replace_flags(),
+        fakebin=_cp_that_edits(target, when="*cluster.env.tmp.*", before=False))
+    assert proc.returncode == 1
+    report = _report(proc)
+    assert report["envFileOutcome"] == "changed"
+    assert "environmentFileChanged" in proc.stderr
+    # At the step, conda and pip have run: what is true is that the FILE is as
+    # it was, and that is what is said.
+    assert "so it was not replaced and the file is as it was" in proc.stderr
+    assert "nothing was changed" not in proc.stderr
+    assert env_file.read_text(encoding="utf-8") == HAND_KEPT_ENV + "export LATE_EDIT=1\n"
+    assert sorted(p.name for p in tmp_path.glob("cluster.env*")) == ["cluster.env"]
+
+
+def test_a_refused_replacement_keeps_a_copy_it_did_not_make(tmp_path):
+    """…and only that copy: one that was already there (and is the reviewed
+    file) is not this run's to remove."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    previous = tmp_path / f"cluster.env.previous-{_sha(HAND_KEPT_ENV)[:8]}"
+    previous.write_text(HAND_KEPT_ENV, encoding="utf-8")
+    proc, env_file, _ = _materialized_run(
+        tmp_path, sha256=_sha(RENDERED_ENV), pre_existing_env=HAND_KEPT_ENV,
+        extra=_replace_flags(),
+        fakebin=_cp_that_edits(tmp_path / "cluster.env", when="*cluster.env.tmp.*",
+                               before=False))
+    assert proc.returncode == 1
+    assert _report(proc)["envFileOutcome"] == "changed"
+    assert previous.read_text(encoding="utf-8") == HAND_KEPT_ENV
+
+
+def test_an_early_refusal_says_nothing_was_changed(tmp_path):
+    """Before conda runs, nothing HAS been changed, and the refusal says so."""
+    proc, _, _ = _materialized_run(
+        tmp_path, sha256=_sha(RENDERED_ENV), pre_existing_env=HAND_KEPT_ENV,
+        extra=_replace_flags("export OTHER=1\n"))
+    assert _report(proc)["steps"]["condaDetect"] == "pending"
+    assert "so it was not replaced and nothing was changed" in proc.stderr
+
+
+@pytest.mark.parametrize("replace", [True, False])
+def test_a_render_that_did_not_arrive_whole_is_never_installed(tmp_path, replace):
+    """A copy that returns 0 after a short write. The copy is hashed before it
+    takes the env file's name, so it never does: the installed file is as it
+    was, nothing is reported as installed or replaced, and no temporary file
+    or kept copy is left."""
+    short = ('for last in "$@"; do :; done\n'
+             'case "$last" in *cluster.env.tmp.*) printf "export TRUNC" > "$last"; exit 0 ;; esac\n'
+             '/bin/cp "$@"\n')
+    cat = ('if [ "$#" -eq 1 ] && [ "${1##*/}" = "rendered.env" ]; then '
+           'printf "export TRUNC"; exit 0; fi\n/bin/cat "$@"\n')
+    proc, env_file, _ = _materialized_run(
+        tmp_path, sha256=_sha(RENDERED_ENV),
+        pre_existing_env=HAND_KEPT_ENV if replace else None,
+        extra=_replace_flags() if replace else (),
+        fakebin={"cat": cat} if replace else {"cp": short})
+    assert proc.returncode == 1
+    report = _report(proc)
+    assert report["ok"] is False
+    assert report["steps"]["envFile"] == "failed"
+    assert report["envFileOutcome"] == "failed"
+    assert "did not arrive whole" in proc.stderr
+    if replace:
+        assert env_file.read_text(encoding="utf-8") == HAND_KEPT_ENV
+    else:
+        assert not env_file.exists()
+    assert sorted(p.name for p in tmp_path.glob("cluster.env*")) == (
+        ["cluster.env"] if replace else [])
+
+
+@pytest.mark.parametrize("mode", [0o600, 0o640, 0o400])
+def test_a_replacement_keeps_the_old_files_mode(tmp_path, mode):
+    """The new file has the mode the old one had — a file kept private stays
+    private — and so does the kept copy."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    env_file = tmp_path / "cluster.env"
+    env_file.write_text(HAND_KEPT_ENV, encoding="utf-8")
+    env_file.chmod(mode)
+    proc, env_file, _ = _materialized_run(
+        tmp_path, sha256=_sha(RENDERED_ENV), extra=_replace_flags())
+    assert proc.returncode == 0, proc.stderr
+    assert _report(proc)["envFileOutcome"] == "replaced"
+    assert env_file.read_text(encoding="utf-8") == RENDERED_ENV
+    assert stat.S_IMODE(env_file.stat().st_mode) == mode
+    previous = tmp_path / f"cluster.env.previous-{_sha(HAND_KEPT_ENV)[:8]}"
+    assert stat.S_IMODE(previous.stat().st_mode) == mode
+    assert previous.read_text(encoding="utf-8") == HAND_KEPT_ENV
+
+
+def _linked_env_file(tmp_path, text=HAND_KEPT_ENV):
+    """An env file that is a symbolic link to a file kept elsewhere."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    target = shared / "lab.env"
+    if text is not None:
+        target.write_text(text, encoding="utf-8")
+    (tmp_path / "cluster.env").symlink_to(target)
+    return target
+
+
+def test_a_symbolic_link_is_never_replaced(tmp_path):
+    """The env file is a link to a file kept by something else (a shared
+    folder, a dotfiles checkout). A replacement is refused BY NAME, before
+    anything runs: the link is still a link, its target is untouched, and the
+    report says where it points."""
+    target = _linked_env_file(tmp_path)
+    proc, env_file, _ = _materialized_run(
+        tmp_path, sha256=_sha(RENDERED_ENV), extra=_replace_flags())
+    assert proc.returncode == 1
+    report = _report(proc)
+    assert report["ok"] is False
+    assert report["steps"]["envFile"] == "failed"
+    assert report["steps"]["condaDetect"] == "pending"
+    assert report["envFileOutcome"] == "isLink"
+    assert report["envFileLinkTarget"] == str(target)
+    assert "environmentFileIsLink" in proc.stderr
+    assert f"is a symbolic link to {target}" in proc.stderr
+    assert "remove the link yourself" in proc.stderr
+    assert env_file.is_symlink()
+    assert target.read_text(encoding="utf-8") == HAND_KEPT_ENV
+    assert sorted(p.name for p in tmp_path.glob("cluster.env*")) == ["cluster.env"]
+
+    # The dry run refuses in the same words, with the same exit.
+    plan, paragraph, _ = _env_file_plan(tmp_path, extra=_replace_flags())
+    assert plan.returncode == 1
+    assert "REFUSED: environmentFileIsLink" in paragraph
+    assert _report(plan)["envFileOutcome"] == "isLink"
+    assert _report(plan)["steps"]["envFile"] == "failed"
+
+
+def test_a_plan_that_keeps_a_linked_file_says_it_is_a_link(tmp_path):
+    """Kept, as any differing file is — and the plan and the run both say that
+    it is a link and where it points, and do not offer a replacement."""
+    target = _linked_env_file(tmp_path)
+    plan, paragraph, _ = _env_file_plan(tmp_path)
+    assert plan.returncode == 0
+    assert f"is a symbolic link to {target}" in paragraph
+    assert "KEEP" in paragraph
+    assert "A symbolic link is never" in paragraph
+    assert "--replace-env-file" not in paragraph
+    assert _report(plan)["envFileOutcome"] == "kept"
+    assert _report(plan)["envFileLinkTarget"] == str(target)
+
+    proc, env_file, _ = _materialized_run(tmp_path, sha256=_sha(RENDERED_ENV))
+    assert proc.returncode == 0, proc.stderr
+    report = _report(proc)
+    assert report["envFileOutcome"] == "kept"
+    assert report["envFileLinkTarget"] == str(target)
+    assert f"is a symbolic link to {target}" in proc.stdout
+    assert env_file.is_symlink()
+    assert target.read_text(encoding="utf-8") == HAND_KEPT_ENV
+
+
+def test_a_link_whose_file_is_the_render_is_unchanged(tmp_path):
+    target = _linked_env_file(tmp_path, RENDERED_ENV)
+    proc, env_file, _ = _materialized_run(
+        tmp_path, sha256=_sha(RENDERED_ENV), extra=_replace_flags(RENDERED_ENV))
+    assert proc.returncode == 0, proc.stderr
+    assert _report(proc)["envFileOutcome"] == "unchanged"
+    assert env_file.is_symlink()
+    assert target.read_text(encoding="utf-8") == RENDERED_ENV
+
+
+@pytest.mark.parametrize("materialize", [True, False])
+def test_a_link_to_nothing_is_not_written_through_or_over(tmp_path, materialize):
+    """A link whose target is gone. Installing would put a file of this run's
+    in the link's place (or, on the manual path, write through it into
+    somebody else's folder). Neither: the step is refused by name."""
+    target = _linked_env_file(tmp_path, None)
+    proc, env_file, _ = _materialized_run(
+        tmp_path, sha256=_sha(RENDERED_ENV) if materialize else None,
+        materialize=materialize)
+    assert proc.returncode == 1
+    report = _report(proc)
+    assert report["envFileOutcome"] == "isLink"
+    assert report["steps"]["envFile"] == "failed"
+    assert env_file.is_symlink()
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("materialize", [True, False])
+def test_a_directory_at_the_path_is_a_failure_never_installed(tmp_path, materialize):
+    """A directory where the env file should be. The render used to be moved
+    INTO it and the report said `installed`. It is a failure of the step, by
+    name, and nothing is put in the directory."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    (tmp_path / "cluster.env").mkdir()
+    proc, env_file, _ = _materialized_run(
+        tmp_path, sha256=_sha(RENDERED_ENV) if materialize else None,
+        materialize=materialize)
+    assert proc.returncode == 1
+    report = _report(proc)
+    assert report["ok"] is False
+    assert report["steps"]["envFile"] == "failed"
+    assert report["envFileOutcome"] == "isDirectory"
+    assert "environmentFileIsDirectory" in proc.stderr
+    assert "is a directory, not a file" in proc.stderr
+    assert env_file.is_dir()
+    assert list(env_file.iterdir()) == []
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every file")
+def test_an_unreadable_file_is_said_to_be_unreadable(tmp_path):
+    """A file this account cannot read is not "no sha256 tool". A replacement
+    of it is refused by name; a plan that keeps it says why it was not
+    compared."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    env_file = tmp_path / "cluster.env"
+    env_file.write_text(HAND_KEPT_ENV, encoding="utf-8")
+    env_file.chmod(0o000)
+    try:
+        proc, _, _ = _materialized_run(
+            tmp_path, sha256=_sha(RENDERED_ENV), extra=_replace_flags())
+        assert proc.returncode == 1
+        report = _report(proc)
+        assert report["envFileOutcome"] == "unreadable"
+        assert report["envFileInstalledSha256"] == "unreadable"
+        assert "environmentFileUnreadable" in proc.stderr
+        assert "this account cannot read" in proc.stderr
+        assert "no sha256 tool" not in proc.stderr
+
+        plan, paragraph, _ = _env_file_plan(tmp_path)
+        assert plan.returncode == 0
+        assert "this account cannot read it" in paragraph
+        assert "no sha256 tool" not in paragraph
+        assert _report(plan)["envFileOutcome"] == "kept"
+    finally:
+        env_file.chmod(0o600)
+    assert env_file.read_text(encoding="utf-8") == HAND_KEPT_ENV
+
+
+def test_no_sha256_tool_is_still_said_to_be_that(tmp_path):
+    """…and a readable file with no tool to hash it is still `unverifiable`,
+    in its own words."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    env_file = tmp_path / "cluster.env"
+    env_file.write_text(HAND_KEPT_ENV, encoding="utf-8")
+    emptybin = tmp_path / "emptybin"
+    emptybin.mkdir()
+    for tool in ("tr", "cut", "grep", "awk", "printf", "cat", "readlink", "uname", "date",
+                 "head", "sed", "dirname", "basename", "rm", "cp", "mv", "ln", "cmp",
+                 "id", "hostname", "sort", "wc", "mkdir", "chmod"):
+        for folder in ("/usr/bin", "/bin"):
+            real = pathlib.Path(folder) / tool
+            if real.exists():
+                (emptybin / tool).symlink_to(real)
+                break
+    env = {k: v for k, v in os.environ.items() if not k.startswith("STEERLAB_")}
+    env.update({"PATH": str(emptybin), "HOME": str(tmp_path)})
+    proc = subprocess.run(
+        [bash, BOOTSTRAP, "--dry-run", "--env-file", str(env_file),
+         "--env-file-from", str(tmp_path / "rendered.env"),
+         "--env-file-sha256", _sha(RENDERED_ENV), *_replace_flags()],
+        text=True, capture_output=True, check=False, env=env)
+    assert proc.returncode == 1
+    assert _report(proc)["envFileOutcome"] == "unverifiable"
+    assert "environmentFileUnverifiable" in proc.stdout
+    assert "no sha256 tool" in proc.stdout
+
+
+def test_temporary_files_are_removed_when_the_run_is_interrupted(tmp_path):
+    """The script removes its own temporary files on the signals a shell can
+    catch. The run is stopped (SIGTERM, as a scheduler or a closed session
+    sends it) while the render sits under its temporary name: afterwards no
+    temporary file is left, the copy this run made is… still there (the run
+    did not REFUSE; it was stopped), and the installed file is as it was."""
+    marker = tmp_path / "reached"
+    cat = ('if [ "$#" -eq 1 ] && [ "${1##*/}" = "rendered.env" ]; then '
+           f'/bin/cat "$1"; : > "{marker}"; sleep 30; exit 0; fi\n/bin/cat "$@"\n')
+    argv, env, env_file, _ = _materialized_command(
+        tmp_path, sha256=_sha(RENDERED_ENV), pre_existing_env=HAND_KEPT_ENV,
+        extra=_replace_flags(), fakebin={"cat": cat})
+    proc = subprocess.Popen(
+        argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        start_new_session=True)
+    try:
+        deadline = time.time() + 30
+        while not marker.exists() and time.time() < deadline:
+            time.sleep(0.05)
+        assert marker.exists(), "the run never reached the copy of the render"
+        assert list(tmp_path.glob("cluster.env.tmp.*")), "the temporary file was not there"
+        os.killpg(proc.pid, signal.SIGTERM)
+        proc.communicate(timeout=30)
+    finally:
+        if proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+    assert proc.returncode == 143
+    assert list(tmp_path.glob("cluster.env*.tmp.*")) == []
+    assert env_file.read_text(encoding="utf-8") == HAND_KEPT_ENV
+
+
 @pytest.mark.parametrize("flags, needle", [
     (("--replace-env-file",), "requires --env-file-from"),
     (("--env-file-from", "x.env", "--replace-env-file"),
      "requires --expect-installed-env-sha256"),
+    (("--env-file-from", "x.env", "--replace-env-file",
+      "--expect-installed-env-sha256", "00" * 32), "requires --env-file-sha256"),
     (("--env-file-from", "x.env", "--expect-installed-env-sha256", "00" * 32),
      "requires --replace-env-file"),
-    (("--env-file-from", "x.env", "--replace-env-file",
+    (("--env-file-from", "x.env", "--env-file-sha256", "00" * 32, "--replace-env-file",
       "--expect-installed-env-sha256", "not-a-digest"), "64-character sha256"),
     (("--env-file-from", "x.env", "--force"), "--replace-env-file"),
 ])
