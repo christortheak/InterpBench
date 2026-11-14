@@ -341,6 +341,21 @@ import Testing
         #expect(outcome.envelope.error?.repairAction == ScienceFiles.request.repair)
     }
 
+    /// This Mac's local web service answers it as a bad request, as it
+    /// answers every other request in the wrong shape; a refusal stays a 409.
+    @Test func theLocalWebServiceAnswersAMissingFileAsABadRequest() throws {
+        let missing = StudyAuthoringHTTP.failure(ScienceFiles.refusal(
+            ScienceFiles.notFoundCode, "No request file was found at /nowhere/request.json.", ScienceFiles.request))
+        #expect(missing.status == "400 Bad Request")
+        let body = try JSONDecoder().decode([String: JSONValue].self, from: missing.body)
+        #expect(body["code"] == .string("inputFileNotFound"))
+        #expect(body["error"] == .string("No request file was found at /nowhere/request.json."))
+        #expect(body["repairAction"] == .string(ScienceFiles.request.repair))
+        let refused = StudyAuthoringHTTP.failure(DiagnosticWorkspace.Refusal(
+            code: "reportRefused", reason: "This folder holds no report.", repairAction: "Give a run folder."))
+        #expect(refused.status == "409 Conflict")
+    }
+
     /// When the Python client finds the file missing (the app, or the local
     /// web service, named it), its answer keeps the same code here.
     @Test func aMissingFileThePythonClientFindsKeepsItsCode() throws {
