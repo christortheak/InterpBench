@@ -2330,8 +2330,12 @@ public struct ClusterProvisioningOperations: Sendable {
         envFile: String
     ) async -> ClusterBootstrapObservation {
         guard site.isSSHTransport else { return .notApplicable }
+        // The same path word the read of the file uses, so that the two agree
+        // about WHICH file: a path that begins `~/` and holds a space is
+        // found by both, and a file that sources is not then called one that
+        // "is installed and does not source".
         let payload =
-            ". \(ClusterProvisioner.shellQuoted(envFile)) >/dev/null 2>&1 && "
+            ". \(ClusterEnvironmentFileComparison.remotePathWord(envFile)) >/dev/null 2>&1 && "
             + "printf '%s' \"${STEERLAB_PREFIX:-}\""
         let argv = ClusterProvisioner.sshRemoteArgv(
             site: site, remoteWords: ["bash", "-lc", payload])

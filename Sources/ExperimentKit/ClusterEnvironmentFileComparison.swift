@@ -936,7 +936,10 @@ extension ClusterEnvironmentFileComparison {
     /// (`shellQuoted` alone single-quotes a path that holds a space, tilde
     /// included, and the file is then reported absent.)
     static func remotePathWord(_ envFile: String) -> String {
-        guard envFile.hasPrefix("~/") else { return ClusterProvisioner.shellQuoted(envFile) }
+        let quoted = ClusterProvisioner.shellQuoted(envFile)
+        // A word `shellQuoted` leaves bare keeps its tilde live already (the
+        // default path is one), and is passed as it always was.
+        guard envFile.hasPrefix("~/"), quoted != envFile else { return quoted }
         let rest = String(envFile.dropFirst(2))
         return "\"$HOME\"/'" + rest.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }

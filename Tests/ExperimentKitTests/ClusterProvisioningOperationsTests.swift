@@ -900,7 +900,33 @@ struct ClusterProvisioningOperationsTests {
                     ]))
         #expect(
             ClusterEnvironmentFileComparison.readCommand(envFile: "~/steerlab-cluster.env")
-                .hasPrefix(#"f="$HOME"/'steerlab-cluster.env'; "#))
+                .hasPrefix("f=~/steerlab-cluster.env; "))
+    }
+
+    /// The source test and the read name the SAME file. A path that begins
+    /// `~/` and holds a space is one word the remote shell expands as the
+    /// person meant it, in both — so a file that sources is never reported
+    /// as one that "is installed and does not source".
+    @Test func theSourceTestAndTheReadFindTheSamePath() async throws {
+        #expect(
+            ClusterEnvironmentFileComparison.remotePathWord("~/site files/lab.env")
+                == #""$HOME"/'site files/lab.env'"#)
+        #expect(
+            ClusterEnvironmentFileComparison.remotePathWord("~/it's/lab.env")
+                == #""$HOME"/'it'\''s/lab.env'"#)
+        // What was always passed bare still is: the default path, an
+        // absolute path, and one that names $HOME itself.
+        for path in ["~/steerlab-cluster.env", "/work/lab/site.env", "$HOME/site.env"] {
+            #expect(ClusterEnvironmentFileComparison.remotePathWord(path) == path)
+        }
+        let shell = RecordingShell([ClusterShellResult(exitCode: 0, lines: ["/p"])])
+        let observed = await operations(shell).observeBootstrap(
+            site: site(), configuration: onSSHHost(), envFile: "~/site files/lab.env")
+        #expect(observed == .valid(envFile: "~/site files/lab.env", prefix: "/p"))
+        let sourced = try #require(await shell.recordedCalls().first?.last)
+        #expect(sourced.contains("$HOME"))
+        #expect(sourced.contains("site files/lab.env"))
+        #expect(!sourced.contains("~/site files"), "a quoted tilde is not the home folder")
     }
 
     /// The read is made of the path the plan is FOR. With `--env-file`, that
