@@ -268,6 +268,64 @@ def test_the_runner_verb_that_reads_a_request_document_says_the_same(tmp_path, m
     assert refused['error']['repairAction'] == science_files.ACTION_REQUEST.repair
 
 
+def test_the_runner_verbs_that_read_a_request_file_say_the_same(tmp_path, monkeypatch, capsys):
+    """`runner science-plan` and `runner science-submit` read a request file
+    too. A missing one was `usage` (64) with Python's `[Errno 2] ...` in the
+    sentence; it is the family's `inputFileNotFound` (66), as on the Mac,
+    whose `remote science-plan` has always answered 66 for it."""
+    root = tmp_path / 'workspace'
+    root.mkdir()
+    monkeypatch.chdir(tmp_path)
+    for verb, extra in (('science-plan', []), ('science-submit', ['--plan-sha256', 'a' * 64])):
+        code, refused = cli(capsys, '--root', str(root), 'runner', verb, 'requests/none.json',
+                            '--runner', 'http://127.0.0.1:9', *extra)
+        assert (code, refused['state'], refused['error']['code']) == (66, 'notFound', 'inputFileNotFound'), refused
+        assert refused['error']['reason'] == (
+            'No request file was found at requests/none.json (looked for at '
+            f"{tmp_path.resolve() / 'requests/none.json'}).")
+        assert 'Errno' not in refused['error']['reason']
+        assert refused['error']['repairAction'] == science_files.RUNNER_REQUEST.repair
+        assert 'localRequestPath' in refused['error']['repairAction']
+    # A file that is there and is not JSON keeps this verb's code, and says which file.
+    (tmp_path / 'broken.json').write_text('{bad')
+    code, refused = cli(capsys, '--root', str(root), 'runner', 'science-plan', 'broken.json',
+                        '--runner', 'http://127.0.0.1:9')
+    assert (code, refused['state'], refused['error']['code']) == (64, 'blocked', 'usage'), refused
+    assert refused['error']['reason'].startswith('The request file is not valid JSON (')
+    assert refused['error']['repairAction'] == 'Correct the JSON in the request file, then run the command again.'
+
+
+def test_bytes_no_json_reader_can_decode_are_said_in_words():
+    """`json.loads` raises a `ValueError` that is not a `JSONDecodeError` for
+    bytes it cannot decode. The sentence then has no line or column to give."""
+    with pytest.raises(science_files.NotJSON) as caught:
+        science_files.loads(b'\x80{"a": 1}', science_files.REQUEST)
+    assert str(caught.value) == (
+        'The request file is not valid JSON (its bytes are not text a JSON reader can decode).')
+    assert caught.value.repair_action == 'Correct the JSON in the request file, then run the command again.'
+
+
+def test_the_folder_a_lens_is_copied_from_is_read_from_the_current_directory(tmp_path, monkeypatch, capsys):
+    """`science lens-copy --from <folder>` is a typed path like the others:
+    the folder handed on is the caller's directory joined to what was typed,
+    with two dots left for the operating system."""
+    root = tmp_path / 'workspace'
+    root.mkdir()
+    here = tmp_path / 'somewhere' / 'current'
+    here.mkdir(parents=True)
+    monkeypatch.chdir(here)
+    seen = {}
+
+    def captured(action, payload):
+        seen.update(action=action, payload=payload)
+        return {'changed': False}
+    monkeypatch.setattr(diagnostic_commands, 'bridge_action', captured)
+    # The copy itself is not run: what matters here is the request it is given.
+    cli(capsys, '--root', str(root), 'science', 'lens-copy', 'custom-lens-abc', '--from', '../first')
+    assert seen['action'] == 'lens-copy'
+    assert seen['payload']['fromWorkspace'] == f'{here.resolve()}/../first'
+
+
 # --- a file that is not there, or cannot be read ----------------------------------
 
 
@@ -790,6 +848,14 @@ def test_a_roster_that_does_not_validate_is_refused_as_the_mac_refuses_it(tmp_pa
     code, failed = cli(capsys, '--root', str(root), 'science', 'custody')
     assert (code, failed['state'], failed['error']['code']) == (70, 'failed', 'verbFailed')
 
+    # And only a roster's own classes: anything else an SAE verb raises is a
+    # failure, as it was, and is never dressed as "correct the roster".
+    def fails(*_):
+        raise RuntimeError('a programming error')
+    monkeypatch.setattr(diagnostic_commands, 'bridge_action', fails)
+    code, failed = cli(capsys, '--root', str(root), 'science', 'sae-check', 'prompts/roster.json')
+    assert (code, failed['state'], failed['error']['code']) == (70, 'failed', 'verbFailed')
+
 
 def test_custody_refusals_keep_the_custody_sentence_on_both_clients(tmp_path, monkeypatch, capsys):
     root = tmp_path / 'workspace'
@@ -964,6 +1030,15 @@ def test_the_workspace_route_still_fails_for_what_is_not_a_refusal(route, monkey
     monkeypatch.setattr(diagnostic_commands, 'workspace_action', raises)
     with pytest.raises(CandidateManifestError):
         route.post('custody')
+
+    # Any other exception from an SAE action is the server error it was, too:
+    # the handler answers a roster's own classes and nothing else.
+    def fails(*_):
+        raise RuntimeError('a programming error')
+    monkeypatch.setattr(diagnostic_commands, 'workspace_action', fails)
+    for action in ('sae-check', 'sae-show', 'sae-pin-plan', 'sae-pin'):
+        with pytest.raises(RuntimeError):
+            route.post(action, path='prompts/roster.json')
 
 
 def test_no_other_route_of_the_engine_uses_the_chooser():

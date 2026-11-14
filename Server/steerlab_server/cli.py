@@ -1431,7 +1431,8 @@ _PROFILE_USAGE = "usage: steerlab-server profile show|validate [--json]\n"
 
 
 def _profile(args: list[str]) -> int:
-    from .api.profile import ServerProfile, capability_snapshot, validate_profile
+    from .api.profile import (
+        ServerProfile, capability_snapshot, validate_profile, with_capabilities_check)
     if _help_requested(args):
         sys.stdout.write(_PROFILE_USAGE)
         return 0
@@ -1445,7 +1446,10 @@ def _profile(args: list[str]) -> int:
         # and, for a warning or a failure, its repair. The text form prints
         # one line for each check, as it always has, and the repair on the
         # line under a check that did not pass.
-        report = validate_profile()
+        # The command also asks whether the engine can describe itself to a
+        # client. It used to find that out by printing the capability
+        # snapshot first, and failed with a traceback when it could not.
+        report = with_capabilities_check(validate_profile())
         if "--json" in args:
             print(json.dumps(report, indent=2, sort_keys=True))
         else:

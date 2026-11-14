@@ -1,6 +1,5 @@
 """Portable adapters for reviewed diagnostic submission and explicit recovery."""
 import json
-from pathlib import Path
 from ..cli_envelope import CLIResult
 
 
@@ -13,10 +12,21 @@ def run(client, invocation, common):
         raise ClientRefusal(code='usage', reason='Supply exactly one request file or job ID.', repair_action=f'steerlab runner {verb} --help')
     value = invocation.positionals[0] if invocation.positionals else None
     if verb.startswith('science-'):
+        # The request file is read as every other file a science verb is
+        # given by its path: a file that is not there, or cannot be read, is
+        # said in words, with the path as typed and the path that was looked
+        # for (`inputFileNotFound`, 66), where this said Python's
+        # `[Errno 2] ...`. A file that is not JSON keeps this verb's `usage`.
+        from . import science_files
         try:
-            request = json.loads(Path(value).read_text())
-        except (OSError, ValueError) as exc:
-            raise ClientRefusal(code='usage', reason=f'Cannot read diagnostic request: {exc}', repair_action='Supply a JSON document with operation and parameters.') from exc
+            request = science_files.loads(
+                science_files.read_bytes(value, science_files.RUNNER_REQUEST),
+                science_files.RUNNER_REQUEST)
+        except science_files.FileRefusal as exc:
+            raise ClientRefusal(code=exc.code, state=science_files.STATE, reason=str(exc),
+                                repair_action=exc.repair_action) from exc
+        except science_files.NotJSON as exc:
+            raise ClientRefusal(code='usage', reason=str(exc), repair_action=exc.repair_action) from exc
         gpu_type, walltime = invocation.one('--gpu-type'), invocation.one('--walltime')
         document = (client.scientific_plan(request, gpu_type, walltime) if verb == 'science-plan'
                     else client.scientific_submit(request, invocation.one('--plan-sha256'), gpu_type, walltime))

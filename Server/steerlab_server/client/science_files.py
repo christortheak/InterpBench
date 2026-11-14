@@ -82,6 +82,11 @@ CORPUS_SPEC = Role('corpus specification', 'of the corpus specification (JSON).'
 ANSWERS = Role('answers file',
                'of the answers file (JSON): `science interview <operation>` shows the questions and fields '
                'it answers.')
+#: ``runner science-plan`` and ``runner science-submit``: the request file a
+#: publication printed, or the note of a staged request.
+RUNNER_REQUEST = Role('request file',
+                      'of the request file: `science publish` prints it as requestFile, and `runner '
+                      'science-stage` prints the note of a staged request as localRequestPath.')
 #: ``science-call --request``.
 ACTION_REQUEST = Role('request document',
                       'of the request document (JSON) for this action: `science operation <operation>` '

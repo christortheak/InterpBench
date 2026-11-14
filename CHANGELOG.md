@@ -211,7 +211,7 @@ migration that rewrites frozen bytes.
     sentences, and the text output prints each as an `ADVISORY:` line. The
     same holds on every verb that runs the validation and reports the layer:
     `cluster status --refresh`, `cluster diagnose`, `cluster ensure`, and
-    `cluster connect`. (`cluster plan` runs nothing, so from the command line
+    `cluster connect`. (`cluster plan` does not run the validation, so from the command line
     its layer is `notRun` and it has no finding to name.) The two
     environment-file advisories of issue #18 are entries of `advisoryDetails`
     too, with the layer `environmentFile` and the codes `environmentFileDrift`
@@ -273,7 +273,11 @@ migration that rewrites frozen bytes.
   - **The service role is checked.** `profile validate` fails, with a
     repair, for a `STEERLAB_SERVICE_ROLE` other than `runner` or `workbench`
     (the new check `serviceRole`). The engine refuses to start with such a
-    role, and the validation had stopped saying so.
+    role, and the validation had stopped saying so. For the same reason the
+    command `steerlab-server profile validate` fails, with the check
+    `capabilities` and a repair, when the engine cannot build the description
+    of itself that every client asks for (an upload limit that is not a
+    number, for one). The check is in the report only when it fails.
   - **The four scheduler-command checks have the same names at every site.**
     They were named for the command that was looked for (`slurm:sbatch`, or
     `slurm:<wrapper>` at a site that declares one). They are now
@@ -389,9 +393,16 @@ migration that rewrites frozen bytes.
     answers `notFound` (exit 66), as a missing file does everywhere else on
     the command line, with the code `inputFileNotFound`, or
     `inputFileUnreadable` for a folder, a pipe or a device, a file that may
-    not be read, or a file that is not text. The repair says what to give;
-    for a request file, the path `science publish` printed. A pipe or a
-    device is refused without being opened.
+    not be read, or a settings, corpus specification, or answers file that
+    is not text. (A request file is read as JSON, so one that is not text is
+    "not valid JSON", `diagnosticTransportRefused`, exit 65.) The repair says
+    what to give; for a request file, the path `science publish` printed. A
+    pipe or a device is refused without being opened. `runner science-plan`
+    and `runner science-submit` on the Python client answer the same for
+    their request file, where they answered `usage` (exit 64) with Python's
+    `[Errno 2]` sentence. Where an engine's own route finds the file missing
+    and the client relays its answer (`runner science-call`), the code is
+    `inputFileNotFound` and the exit is the relayed refusal's, 65.
   - **Repairs that fit.** Every refusal in this family that named no repair
     of its own carried one sentence, about keeping the originals of a remote
     archive until custody verifies. That sentence now stays on the commands

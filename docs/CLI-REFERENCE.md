@@ -4951,7 +4951,10 @@ site. The four scheduler commands are `slurm:submit`, `slurm:query`,
 `slurm:accounting`, and `slurm:cancel`, whatever the commands are called (the
 message names the command); before 0.9.25 they were named for the command.
 `serviceRole` (0.9.25) fails for a `STEERLAB_SERVICE_ROLE` other than `runner`
-or `workbench`, which the engine refuses to start with. Two checks that warned
+or `workbench`, which the engine refuses to start with. `capabilities`
+(0.9.25) is in the command's report only when it fails: the engine could not
+build the description of itself that every client asks for, because a setting
+it reads cannot be used as written. Two checks that warned
 on every cluster site now pass and say what is so: `auth`, where
 `STEERLAB_AUTH_MODE` is not set (the site's environment file never sets it; the
 controller job runs in token mode, and `serve` chooses it by default), and

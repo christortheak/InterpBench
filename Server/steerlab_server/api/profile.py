@@ -745,8 +745,9 @@ def validate_profile(profile: ServerProfile | None = None) -> dict[str, Any]:
                     "missing or empty, so make a token on the site, only "
                     "where there is none: `[ -s \"$HOME/.steerlab-token\" ] "
                     "|| (umask 077 && openssl rand -hex 32 > "
+                    "\"$HOME/.steerlab-token\" && chmod 600 "
                     "\"$HOME/.steerlab-token\")`, naming that other file in "
-                    "both places where the profile names one. The command "
+                    "all three places where the profile names one. The command "
                     "leaves a token that is already there as it is. A "
                     "controller that is already running keeps the token it "
                     "started with until it next starts. After making a new "
@@ -1117,6 +1118,52 @@ def validate_profile(profile: ServerProfile | None = None) -> dict[str, Any]:
         "profile": profile.to_dict(),
         "checks": checks,
     }
+
+
+def with_capabilities_check(report: dict[str, Any]) -> dict[str, Any]:
+    """``report``, with one more failed check, ``capabilities``, when this
+    engine cannot build the snapshot its capabilities route sends to every
+    client. When it can, the report is returned as it is.
+
+    A setting the snapshot cannot read (a size that is not a number, for
+    one) makes that route fail for every client that connects. Until 0.9.25
+    ``steerlab-server profile validate`` built the snapshot before it
+    validated, so such a setting ended the command with a traceback and a
+    failed bootstrap step; the command no longer prints the snapshot, so the
+    question is asked here, as a check with a repair. It is the command's
+    check and not ``validate_profile``'s: a running engine that answers its
+    validation route has already built the snapshot, and building it costs a
+    second or more where the engine's libraries have not been loaded.
+
+    A service role the engine refuses is why the snapshot would raise, and it
+    is already a failure of its own, so it is not said twice."""
+    checks = list(report["checks"])
+    if any(c["name"] == "serviceRole" and c["status"] == "fail" for c in checks):
+        return report
+    try:
+        capability_snapshot()
+    except Exception as exc:  # noqa: BLE001 - whatever it raises is the finding
+        checks.append({
+            "name": "capabilities", "status": "fail",
+            "message": ("this engine cannot describe itself to a client: building "
+                        f"its capability snapshot raised {type(exc).__name__}: {exc}"),
+            "repair": (
+                "A setting this engine reads cannot be used as it is written, "
+                "and the engine's capabilities route fails the same way for "
+                "every client. Find the value the message quotes among the "
+                "STEERLAB_ variables where this engine is started (`env | grep "
+                "STEERLAB_` lists them in that shell), correct it there, or in "
+                "the site profile field that renders it, and run the validation "
+                "again."),
+        })
+    else:
+        # A guard, not a line of every report: a working engine's report is
+        # the validation's own, check for check.
+        return report
+    failures = sum(1 for c in checks if c["status"] == "fail")
+    warnings = sum(1 for c in checks if c["status"] == "warn")
+    return {**report, "checks": checks, "failures": failures,
+            "warnings": warnings, "ok": failures == 0}
 
 
 def _lens_library_unwritable(path: str) -> tuple[str, str]:

@@ -288,7 +288,8 @@ def test_the_token_repair_says_where_the_token_comes_from_and_what_follows(
     # The command writes only where there is no token, and names one file.
     assert _token_command(repair) == (
         '[ -s "$HOME/.steerlab-token" ] || '
-        '(umask 077 && openssl rand -hex 32 > "$HOME/.steerlab-token")')
+        '(umask 077 && openssl rand -hex 32 > "$HOME/.steerlab-token" '
+        '&& chmod 600 "$HOME/.steerlab-token")')
     assert repair.count("openssl") == 1
 
 
@@ -319,10 +320,13 @@ def test_the_token_command_leaves_a_token_that_exists_as_it_is(
     run()
     assert token.read_text() == "the-token-the-mac-already-holds\n"
     assert token.stat().st_mtime_ns == before
-    # An empty file is what the environment file reads as no token: filled.
+    # An empty file is what the environment file reads as no token: filled,
+    # and readable by this account only, whatever mode the empty file had.
     token.write_text("")
+    token.chmod(0o644)
     run()
     assert re.fullmatch(r"[0-9a-f]{64}\n", token.read_text())
+    assert token.stat().st_mode & 0o077 == 0
     # No file: made, and readable by this account only.
     token.unlink()
     run()
@@ -452,6 +456,56 @@ def test_a_service_role_the_engine_refuses_fails_the_validation(
     assert json.loads(capsys.readouterr().out)["ok"] is False
     # `serve` refuses the same role, before it does anything else.
     assert cli.main(["serve"]) == 64
+
+
+def test_a_setting_the_capability_snapshot_cannot_read_fails_the_command(
+        site, monkeypatch, capsys):
+    """`profile validate` used to build the capability snapshot before it
+    validated, so a setting the snapshot cannot read (here an upload limit
+    that is not a number) ended the command with a traceback, and the
+    bootstrap's own validation step failed. The command no longer prints the
+    snapshot. Without this check it answered "0 failure(s)" and exit 0 for an
+    engine whose capabilities route then fails for every client."""
+    from steerlab_server.api.profile import capability_snapshot
+    monkeypatch.setenv("STEERLAB_MAX_UPLOAD_BYTES", "8GiB")
+    with pytest.raises(ValueError):
+        capability_snapshot()
+    # The validation itself builds no snapshot, so its own report is as it was.
+    assert not [c for c in validate_profile()["checks"] if c["name"] == "capabilities"]
+
+    assert cli.main(["profile", "validate", "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["ok"] is False and report["failures"] == 1
+    [check] = [c for c in report["checks"] if c["name"] == "capabilities"]
+    assert check["status"] == "fail"
+    assert "8GiB" in check["message"] and "ValueError" in check["message"]
+    assert check["repair"].startswith(
+        "A setting this engine reads cannot be used as it is written")
+    assert "env | grep STEERLAB_" in check["repair"]
+
+    assert cli.main(["profile", "validate"]) == 1
+    text = capsys.readouterr().out
+    assert "FAIL capabilities: this engine cannot describe itself to a client" in text
+    assert "     repair: A setting this engine reads cannot be used as it is written" in text
+    assert text.rstrip().endswith("1 failure(s), 0 warning(s)")
+
+
+def test_an_engine_that_can_describe_itself_adds_no_check_and_a_refused_role_is_said_once(
+        site, monkeypatch, capsys):
+    """The check is a guard: it is in the report only when the snapshot
+    cannot be built, so the report of a working engine is the validation's
+    own, check for check."""
+    assert cli.main(["profile", "validate", "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert not [c for c in report["checks"] if c["name"] == "capabilities"]
+    assert report == validate_profile()
+    # A role the engine refuses is why the snapshot would raise. It is a
+    # failure of its own, and it is not counted twice.
+    monkeypatch.setenv("STEERLAB_SERVICE_ROLE", "controller")
+    assert cli.main(["profile", "validate", "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["failures"] == 1
+    assert not [c for c in report["checks"] if c["name"] == "capabilities"]
 
 
 @pytest.mark.parametrize("role", ["runner", "workbench", None])
