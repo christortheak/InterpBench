@@ -472,13 +472,24 @@ struct ProfileValidationReading: Sendable, Equatable {
             : "its output could not be read as a report (its output ended: \(tail))"
     }
 
+    /// The last three lines that say anything, each cut to a length a person
+    /// can read. A line of an error is short. A line of a report cut short is
+    /// a whole repair, well over a thousand characters, and three of them in
+    /// a message that is itself repeated in `advisories` buried the finding.
     private static func lastLines(_ outputLines: [String]) -> String {
         outputLines
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
             .suffix(3)
+            .map { line in
+                line.count > quotedLineLimit
+                    ? String(line.prefix(quotedLineLimit)) + "…" : line
+            }
             .joined(separator: " | ")
     }
+
+    /// The most of one output line that a finding's message quotes.
+    static let quotedLineLimit = 120
 
     static let didNotReportCode = "profileValidateDidNotReport"
     static let unreadableCode = "profileValidateUnreadable"

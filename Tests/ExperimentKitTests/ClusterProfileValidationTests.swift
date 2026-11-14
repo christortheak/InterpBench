@@ -416,6 +416,12 @@ struct ClusterValidateOperationTests {
                 + "not be read as a report (its output ended: "))
         #expect(finding.message.hasSuffix(
             "), so its warnings, if it had any, are not known"))
+        // The lines it quotes are a report's, and one such line is a whole
+        // repair, well over a thousand characters. Each is cut, so that the
+        // finding can still be read (the message is also in `advisories`).
+        #expect(lines.suffix(3).contains { $0.count > 1000 })
+        #expect(finding.message.count < 600)
+        #expect(finding.message.contains("… | "))
         #expect(!result.outcome.message.contains("passed"))
         #expect(result.outcome.message == finding.message)
         #expect(finding.repairAction?.hasPrefix(
