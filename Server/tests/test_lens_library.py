@@ -206,7 +206,10 @@ def test_capabilities_say_whether_lenses_are_kept_and_how_large_a_part_may_be(si
     # `profile validate` says why, and only for a folder the site declared.
     from steerlab_server.api.profile import validate_profile
     (check,) = [c for c in validate_profile()['checks'] if c['name'] == 'lensLibraryRoot']
-    assert check['status'] == 'warn' and 'cannot be written' in check['message']
+    # (Which of the four ways the folder cannot be written, each with its own repair, is in
+    # `test_profile_validate_repairs.py`; this is the one where something above it is a file.)
+    assert check['status'] == 'warn' and 'cannot be created' in check['message']
+    assert '`lensLibrary.available` is false' in check['message']
     monkeypatch.setenv('STEERLAB_LENS_LIBRARY_ROOT', str(site.root / 'not-yet-made' / 'lenses'))
     (check,) = [c for c in validate_profile()['checks'] if c['name'] == 'lensLibraryRoot']
     assert check['status'] == 'ok' and capability_snapshot()['lensLibrary']['available'] is True
