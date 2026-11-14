@@ -1790,7 +1790,7 @@ public struct ClusterProvisioningOperations: Sendable {
         // below, because a job that is already submitted outlives the plan it
         // was submitted for: the profile may have changed since.
         var pending: ClusterPendingBootstrapJob?
-        if configuration.bootstrapExecutionTarget == .slurmBatch, !forceNewJob,
+        if Self.looksForAPendingBootstrapJob(configuration, forceNewJob: forceNewJob),
             let journal, let siteID
         {
             pending = journal.pendingBootstrapJob(forSite: siteID)
@@ -1913,6 +1913,16 @@ public struct ClusterProvisioningOperations: Sendable {
                         : "bootstrap step(s) failed: \(failed)",
                     transcript: transcript, exitCode: result.exitCode)),
             site: site, configuration: configuration, envFile: envFile)
+    }
+
+    /// Whether `bootstrapApply` looks for a pending bootstrap job before it
+    /// does anything else: only where the bootstrap is a scheduler job, and
+    /// not when a new job is forced. `ensure` asks the same question before
+    /// it supplies a pending job's plan hash, so that the two agree.
+    static func looksForAPendingBootstrapJob(
+        _ configuration: ClusterProvisioningConfiguration, forceNewJob: Bool = false
+    ) -> Bool {
+        configuration.bootstrapExecutionTarget == .slurmBatch && !forceNewJob
     }
 
     /// Say what became of the environment file (public issue #18).

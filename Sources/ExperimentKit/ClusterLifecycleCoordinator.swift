@@ -285,8 +285,15 @@ public actor ClusterLifecycleCoordinator {
             // Otherwise: prefer this invocation's own plan hash, and fall
             // back to the newest durable one so a review from an earlier
             // process still counts.
+            //
+            // The pending job's hash is taken only where the operation itself
+            // looks for a pending job (a scheduler job). Where it does not,
+            // an open record's hash would be refused as a stale plan on
+            // every `ensure`, and this invocation's own plan is the one to
+            // apply.
             let pendingJobPlanHash =
-                operationStore.pendingBootstrapJob(forSite: site.id)?.planHash
+                ClusterProvisioningOperations.looksForAPendingBootstrapJob(configuration)
+                ? operationStore.pendingBootstrapJob(forSite: site.id)?.planHash : nil
             let reviewed = pendingJobPlanHash
                 ?? record.bootstrapPlanHash
                 ?? reviewedBootstrapPlanHash

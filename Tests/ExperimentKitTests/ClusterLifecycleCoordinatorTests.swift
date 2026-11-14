@@ -201,7 +201,8 @@ struct ClusterLifecycleCoordinatorTests {
         profile: ClusterSiteProfile? = nil,
         storedToken: String? = nil,
         tunnel: ClusterTunnelObservation = .absent,
-        endpoint: FakeEndpointProbe = FakeEndpointProbe()
+        endpoint: FakeEndpointProbe = FakeEndpointProbe(),
+        bootstrapTarget: BootstrapExecutionTarget = .slurmBatch
     ) throws -> Harness {
         let root = try temporaryDirectory(name)
         let payloadRoot = root.appending(component: "payload")
@@ -227,7 +228,7 @@ struct ClusterLifecycleCoordinatorTests {
 
         var configuration = ClusterProvisioningConfiguration()
         configuration.localPayloadPath = payloadRoot.path
-        configuration.bootstrapExecutionTarget = .slurmBatch
+        configuration.bootstrapExecutionTarget = bootstrapTarget
         configuration.bootstrapJobPartition = "batch"
 
         let operations = ClusterProvisioningOperations(shell: shell, secrets: secrets)
@@ -595,6 +596,52 @@ struct ClusterLifecycleCoordinatorTests {
         if case .unknown = observed.controller {} else {
             Issue.record("an unattributable host file must not read absent")
         }
+    }
+
+    // MARK: A bootstrap that is not a scheduler job
+
+    /// **Second review 5.** Where the bootstrap is not a scheduler job, the
+    /// operation does not look for a pending job, so `ensure` must not
+    /// supply an open record's plan hash: it was refused as a stale plan on
+    /// every `ensure`. Its own plan is applied, as before the first round.
+    @Test func ensureAppliesItsOwnPlanWhereTheBootstrapIsNotASchedulerJob() async throws {
+        let harness = try makeHarness("ensure-ssh-host", bootstrapTarget: .sshHost)
+        await scriptHealthySite(harness)
+        await harness.shell.on("STEERLAB_PREFIX", exit: 1)
+        await harness.shell.on("STEERLAB_RENDERED_ENV_EOF", exit: 0)
+        // The run itself, on the SSH host, and then the dry run, which is
+        // registered last so that it keeps its own answer.
+        await harness.shell.on(
+            "bootstrap.sh", exit: 0,
+            lines: [#"{"ok":true,"steps":{"condaDetect":"ok"},"envFile":"/e","prefix":"/p"}"#])
+        await harness.shell.on(
+            "--dry-run", exit: 0,
+            lines: [#"{"ok":true,"steps":{"condaDetect":"planned"},"envFile":"/e","prefix":"/p"}"#])
+        // An open record that names a plan hash: this site was bootstrapped
+        // through a scheduler job once, and its target has changed since.
+        try harness.operationStore.recordPendingBootstrapJob(
+            ClusterPendingBootstrapJob(
+                siteID: "test-cluster", jobID: "4242",
+                statusFile: "/scratch/me/ws/b.status", planHash: "the-earlier-plan",
+                submittedAt: Date(timeIntervalSince1970: 900)))
+
+        let result = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .bootstrapped, permissions: [.bootstrap])
+        #expect(result.step == .bootstrapApply)
+        let record = try #require(
+            harness.operationStore.records(forSite: "test-cluster")
+                .first { $0.operationID == result.operationID })
+        #expect(record.failureCode == nil, "refused as \(record.failureCode ?? "")")
+        let step = try #require(record.steps.first { $0.step == .bootstrapApply })
+        #expect(step.status == .succeeded, "\(step.message)")
+        #expect(step.message.hasPrefix("bootstrap ok"))
+        // The bootstrap ran once, on the host, and no job was probed.
+        let runs = await harness.shell.joinedCalls().filter {
+            $0.contains("bootstrap.sh") && !$0.contains("--dry-run")
+                && !$0.contains("STEERLAB_RENDERED_ENV_EOF")
+        }
+        #expect(runs.count == 1)
+        #expect(await harness.shell.callCount(containing: "--status") == 0)
     }
 
     // MARK: Idempotence
