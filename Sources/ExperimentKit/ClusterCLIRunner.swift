@@ -1080,8 +1080,27 @@ public struct ClusterCLIRunner: Sendable {
             invocation, site: site, step: .validate, target: .validated,
             outcome: outcome.outcome)
         envelope.layers = [
-            .init(layer: "profileValidation", state: outcome.observation.summary)
+            .init(
+                layer: ClusterCLIEnvelope.profileValidationLayer,
+                state: outcome.observation.summary)
         ]
+        // Every warning and every failure, each with the engine's check name
+        // and its repair (public issue #19): the layer used to say `warn (5)`
+        // beside an empty `advisories`.
+        envelope.attach(validation: outcome.observation, siteID: site.id)
+        if envelope.error != nil,
+            outcome.observation.findings.contains(where: {
+                $0.severity == .failure && $0.repairAction != nil
+            })
+        {
+            // The failure's own repair is what to carry out. The general
+            // "inspect the failing layer" would send the reader to a report
+            // that says less than this one.
+            envelope.error?.repairAction =
+                "carry out the repair of each failure listed in advisoryDetails "
+                + "(printed as ADVISORY lines without --json), then run "
+                + "`steerlab-cli cluster validate --site \(site.id)` again"
+        }
         return envelope
     }
 
@@ -1609,6 +1628,18 @@ extension ClusterCLIEnvelope {
         copy.command = command.map { $0.map(redact) }
         copy.planTranscript = planTranscript.map { $0.map(redact) }
         copy.blockers = blockers.map { $0.map(redact) }
+        // A validation finding quotes paths on the site, which name the
+        // account as surely as a home path does.
+        copy.advisories = advisories.map { $0.map(redact) }
+        copy.advisoryDetails = advisoryDetails.map {
+            $0.map { advisory in
+                var updated = advisory
+                updated.message = redact(advisory.message)
+                updated.repairAction = advisory.repairAction.map(redact)
+                updated.path = advisory.path.map(redact)
+                return updated
+            }
+        }
         copy.layers = layers.map {
             $0.map { Layer(layer: $0.layer, state: redact($0.state)) }
         }

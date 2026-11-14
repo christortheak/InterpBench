@@ -170,7 +170,24 @@ public actor ClusterLifecycleCoordinator {
             lastStep = next.step
             if let updated = outcome.site { currentSite = updated }
             try? operationStore.save(record)
-            if !outcome.succeeded { break }
+            if !outcome.succeeded {
+                // A validation that ran and did not pass is a fact about the
+                // site, and the result has to carry it (public issue #19).
+                // Without this the result kept the observation made BEFORE
+                // the step, and said the profile "has not been validated yet"
+                // of a validation that had just failed, with nothing naming
+                // what failed. No new remote command: the answer is the one
+                // the step just recorded.
+                if next.step == .validate,
+                    recordedValidationProfileHash == currentSite.profileHash
+                {
+                    observed.profileValidation = recordedValidation
+                    plan = ClusterLifecyclePlanner.plan(
+                        site: currentSite.profile, observed: observed, target: target,
+                        permissions: permissions)
+                }
+                break
+            }
 
             observed = await observe(site: currentSite)
             plan = ClusterLifecyclePlanner.plan(

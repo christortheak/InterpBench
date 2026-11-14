@@ -207,11 +207,15 @@ public enum ClusterLifecyclePlanner {
                 step: .validate,
                 reason: "the remote profile validated cleanly for this site profile",
                 gating: .satisfied)
-        case .warn(let messages):
+        case .warn(let findings):
+            // Which checks, not only how many: the envelope's advisories
+            // carry each one with its repair (public issue #19).
             return ClusterLifecycleTransition(
                 step: .validate,
-                reason: "the remote profile validated with \(messages.count) "
-                    + "warning(s) — not blocking",
+                reason: "the remote profile validated with \(findings.count) "
+                    + "warning(s) ("
+                    + findings.map(\.code).joined(separator: ", ")
+                    + ") — not blocking",
                 gating: .satisfied)
         case .notRun:
             return ClusterLifecycleTransition(
@@ -219,11 +223,13 @@ public enum ClusterLifecyclePlanner {
                 reason: "the remote profile has not been validated for this site "
                     + "profile yet",
                 gating: ClusterTransitionGating(isReadOnly: true))
-        case .fail(let messages):
+        case .fail(let findings):
+            let failures = findings.filter { $0.severity == .failure }
             return ClusterLifecycleTransition(
                 step: .validate,
-                reason: "the remote profile last validated with failures "
-                    + "(\(messages.prefix(2).joined(separator: " · "))) — re-check it",
+                reason: "the remote profile last validated with failures ("
+                    + failures.prefix(2).map(\.engineLine).joined(separator: " · ")
+                    + ") — re-check it",
                 gating: ClusterTransitionGating(isReadOnly: true))
         }
     }

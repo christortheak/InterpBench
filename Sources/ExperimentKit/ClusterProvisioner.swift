@@ -2705,20 +2705,24 @@ public final class ClusterProvisioner {
         return sshRemoteArgv(site: site, remoteWords: words)
     }
 
-    /// `bash -lc '. <envFile> && <bin> profile validate'` — the same pattern
-    /// bootstrap.sh prints. Uses the env prefix's own binary when a bootstrap
-    /// report supplied one. Without one (a fresh app session a day later has
-    /// no memory of the prefix), the fallback prefers `$STEERLAB_PREFIX` from
-    /// the just-sourced env file, then bare PATH — a bare-only fallback
-    /// failed live 2026-07-17 against an env file that predates the PATH
-    /// export.
+    /// `bash -lc '. <envFile> && <bin> profile validate --json'` — the same
+    /// pattern bootstrap.sh prints, asking for the machine report. Uses the
+    /// env prefix's own binary when a bootstrap report supplied one. Without
+    /// one (a fresh app session a day later has no memory of the prefix), the
+    /// fallback prefers `$STEERLAB_PREFIX` from the just-sourced env file,
+    /// then bare PATH — a bare-only fallback failed live 2026-07-17 against an
+    /// env file that predates the PATH export.
+    ///
+    /// `--json` is what carries each check's repair (public issue #19). An
+    /// engine that does not know the flag ignores it and prints its text
+    /// lines, which `ProfileValidationReading` reads instead.
     nonisolated static func validateArgv(
         site: ClusterSiteProfile, envFile: String, prefix: String?
     ) -> [String] {
         let binary =
             prefix.map { "\($0)/bin/steerlab-server" }
             ?? "${STEERLAB_PREFIX:+$STEERLAB_PREFIX/bin/}steerlab-server"
-        let payload = ". \(envFile) && \(binary) profile validate"
+        let payload = ". \(envFile) && \(binary) profile validate --json"
         return sshRemoteArgv(site: site, remoteWords: ["bash", "-lc", payload])
     }
 

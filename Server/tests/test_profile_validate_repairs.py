@@ -25,6 +25,7 @@ from pathlib import Path
 
 import pytest
 
+import golden_files
 from steerlab_server import cli
 from steerlab_server.api import profile as profile_module
 from steerlab_server.api import site_environment
@@ -532,3 +533,60 @@ def test_a_passing_validation_exits_zero_and_prints_no_repair(site, capsys):
     assert cli.main(["profile", "validate"]) == 0
     out = capsys.readouterr().out
     assert "repair:" not in out and out.splitlines()[-1] == "0 failure(s), 0 warning(s)"
+
+
+# --- the report the Mac client reads ------------------------------------------
+
+CROSS_ENGINE_FIXTURE = os.path.join(
+    golden_files.REPO, "Tests", "Fixtures", "cross-engine",
+    "profile-validate-report.json")
+
+#: A cluster site that declares almost nothing, on paths no machine has, so
+#: the report is the same wherever it is made.
+_FIXTURE_ENVIRONMENT = {
+    "STEERLAB_SERVER_PROFILE": "cluster",
+    "STEERLAB_EXECUTOR": "slurm",
+    "STEERLAB_ROOT": "/steerlab-fixture-site/workspace",
+    "STEERLAB_METADATA_ROOT": "/steerlab-fixture-site/metadata",
+    "STEERLAB_ARCHIVE_ROOT": "/steerlab-fixture-site/archive",
+    "STEERLAB_PURGE_DAYS": "30",
+    **_ABSENT_COMMANDS,
+}
+
+
+def test_the_report_the_mac_client_reads_is_the_committed_one(
+        site, monkeypatch, capsys):
+    """`Tests/Fixtures/cross-engine/profile-validate-report.json` is what
+    `steerlab-cli cluster validate` is tested against (Swift twin:
+    `ClusterProfileValidationTests`): the report as `--json` prints it, and
+    the same report as the text form prints it, which the Mac client
+    reproduces for a transcript. A change to either form fails here until the
+    fixture, and so the Swift suite, has seen it."""
+    for name, value in _FIXTURE_ENVIRONMENT.items():
+        monkeypatch.setenv(name, value)
+    assert cli.main(["profile", "validate", "--json"]) == 1
+    printed = capsys.readouterr().out
+    assert cli.main(["profile", "validate"]) == 1
+    text = capsys.readouterr().out
+    report = json.loads(printed)
+    # Every shape the Mac client has to read is in it: a check that passed, a
+    # warning whose repair ends with the route, one whose repair does not, a
+    # failure, and checks that are about a path.
+    shapes = {(c["status"], "repairRoute" in c, "path" in c)
+              for c in report["checks"]}
+    assert {("ok", False, False), ("warn", True, False), ("warn", False, False),
+            ("warn", True, True), ("fail", True, True),
+            ("fail", True, False)} <= shapes, shapes
+    assert report == validate_profile()
+    # `printed` is the report as `--json` prints it, line for line (the Mac
+    # client finds the document among a login shell's lines by its first and
+    # last), and `textLines` is the same report in the text form.
+    written = json.dumps({
+        "environment": _FIXTURE_ENVIRONMENT,
+        "printed": printed.splitlines(),
+        "textLines": text.splitlines(),
+    }, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+    golden_files.check(
+        CROSS_ENGINE_FIXTURE, written, variable=golden_files.CROSS_ENGINE,
+        test_file="tests/test_profile_validate_repairs.py",
+        label="profile-validate-report.json")

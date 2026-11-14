@@ -172,6 +172,12 @@ public struct ClusterCLIEnvelope: Encodable, Sendable, Equatable {
     /// cannot chain, and the operator has to learn that BEFORE the walltime
     /// rather than from a missing successor.
     public var advisories: [String]?
+    /// The advisories that have parts, as fields: the layer that reported
+    /// each, a code to match on, what was found, and the repair (public issue
+    /// #19). Each is also a sentence in `advisories`, which stays an array of
+    /// strings. The type and what fills it are in
+    /// `ClusterProfileValidation.swift`.
+    public var advisoryDetails: [Advisory]?
     public var sites: [Site]?
     /// argv ARRAY, never a shell string (§6.5).
     public var command: [String]?
@@ -263,6 +269,9 @@ public struct ClusterCLIEnvelope: Encodable, Sendable, Equatable {
         layers = observed.layerSummaries.map { Layer(layer: $0.layer, state: $0.state) }
         let findings = observed.advisories
         if !findings.isEmpty { advisories = (advisories ?? []) + findings }
+        // Wherever the `profileValidation` layer is reported, what it found
+        // is named beside it.
+        attach(validation: observed.profileValidation, siteID: observed.siteID)
     }
 
     public mutating func attach(plan lifecyclePlan: ClusterLifecyclePlan) {

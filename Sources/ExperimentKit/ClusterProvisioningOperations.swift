@@ -1586,31 +1586,46 @@ public struct ClusterProvisioningOperations: Sendable {
         let argv = ClusterProvisioner.validateArgv(
             site: site, envFile: envFile, prefix: prefix)
         let result = await shell.run(argv)
-        let lines = result.lines.map(ProfileValidateLine.classify)
-        let transcript = ["$ " + ClusterProvisioner.displayCommand(argv)] + result.lines
-        let failures = lines.filter { $0.kind == .fail }.map(\.text)
-        let warnings = lines.filter { $0.kind == .warn }.map(\.text)
-        if result.succeeded {
+        // The engine's machine report when it sent one, its text lines when
+        // it did not (public issue #19). Either way every finding keeps the
+        // engine's check name, and a repair is the engine's or it is absent.
+        let reading = ProfileValidationReading(outputLines: result.lines)
+        let lines = reading.displayLines.map(ProfileValidateLine.classify)
+        let transcript =
+            ["$ " + ClusterProvisioner.displayCommand(argv)] + reading.displayLines
+        let failures = reading.findings.filter { $0.severity == .failure }
+        let warnings = reading.findings.filter { $0.severity == .warning }
+        if result.succeeded, failures.isEmpty {
+            var message = "profile validate passed"
+            if !warnings.isEmpty {
+                // The count, then which checks: the sentence that used to
+                // stop at the number.
+                message += " with \(warnings.count) warning(s): "
+                    + warnings.map(\.code).joined(separator: ", ")
+                if let note = reading.missingRepairNote { message += " (\(note))" }
+            }
             return ClusterValidateOutcome(
-                observation: warnings.isEmpty ? .pass : .warn(messages: warnings),
+                observation: warnings.isEmpty ? .pass : .warn(findings: warnings),
                 lines: lines,
                 outcome: ClusterOperationOutcome(
-                    succeeded: true,
-                    message: warnings.isEmpty
-                        ? "profile validate passed"
-                        : "profile validate passed with \(warnings.count) warning(s)",
-                    transcript: transcript))
+                    succeeded: true, message: message, transcript: transcript))
         }
+        // It did not pass. When no check failed, the command itself did not
+        // run to a report (no session, no environment file, no engine), and
+        // that is the failure to name.
+        let named = failures.isEmpty
+            ? [
+                ProfileValidationReading.didNotReport(
+                    exitCode: result.exitCode, outputLines: result.lines)
+            ] : failures
         return ClusterValidateOutcome(
-            observation: .fail(
-                messages: failures.isEmpty
-                    ? ["profile validate exited \(result.exitCode)"] : failures),
+            observation: .fail(findings: named + warnings),
             lines: lines,
             outcome: ClusterOperationOutcome(
                 succeeded: false,
                 message: failures.isEmpty
-                    ? "profile validate exited \(result.exitCode)"
-                    : failures.joined(separator: " · "),
+                    ? named[0].message
+                    : failures.map(\.engineLine).joined(separator: " · "),
                 transcript: transcript, exitCode: result.exitCode))
     }
 

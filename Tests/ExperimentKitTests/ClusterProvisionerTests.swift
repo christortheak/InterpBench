@@ -695,7 +695,8 @@ struct ClusterProvisionerTests {
                 == controlPrefix + [
                     "login.test",
                     "bash -lc '. /home/me/steerlab-cluster.env && "
-                        + "/home/me/envs/steerlab/bin/steerlab-server profile validate'",
+                        + "/home/me/envs/steerlab/bin/steerlab-server profile validate "
+                        + "--json'",
                 ])
         guard case .succeeded(let note) = provisioner.record(for: .validate).status else {
             Issue.record("expected .succeeded, got \(provisioner.record(for: .validate).status)")
@@ -719,7 +720,7 @@ struct ClusterProvisionerTests {
             calls.first?.last
                 == "bash -lc '. ~/steerlab-cluster.env && "
                 + "${STEERLAB_PREFIX:+$STEERLAB_PREFIX/bin/}steerlab-server "
-                + "profile validate'")
+                + "profile validate --json'")
         guard case .failed(let note) = provisioner.record(for: .validate).status else {
             Issue.record("expected .failed on exit 1")
             return
