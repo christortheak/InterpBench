@@ -184,6 +184,66 @@ struct ClusterEnvironmentFileComparisonTests {
         #expect(plain.onlyOnSite.first?.masked == false)
     }
 
+    /// The second fence. A site can keep a token under a name with none of the
+    /// six fragments. A value with the shape of a credential is masked
+    /// whatever its variable is called — on whichever side it sits, and both
+    /// sides of a change if either has it — while its name and field are
+    /// still shown. (The shapes are assembled here rather than written out, so
+    /// this file holds nothing a secret scanner would stop on.)
+    @Test func aValueShapedLikeACredentialIsMaskedWhateverItsVariableIsCalled() throws {
+        let body = String(repeating: "a1B2c3D4", count: 4)
+        let shapes = [
+            "sk" + "-" + body,
+            "ghp" + "_" + body,
+            "hf" + "_" + body,
+            "AK" + "IA" + String(repeating: "A1B2", count: 4),
+            "xox" + "b-" + body,
+            "-----BEGIN " + "RSA PRIVATE KEY-----",
+        ]
+        for shape in shapes {
+            #expect(ClusterEnvironmentRenderer.looksLikeCredential(shape), "\(shape.prefix(6))")
+            #expect(
+                ClusterEnvironmentRenderer.looksLikeCredential("\"Bearer \(shape)\""),
+                "inside a longer value")
+
+            let only = compare("export EXAMPLE_SERVICE=\"\(shape)\"\n", "export OTHER=1\n")
+            #expect(only.onlyOnSite.first?.name == "EXAMPLE_SERVICE")
+            #expect(only.onlyOnSite.first?.masked == true)
+            #expect(only.onlyOnSite.first?.value == "<masked>")
+            #expect(only.onlyOnSite.first?.profileField == "environment.extraExports")
+
+            let both = compare(
+                "export EXAMPLE_SERVICE=\"\(shape)\"\n", "export EXAMPLE_SERVICE=\"plain\"\n")
+            #expect(both.changed.first?.masked == true)
+            #expect(both.changed.first?.siteValue == "<masked>")
+            #expect(both.changed.first?.profileValue == "<masked>")
+
+            for report in [only, both] {
+                let text = try json(report) + report.differenceLines.joined()
+                    + (report.advisory(code: .environmentFileDrift, siteID: "s") ?? "")
+                #expect(!text.contains(shape), "\(shape.prefix(6)) leaked")
+            }
+        }
+        // Ordinary values are not caught by it: paths, numbers, module names,
+        // and words that merely contain one of the prefixes.
+        for value in [
+            "/work/examplelab/models", "2", "Miniforge3", "$HOME/.steerlab", "disk-usage-report",
+            "gpu:A100:1", "task-force-alpha-bravo-charlie",
+        ] {
+            #expect(!ClusterEnvironmentRenderer.looksLikeCredential(value), "\(value)")
+        }
+        // Nothing the renderer itself writes is caught by it.
+        for fixture in ["v1-maximal", "v2-maximal", "example-slurm-site", "v2-extra-exports"] {
+            let rendered = ClusterEnvironmentFileComparison.parse(
+                try self.fixture("cluster-site-profile", "\(fixture).env.golden.txt"))
+            for (name, assignment) in rendered.assignments {
+                #expect(
+                    !ClusterEnvironmentRenderer.looksLikeCredential(assignment.raw),
+                    "\(fixture): \(name)")
+            }
+        }
+    }
+
     // MARK: States
 
     @Test func identicalIsDecidedByTheDigestsAlone() throws {

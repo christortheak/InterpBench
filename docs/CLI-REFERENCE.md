@@ -3031,7 +3031,9 @@ said so. Now:
   `constraints.storageRoots.hfCache`, and so on), or
   `environment.extraExports` when no field does. A value is shown as
   `<masked>` when the variable's name contains `TOKEN`, `SECRET`, `PASSWORD`,
-  `PASSWD`, `CREDENTIAL`, or `KEY`, in any case. Lines of the installed file
+  `PASSWD`, `CREDENTIAL`, or `KEY`, in any case, and also when the value
+  itself has the shape of a common credential (an API-token prefix such as
+  `hf_`, or a private-key header). Lines of the installed file
   that are not blank, a comment, or a plain `export NAME=value` are counted
   and said to be uncompared. The same difference is in the JSON envelope as
   `environmentFile`. The installed file's text is read into memory, compared,

@@ -144,6 +144,28 @@ extension ClusterEnvironmentRenderer {
         secretLikeFragment(inName: name) != nil
     }
 
+    /// Shapes a VALUE can have that mark it as a credential whatever its
+    /// variable is called: the prefixes common API tokens carry, and a
+    /// private-key header. The name test above is the rule; this is a second
+    /// fence behind it, for a site that keeps a token under a name with none
+    /// of the fragments. It can only mask MORE — a path that happens to look
+    /// like a token is hidden, and its variable and field are still named.
+    static let credentialValuePatterns = [
+        #"(^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}"#,
+        #"(^|[^A-Za-z0-9])ghp_[A-Za-z0-9]{20,}"#,
+        #"(^|[^A-Za-z0-9])hf_[A-Za-z0-9]{20,}"#,
+        #"(^|[^A-Za-z0-9])AKIA[0-9A-Z]{16}([^A-Za-z0-9]|$)"#,
+        #"(^|[^A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{10,}"#,
+        #"-----BEGIN [A-Z ]*PRIVATE KEY-----"#,
+    ]
+
+    /// Whether `value` has the shape of a credential.
+    public static func looksLikeCredential(_ value: String) -> Bool {
+        credentialValuePatterns.contains {
+            value.range(of: $0, options: .regularExpression) != nil
+        }
+    }
+
     /// Whether `name` can be the left side of a shell `export NAME=value`.
     public static func isShellVariableName(_ name: String) -> Bool {
         guard let first = name.unicodeScalars.first else { return false }

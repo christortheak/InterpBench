@@ -32,7 +32,9 @@ Two values in the installed file sit under secret-like names
 (`STEERLAB_AUTH_TOKEN`, `EXAMPLE_PROVIDER_API_KEY`). They are made-up strings,
 not credentials, and the test asserts that neither appears in any golden: a
 value is masked whenever its variable's name contains `TOKEN`, `SECRET`,
-`PASSWORD`, `PASSWD`, `CREDENTIAL`, or `KEY`, in any case.
+`PASSWORD`, `PASSWD`, `CREDENTIAL`, or `KEY`, in any case. A value is also
+masked when it has the shape of a common credential, whatever its variable is
+called; no fixture here holds such a value, and the test assembles them.
 
 ## Regenerating
 

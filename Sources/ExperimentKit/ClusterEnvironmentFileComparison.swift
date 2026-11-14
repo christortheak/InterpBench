@@ -53,7 +53,8 @@ public struct ClusterEnvironmentFileReport: Encodable, Sendable, Equatable {
         public var name: String
         /// As written in the file, quotes included — or `<masked>`.
         public var value: String
-        /// True when the name looks like a secret, so `value` is not shown.
+        /// True when the name looks like a secret, or the value has the shape
+        /// of a credential, so `value` is not shown.
         public var masked: Bool
         /// The profile field that declares this variable — where to state it
         /// when only the site sets it.
@@ -510,11 +511,20 @@ public enum ClusterEnvironmentFileComparison {
         func shown(_ assignment: Assignment, masked: Bool) -> String {
             masked ? ClusterEnvironmentFileReport.maskedValue : assignment.raw
         }
+        // Masked by the variable's NAME — the rule — or, behind it, because a
+        // value on either side has the shape of a credential. One decision
+        // per variable: if either side must not be shown, neither is.
+        func mustMask(_ name: String, _ assignments: Assignment?...) -> Bool {
+            ClusterEnvironmentRenderer.isSecretLikeName(name)
+                || assignments.contains {
+                    $0.map { ClusterEnvironmentRenderer.looksLikeCredential($0.raw) } ?? false
+                }
+        }
 
         var onlyOnSite: [ClusterEnvironmentFileReport.Variable] = []
         for name in installed.order where rendered.assignments[name] == nil {
             guard let assignment = installed.assignments[name] else { continue }
-            let masked = ClusterEnvironmentRenderer.isSecretLikeName(name)
+            let masked = mustMask(name, assignment)
             onlyOnSite.append(
                 .init(
                     name: name, value: shown(assignment, masked: masked), masked: masked,
@@ -524,7 +534,7 @@ public enum ClusterEnvironmentFileComparison {
         var changed: [ClusterEnvironmentFileReport.ChangedVariable] = []
         for name in rendered.order {
             guard let ours = rendered.assignments[name] else { continue }
-            let masked = ClusterEnvironmentRenderer.isSecretLikeName(name)
+            let masked = mustMask(name, ours, installed.assignments[name])
             guard let theirs = installed.assignments[name] else {
                 onlyInProfile.append(
                     .init(

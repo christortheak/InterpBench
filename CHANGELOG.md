@@ -67,7 +67,8 @@ migration that rewrites frozen bytes.
     variables both set to different values, with both values and the profile
     field that declares each. A value is shown as `<masked>` when its
     variable's name contains `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`,
-    `CREDENTIAL`, or `KEY`. Lines that are not a plain `export NAME=value`
+    `CREDENTIAL`, or `KEY`, or when the value itself has the shape of a
+    common credential. Lines that are not a plain `export NAME=value`
     are counted and said to be uncompared. The JSON envelope carries the same
     comparison as `environmentFile`. The installed file's text is compared in
     memory and is not written to disk on the Mac.
