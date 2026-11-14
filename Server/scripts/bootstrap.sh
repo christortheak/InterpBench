@@ -29,23 +29,36 @@
 #      torch held exactly; skip with --no-lock),
 #      then pip install -e "$repo/Server[all]"
 #   5. install the canonical env file (~/steerlab-cluster.env by default;
-#      atomic; refuses to clobber an existing file without --force). With
-#      --env-file-from — what the app and `steerlab-cli cluster bootstrap`
-#      now pass by default — it VALIDATES AND INSTALLS the environment
+#      atomic). With --env-file-from — what the app and `steerlab-cli cluster
+#      bootstrap` pass by default — it VALIDATES AND INSTALLS the environment
 #      rendered from the site profile. Without it, the script falls back to
 #      its own built-in heredoc: the manual, no-profile path (WP5 step 7),
 #      whose values are defaults rather than declared site facts.
+#
+#      An env file that already exists is KEPT unless the caller asks
+#      otherwise, and the report says which of these happened (envFileOutcome):
+#        installed   no file was there; the new one was written
+#        unchanged   the file there is byte-identical to the render
+#        kept        the file there differs and was not replaced
+#        replaced    the file there was replaced (the old one kept beside it)
+#      On the rendered path, replacing takes --replace-env-file AND
+#      --expect-installed-env-sha256: the file is replaced only while it still
+#      hashes to the digest the reviewed plan saw, so nobody's hand edits are
+#      overwritten unseen. On the manual path, --force regenerates the
+#      fallback file as it always has.
 #   6. steerlab-server profile validate, sourcing that env file
 #   7. optional --hello: submit a tiny GPU sbatch test job
 #
 # Idempotent: re-running converges (existing env is reused, installs are
-# pip-idempotent, the env file is only rewritten under --force). There is
-# deliberately NO `set -e`: every step reports its own failure and the final
-# stdout line is a machine-readable JSON report:
+# pip-idempotent, an existing env file is kept unless a replacement was asked
+# for). There is deliberately NO `set -e`: every step reports its own failure
+# and the final stdout line is a machine-readable JSON report:
 #
-#   {"ok":true,"steps":{"condaDetect":"ok",...},"envFile":"...","prefix":"..."}
+#   {"ok":true,"steps":{"condaDetect":"ok",...},"envFile":"...","prefix":"...",
+#    "envFileOutcome":"installed","envFileInstalledSha256":"absent",...}
 #
-# --dry-run prints the planned steps (marked "planned") without executing.
+# --dry-run prints the planned steps (marked "planned") without executing; its
+# envFile line says which of the four outcomes the run would report.
 
 usage() {
   cat <<'EOF'
@@ -101,7 +114,20 @@ usage: bootstrap.sh [flags]
                        This is the integrity half of the reviewed bootstrap
                        plan: the same digest rides in the plan hash, so
                        approving a plan approves these exact env bytes.
-  --force              overwrite an existing env file
+  --replace-env-file   with --env-file-from: replace an env file that already
+                       exists and differs from the render. The old file is
+                       kept beside it as <env file>.previous-<first 8 hex of
+                       its sha256>. Requires --expect-installed-env-sha256.
+                       Without this flag an existing file is always kept.
+  --expect-installed-env-sha256 HEX|absent
+                       the sha256 of the installed env file as the reviewed
+                       plan saw it ("absent" when there was none). A file that
+                       hashes to anything else is not replaced, and the run
+                       stops before it changes anything. `steerlab-cli cluster
+                       bootstrap plan --replace-env-file` shows the difference
+                       and composes both flags.
+  --force              manual path only (no --env-file-from): overwrite an
+                       existing env file with this script's built-in fallback
   --force-login        skip the login-node guard (for pip reruns on a
                        transfer/data-mover node — those have egress but no
                        SLURM_JOB_ID, so the guard would refuse)
@@ -149,6 +175,11 @@ ENV_FILE="$HOME/steerlab-cluster.env"
 # i.e. exactly what this script has always done.
 ENV_FILE_FROM=""
 ENV_FILE_SHA256=""
+# Public issue #18. Replacing an installed env file is never a default and
+# never blind: it takes the flag AND the digest of the file the reviewed plan
+# compared against, so the bytes that get overwritten are bytes somebody saw.
+REPLACE_ENV_FILE=0
+EXPECT_INSTALLED_ENV=""
 FORCE=0
 FORCE_LOGIN=0
 HELLO=0
@@ -187,6 +218,8 @@ while [ $# -gt 0 ]; do
     --env-file)    ENV_FILE="$2"; shift 2 ;;
     --env-file-from)   ENV_FILE_FROM="$2"; shift 2 ;;
     --env-file-sha256) ENV_FILE_SHA256="$2"; shift 2 ;;
+    --replace-env-file) REPLACE_ENV_FILE=1; shift ;;
+    --expect-installed-env-sha256) EXPECT_INSTALLED_ENV="$2"; shift 2 ;;
     --force)       FORCE=1; shift ;;
     --force-login) FORCE_LOGIN=1; shift ;;
     --with-jlens)  WITH_JLENS=1; shift ;;
@@ -228,6 +261,136 @@ if [ -n "$ENV_FILE_SHA256" ] && [ -z "$ENV_FILE_FROM" ]; then
   echo "bootstrap.sh: --env-file-sha256 requires --env-file-from" >&2
   exit 64
 fi
+
+# ---- replacing an installed env file (public issue #18) --------------------
+# The same kind of caller bug, on the side that overwrites: each combination
+# below would either replace a file nobody compared, or look like a
+# replacement and quietly keep the old file. All are refused before anything
+# runs, the dry run included.
+if [ "$REPLACE_ENV_FILE" -eq 1 ] && [ -z "$ENV_FILE_FROM" ]; then
+  echo "bootstrap.sh: --replace-env-file replaces the installed env file with a rendered" >&2
+  echo "  one, so it requires --env-file-from. On the manual path, --force regenerates" >&2
+  echo "  this script's built-in fallback file instead." >&2
+  exit 64
+fi
+if [ "$REPLACE_ENV_FILE" -eq 1 ] && [ -z "$EXPECT_INSTALLED_ENV" ]; then
+  echo "bootstrap.sh: --replace-env-file requires --expect-installed-env-sha256 <sha256 of" >&2
+  echo "  the installed env file, or 'absent'>: a file is replaced only while it is still" >&2
+  echo "  the one that was compared. 'steerlab-cli cluster bootstrap plan --replace-env-file'" >&2
+  echo "  shows the difference and composes both flags." >&2
+  exit 64
+fi
+if [ -n "$EXPECT_INSTALLED_ENV" ] && [ "$REPLACE_ENV_FILE" -ne 1 ]; then
+  echo "bootstrap.sh: --expect-installed-env-sha256 requires --replace-env-file (without it" >&2
+  echo "  an existing env file is kept, so there is nothing to check the digest for)" >&2
+  exit 64
+fi
+if [ -n "$EXPECT_INSTALLED_ENV" ]; then
+  EXPECT_INSTALLED_ENV="$(printf '%s' "$EXPECT_INSTALLED_ENV" | tr 'A-Z' 'a-z')"
+  if [ "$EXPECT_INSTALLED_ENV" != "absent" ] \
+      && ! printf '%s' "$EXPECT_INSTALLED_ENV" | grep -Eq '^[0-9a-f]{64}$'; then
+    echo "bootstrap.sh: --expect-installed-env-sha256 takes a 64-character sha256, or 'absent'" >&2
+    exit 64
+  fi
+fi
+if [ "$FORCE" -eq 1 ] && [ -n "$ENV_FILE_FROM" ]; then
+  echo "bootstrap.sh: --force regenerates this script's built-in fallback env file and has" >&2
+  echo "  no meaning with --env-file-from. To replace an installed env file with the" >&2
+  echo "  render, pass --replace-env-file --expect-installed-env-sha256 <its sha256>;" >&2
+  echo "  'steerlab-cli cluster bootstrap plan --replace-env-file' shows the difference" >&2
+  echo "  first and composes both flags." >&2
+  exit 64
+fi
+
+env_file_digest() {  # env_file_digest <path> — prints lowercase hex, or nothing
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" 2>/dev/null | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" 2>/dev/null | awk '{print $1}'
+  elif command -v openssl >/dev/null 2>&1; then
+    openssl dgst -sha256 "$1" 2>/dev/null | awk '{print $NF}'
+  fi
+}
+
+# What the env-file step will find and do, decided ONE way for the dry run,
+# for the early check before anything is installed, and for the step itself —
+# so a plan cannot say one thing and the run do another.
+#
+#   ENV_INSTALLED_DIGEST  the installed file's sha256, "absent", or "unknown"
+#                         (it exists and no sha256 tool is on PATH)
+#   ENV_RENDER_DIGEST     the render's sha256 on the --env-file-from path:
+#                         --env-file-sha256 when given (the reviewed digest;
+#                         the render itself is pushed only at apply), else the
+#                         pushed file's own; empty when neither is at hand
+#   ENV_FILE_CASE         one of
+#       install      nothing is installed: write the new file
+#       unchanged    the installed file IS the render
+#       keep         the installed file differs (or cannot be compared), and
+#                    no replacement was asked for
+#       replace      it differs, a replacement was asked for, and it is still
+#                    the file the reviewed plan saw
+#       changed      a replacement was asked for, and the installed file is
+#                    NOT the one the reviewed plan saw — refuse
+#       unverifiable a replacement was asked for and no sha256 tool is on
+#                    PATH, so "still the file the plan saw" cannot be shown
+#       overwrite    manual path, --force: regenerate the fallback file
+ENV_INSTALLED_DIGEST="absent"
+ENV_RENDER_DIGEST=""
+ENV_FILE_CASE="install"
+env_file_case() {
+  ENV_INSTALLED_DIGEST="absent"
+  ENV_RENDER_DIGEST=""
+  if [ -f "$ENV_FILE" ]; then
+    ENV_INSTALLED_DIGEST="$(env_file_digest "$ENV_FILE" | tr 'A-Z' 'a-z')"
+    [ -n "$ENV_INSTALLED_DIGEST" ] || ENV_INSTALLED_DIGEST="unknown"
+  fi
+  if [ -z "$ENV_FILE_FROM" ]; then
+    if [ "$ENV_INSTALLED_DIGEST" = "absent" ]; then ENV_FILE_CASE="install"
+    elif [ "$FORCE" -eq 1 ]; then ENV_FILE_CASE="overwrite"
+    else ENV_FILE_CASE="keep"
+    fi
+    return 0
+  fi
+  if [ -n "$ENV_FILE_SHA256" ]; then
+    ENV_RENDER_DIGEST="$(printf '%s' "$ENV_FILE_SHA256" | tr 'A-Z' 'a-z')"
+  elif [ -f "$ENV_FILE_FROM" ]; then
+    ENV_RENDER_DIGEST="$(env_file_digest "$ENV_FILE_FROM" | tr 'A-Z' 'a-z')"
+  fi
+  if [ "$ENV_INSTALLED_DIGEST" = "absent" ]; then
+    ENV_FILE_CASE="install"
+  elif [ "$ENV_INSTALLED_DIGEST" != "unknown" ] && [ -n "$ENV_RENDER_DIGEST" ] \
+      && [ "$ENV_INSTALLED_DIGEST" = "$ENV_RENDER_DIGEST" ]; then
+    ENV_FILE_CASE="unchanged"
+  elif [ "$REPLACE_ENV_FILE" -ne 1 ]; then
+    ENV_FILE_CASE="keep"
+  elif [ "$ENV_INSTALLED_DIGEST" = "unknown" ]; then
+    ENV_FILE_CASE="unverifiable"
+  elif [ "$ENV_INSTALLED_DIGEST" = "$EXPECT_INSTALLED_ENV" ]; then
+    ENV_FILE_CASE="replace"
+  else
+    ENV_FILE_CASE="changed"
+  fi
+}
+
+# Where a replaced env file's old bytes are kept: beside it, named by its own
+# digest, so the name says which file it is and two different files can never
+# share one.
+env_file_previous_path() {  # prints the path for the CURRENT installed digest
+  printf '%s.previous-%s' "$ENV_FILE" "$(printf '%s' "$ENV_INSTALLED_DIGEST" | cut -c1-8)"
+}
+
+env_file_changed_message() {
+  printf '%s' "environmentFileChanged — $ENV_FILE is not the file the reviewed plan saw \
+(the plan saw sha256 $EXPECT_INSTALLED_ENV; it is now $ENV_INSTALLED_DIGEST), so it was \
+not replaced and nothing was changed. Plan again: 'steerlab-cli cluster bootstrap plan \
+--site <id> --replace-env-file' shows the difference against the file as it is now."
+}
+
+env_file_unverifiable_message() {
+  printf '%s' "$ENV_FILE exists and no sha256 tool (sha256sum/shasum/openssl) is on PATH \
+here, so it cannot be shown to be the file the reviewed plan saw. It was not replaced and \
+nothing was changed. Run the bootstrap where one of those tools is available."
+}
 
 # ------------------------------------------------------- dependency lock --
 # WP6 R1. `Server/pyproject.toml` declares FLOORS, which is the right contract
@@ -324,6 +487,11 @@ S_helloJob="skipped"
 OK=true
 CONDA_BIN=""
 HELLO_JOB_ID=""
+# What became of the env file, in the report's own words: installed,
+# unchanged, kept, replaced — or changed/unverifiable (a replacement refused)
+# and failed. A dry run reports what the run WOULD say. Empty until decided.
+ENV_OUTCOME=""
+ENV_PREVIOUS=""
 
 set_step() { eval "S_$1=\"$2\""; }
 get_step() { eval "printf '%s' \"\$S_$1\""; }
@@ -342,6 +510,15 @@ report() {  # the LAST stdout line: machine-readable JSON
   done
   extra=""
   [ -n "$HELLO_JOB_ID" ] && extra=",\"helloJobId\":\"$HELLO_JOB_ID\""
+  # The env-file step's outcome and the two digests it compared. Added keys,
+  # after the ones every existing reader parses: a reader that does not know
+  # them ignores them, and a report that never reached the step omits them.
+  if [ -n "$ENV_OUTCOME" ]; then
+    extra="$extra,\"envFileOutcome\":\"$ENV_OUTCOME\""
+    extra="$extra,\"envFileInstalledSha256\":\"$ENV_INSTALLED_DIGEST\""
+    [ -n "$ENV_RENDER_DIGEST" ] && extra="$extra,\"envFileRenderSha256\":\"$ENV_RENDER_DIGEST\""
+    [ -n "$ENV_PREVIOUS" ] && extra="$extra,\"envFilePrevious\":\"$ENV_PREVIOUS\""
+  fi
   printf '{"ok":%s,"steps":{%s},"envFile":"%s","prefix":"%s"%s}\n' \
     "$OK" "$steps_json" "$ENV_FILE" "$PREFIX" "$extra"
 }
@@ -382,24 +559,90 @@ if [ "$DRY_RUN" -eq 1 ]; then
   else
     echo "  [jlensStage]      (skipped: pass --with-jlens to enable)"
   fi
+  # The env-file line says what the run will DO to the file that is there now
+  # (public issue #18). It used to print "install … verbatim" whether or not
+  # a file existed, and the run then kept the existing one: a plan that named
+  # an install the apply never made.
+  env_file_case
   if [ -n "$ENV_FILE_FROM" ]; then
     # Materialized path: the flags above no longer describe the env file, so
     # printing them here would misreport the plan.
-    echo "  [envFile]         install $ENV_FILE from $ENV_FILE_FROM"
-    echo "                    (pre-rendered from the site profile; validated, then installed"
-    echo "                    verbatim — none of the defaults above are consulted)"
-    if [ -n "$ENV_FILE_SHA256" ]; then
-      echo "                    sha256 must equal $ENV_FILE_SHA256"
-    else
-      echo "                    no --env-file-sha256 given: contents are validated, not pinned"
-    fi
+    case "$ENV_FILE_CASE" in
+      install)
+        ENV_OUTCOME="installed"
+        echo "  [envFile]         install $ENV_FILE from $ENV_FILE_FROM"
+        echo "                    (no env file is there yet; pre-rendered from the site profile,"
+        echo "                    validated, then installed verbatim — none of the defaults above"
+        echo "                    are consulted)"
+        if [ -n "$ENV_FILE_SHA256" ]; then
+          echo "                    sha256 must equal $ENV_FILE_SHA256"
+        else
+          echo "                    no --env-file-sha256 given: contents are validated, not pinned"
+        fi
+        ;;
+      unchanged)
+        ENV_OUTCOME="unchanged"
+        echo "  [envFile]         unchanged: $ENV_FILE is already identical to the render"
+        echo "                    (sha256 $ENV_INSTALLED_DIGEST) — nothing to install"
+        ;;
+      keep)
+        ENV_OUTCOME="kept"
+        if [ "$ENV_INSTALLED_DIGEST" = "unknown" ] || [ -z "$ENV_RENDER_DIGEST" ]; then
+          echo "  [envFile]         KEEP $ENV_FILE — it exists, and it could not be compared with"
+          echo "                    the render here (no sha256 tool on PATH, or no render digest"
+          echo "                    was given). This plan does not replace it."
+        else
+          echo "  [envFile]         KEEP $ENV_FILE — it exists and DIFFERS from the render, and"
+          echo "                    this plan does not replace it"
+          echo "                    installed sha256 $ENV_INSTALLED_DIGEST"
+          echo "                    render    sha256 $ENV_RENDER_DIGEST"
+        fi
+        echo "                    The render will NOT reach this site. To replace the file, plan"
+        echo "                    with --replace-env-file ('steerlab-cli cluster bootstrap plan"
+        echo "                    --replace-env-file' shows the difference first)."
+        ;;
+      replace)
+        ENV_OUTCOME="replaced"
+        ENV_PREVIOUS="$(env_file_previous_path)"
+        echo "  [envFile]         REPLACE $ENV_FILE with the render from $ENV_FILE_FROM"
+        echo "                    installed sha256 $ENV_INSTALLED_DIGEST (replaced only while it"
+        echo "                    still hashes to this)"
+        echo "                    render    sha256 $ENV_RENDER_DIGEST"
+        echo "                    the old file is kept as $ENV_PREVIOUS"
+        ;;
+      changed)
+        ENV_OUTCOME="changed"
+        echo "  [envFile]         REFUSED: $(env_file_changed_message)"
+        ;;
+      unverifiable)
+        ENV_OUTCOME="unverifiable"
+        echo "  [envFile]         REFUSED: $(env_file_unverifiable_message)"
+        ;;
+    esac
   else
-    echo "  [envFile]         write $ENV_FILE (workspace=$WORKSPACE hf-cache=$HF_CACHE"
-    echo "                    partition=$PARTITION gres=$GRES walltime=$WALLTIME account=${ACCOUNT:-<none>})"
-    echo "                    BUILT-IN FALLBACK values — no site profile is rendered on this"
-    echo "                    path, so GPU vocabulary, job memory, purge window, offline mode,"
-    echo "                    node staging, and metadata root come from this script's defaults"
-    echo "                    (pass --env-file-from to install a rendered profile instead)"
+    case "$ENV_FILE_CASE" in
+      keep)
+        ENV_OUTCOME="kept"
+        echo "  [envFile]         KEEP $ENV_FILE — it exists, and this run does not rewrite it"
+        echo "                    (pass --force to regenerate it from this script's BUILT-IN"
+        echo "                    FALLBACK values, or --env-file-from to install a rendered"
+        echo "                    profile instead)"
+        ;;
+      *)
+        if [ "$ENV_FILE_CASE" = "overwrite" ]; then
+          ENV_OUTCOME="replaced"
+          echo "  [envFile]         OVERWRITE (--force) $ENV_FILE (workspace=$WORKSPACE hf-cache=$HF_CACHE"
+        else
+          ENV_OUTCOME="installed"
+          echo "  [envFile]         write $ENV_FILE (workspace=$WORKSPACE hf-cache=$HF_CACHE"
+        fi
+        echo "                    partition=$PARTITION gres=$GRES walltime=$WALLTIME account=${ACCOUNT:-<none>})"
+        echo "                    BUILT-IN FALLBACK values — no site profile is rendered on this"
+        echo "                    path, so GPU vocabulary, job memory, purge window, offline mode,"
+        echo "                    node staging, and metadata root come from this script's defaults"
+        echo "                    (pass --env-file-from to install a rendered profile instead)"
+        ;;
+    esac
   fi
   echo "  [profileValidate] source $ENV_FILE && steerlab-server profile validate"
   if [ "$HELLO" -eq 1 ]; then
@@ -412,8 +655,15 @@ if [ "$DRY_RUN" -eq 1 ]; then
   [ "$INSTALL_TORCH" -eq 0 ] && set_step torchInstall "skipped"
   [ "$WITH_JLENS" -eq 0 ] && set_step jlensStage "skipped"
   [ "$HELLO" -eq 0 ] && set_step helloJob "skipped"
+  # A file that will be kept is a step that will not write, and a replacement
+  # that would be refused is a plan that cannot be carried out as given: the
+  # dry run says so in the ledger and in its exit code, not only in prose.
+  case "$ENV_OUTCOME" in
+    kept) set_step envFile "skipped" ;;
+    changed|unverifiable) set_step envFile "failed"; OK=false ;;
+  esac
   report
-  exit 0
+  if [ "$OK" = "true" ]; then exit 0; else exit 1; fi
 fi
 
 # -------------------------------------------------------- login-node guard --
@@ -512,6 +762,25 @@ if [ "$FORCE_LOGIN" -ne 1 ]; then
     echo "bootstrap.sh: login-node guard: '$GUARD_HOSTNAME' is permitted by this site's" \
          "policy.loginNodes (from $LOGIN_POLICY_SOURCE)"
   fi
+fi
+
+# ------------------------------------- 0. a replacement the plan cannot keep --
+# Asked to replace the env file, look at it BEFORE anything is installed. If
+# it is no longer the file the reviewed plan saw, stop here, with the site
+# exactly as it was: the same check runs again at the env-file step, but by
+# then conda and pip have already done their work.
+if [ "$REPLACE_ENV_FILE" -eq 1 ]; then
+  env_file_case
+  case "$ENV_FILE_CASE" in
+    changed)
+      ENV_OUTCOME="changed"
+      fail_step envFile "$(env_file_changed_message)"
+      report; exit 1 ;;
+    unverifiable)
+      ENV_OUTCOME="unverifiable"
+      fail_step envFile "$(env_file_unverifiable_message)"
+      report; exit 1 ;;
+  esac
 fi
 
 # ------------------------------------------------------- 1. conda detection --
@@ -886,16 +1155,7 @@ write_fallback_env_file() {
 # profile and never will: it validates the SHAPE of what it was handed and
 # installs it atomically, so a truncated push, a stray HTML error page, or a
 # file that would not survive `.` are refusals rather than a wedged cluster.
-
-env_file_digest() {  # env_file_digest <path> — prints lowercase hex, or nothing
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" 2>/dev/null | awk '{print $1}'
-  elif command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$1" 2>/dev/null | awk '{print $1}'
-  elif command -v openssl >/dev/null 2>&1; then
-    openssl dgst -sha256 "$1" 2>/dev/null | awk '{print $NF}'
-  fi
-}
+# (`env_file_digest` is defined with the env-file decision, above the dry run.)
 
 verify_env_file_from() {
   src="$ENV_FILE_FROM"
@@ -963,6 +1223,72 @@ materialize_env_file() {
   fi
 }
 
+# ---- public issue #18: replace an installed env file, reviewed -------------
+# Reached only in the `replace` case: the installed file differs from the
+# render, a replacement was asked for, and the file hashed to the digest the
+# reviewed plan saw. Three things then hold before a byte of it changes:
+#
+#   1. the render is the reviewed render (verify_env_file_from) — a bad push
+#      leaves the installed file alone;
+#   2. the old bytes are kept beside it, under a name made from their own
+#      digest, created once: an existing file of that name is accepted only if
+#      it IS those bytes, and is never written over;
+#   3. the installed file is hashed AGAIN, immediately before the rename. A
+#      hand edit made while conda and pip ran is caught here, not overwritten.
+#
+# Returns 0 replaced, 1 failed (nothing changed), 2 changed since the plan
+# (nothing changed). Sets ENV_PREVIOUS on success.
+replace_env_file_from() {
+  verify_env_file_from || return 1
+  previous="$(env_file_previous_path)"
+  if [ -e "$previous" ]; then
+    kept_digest="$(env_file_digest "$previous" | tr 'A-Z' 'a-z')"
+    if [ "$kept_digest" != "$ENV_INSTALLED_DIGEST" ]; then
+      echo "bootstrap.sh: $previous already exists and is not a copy of $ENV_FILE" >&2
+      echo "  (sha256 ${kept_digest:-unreadable}, expected $ENV_INSTALLED_DIGEST). It is never" >&2
+      echo "  written over. Move it aside, then plan and apply again." >&2
+      return 1
+    fi
+  else
+    previous_tmp="$previous.tmp.$$"
+    if ! cp -p "$ENV_FILE" "$previous_tmp"; then
+      rm -f "$previous_tmp"
+      echo "bootstrap.sh: could not copy $ENV_FILE to $previous_tmp — nothing was replaced" >&2
+      return 1
+    fi
+    # The copy takes the name only once it is known to BE the reviewed bytes:
+    # a file that changed under the copy never lands under the old digest.
+    kept_digest="$(env_file_digest "$previous_tmp" | tr 'A-Z' 'a-z')"
+    if [ "$kept_digest" != "$ENV_INSTALLED_DIGEST" ]; then
+      rm -f "$previous_tmp"
+      ENV_INSTALLED_DIGEST="${kept_digest:-unknown}"
+      return 2
+    fi
+    # `ln` creates the name only if it is free; where a filesystem has no hard
+    # links, a rename onto a name just seen to be free is the fallback.
+    if ! ln "$previous_tmp" "$previous" 2>/dev/null; then
+      if [ -e "$previous" ] || ! mv "$previous_tmp" "$previous"; then
+        rm -f "$previous_tmp"
+        echo "bootstrap.sh: could not create $previous — nothing was replaced" >&2
+        return 1
+      fi
+    fi
+    rm -f "$previous_tmp"
+  fi
+  now_digest="$(env_file_digest "$ENV_FILE" | tr 'A-Z' 'a-z')"
+  if [ "$now_digest" != "$EXPECT_INSTALLED_ENV" ]; then
+    ENV_INSTALLED_DIGEST="${now_digest:-unknown}"
+    return 2
+  fi
+  tmp="$ENV_FILE.tmp.$$"
+  if cp "$ENV_FILE_FROM" "$tmp" && mv "$tmp" "$ENV_FILE"; then
+    ENV_PREVIOUS="$previous"
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
 if [ ! -f "$HOME/.steerlab-token" ]; then
   if command -v openssl >/dev/null 2>&1; then
     umask_prev=$(umask); umask 077
@@ -974,26 +1300,84 @@ if [ ! -f "$HOME/.steerlab-token" ]; then
   fi
 fi
 
-if [ -f "$ENV_FILE" ] && [ "$FORCE" -ne 1 ]; then
-  set_step envFile "skipped"
-  echo "bootstrap.sh: $ENV_FILE exists — keeping it (pass --force to regenerate)"
-elif materialize_env_file; then
-  set_step envFile "ok"
-  if [ -n "$ENV_FILE_FROM" ]; then
-    echo "bootstrap.sh: installed $ENV_FILE from $ENV_FILE_FROM (rendered from the site profile)"
-  else
-    echo "bootstrap.sh: wrote $ENV_FILE from BUILT-IN FALLBACK values — no site"
-    echo "  profile was rendered, so the GPU vocabulary, job memory, purge window,"
-    echo "  offline mode, node staging, and metadata root in it are this script's"
-    echo "  defaults, not this site's declared facts. To materialize the profile"
-    echo "  instead: steerlab-cli cluster preview --site <id> (read the bytes),"
-    echo "  then cluster bootstrap plan/apply (installs them via --env-file-from)."
-  fi
-elif [ -n "$ENV_FILE_FROM" ]; then
-  fail_step envFile "could not install $ENV_FILE from $ENV_FILE_FROM — see the refusal above"
-else
-  fail_step envFile "could not write $ENV_FILE"
-fi
+# The decision is taken again HERE, against the file as it is now — not carried
+# over from the dry run or from the early check — and every branch records
+# which of the four outcomes it was, so the report never says only "ok".
+env_file_case
+case "$ENV_FILE_CASE" in
+  unchanged)
+    ENV_OUTCOME="unchanged"
+    set_step envFile "ok"
+    echo "bootstrap.sh: $ENV_FILE is already identical to the render (sha256 $ENV_INSTALLED_DIGEST) — unchanged"
+    ;;
+  keep)
+    ENV_OUTCOME="kept"
+    set_step envFile "skipped"
+    if [ -z "$ENV_FILE_FROM" ]; then
+      echo "bootstrap.sh: $ENV_FILE exists — keeping it (pass --force to regenerate)"
+    elif [ "$ENV_INSTALLED_DIGEST" = "unknown" ] || [ -z "$ENV_RENDER_DIGEST" ]; then
+      echo "bootstrap.sh: $ENV_FILE exists — keeping it. It could not be compared with the"
+      echo "  render here (no sha256 tool on PATH, or no render digest was given), so the"
+      echo "  render may NOT have reached this site. To replace the file:"
+      echo "  steerlab-cli cluster bootstrap plan --site <id> --replace-env-file"
+    else
+      echo "bootstrap.sh: $ENV_FILE exists and DIFFERS from the render — keeping it."
+      echo "  installed sha256 $ENV_INSTALLED_DIGEST"
+      echo "  render    sha256 $ENV_RENDER_DIGEST"
+      echo "  The render did NOT reach this site. To see the difference and replace the"
+      echo "  file: steerlab-cli cluster bootstrap plan --site <id> --replace-env-file"
+    fi
+    ;;
+  changed)
+    ENV_OUTCOME="changed"
+    fail_step envFile "$(env_file_changed_message)"
+    ;;
+  unverifiable)
+    ENV_OUTCOME="unverifiable"
+    fail_step envFile "$(env_file_unverifiable_message)"
+    ;;
+  replace)
+    replace_env_file_from
+    case $? in
+      0)
+        ENV_OUTCOME="replaced"
+        set_step envFile "ok"
+        echo "bootstrap.sh: replaced $ENV_FILE with the render from $ENV_FILE_FROM"
+        echo "  the old file is kept as $ENV_PREVIOUS"
+        ;;
+      2)
+        ENV_OUTCOME="changed"
+        fail_step envFile "$(env_file_changed_message)"
+        ;;
+      *)
+        ENV_OUTCOME="failed"
+        fail_step envFile "could not replace $ENV_FILE with $ENV_FILE_FROM — see the refusal above; the installed file was left as it was"
+        ;;
+    esac
+    ;;
+  *)  # install, and the manual path's --force overwrite
+    if materialize_env_file; then
+      if [ "$ENV_FILE_CASE" = "overwrite" ]; then ENV_OUTCOME="replaced"; else ENV_OUTCOME="installed"; fi
+      set_step envFile "ok"
+      if [ -n "$ENV_FILE_FROM" ]; then
+        echo "bootstrap.sh: installed $ENV_FILE from $ENV_FILE_FROM (rendered from the site profile)"
+      else
+        echo "bootstrap.sh: wrote $ENV_FILE from BUILT-IN FALLBACK values — no site"
+        echo "  profile was rendered, so the GPU vocabulary, job memory, purge window,"
+        echo "  offline mode, node staging, and metadata root in it are this script's"
+        echo "  defaults, not this site's declared facts. To materialize the profile"
+        echo "  instead: steerlab-cli cluster preview --site <id> (read the bytes),"
+        echo "  then cluster bootstrap plan/apply (installs them via --env-file-from)."
+      fi
+    elif [ -n "$ENV_FILE_FROM" ]; then
+      ENV_OUTCOME="failed"
+      fail_step envFile "could not install $ENV_FILE from $ENV_FILE_FROM — see the refusal above"
+    else
+      ENV_OUTCOME="failed"
+      fail_step envFile "could not write $ENV_FILE"
+    fi
+    ;;
+esac
 
 # -------------------------------------------------------- 6. profile validate --
 if [ -f "$ENV_FILE" ] && [ -x "$PYBIN" ] && [ "$(get_step serverInstall)" = "ok" ]; then
