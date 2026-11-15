@@ -296,4 +296,41 @@ struct ClusterTunnelControllerTests {
         let cancels = await runner.calls(containing: "cancel")
         #expect(cancels.first?.contains("127.0.0.1:8718:c4-11:8080") == true)
     }
+
+    // MARK: A forward that was not installed says why, and with which exit code
+
+    /// The outcome carries the exit code of the `ssh -O forward` that failed,
+    /// so that a caller can tell a lost session (255, ssh's own) from a
+    /// forward the master refused. With 255 the message says that the session
+    /// was lost, after what ssh said.
+    @Test func aForwardThatWasNotInstalledCarriesItsExitCodeAndSaysALostSession() async {
+        let refusedRunner = ControllerStubRunner()
+        await refusedRunner.setForwardExit(1)
+        let refused = await makeController(runner: refusedRunner, store: MemoryForwardStore())
+            .open(site: site(), targetHost: "c4-15", persistedPort: nil)
+        #expect(refused.commandExitCode == 1)
+        #expect(refused.message == "could not install the SSH forward: forward failed")
+        if case .conflicted = refused.observation {} else {
+            Issue.record("a forward that was not installed is not up: \(refused.observation)")
+        }
+
+        let lostRunner = ControllerStubRunner()
+        await lostRunner.setForwardExit(255)
+        let lost = await makeController(runner: lostRunner, store: MemoryForwardStore())
+            .open(site: site(), targetHost: "c4-15", persistedPort: nil)
+        #expect(lost.commandExitCode == 255)
+        #expect(
+            lost.message
+                == "could not install the SSH forward: forward failed. The SSH session to "
+                + "the site was lost: exit 255 is ssh's own.")
+
+        // A forward that was installed names no exit code.
+        let installed = await makeController(
+            runner: ControllerStubRunner(), store: MemoryForwardStore()
+        ).open(site: site(), targetHost: "c4-15", persistedPort: nil)
+        #expect(installed.commandExitCode == nil)
+        if case .up = installed.observation {} else {
+            Issue.record("expected the forward to be up: \(installed.observation)")
+        }
+    }
 }

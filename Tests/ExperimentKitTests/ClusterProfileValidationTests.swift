@@ -508,9 +508,41 @@ struct ClusterValidateOperationTests {
     }
 
     @Test func aCommandThatPrintedNothingSaysSo() async throws {
-        let (result, _) = await validate(exit: 255, lines: [])
-        #expect(result.outcome.message == "profile validate exited 255, and it printed nothing")
+        let (result, _) = await validate(exit: 1, lines: [])
+        #expect(result.outcome.message == "profile validate exited 1, and it printed nothing")
         #expect(result.observation.findings.map(\.code) == ["profileValidateDidNotReport"])
+    }
+
+    /// Exit 255 is ssh's own: the command did not fail on the site, the
+    /// session was lost. The finding says so, after what it said before, in
+    /// the message, in the finding, and in the transcript.
+    @Test func aValidationWhoseSessionWasLostSaysSo() async throws {
+        let (silent, _) = await validate(exit: 255, lines: [])
+        #expect(
+            silent.outcome.message
+                == "profile validate exited 255, and it printed nothing. The SSH session "
+                + "to the site was lost: exit 255 is ssh's own.")
+        #expect(silent.observation.findings.map(\.code) == ["profileValidateDidNotReport"])
+        #expect(silent.observation.findings.first?.message == silent.outcome.message)
+
+        let (spoken, _) = await validate(
+            exit: 255, lines: ["ssh: connect to host login.example.edu port 22: timed out"])
+        #expect(
+            spoken.outcome.message
+                == "profile validate exited 255, and its output could not be read as a "
+                + "report (its output ended: ssh: connect to host login.example.edu port "
+                + "22: timed out). The SSH session to the site was lost: exit 255 is "
+                + "ssh's own.")
+        #expect(spoken.outcome.exitCode == 255)
+        #expect(
+            spoken.outcome.transcript.contains {
+                $0.hasPrefix("FAIL profileValidateDidNotReport:")
+                    && $0.hasSuffix("exit 255 is ssh's own.")
+            })
+
+        // Any other exit code says nothing about the session.
+        let (other, _) = await validate(exit: 127, lines: ["bash: command not found"])
+        #expect(!other.outcome.message.contains("SSH session"))
     }
 
     // MARK: Output that cannot be read is never a pass
