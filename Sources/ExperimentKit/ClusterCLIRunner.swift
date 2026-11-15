@@ -1263,8 +1263,7 @@ public struct ClusterCLIRunner: Sendable {
             // "inspect the failing layer" would send the reader to a report
             // that says less than this one.
             envelope.error?.repairAction =
-                "carry out the repair of each failure listed in advisoryDetails "
-                + "(printed as ADVISORY lines without --json), then run "
+                ClusterLifecycleCoordinator.carryOutEachFailuresRepair + ", then run "
                 + "`steerlab-cli cluster validate --site \(site.id)` again"
         }
         return envelope
@@ -1721,8 +1720,11 @@ public struct ClusterCLIRunner: Sendable {
         // the tunnel and the registration are the connect rung and need none,
         // and anything below that is missing stops at its own boundary rather
         // than being silently performed.
+        // A step that ran and failed answers `failed` here as it does under
+        // `ensure`, and its repair names this verb as the command to repeat.
         let result = try await coordinator(invocation, site: site).ensure(
-            siteReference: site.id, target: .connected, permissions: [])
+            siteReference: site.id, target: .connected, permissions: [],
+            entry: .connect)
         // There is no `--activate-in-app` any more, and nothing replaces it:
         // both clients read the same Sites registry, so a connection the CLI
         // established is already the app's too — activation stopped being a

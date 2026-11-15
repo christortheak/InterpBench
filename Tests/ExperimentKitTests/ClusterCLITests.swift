@@ -63,6 +63,13 @@ private final class FakeCLISecrets: ClusterSecretStore, @unchecked Sendable {
     /// real Keychain the data read is the one that raises a password prompt.
     private(set) var dataReadCount = 0
     private(set) var presenceReadCount = 0
+    /// What the store says when it will not take a token: a locked keychain.
+    var refusesToStore: String?
+
+    struct Refusal: LocalizedError {
+        var errorDescription: String?
+    }
+
     init(_ storage: [String: String] = [:]) { self.storage = storage }
     func token(forKey key: String) -> String? {
         dataReadCount += 1
@@ -72,13 +79,18 @@ private final class FakeCLISecrets: ClusterSecretStore, @unchecked Sendable {
         presenceReadCount += 1
         return storage[key] != nil
     }
-    func store(_ token: String, forKey key: String) throws { storage[key] = token }
+    func store(_ token: String, forKey key: String) throws {
+        if let refusesToStore { throw Refusal(errorDescription: refusesToStore) }
+        storage[key] = token
+    }
     func removeToken(forKey key: String) { storage[key] = nil }
 }
 
 private struct FakeCLIProbe: ClusterEndpointProbe {
     var reachable = true
     var mismatch = false
+    /// The server answers, and accepts no token it is shown.
+    var rejectsEveryToken = false
     var build: String? = "steerlab-server 0.1.0+46bb4f9a"
 
     func probe(baseURL: URL, token: String?) async -> ClusterEndpointProbeResult {
@@ -86,7 +98,7 @@ private struct FakeCLIProbe: ClusterEndpointProbe {
             return ClusterEndpointProbeResult(
                 reachable: false, detail: "identity mismatch")
         }
-        guard token != nil else {
+        guard token != nil, !rejectsEveryToken else {
             return ClusterEndpointProbeResult(reachable: false, authFailed: true)
         }
         guard reachable else {
@@ -102,6 +114,8 @@ private final class FakeCLITunnel: ClusterTunnelControlling, @unchecked Sendable
     var observation: ClusterTunnelObservation
     private(set) var openCount = 0
     private(set) var closeCount = 0
+    /// What `open` answers when the forward cannot be opened. Nil: it opens.
+    var cannotOpen: ClusterTunnelOpenOutcome?
 
     init(observation: ClusterTunnelObservation = .absent) {
         self.observation = observation
@@ -115,6 +129,7 @@ private final class FakeCLITunnel: ClusterTunnelControlling, @unchecked Sendable
         site: ClusterSiteProfile, targetHost: String, persistedPort: Int?
     ) async -> ClusterTunnelOpenOutcome {
         openCount += 1
+        if let cannotOpen { return cannotOpen }
         let port = persistedPort ?? 8712
         observation = .up(localPort: port)
         return ClusterTunnelOpenOutcome(
@@ -679,6 +694,7 @@ struct ClusterCLIRunnerTests {
 
     private func invocation(
         _ harness: Harness, _ verb: ClusterCLIVerb,
+        target: ClusterLifecycleTarget = .connected,
         permissions: ClusterLifecyclePermissions = [],
         jobID: String? = nil, planHash: String? = nil, outPath: String? = nil,
         jobClass: ClusterEnvironmentRenderer.JobClass? = nil,
@@ -687,7 +703,8 @@ struct ClusterCLIRunnerTests {
         renderOnly: Bool = false
     ) -> ClusterCLIInvocation {
         ClusterCLIInvocation(
-            verb: verb, siteReference: "test-cluster", permissions: permissions,
+            verb: verb, siteReference: "test-cluster", target: target,
+            permissions: permissions,
             redact: redact, dryRun: dryRun, follow: follow,
             force: force, renderOnly: renderOnly,
             planHash: planHash, jobID: jobID,
@@ -1583,6 +1600,586 @@ struct ClusterCLIRunnerTests {
             invocation(own, .ensure, permissions: [.bootstrap]))
         #expect(await submitCount(own) == 1)
         #expect(!submitted.envelope.message.contains("did not submit"))
+    }
+
+    // MARK: ensure and connect, when any step ran and failed
+    //
+    // `cluster ensure` and `cluster connect` answered from the plan made
+    // before the step, so a step that ran and failed read as `planned`, exit
+    // 0, with the next action `cluster ensure`. Each such step now ends the
+    // command as `failed` (exit 70), with the step's own message, the code
+    // the single-step verb gives the same failure, and a repair that ends
+    // with the command to repeat. The single-step verbs answer as they did,
+    // apart from what their messages now add.
+
+    /// What the answer of a step that ran and failed has on the command
+    /// line, whichever step it is and whichever of `ensure` and `connect`
+    /// ran it: in the envelope, in the document, in the text, and in the
+    /// operation record.
+    private func expectFailedStep(
+        _ outcome: ClusterCLIOutcome, _ harness: Harness, step: String, code: String,
+        message: String, repair: String,
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) throws {
+        #expect(outcome.exitCode == 70, sourceLocation: sourceLocation)
+        #expect(
+            outcome.envelope.state == ClusterLifecycleState.failed.rawValue,
+            sourceLocation: sourceLocation)
+        #expect(outcome.envelope.step == step, sourceLocation: sourceLocation)
+        #expect(outcome.envelope.message == message, sourceLocation: sourceLocation)
+        #expect(outcome.envelope.nextAction == nil, sourceLocation: sourceLocation)
+        #expect(outcome.envelope.retryAfterSeconds == nil, sourceLocation: sourceLocation)
+        let error = try #require(outcome.envelope.error, sourceLocation: sourceLocation)
+        #expect(error.code == code, sourceLocation: sourceLocation)
+        #expect(error.reason == message, sourceLocation: sourceLocation)
+        #expect(error.repairAction == repair, sourceLocation: sourceLocation)
+        #expect(!error.repairAction.contains("<id>"), sourceLocation: sourceLocation)
+
+        let document = try #require(
+            try JSONSerialization.jsonObject(with: Data(try outcome.envelope.jsonText().utf8))
+                as? [String: Any],
+            sourceLocation: sourceLocation)
+        #expect(document["state"] as? String == "failed", sourceLocation: sourceLocation)
+        #expect(document["step"] as? String == step, sourceLocation: sourceLocation)
+        #expect(document["nextAction"] == nil, sourceLocation: sourceLocation)
+        let documentError = document["error"] as? [String: Any]
+        #expect(documentError?["code"] as? String == code, sourceLocation: sourceLocation)
+        #expect(
+            documentError?["repairAction"] as? String == repair,
+            sourceLocation: sourceLocation)
+
+        let text = ClusterCLIRenderer.humanText(outcome.envelope)
+        #expect(
+            text.contains("  error [\(code)]: \(message)"), sourceLocation: sourceLocation)
+        #expect(
+            text.contains("  repair: \(repair.prefix(60))"), sourceLocation: sourceLocation)
+
+        let record = try #require(
+            harness.operationStore.records(forSite: "test-cluster")
+                .first { $0.operationID == outcome.envelope.operationID },
+            sourceLocation: sourceLocation)
+        #expect(record.state == .failed, sourceLocation: sourceLocation)
+        #expect(record.failureCode == code, sourceLocation: sourceLocation)
+        #expect(record.repairAction == repair, sourceLocation: sourceLocation)
+    }
+
+    /// The repair every single-step verb gives a failure that names none of
+    /// its own. Unchanged in this round.
+    private static let inspectTheLayer =
+        "inspect the failing layer with `cluster status --site test-cluster`"
+
+    /// The repair of a step whose command ended with ssh's own exit code,
+    /// up to the command to repeat.
+    private static let sessionRepair =
+        "The SSH session to the site was lost, so there is nothing to correct on the "
+        + "site or in the site profile. Check the session with `steerlab-cli cluster "
+        + "auth status --site test-cluster`, and where it is not alive authenticate "
+        + "again with `steerlab-cli cluster auth open --site test-cluster`"
+
+    /// A payload whose manifest verifies, so that a push reaches rsync.
+    /// Returns what the site's copy of the manifest reads as once deployed.
+    private func installVerifiablePayload(_ harness: Harness) throws -> String {
+        let manifest = ResourceManifest(
+            appVersion: "0.9.25", serverVersion: "0.9.25", protocolVersion: 1,
+            sourceRevision: "0a1b2c3d", files: [:])
+        try manifest.write(
+            to: harness.payloadRoot.appending(
+                component: ClusterProvisioner.deploymentManifestFileName))
+        return String(decoding: try manifest.canonicalJSON(), as: UTF8.self)
+    }
+
+    private static let rsyncSaid = [
+        "rsync: [sender] change_dir \"/payload/Server\" failed: No such file or directory (2)",
+        "",
+        "rsync error: some files/attrs were not transferred (see previous errors) "
+            + "(code 23) at main.c(1338) [sender=3.2.7]",
+        "",
+    ]
+
+    /// The defect as it was reported: a push whose rsync exits 23. `ensure`
+    /// answered `planned`, exit 0, "no server payload is deployed at this
+    /// site [payload: absent]", next action `cluster ensure`.
+    @Test func ensureWhosePushFailedSaysWhatRsyncSaidAndSoDoesPush() async throws {
+        let harness = try makeHarness("ensure-push-failed")
+        _ = try installVerifiablePayload(harness)
+        await scriptHealthySite(harness)
+        await harness.shell.on(ClusterProvisioner.deploymentManifestFileName, exit: 1)
+        await harness.shell.on("/usr/bin/rsync", exit: 23, lines: Self.rsyncSaid)
+        let message = "rsync exited 23 — is the ControlMaster still alive? Its output "
+            + "ended: rsync error: some files/attrs were not transferred (see previous "
+            + "errors) (code 23) at main.c(1338) [sender=3.2.7]"
+
+        let failed = await harness.runner.run(
+            invocation(harness, .ensure, target: .codeDeployed, permissions: [.push]))
+        try expectFailedStep(
+            failed, harness, step: "pushCode", code: "pushCodeFailed", message: message,
+            repair: "Find the cause first: the message says what failed, and ends with "
+                + "how rsync's output ended where rsync ran. Correct it on this Mac, "
+                + "where the payload is, or on the site, where it is pushed to. Then run "
+                + "`steerlab-cli cluster ensure --site test-cluster --target "
+                + "code-deployed --allow-push` again, with any other option this "
+                + "invocation was given, which pushes the server payload again. A repeat "
+                + "before the cause is corrected fails the same way.")
+        #expect(!failed.envelope.changed)
+        #expect(!failed.envelope.message.contains("no server payload is deployed"))
+        // The layer is still reported, and is still what it was.
+        #expect(failed.envelope.layers?.first { $0.layer == "payload" }?.state == "absent")
+        // The command the repair names parses, and is this invocation.
+        let again = try ClusterCLIParser.parse([
+            "ensure", "--site", "test-cluster", "--target", "code-deployed", "--allow-push",
+        ])
+        #expect(again.verb == .ensure)
+        #expect(again.target == .codeDeployed)
+        #expect(again.permissions == [.push])
+
+        // `cluster push` gives the same failure the same code and the same
+        // message. Its state, exit code, and repair are as they were.
+        let push = await harness.runner.run(invocation(harness, .push))
+        #expect(push.exitCode == 70)
+        #expect(push.envelope.state == ClusterLifecycleState.failed.rawValue)
+        #expect(push.envelope.error?.code == "pushCodeFailed")
+        #expect(push.envelope.message == message)
+        #expect(push.envelope.error?.repairAction == Self.inspectTheLayer)
+
+        // A missing permission is a boundary, as it was.
+        let unpermitted = await harness.runner.run(
+            invocation(harness, .ensure, target: .codeDeployed))
+        #expect(unpermitted.exitCode == 11)
+        #expect(unpermitted.envelope.state == ClusterLifecycleState.needsApproval.rawValue)
+        #expect(unpermitted.envelope.error == nil)
+        #expect(unpermitted.envelope.nextAction?.missingPermissionFlags == ["--allow-push"])
+    }
+
+    /// Exit 255 is ssh's own. The message says that the session was lost,
+    /// in `ensure` and in `cluster push`, and the repair `ensure` gives is
+    /// about the session and not about the site or its profile.
+    @Test func ensureWhosePushLostItsSessionSaysSoAndRepairsTheSession() async throws {
+        let harness = try makeHarness("ensure-push-session")
+        _ = try installVerifiablePayload(harness)
+        await scriptHealthySite(harness)
+        await harness.shell.on(ClusterProvisioner.deploymentManifestFileName, exit: 1)
+        await harness.shell.on(
+            "/usr/bin/rsync", exit: 255,
+            lines: ["rsync error: unexplained error (code 255) at io.c(232) [sender=3.2.7]"])
+        let message = "rsync exited 255 — is the ControlMaster still alive? The SSH "
+            + "session to the site was lost: exit 255 is ssh's own. Its output ended: "
+            + "rsync error: unexplained error (code 255) at io.c(232) [sender=3.2.7]"
+
+        let failed = await harness.runner.run(
+            invocation(harness, .ensure, target: .codeDeployed, permissions: [.push]))
+        try expectFailedStep(
+            failed, harness, step: "pushCode", code: "pushCodeFailed", message: message,
+            repair: Self.sessionRepair
+                + ". Then run `steerlab-cli cluster ensure --site test-cluster --target "
+                + "code-deployed --allow-push` again, with any other option this "
+                + "invocation was given, which pushes the server payload again. A repeat "
+                + "while the session is not alive stops at the authentication step.")
+        // Both commands the repair names first parse.
+        #expect(try ClusterCLIParser.parse(["auth", "status", "--site", "test-cluster"]).verb
+            == .authStatus)
+        #expect(try ClusterCLIParser.parse(["auth", "open", "--site", "test-cluster"]).verb
+            == .authOpen)
+
+        let push = await harness.runner.run(invocation(harness, .push))
+        #expect(push.exitCode == 70)
+        #expect(push.envelope.error?.code == "pushCodeFailed")
+        #expect(push.envelope.message == message)
+        #expect(push.envelope.error?.repairAction == Self.inspectTheLayer)
+    }
+
+    /// A bootstrap plan that is refused leaves nothing to apply. `ensure`
+    /// and `connect` both run the plan (it is read-only and needs no
+    /// permission), and both answer the refusal under its own code, with its
+    /// own repair.
+    @Test func ensureAndConnectWhoseBootstrapPlanWasRefusedCarryTheRefusalsOwnCode()
+        async throws
+    {
+        let harness = try makeHarness("ensure-plan-refused")
+        await scriptUnbootstrappedSite(harness)
+        // The script's own dry run says it will keep a file that this plan
+        // says it will install.
+        await scriptDryRun(harness, outcome: "kept", installed: "absent", needle: "--dry-run")
+        let message = "this plan says the environment file ~/steerlab-cluster.env will be "
+            + "installed, and the bootstrap script's own dry run says it will be kept — "
+            + "the two must agree, so nothing was planned"
+        let itsOwnRepair = "Deploy the current payload with `steerlab-cli cluster push "
+            + "--site test-cluster`, then plan again; if the site's profile names its "
+            + "own bootstrap script (environment.bootstrapPath), that script must pass "
+            + "--replace-env-file, --env-file-sha256, and --expect-installed-env-sha256 "
+            + "through and print bootstrap.sh's report line. "
+        let whatARepeatDoes = " again, with any other option this invocation was given, "
+            + "which makes the bootstrap plan again, a dry run that changes nothing on "
+            + "the site. A repeat before the cause is corrected fails the same way."
+
+        let ensured = await harness.runner.run(
+            invocation(harness, .ensure, permissions: [.bootstrap]))
+        try expectFailedStep(
+            ensured, harness, step: "bootstrapPlan", code: "bootstrapPlanDisagrees",
+            message: message,
+            repair: itsOwnRepair
+                + "Then run `steerlab-cli cluster ensure --site test-cluster --target "
+                + "connected --allow-bootstrap`" + whatARepeatDoes)
+        #expect(await submitCount(harness) == 0)
+
+        let connected = await harness.runner.run(invocation(harness, .connect))
+        try expectFailedStep(
+            connected, harness, step: "bootstrapPlan", code: "bootstrapPlanDisagrees",
+            message: message,
+            repair: itsOwnRepair
+                + "Then run `steerlab-cli cluster connect --site test-cluster`"
+                + whatARepeatDoes)
+
+        // `cluster bootstrap plan` answers the same refusal as it did: a
+        // request this site cannot carry out as it stands, `blocked`, 64.
+        let plan = await harness.runner.run(invocation(harness, .bootstrapPlan))
+        #expect(plan.exitCode == 64)
+        #expect(plan.envelope.state == ClusterLifecycleState.blocked.rawValue)
+        #expect(plan.envelope.error?.code == "bootstrapPlanDisagrees")
+        #expect(plan.envelope.message == message)
+
+        // A plan that is made, and an apply that is not permitted: a
+        // boundary, as it was, under both commands.
+        let planned = try makeHarness("connect-plan-then-boundary")
+        await scriptUnbootstrappedSite(planned)
+        await scriptDryRun(planned, outcome: "installed", installed: "absent", needle: "--dry-run")
+        let stopped = await planned.runner.run(invocation(planned, .connect))
+        #expect(stopped.exitCode == 11)
+        #expect(stopped.envelope.state == ClusterLifecycleState.needsApproval.rawValue)
+        #expect(stopped.envelope.step == "bootstrapApply")
+        #expect(stopped.envelope.error == nil)
+        #expect(stopped.envelope.nextAction?.missingPermissionFlags == ["--allow-bootstrap"])
+    }
+
+    /// A dry run that failed and named no cause: the plan step's own code,
+    /// and a message that says how the dry run's output ended.
+    @Test func ensureWhoseDryRunFailedSaysHowItsOutputEnded() async throws {
+        let harness = try makeHarness("ensure-dry-run-failed")
+        await scriptUnbootstrappedSite(harness)
+        await harness.shell.on(
+            "--dry-run", exit: 127,
+            lines: ["bash: Server/scripts/bootstrap.sh: No such file or directory"])
+        let message = "dry run produced no machine-readable plan (exit 127). Its output "
+            + "ended: bash: Server/scripts/bootstrap.sh: No such file or directory"
+
+        let failed = await harness.runner.run(
+            invocation(harness, .ensure, target: .bootstrapped, permissions: [.bootstrap]))
+        try expectFailedStep(
+            failed, harness, step: "bootstrapPlan", code: "bootstrapPlanFailed",
+            message: message,
+            repair: "Find the cause first: the message says what failed, and "
+                + "`steerlab-cli cluster bootstrap plan --site test-cluster` prints the "
+                + "whole dry run. Correct it on the site or in the site profile. Then run "
+                + "`steerlab-cli cluster ensure --site test-cluster --target bootstrapped "
+                + "--allow-bootstrap` again, with any other option this invocation was "
+                + "given, which makes the bootstrap plan again, a dry run that changes "
+                + "nothing on the site. A repeat before the cause is corrected fails the "
+                + "same way.")
+
+        // The single-step verb: the same code and message, `failed`, 70.
+        let plan = await harness.runner.run(invocation(harness, .bootstrapPlan))
+        #expect(plan.exitCode == 70)
+        #expect(plan.envelope.error?.code == "bootstrapPlanFailed")
+        #expect(plan.envelope.message == message)
+        #expect(plan.envelope.error?.repairAction == Self.inspectTheLayer)
+    }
+
+    @Test func ensureWhoseControllerSubmissionFailedSaysWhatSbatchSaid() async throws {
+        let harness = try makeHarness("ensure-controller-failed")
+        await scriptHealthySite(harness)
+        await harness.shell.on("squeue", exit: 0, lines: [])
+        await harness.shell.on("serverd.host", exit: 1)
+        await harness.shell.on(
+            "&& sbatch ", exit: 1,
+            lines: [
+                "sbatch: error: Batch job submission failed: Invalid account or "
+                    + "account/partition combination specified"
+            ])
+        let message = "sbatch did not report a job id (exit 1) — check "
+            + "partition/walltime/account for this site. Its output ended: sbatch: error: "
+            + "Batch job submission failed: Invalid account or account/partition "
+            + "combination specified"
+
+        let failed = await harness.runner.run(
+            invocation(harness, .ensure, permissions: [.controllerStart]))
+        try expectFailedStep(
+            failed, harness, step: "controllerStart", code: "controllerStartFailed",
+            message: message,
+            repair: "Find the cause first: the message says what failed, and ends with "
+                + "how the submission's output ended. Correct it on the site or in the "
+                + "site profile. Then run `steerlab-cli cluster ensure --site test-cluster "
+                + "--target connected --allow-controller-start` again, with any other "
+                + "option this invocation was given, which submits a controller job again "
+                + "where none is recorded as running or queued for the site. A repeat "
+                + "before the cause is corrected fails the same way.")
+        #expect(harness.operationStore.lastControllerJobID(forSite: "test-cluster") == nil)
+
+        // `cluster controller start`: the same code and message, as it was.
+        let start = await harness.runner.run(invocation(harness, .controllerStart))
+        #expect(start.exitCode == 70)
+        #expect(start.envelope.state == ClusterLifecycleState.failed.rawValue)
+        #expect(start.envelope.error?.code == "controllerStartFailed")
+        #expect(start.envelope.message == message)
+        #expect(start.envelope.error?.repairAction == Self.inspectTheLayer)
+
+        // A job that is queued is a wait, as it was: nothing is submitted
+        // beside it, and there is no error.
+        let queued = try makeHarness("ensure-controller-queued")
+        await scriptHealthySite(queued, controllerState: "PENDING|Resources")
+        await queued.shell.on("serverd.host", exit: 1)
+        try seedControllerJob(queued)
+        let waiting = await queued.runner.run(
+            invocation(queued, .ensure, permissions: .allMutations))
+        #expect(waiting.exitCode == 12)
+        #expect(waiting.envelope.state == ClusterLifecycleState.pending.rawValue)
+        #expect(waiting.envelope.step == "controllerWait")
+        #expect(waiting.envelope.error == nil)
+        #expect(waiting.envelope.retryAfterSeconds == 30)
+        #expect(await queued.shell.callCount(containing: "&& sbatch ") == 0)
+
+        // A scheduler that cannot be read is retryable, as it was.
+        await queued.shell.on("squeue", exit: 255, lines: ["ssh: timed out"])
+        let unread = await queued.runner.run(
+            invocation(queued, .ensure, permissions: .allMutations))
+        #expect(unread.exitCode == 13)
+        #expect(unread.envelope.error == nil)
+        #expect(await queued.shell.callCount(containing: "&& sbatch ") == 0)
+    }
+
+    /// `cluster controller stop` says what `scancel` said. Its state, its
+    /// exit code, and its code are as they were.
+    @Test func controllerStopSaysWhatScancelSaid() async throws {
+        let harness = try makeHarness("controller-stop-failed")
+        await scriptHealthySite(harness)
+        try seedControllerJob(harness)
+        await harness.shell.on(
+            "scancel", exit: 1,
+            lines: ["scancel: error: Kill job error on job id 4242: Invalid job id specified"])
+
+        let stopped = await harness.runner.run(invocation(harness, .controllerStop))
+        #expect(stopped.exitCode == 70)
+        #expect(stopped.envelope.state == ClusterLifecycleState.failed.rawValue)
+        #expect(stopped.envelope.error?.code == "controllerStartFailed")
+        #expect(
+            stopped.envelope.message
+                == "scancel exited 1 — the job may already be gone. Its output ended: "
+                + "scancel: error: Kill job error on job id 4242: Invalid job id specified")
+        #expect(stopped.envelope.error?.repairAction == Self.inspectTheLayer)
+        #expect(stopped.envelope.schedulerJobID == "4242")
+    }
+
+    /// The forward. `ensure` and `connect` answer `failed` under
+    /// `tunnelOpenFailed`; `cluster tunnel open` answers the same outcome as
+    /// it did, `degraded` (13) with no error.
+    @Test func ensureAndConnectWhoseForwardCouldNotBeOpenedAnswerFailed() async throws {
+        let harness = try makeHarness("ensure-tunnel-failed", storedToken: Self.secretToken)
+        await scriptHealthySite(harness)
+        try seedControllerJob(harness)
+        harness.tunnel.cannotOpen = ClusterTunnelOpenOutcome(
+            observation: .conflicted(localPort: 8712, reason: "bind: Address already in use"),
+            message: "could not install the SSH forward: bind: Address already in use",
+            commandExitCode: 1)
+        let message = "could not install the SSH forward: bind: Address already in use"
+        let first = "Find the cause first: the message says what kept the forward from "
+            + "opening. Correct it on this Mac, where the forward listens. "
+        let last = " again, with any other option this invocation was given, which opens "
+            + "the forward again. A repeat before the cause is corrected fails the same "
+            + "way."
+
+        let ensured = await harness.runner.run(
+            invocation(harness, .ensure, permissions: .allMutations))
+        try expectFailedStep(
+            ensured, harness, step: "tunnelOpen", code: "tunnelOpenFailed", message: message,
+            repair: first
+                + "Then run `steerlab-cli cluster ensure --site test-cluster --target "
+                + "connected --allow-push --allow-bootstrap --allow-controller-start`"
+                + last)
+
+        let connected = await harness.runner.run(invocation(harness, .connect))
+        try expectFailedStep(
+            connected, harness, step: "tunnelOpen", code: "tunnelOpenFailed",
+            message: message,
+            repair: first + "Then run `steerlab-cli cluster connect --site test-cluster`"
+                + last)
+        #expect(try harness.repository.site(id: "test-cluster")?.lastEndpoint == nil)
+
+        // The single-step verb is unchanged.
+        let single = await harness.runner.run(invocation(harness, .tunnelOpen))
+        #expect(single.exitCode == 13)
+        #expect(single.envelope.state == ClusterLifecycleState.degraded.rawValue)
+        #expect(single.envelope.error == nil)
+        #expect(single.envelope.message == message)
+        #expect(single.envelope.retryAfterSeconds == 15)
+
+        // The master the forward is asked of is gone.
+        harness.tunnel.cannotOpen = ClusterTunnelOpenOutcome(
+            observation: .conflicted(localPort: 8712, reason: "Control socket connect"),
+            message: "could not install the SSH forward: Control socket connect. The SSH "
+                + "session to the site was lost: exit 255 is ssh's own.",
+            commandExitCode: 255)
+        let lost = await harness.runner.run(invocation(harness, .connect))
+        try expectFailedStep(
+            lost, harness, step: "tunnelOpen", code: "tunnelOpenFailed",
+            message: "could not install the SSH forward: Control socket connect. The SSH "
+                + "session to the site was lost: exit 255 is ssh's own.",
+            repair: Self.sessionRepair
+                + ". Then run `steerlab-cli cluster connect --site test-cluster` again, "
+                + "with any other option this invocation was given, which opens the "
+                + "forward again. A repeat while the session is not alive stops at the "
+                + "authentication step.")
+    }
+
+    /// The registration. A token that was read and not kept, and a server
+    /// that refused a stored token, are failures. A token that cannot be
+    /// read from the site yet, and an endpoint that does not answer yet, are
+    /// not: they answer as they did.
+    @Test func connectWhoseTokenWasNotStoredOrWasRejectedAnswersFailed() async throws {
+        let repair = "Find the cause first: the message says what failed, and "
+            + "`steerlab-cli cluster status --site test-cluster` shows the `tunnel`, "
+            + "`serverHTTP`, and `bearerToken` layers. Correct it on this Mac or on the "
+            + "site. Then run `steerlab-cli cluster connect --site test-cluster` again, "
+            + "with any other option this invocation was given, which reads the token "
+            + "from the site again and verifies the endpoint with it. A repeat before "
+            + "the cause is corrected fails the same way."
+
+        let locked = try makeHarness("connect-token-not-stored", tunnel: .up(localPort: 8712))
+        await scriptHealthySite(locked)
+        try seedControllerJob(locked)
+        locked.secrets.refusesToStore = "the keychain is locked"
+        let unsaved = await locked.runner.run(invocation(locked, .connect))
+        try expectFailedStep(
+            unsaved, locked, step: "registerConnection", code: "registerConnectionFailed",
+            message: "the token could not be saved to the Keychain (the keychain is locked)",
+            repair: repair)
+        #expect(!(try unsaved.envelope.jsonText()).contains(Self.secretToken))
+
+        let refusing = try makeHarness(
+            "connect-token-rejected", tunnel: .up(localPort: 8712),
+            probe: FakeCLIProbe(rejectsEveryToken: true))
+        await scriptHealthySite(refusing)
+        try seedControllerJob(refusing)
+        let rejected = await refusing.runner.run(invocation(refusing, .connect))
+        try expectFailedStep(
+            rejected, refusing, step: "registerConnection", code: "registerConnectionFailed",
+            message: "the endpoint rejected the stored bearer token", repair: repair)
+        #expect(!(try rejected.envelope.jsonText()).contains(Self.secretToken))
+        #expect(try refusing.repository.site(id: "test-cluster")?.lastEndpoint == nil)
+
+        // A token that is not on the site yet: a wait, as it was.
+        let tokenless = try makeHarness("connect-token-unread", tunnel: .up(localPort: 8712))
+        await scriptHealthySite(tokenless)
+        await tokenless.shell.on(".steerlab-token", exit: 1, lines: ["cat: No such file"])
+        try seedControllerJob(tokenless)
+        let unread = await tokenless.runner.run(invocation(tokenless, .connect))
+        #expect(unread.exitCode == 0)
+        #expect(unread.envelope.state == ClusterLifecycleState.planned.rawValue)
+        #expect(unread.envelope.step == "registerConnection")
+        #expect(unread.envelope.error == nil)
+        #expect(unread.envelope.nextAction?.verb == "cluster ensure")
+        // What the command printed is not in the answer.
+        #expect(!(try unread.envelope.jsonText()).contains("No such file"))
+
+        // An endpoint that does not answer when the registration asks: it
+        // may be a server that is still starting. As it was.
+        let silent = try makeHarness(
+            "connect-identity-unproven", tunnel: .up(localPort: 8712),
+            probe: FakeCLIProbe(reachable: false))
+        await scriptHealthySite(silent)
+        try seedControllerJob(silent)
+        let unproven = await silent.runner.run(invocation(silent, .connect))
+        #expect(unproven.exitCode == 0)
+        #expect(unproven.envelope.state == ClusterLifecycleState.planned.rawValue)
+        #expect(unproven.envelope.step == "registerConnection")
+        #expect(unproven.envelope.error == nil)
+        #expect(unproven.envelope.nextAction?.verb == "cluster ensure")
+    }
+
+    /// Two invocations, as two processes. The first fails at the push and
+    /// says so. The cause is removed, and the second goes on from there to
+    /// a connected site.
+    @Test func ensureGoesOnFromTheStepThatFailedOnceItsCauseIsRemoved() async throws {
+        let harness = try makeHarness("ensure-failed-then-on")
+        let deployed = try installVerifiablePayload(harness)
+        await scriptHealthySite(harness)
+        try seedControllerJob(harness)
+        await harness.shell.on(ClusterProvisioner.deploymentManifestFileName, exit: 1)
+        await harness.shell.on("/usr/bin/rsync", exit: 23, lines: Self.rsyncSaid)
+
+        let first = await harness.runner.run(
+            invocation(harness, .ensure, permissions: .allMutations))
+        #expect(first.exitCode == 70)
+        #expect(first.envelope.step == "pushCode")
+        #expect(first.envelope.error?.code == "pushCodeFailed")
+        #expect(first.envelope.nextAction == nil)
+        #expect(await harness.shell.callCount(containing: "profile validate") == 0)
+        #expect(harness.tunnel.openCount == 0)
+
+        // The cause is removed: rsync goes through, and the site then holds
+        // the payload this Mac pushed.
+        await harness.shell.on("BUILD_COMMIT", exit: 0)
+        await harness.shell.on(ClusterProvisioner.deploymentManifestFileName) { earlier in
+            earlier.filter { $0.contains("/usr/bin/rsync") }.count >= 2
+                ? ClusterShellResult(exitCode: 0, lines: [deployed])
+                : ClusterShellResult(exitCode: 1)
+        }
+        // Registered last: the rsync command names the manifest too, and
+        // must have its own answer.
+        await harness.shell.on("/usr/bin/rsync", exit: 0)
+
+        let second = await harness.runner.run(
+            invocation(harness, .ensure, permissions: .allMutations))
+        #expect(second.exitCode == 0)
+        #expect(second.envelope.state == ClusterLifecycleState.ready.rawValue)
+        #expect(second.envelope.error == nil)
+        #expect(second.envelope.changed)
+        #expect(second.envelope.endpoint?.hasPrefix("http://127.0.0.1:") == true)
+        #expect(await harness.shell.callCount(containing: "/usr/bin/rsync") == 2)
+        #expect(harness.tunnel.openCount == 1)
+    }
+
+    /// A site whose environment file drifts from the profile, and whose
+    /// validation fails. The answer is the validation's failure, and the
+    /// drift advisory is still there beside it.
+    @Test func aSiteThatDriftsAndFailsItsValidationAnswersTheFailureAndKeepsTheAdvisory()
+        async throws
+    {
+        let harness = try makeHarness("ensure-drift-and-failed-validation")
+        await scriptHealthySite(harness)
+        await installEnvironmentFile(harness, Self.handKeptEnvironment)
+        await harness.shell.on(
+            "profile validate", exit: 1,
+            lines: [
+                "OK   profile: cluster/login/slurm",
+                "FAIL runRoot: /scratch/me/ws/runs is not writable",
+                "1 failure(s), 0 warning(s)",
+            ])
+
+        let outcome = await harness.runner.run(
+            invocation(harness, .ensure, target: .validated))
+        #expect(outcome.exitCode == 70)
+        #expect(outcome.envelope.state == ClusterLifecycleState.failed.rawValue)
+        #expect(outcome.envelope.step == "validate")
+        #expect(outcome.envelope.error?.code == "validateFailed")
+        #expect(outcome.envelope.message.hasPrefix(
+            "FAIL runRoot: /scratch/me/ws/runs is not writable"))
+        #expect(outcome.envelope.nextAction == nil)
+        // The validation's finding and the drift advisory, both as fields.
+        let details = try #require(outcome.envelope.advisoryDetails)
+        #expect(details.contains { $0.code == "runRoot" && $0.severity == "failure" })
+        let drift = try #require(details.first { $0.code == "environmentFileDrift" })
+        #expect(drift.severity == "warning")
+        #expect(drift.layer == "environmentFile")
+        // And both as sentences.
+        let sentences = try #require(outcome.envelope.advisories)
+        #expect(sentences.contains { $0.hasPrefix("environmentFileDrift: ") })
+        #expect(sentences.contains { $0.contains("runRoot") })
+        // The layers say the same two things.
+        let layers = try #require(outcome.envelope.layers)
+        #expect(layers.first { $0.layer == "profileValidation" }?.state == "fail (1)")
+        #expect(
+            layers.first { $0.layer == "environmentFile" }?.state
+                .hasPrefix("warn (differs from the profile's render") == true)
+        // No value of the file that was kept by hand is in the answer.
+        #expect(!(try outcome.envelope.jsonText()).contains(Self.handKeptSecret))
     }
 
     // MARK: the installed environment file (public issue #18)

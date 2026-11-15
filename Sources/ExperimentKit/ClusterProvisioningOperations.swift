@@ -592,12 +592,18 @@ public struct ClusterControllerAdoptionOutcome: Sendable, Equatable {
 public enum ClusterTokenImportOutcome: Sendable, Equatable {
     case imported
     case alreadyPresent
+    /// The token could not be read from the site: there is none there yet,
+    /// or there is no session to read it over. Nothing was attempted here.
     case unavailable(reason: String)
+    /// The token was read from the site and this Mac's secret store did not
+    /// take it. That is a failure of the import, and not a token that is not
+    /// there yet.
+    case notStored(reason: String)
 
     public var succeeded: Bool {
         switch self {
         case .imported, .alreadyPresent: true
-        case .unavailable: false
+        case .unavailable, .notStored: false
         }
     }
 }
@@ -3080,7 +3086,8 @@ public struct ClusterProvisioningOperations: Sendable {
             try secrets.store(result.text, forKey: tokenKey)
         } catch {
             // Deliberately does not interpolate the value into the reason.
-            return .unavailable(
+            // The token WAS read: this is not a token that is not there yet.
+            return .notStored(
                 reason: "the token could not be saved to the Keychain "
                     + "(\(error.localizedDescription))")
         }

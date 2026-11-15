@@ -3478,4 +3478,42 @@ struct ClusterProvisioningOperationsTests {
                 + "lost: exit 255 is ssh's own.")
     }
 
+    /// A token that was read and that the secret store did not take is not a
+    /// token that is not there yet: the two have different outcomes, and
+    /// neither carries the token or a line of the command's output.
+    @Test func aTokenThatWasReadAndNotStoredIsNotOneThatIsNotThereYet() async {
+        final class RefusingStore: ClusterSecretStore, @unchecked Sendable {
+            struct Locked: LocalizedError {
+                var errorDescription: String? { "the keychain is locked" }
+            }
+            func token(forKey key: String) -> String? { nil }
+            func hasToken(forKey key: String) -> Bool { false }
+            func store(_ token: String, forKey key: String) throws { throw Locked() }
+            func removeToken(forKey key: String) {}
+        }
+        let secret = "sk-OPERATIONS-SECRET-never-quote-31"
+        let notStored = await ClusterProvisioningOperations(
+            shell: RecordingShell([ClusterShellResult(exitCode: 0, lines: [secret])]),
+            secrets: RefusingStore()
+        ).importRemoteToken(site: site(), tokenKey: "login.test:8080")
+        #expect(
+            notStored
+                == .notStored(
+                    reason: "the token could not be saved to the Keychain (the keychain "
+                        + "is locked)"))
+        #expect(!notStored.succeeded)
+
+        // The read failed, and what the command printed is not quoted: it
+        // could be the token.
+        let unread = await ClusterProvisioningOperations(
+            shell: RecordingShell([ClusterShellResult(exitCode: 1, lines: [secret])]),
+            secrets: RecordingSecretStore()
+        ).importRemoteToken(site: site(), tokenKey: "login.test:8080")
+        #expect(
+            unread
+                == .unavailable(
+                    reason: "could not read ~/.steerlab-token — complete authentication, "
+                        + "then retry"))
+    }
+
 }
