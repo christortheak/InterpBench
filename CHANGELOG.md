@@ -149,7 +149,10 @@ migration that rewrites frozen bytes.
     `ensure` with the bootstrap permission submits a new bootstrap job after
     a failed one, so a repeat is now a decision made with the failure in
     view. A job that is still pending when the poll ends is a wait, as
-    before. The other steps of `ensure` answer as they did.
+    before. Every other step of `ensure` and of `cluster connect` that runs
+    and fails is reported the same way: see the entry "`cluster ensure` and
+    `cluster connect` report a step that ran and failed as a failure",
+    below.
   - **A file that is installed and does not source.** `cluster bootstrap
     status`, `cluster plan`, and `cluster ensure` no longer call such a site
     "absent" or say "apply the reviewed plan", since an apply keeps the file.
@@ -341,10 +344,13 @@ migration that rewrites frozen bytes.
   - **A failed validation under `cluster ensure` is reported as one.** The
     answer said that the profile "has not been validated … yet", beside
     `profileValidation: notRun`, of a validation that had just run and
-    failed. It now carries the layer `fail (N)`, a message that names the
-    failures, and each failure with its repair. The state (`planned`) and
-    the exit code (0) are as they were, which is not so for a failed
-    bootstrap step (see the entry for issue #18).
+    failed, and it was `planned` with exit 0. It now answers as `cluster
+    validate` does: `failed` (exit 70) with `error.code` `validateFailed`,
+    the layer `fail (N)`, the validation's own message, each failure with
+    its repair, and an `error.repairAction` that points at those repairs.
+    `cluster connect` answers the same way. A validation that passed with
+    warnings is not a failure. (See the entry on `ensure` and `connect`,
+    below.)
   - **The log's lines are in the envelope** (#20). `cluster controller logs
     --json` carries them as `logLines`, oldest first, with `logLineCount`,
     beside `logPath`. It carries the last 200 lines, and `logTruncated` says
@@ -397,7 +403,9 @@ migration that rewrites frozen bytes.
     those four roots is not redacted; nor is a command that a finding
     quotes, such as a declared quota command.
   - **If a script reads these.** Exit codes and `error.code` values are
-    unchanged, except for the new refusal above. `cluster validate`'s
+    unchanged, except for the new refusal above and for a validation that
+    fails under `cluster ensure` or `cluster connect`, which now exits 70
+    (see the entry on those two commands, below). `cluster validate`'s
     `message` continues after the count, so match its beginning; on a failure
     its `error.repairAction` now points at the failures' own repairs. When
     the command did not run to a report, its message reads "profile validate
@@ -541,6 +549,107 @@ migration that rewrites frozen bytes.
     now refused before anything runs, naming the field and asking for a full
     path. Before, the web service's `package` with a relative `archivePath`
     answered success and the archive was lost.
+
+- **`cluster ensure` and `cluster connect` report a step that ran and failed
+  as a failure.** Both commands take the steps a site still needs, in order.
+  When a step ran and failed, they answered from the plan made before that
+  step: `planned`, exit 0, the reason the step had been needed, and the next
+  action `cluster ensure`. A push whose `rsync` exited 23 answered "no server
+  payload is deployed at this site [payload: absent]", and a script that did
+  as it was told repeated the failure for good. They now answer `failed`
+  (exit 70), in the text output and with `--json`.
+  - **What the answer carries.** `message` is the step's own sentence, and
+    `step` names the step. `error.code` is the step's own code where it has
+    one, and otherwise the code the single-step verb gives the same failure.
+    `error.reason` is the message. `error.repairAction` is the step's own
+    repair where it has one, with the site's id in the commands it names,
+    and otherwise a sentence that says where to look. It ends with the
+    command to repeat, which is the one that was typed (`cluster ensure`
+    with its target and permission flags, or `cluster connect`), with the
+    words "with any other option this invocation was given", and with what
+    a repeat does for that step. The answer has no `nextAction` and no
+    `retryAfterSeconds`. The operation record keeps the code and the repair.
+  - **The codes.** Each is `failed`, exit 70, under both commands:
+    `pushCodeFailed` (the payload path is blank, the payload does not verify
+    against its manifest, or `rsync` failed); `bootstrapPlanFailed` (the dry
+    run failed), or the code of the plan's own refusal, such as
+    `environmentRenderInvalid`, `environmentFileIsLink`,
+    `bootstrapPlanDisagrees`, or `environmentFileChanged`;
+    `bootstrapApplyFailed`, or the code of a refusal the run reported, as
+    the entry for issue #18 describes; `validateFailed` (a check failed, or
+    the validation did not report); `controllerStartFailed` (the submission
+    failed, or printed no job id); `tunnelOpenFailed` (the forward could not
+    be opened: a port something else holds, a stale forward that could not
+    be cancelled, or an `ssh -O forward` that failed); and
+    `registerConnectionFailed` (the token was read from the site and the
+    Keychain did not take it, or the server refused the stored token).
+    `cluster connect` has no permission to push, to apply a bootstrap, or
+    to submit a controller, so the steps it runs, and can now fail at, are
+    the bootstrap plan, the validation, the forward, and the registration.
+  - **A failed validation.** A validation that ran and failed under `ensure`
+    or `connect` is `failed` (exit 70) with `validateFailed`, as it is under
+    `cluster validate`. Its findings are in `advisories` and
+    `advisoryDetails`, as before, and `error.repairAction` points at their
+    repairs. Before 0.9.25 it was `planned` with exit 0. A validation that
+    passed with warnings is not a failure, and that includes the client's
+    own warning `profileValidateUnreadable`.
+  - **A message says what the command said.** `cluster push` answered
+    "rsync exited 23 — is the ControlMaster still alive?", `cluster
+    controller start` answered "sbatch did not report a job id (exit 1) —
+    check partition/walltime/account for this site", and `cluster controller
+    stop` answered "scancel exited 1 — the job may already be gone": an exit
+    code and a guess. Each message keeps those words and now ends with the
+    last line the command printed that says anything ("… Its output ended:
+    sbatch: error: Batch job submission failed: Invalid account or
+    account/partition combination specified"). The same holds for `cluster
+    controller start --render-only`, for a bootstrap dry run that failed
+    ("dry run exited 1"), for a bootstrap that ran on the SSH host and named
+    no failed step ("bootstrap exited 2"), for a bootstrap submission, and
+    for the push of the rendered environment file, in the single-step verb
+    and under `ensure`. A line that has the shape of a credential is not
+    quoted, and the message says that it was left out. The read of the
+    token file quotes nothing, because what that command prints is the
+    token.
+  - **A lost SSH session is said as that.** Exit 255 is the exit code of
+    `ssh` itself: the command did not fail on the site, the session was
+    lost. Where a step's command ends with it, the message says "The SSH
+    session to the site was lost: exit 255 is ssh's own." Under `ensure`
+    and `connect` the repair is then about the session: check it with
+    `cluster auth status --site <id>`, authenticate again with `cluster
+    auth open --site <id>` where it is not alive, and repeat. This holds
+    for the bootstrap step too, whose repair used to say to correct the
+    site or the profile. For a controller submission that was cut off, the
+    repair also says to look in the site's queue for a job that was queued
+    and not recorded, and to record it with `cluster controller adopt`,
+    because a repeat that finds none recorded submits another.
+  - **What is unchanged.** A wait and a boundary answer as they did:
+    authentication needed (`needsHumanAuthentication`, 10); a permission
+    flag missing (`needsApproval`, 11); a controller job that is queued, or
+    running and not yet published (`pending`, 12); a scheduler that could
+    not be read (`degraded`, 13); another operation in progress
+    (`operationInProgress`); a bootstrap job still pending when the poll
+    ends (`planned`, 0); a token that cannot be read from the site yet, and
+    an endpoint that does not answer when the registration asks (`planned`,
+    0). So does a step that reported success and left its layer as it was
+    (`planned`, 0). No state, exit code, or `error.code` of a single-step
+    verb changed: `cluster push`, `cluster bootstrap plan`, `cluster
+    bootstrap apply`, `cluster validate`, `cluster controller start`,
+    `cluster controller stop`, and `cluster tunnel open` answer as before,
+    apart from what their messages now add. `cluster tunnel open` still
+    answers a forward it could not open as `degraded` (13) with no `error`,
+    and `cluster bootstrap plan` still answers some refusals as `blocked`
+    (64); under `ensure` and `connect` both are `failed` (70). `cluster
+    status`, `cluster plan`, and `cluster diagnose` are unchanged.
+  - **If a script reads these.** `cluster ensure` and `cluster connect` exit
+    70 with `state` `failed` where they exited 0 with `planned`, whenever a
+    step ran and failed. A loop that repeats `ensure` until it answers
+    `ready` must stop on `failed` and read `error`: a repeat before the
+    cause is corrected fails the same way, and after a failed bootstrap, or
+    a controller submission that was cut off, it submits another job. The
+    messages of `cluster push`, `cluster controller start`, `cluster
+    controller stop`, `cluster bootstrap plan`, and `cluster bootstrap
+    apply` continue after the words they had, so match their beginning, or
+    match `error.code`.
 
 
 ## [0.9.24] — 2026-11-11

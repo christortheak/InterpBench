@@ -2974,24 +2974,24 @@ Every verb above also accepts `--json` and `--help`. `--site <id>` is required w
 | `auth open` | Idempotent — see §3.9.4. |
 | `auth status` | `ssh -O check`. Exit 0 alive, **10** absent/unresponsive. |
 | `auth close` | `ssh -O exit` scoped to SteerLab's own ControlPath; cannot touch an unrelated session. |
-| `push` | The compact allowlisted server payload. `--dry-run` prints the exact argv and runs nothing. A successful push **re-stamps the deployed `BUILD_COMMIT`** (the rsync template's `--delete` would otherwise remove it, silently erasing the engine's build identity — found live 2026-08-11); a stamp failure is a loud WARNING in the outcome, never silent. |
+| `push` | The compact allowlisted server payload. `--dry-run` prints the exact argv and runs nothing. A successful push **re-stamps the deployed `BUILD_COMMIT`** (the rsync template's `--delete` would otherwise remove it, silently erasing the engine's build identity — found live 2026-08-11); a stamp failure is a loud WARNING in the outcome, never silent. A push that fails says what `rsync` said: its message ends with the last line `rsync` printed ("… Its output ended: …"), and with exit 255 it says that the SSH session was lost. |
 | `bootstrap plan` | Reads the environment file installed on the site, compares it with the profile's render, then renders the dry run and prints the plan — the materialization line, what will happen to the installed file (with the difference, where there is one), the exact composed command, and `bootstrap.sh`'s one line per step — then `planHash`. `--json` carries the same lines as `planTranscript`, without the script's trailing JSON report, and the comparison as `environmentFile`. `--replace-env-file` plans to replace an installed file that differs; without it the file is kept. The review is **durable** — persisted so a later process (or `ensure`) honours it. |
 | `bootstrap apply` | Runs only against the exact reviewed plan; a stale or missing hash refuses **before any command runs** (§3.9.4). On a Slurm site it **submits, records the job, and then polls it** with short separate commands — never one held-open session. A job that is still queued comes back `pending`: rerun the same command to resume following it (nothing is resubmitted). The result says what became of the environment file (installed, unchanged, kept, or replaced) and carries each step's state from the script's own report as `bootstrapSteps`. It replaces an installed file only when the plan was made with `--replace-env-file`, and only while the file is still the one that plan compared (`environmentFileChanged` otherwise). |
 | `bootstrap status` | Environment absent/valid/invalid/unknown, and whether its file is the one the profile renders (`environmentFile`: identical, differs, absent, or unknown). A file that differs leaves the state as it was and raises the `environmentFileDrift` advisory. |
-| `validate` | Remote `steerlab-server profile validate --json`. **Every warning and every failure is named** (0.9.25, public issue #19): the message lists the checks (`profile validate passed with 2 warning(s): transfer, quotaCommand`), `advisoryDetails` carries each one as fields (the engine's check name as `code`, `severity`, what it found as `message`, the engine's `repairAction`, and `path` where the check is about one), and `advisories` carries the same findings as sentences, which the text output prints as `ADVISORY:` lines. Before 0.9.25 the answer was the count and an empty `advisories`. Warnings leave the state `ready` (exit 0); a failure is `failed` (exit 70) with `error.code` `validateFailed`, and its `repairAction` points at the failures' own repairs. The same findings ride on every verb that runs the validation and reports the `profileValidation` layer: `status --refresh`, `diagnose`, `ensure`, and `connect`. (`plan` does not run the validation, so from the command line its layer is `notRun` and it names no finding.) An engine older than 0.9.25 sends no repairs: the findings are still named, each without a `repairAction`; the message says the engine names none, whether the validation passed or failed, and so does a sentence at the end of `advisories` on every verb that reports the layer. An engine that does not answer `--json` is read from its text lines, the same way. **Output that cannot be read is never a pass.** The report is found among the lines a login shell prints, around a banner, a stray brace, or a line from another stream. Where nothing can be read, the answer is the client's own finding, with the last lines of the output and a repair: with exit code 0 it is the warning `profileValidateUnreadable` (the engine found no failure, and its warnings are not known; the state stays `ready`), and otherwise the failure `profileValidateDidNotReport`. A report that lists a failed check fails the validation whatever the exit code, and an error beside a report that lists none is the failure `profileValidateExitedNonzero`. The verb reads the site and changes nothing, and reports `changed: false` (it reported `true` before 0.9.25). See §3.9.3. |
-| `controller start` | Reconciles first, then **submits and returns**. Never waits on the queue. Refuses to submit a second job when one is running, queued, or unreadable. `--render-only` is the render half alone: it refreshes `<metadataRoot>/controller-job.sbatch` from the deployed template and stops before `sbatch` — see §3.9.7. |
+| `validate` | Remote `steerlab-server profile validate --json`. **Every warning and every failure is named** (0.9.25, public issue #19): the message lists the checks (`profile validate passed with 2 warning(s): transfer, quotaCommand`), `advisoryDetails` carries each one as fields (the engine's check name as `code`, `severity`, what it found as `message`, the engine's `repairAction`, and `path` where the check is about one), and `advisories` carries the same findings as sentences, which the text output prints as `ADVISORY:` lines. Before 0.9.25 the answer was the count and an empty `advisories`. Warnings leave the state `ready` (exit 0); a failure is `failed` (exit 70) with `error.code` `validateFailed`, and its `repairAction` points at the failures' own repairs. The same findings ride on every verb that runs the validation and reports the `profileValidation` layer: `status --refresh`, `diagnose`, `ensure`, and `connect`. Under `ensure` and `connect` a validation that failed is `failed` (exit 70) with `validateFailed` too, and one that passed with warnings is not a failure. (`plan` does not run the validation, so from the command line its layer is `notRun` and it names no finding.) An engine older than 0.9.25 sends no repairs: the findings are still named, each without a `repairAction`; the message says the engine names none, whether the validation passed or failed, and so does a sentence at the end of `advisories` on every verb that reports the layer. An engine that does not answer `--json` is read from its text lines, the same way. **Output that cannot be read is never a pass.** The report is found among the lines a login shell prints, around a banner, a stray brace, or a line from another stream. Where nothing can be read, the answer is the client's own finding, with the last lines of the output and a repair: with exit code 0 it is the warning `profileValidateUnreadable` (the engine found no failure, and its warnings are not known; the state stays `ready`), and otherwise the failure `profileValidateDidNotReport`. A report that lists a failed check fails the validation whatever the exit code, and an error beside a report that lists none is the failure `profileValidateExitedNonzero`. The verb reads the site and changes nothing, and reports `changed: false` (it reported `true` before 0.9.25). See §3.9.3. |
+| `controller start` | Reconciles first, then **submits and returns**. Never waits on the queue. Refuses to submit a second job when one is running, queued, or unreadable. A submission that fails says what the scheduler said: its message ends with the last line the command printed. `--render-only` is the render half alone: it refreshes `<metadataRoot>/controller-job.sbatch` from the deployed template and stops before `sbatch` — see §3.9.7. |
 | `controller status` | Scheduler state + `serverd.host` + the log path. |
 | `controller logs` | The last 200 lines of the controller job's log (`tail -n 201`, one more than is carried, to learn whether there are earlier lines; `tail -n 200 -f` with `--follow`). The text output prints the lines. With `--json` the envelope carries them as `logLines`, oldest first, beside `logPath` and `logLineCount` (0.9.25, public issue #20; before it the envelope had the path and the count, and not the lines). `logTruncated` says whether the log holds lines before those: it is `true` only when the extra line came back, the oldest line is then dropped, and `message` says that earlier lines are in the file. The text output prints the same lines the envelope carries. A log that cannot be read is `degraded` (exit 13), with what `tail` said in `message` and no `logLines`. **`--follow --json` is refused** (`followWithJSON`, exit 64): following prints lines until it is interrupted, so it cannot be one document. Run the verb without `--follow` and repeat it to read newer lines, or drop `--json` to follow the log in a terminal. |
-| `controller stop` | `scancel` the recorded job. |
+| `controller stop` | `scancel` the recorded job. A cancellation that fails says what `scancel` said: its message ends with the last line the command printed. |
 | `controller adopt` | **Beyond the v1 lifecycle contract.** Records a hand-started controller after verifying it — see §3.9.5. |
-| `tunnel open` | Installs or **adopts** the local forward. Refuses when the controller has published no trustworthy node record. |
+| `tunnel open` | Installs or **adopts** the local forward. Refuses when the controller has published no trustworthy node record. A forward it could not open is `degraded` (exit 13) with no `error`; the same outcome under `ensure` and `connect` is `failed` (exit 70) with `tunnelOpenFailed`. |
 | `tunnel status` | absent / up / stale / conflicted. |
 | `tunnel close` | Cancels SteerLab's exact forward only. |
-| `connect` | `ensure --target connected` with **no** mutation authority: opens/adopts the tunnel, imports the token into the Keychain, proves endpoint identity, and updates the one saved registration (in this machine's runtime cache — never in the shared registry; see §3.9.6). |
+| `connect` | `ensure --target connected` with **no** mutation authority: opens/adopts the tunnel, imports the token into the Keychain, proves endpoint identity, and updates the one saved registration (in this machine's runtime cache — never in the shared registry; see §3.9.6). A step that ran and failed answers `failed` (exit 70) with `error`, as under `ensure`: the bootstrap plan, the validation, the forward, and the registration are the steps it runs. See "A step that ran and failed", below. |
 | `disconnect` | Closes the forward and clears the registered endpoint. **Leaves the Keychain token alone** — it is the user's credential for a server that is still there. |
 | `import` | Brings run directories home under `WorkspaceImportPolicy` and is **runs-only by decision** (open-issues §8 residual (a), 2026-08-20): it never writes `experiments/`. It verifies by content (byte drift refuses; nothing is ever overwritten), reports purge ELIGIBILITY without deleting anything, and — since 2026-08-20 — compares every imported run's `experiment.json` snapshot against the live workspace manifest and prints an **AUTHORING DIVERGENCE** section (envelope `degraded`, exit 13, `importSummary.authoringDivergences`) for any study whose live copy holds fewer concepts/conditions than its own run evidence: cluster-side authoring that never came home. Adopting the snapshot into `experiments/` stays a deliberate hand edit on a DRAFT, followed by `experiment verify`. Since 2026-09-05 a directory whose stage has **not finished** — no completion artifact on the cluster yet (`report.json` for a run or a shard merge, `validation-report.json` for a validate, `coding-report.json` / `judge-report.json` for an evaluate, `recommendations.json` for a sweep) — is **skipped as in progress** (`importSummary.skippedInProgress`, an IN PROGRESS section naming the reason) and is expected to transfer on a later import: the transfer fills gaps and never rewrites, so a record file copied mid-write would be frozen locally for good. The judgement is by content, never by asking the scheduler, so a merge the controller died under and a run still executing read the same way. This hold-back takes precedence over the **INCOMPLETE** outcome (`importSummary.incompleteRuns`, envelope `degraded`), which stays in the vocabulary for a report-less merged run the server's own reconcile has named. Upload staging directories (`<stamp>-uploaded-bundle`) hold only the bundle a client sent and are skipped by policy. Since 2026-09-06 the same hold-back covers **submission receipts** (`<stamp>-submit-bundle-<experiment>-<verb>`, `<stamp>-submit-…`): a receipt names its Slurm jobs by the scheduler's own captures inside its bundle directories (`slurm/slurm-<jobid>.out`, `slurm-shard-<k>/slurm-<jobid>.out`, …), and those captures keep growing until the job ends — a receipt copied while its shards ran (2026-09-04) froze 143-byte logs in `runs/` that were 14 KB on the cluster by the next import, an immutability violation no re-import could clear. A directory naming a job that has not ended is now **skipped as in progress** (same `importSummary.skippedInProgress` key, an IN PROGRESS line naming each job and its state). "Ended" is proved, in order, by content — the engine's rendered sbatch script writes `slurm-<jobid>.exit` beside the capture from its EXIT trap, after everything else, carrying the exit status — and otherwise by the scheduler: one `squeue -h -u $USER` listing plus one `sacct -n -X -P -j <ids>` for the whole pass, run directly over the shared SSH session (never `steerlab-server jobs list`, which sweeps a live controller's jobs). A job `squeue` lists is live; a terminal `sacct` state is ended; an id neither knows after both answered is ended (positive absence); a query that failed leaves the job **unknown, which holds** — the gate refuses to guess in the direction that freezes a growing file. **Repairing an existing drift** (the pre-gate receipts): a drifted directory is never rewritten, so the only import that can happen is of the cluster's copy under another name. `--reimport-drifted` brings it home beside the local one as `<name>-reimport` (then `-reimport2`, …; a new directory, verified by content, classified exactly as its original), reported as `importSummary.reimported`; the VIOLATIONS text and the envelope's `repairAction` name that exact command with the site id. A later import reads a copy that matches the cluster as **drift resolved** (`importSummary.driftResolved`, not a violation), fills a copy the cluster has since added files to, and names a copy that itself drifted before using the next ordinal. |
 | `plan` | Pure observation + planning. Executes nothing. A `bootstrapApply` step that is satisfied because the site's environment file sources cleanly says so, and says when that file differs from the profile's render. |
-| `ensure` | The principal idempotent command: it observes, plans, and takes every permitted missing step toward the target, in order, until a boundary, and a repeat after a wait resumes. When its bootstrap step ran and failed it answers `failed` (70) with `error`; read `error.repairAction` before a repeat, because a repeat then submits a new bootstrap job. |
+| `ensure` | The principal idempotent command: it observes, plans, and takes every permitted missing step toward the target, in order, until a boundary, a wait, or a step that ran and failed. A repeat after a wait resumes. A step that ran and failed answers `failed` (exit 70) with the step's own `message` and an `error`: read `error.repairAction` before a repeat, because a repeat before the cause is corrected fails the same way, and after a failed bootstrap it submits a new bootstrap job. See "A step that ran and failed", below. |
 
 Configuration overrides, accepted by every verb that issues a remote command
 (they layer onto the site's own defaults; unset keeps the default):
@@ -3118,7 +3118,8 @@ said so. Now:
   with the command to repeat and what a repeat does. The answer names no next
   action. A repeat with the bootstrap permission submits a new
   bootstrap job after a failed one. A job still pending when the poll ends is
-  a wait, and the other steps of `ensure` answer as they did.
+  a wait. Every other step of `ensure` and of `connect` that runs and fails
+  is reported the same way: see "A step that ran and failed", below.
 - **A file that is installed and does not source.** The `bootstrap` layer is
   `invalid (an environment file is installed at … and does not source
   cleanly)`, not `absent`, and `plan`, `ensure`, and `bootstrap status` say
@@ -3174,7 +3175,7 @@ The codes this adds, each with the state and exit code it is reported with:
 | `bootstrapPlanDisagrees` | `bootstrap plan` | `blocked`, 64 | The script's dry run reports another outcome for the file than the plan states. |
 | `bootstrapScriptOutdated` | `bootstrap plan` | `blocked`, 64 | The deployed script does not know `--replace-env-file`, or reports nothing about the file. |
 | `bootstrapJobForAnotherPlan` | `bootstrap apply` | `failed`, 70 | A pending bootstrap job on this Mac's record was submitted for another plan than the one whose hash was given. |
-| `bootstrapApplyFailed` | `bootstrap apply`, `ensure` | `failed`, 70 | The bootstrap ran and failed without a code of its own. Under `ensure`, the environment-file codes above are carried the same way when the run it followed reported one. |
+| `bootstrapApplyFailed` | `bootstrap apply`, `ensure` | `failed`, 70 | The bootstrap ran and failed without a code of its own. Under `ensure`, the environment-file codes above are carried the same way when the run it followed reported one, and the codes of a refused plan are carried when its plan step was refused: all as `failed`, 70, where `bootstrap plan` answers some of them `blocked`, 64. |
 | `extraExportNameDeclared`, `extraExportNameSecret`, `extraExportNameInvalid`, `extraExportNameRepeated`, `extraExportValueInvalid` | `sites import` | `blocked`, 64 | An `environment.extraExports` list that cannot be rendered. |
 
 The `message` of `bootstrap plan` and of `bootstrap apply` ends with a
@@ -3232,10 +3233,96 @@ site's declared facts, and the plan transcript opens with a WARNING saying so.
 choice to `bootstrap plan` **and** `bootstrap apply` — a plan reviewed one way
 will not apply the other, which is the gate working.
 
+**A step that ran and failed (`ensure` and `connect`, 0.9.25).** `ensure` and
+`connect` take the steps a site still needs, in ladder order, and stop at the
+first boundary, the first wait, or the first step that ran and failed. Before
+0.9.25 a step that ran and failed was answered from the plan made before it:
+`planned`, exit 0, the reason the step had been needed, and the next action
+`cluster ensure`. A push whose `rsync` exited 23 read as "no server payload is
+deployed at this site". Such a step now ends the command as `failed` (exit
+70), in the text output and with `--json`:
+
+- `message` is the step's own sentence, and `step` names the step.
+- `error.code` is the step's own code where it has one, and otherwise the code
+  the single-step verb gives the same failure (the table below).
+- `error.reason` is the message.
+- `error.repairAction` is the step's own repair where it has one, with the
+  site's id in the commands it names, and otherwise a sentence that says where
+  to look. It ends with the command to repeat, which is the one that was typed
+  (`steerlab-cli cluster ensure --site <id> --target <target>` with its
+  permission flags, or `steerlab-cli cluster connect --site <id>`), with the
+  words "with any other option this invocation was given", and with what a
+  repeat does for that step.
+- There is no `nextAction` and no `retryAfterSeconds`.
+- `layers`, `plan`, `advisories`, and `advisoryDetails` are as observed before
+  the step. After a failed validation they carry that validation's findings.
+- The operation record (`diagnose` lists the last five) keeps the code and the
+  repair.
+
+| Step | `error.code` | When | The single-step verb, for comparison |
+|---|---|---|---|
+| `pushCode` | `pushCodeFailed` | The payload path is blank, the payload does not verify against its manifest, or `rsync` failed. | `push`: the same code, `failed`, 70. |
+| `bootstrapPlan` | `bootstrapPlanFailed`, or the code of the plan's refusal (`environmentRenderInvalid`, `environmentFileIsLink`, `environmentFileIsDirectory`, `environmentFileChanged`, `bootstrapPlanDisagrees`, `bootstrapScriptOutdated`) | The dry run failed, or the plan was refused. | `bootstrap plan`: the same code; `blocked`, 64 for the refusals the table above lists so, and `failed`, 70 otherwise. |
+| `bootstrapApply` | `bootstrapApplyFailed`, or the code of a refusal (`bootstrapPlanMismatch`, `bootstrapJobForAnotherPlan`, `environmentFileChanged`, and the other environment-file codes) | The bootstrap ran and failed, a gate refused before it ran, or the run reported a refusal. | `bootstrap apply`: the same code, `failed`, 70. |
+| `validate` | `validateFailed` | A check failed, or the validation did not report (the client's own findings `profileValidateDidNotReport` and `profileValidateExitedNonzero`, which are in `advisoryDetails`). The repair points at the failures' own repairs there. | `validate`: the same code, `failed`, 70. |
+| `controllerStart` | `controllerStartFailed` | The submission failed, or printed no job id. | `controller start`: the same code, `failed`, 70. |
+| `tunnelOpen` | `tunnelOpenFailed` | The forward could not be opened: a port something else holds, a stale forward that could not be cancelled, no free local port, or an `ssh -O forward` that failed. | `tunnel open`: `degraded`, 13, with no `error`. |
+| `registerConnection` | `registerConnectionFailed` | The token was read from the site and the Keychain did not take it, or the server answered and refused the stored token. | There is none: `connect` is this step's verb. |
+
+`connect` has no permission to push, to apply a bootstrap, or to submit a
+controller, and stops at those as boundaries (`needsApproval`, 11). The steps
+it runs, and can fail at, are the bootstrap plan, the validation, the forward,
+and the registration.
+
+A wait and a boundary are not failures, and answer as they always did:
+
+| What stopped the command | `state`, exit |
+|---|---|
+| The site's configuration is invalid. | `blocked`, 64 |
+| Authentication is needed. | `needsHumanAuthentication`, 10 |
+| A permission flag is missing. | `needsApproval`, 11 |
+| A controller job is queued, or is running and has not published its node. | `pending`, 12 |
+| The scheduler could not be read, so no second controller is submitted. | `degraded`, 13 |
+| Another operation holds the site. | `failed`, 70, `operationInProgress` |
+| A bootstrap job is still pending when the poll ends. | `planned`, 0 |
+| The token cannot be read from the site yet (`connect` and the last step of `ensure`). | `planned`, 0 |
+| The endpoint does not answer when the registration asks: it may be a server that is still starting. | `planned`, 0 |
+| A step reported success and its layer is still as it was. The step is not run twice in one invocation. | `planned`, 0 |
+
+**Exit 255 is a lost SSH session.** 255 is the exit code of `ssh` itself, so a
+step whose command ends with it did not fail on the site. Its message says
+"The SSH session to the site was lost: exit 255 is ssh's own.", in the
+single-step verb and under `ensure` and `connect`. Under `ensure` and
+`connect` the repair is then about the session and not about the site or its
+profile: check it with `steerlab-cli cluster auth status --site <id>`,
+authenticate again with `steerlab-cli cluster auth open --site <id>` where it
+is not alive, and repeat. A repeat while the session is not alive stops at the
+authentication step. For a controller submission that was cut off, the repair
+also says to look in the site's queue for a job that was queued and not
+recorded, and to record it with `controller adopt`, because a repeat that
+finds none recorded submits another.
+
+**A failed command's message says what the command said.** The messages of
+`push`, `controller start`, `controller start --render-only`, `controller
+stop`, a failed bootstrap dry run, a bootstrap that ran on the SSH host and
+named no failed step, a bootstrap submission, and the push of the rendered
+environment file keep the words they had (an exit code and a guess at the
+cause) and end with the last line the command printed that says anything:
+"sbatch did not report a job id (exit 1) — check partition/walltime/account
+for this site. Its output ended: sbatch: error: Batch job submission failed:
+Invalid account or account/partition combination specified". A line that has
+the shape of a credential is not quoted, and the message says that it was left
+out. The read of the token file quotes nothing: what that command prints is
+the token. A script should match the beginning of these messages, or
+`error.code`.
+
 **`watch` does not exist in this cut.** Polling `ensure`/`status`
 and honouring `retryAfterSeconds` is the v1 contract; a caller must always be
 able to recover by repeating `ensure` after process exit, sleep, or network loss.
-A `failed` answer is not one of those: read its `error` before a repeat.
+A `failed` answer is not one of those: a step ran and failed, and a repeat
+before its cause is corrected fails the same way. Read `error.repairAction`
+first. It says what to correct, the command to repeat, and what a repeat then
+does.
 
 #### 3.9.2 Targets and permissions
 
@@ -3408,6 +3495,11 @@ callers, and both come from the same vocabulary:
 
 `retryAfterSeconds` accompanies 10 (5s), 12 (30s), and 13 (15s).
 
+`ensure` and `connect` answer `failed` (70) when a step ran and failed, with
+an `error` and no `nextAction` (§3.9.1, "A step that ran and failed"). They
+answer `planned` (0) when work remains that this invocation did not do, which
+includes a bootstrap job that is still pending.
+
 #### 3.9.4 Traps
 
 - **`ensure` without permission flags returns `needsApproval` (11) by design.**
@@ -3415,6 +3507,22 @@ callers, and both come from the same vocabulary:
   every remote side effect requires its own flag, and the envelope's
   `nextAction.missingPermissionFlags` names the exact flag to add. An agent
   should surface that to the user rather than re-running with everything on.
+- **`ensure` and `connect` exit 70 when a step ran and failed** (0.9.25).
+  Before, they exited 0 with `planned` and the next action `cluster ensure`,
+  whatever the step had said. A loop that repeats `ensure` until it answers
+  `ready` must stop on `failed` and read `error`: a repeat before the cause is
+  corrected fails the same way, and after a failed bootstrap, or a controller
+  submission that was cut off, it submits another job. Exit 0 with `planned`
+  still means that work remains and nothing failed.
+- **A step that failed under `ensure` can have another state under its own
+  verb.** `tunnel open` answers a forward it could not open as `degraded`
+  (13), and `bootstrap plan` answers some refusals as `blocked` (64). Under
+  `ensure` and `connect` both are `failed` (70), with the same message and,
+  for the plan, the same code.
+- **Exit 255 from a step is the session, not the site.** The message says that
+  the SSH session was lost, and the repair under `ensure` and `connect` is to
+  check the session and authenticate again. Nothing on the site or in the
+  profile needs correcting.
 - **A queued controller stays `pending` forever if need be.** It never decays
   into a timeout failure. Poll it; do not "retry" by starting another.
 - **A failed scheduler *query* is `degraded`, not `absent`.** An unproven death
