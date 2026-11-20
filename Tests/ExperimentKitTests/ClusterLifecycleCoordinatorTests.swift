@@ -1452,6 +1452,33 @@ struct ClusterLifecycleCoordinatorTests {
         #expect(await unmoved.shell.callCount(containing: "/usr/bin/rsync") == 1)
     }
 
+    /// A direct site whose server asks for a token, with none stored at all.
+    /// There is no token for the server to have refused, so this is not the
+    /// failure of a stored token that was refused. It is not decided in this
+    /// round whether it is a failure of its own: it answers as it did.
+    @Test func anEndpointThatAsksForATokenWhereNoneIsStoredAnswersAsItDid() async throws {
+        let direct = ClusterSiteProfile(
+            name: "Test Cluster",
+            transport: .direct(baseURL: URL(string: "http://127.0.0.1:8080")!),
+            topology: .externalServer)
+        let harness = try makeHarness("direct-no-token", profile: direct)
+        #expect(harness.secrets.storedKeys.isEmpty)
+
+        let result = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: [])
+        expectNoFailure(result, state: .planned, exit: 0, step: .registerConnection)
+        #expect(result.nextAction?.verb == "cluster ensure")
+        #expect(!result.tokenAvailable)
+        let record = try #require(
+            harness.operationStore.records(forSite: "test-cluster")
+                .first { $0.operationID == result.operationID })
+        #expect(record.failureCode == nil)
+        #expect(record.state == .planned)
+        // Nothing was read from a site, and nothing was registered.
+        #expect(await harness.shell.callCount(containing: ".steerlab-token") == 0)
+        #expect(try harness.repository.site(id: "test-cluster")?.lastEndpoint == nil)
+    }
+
     // MARK: A failure, then the cause removed
 
     /// Two invocations. The first fails at the push and says so. The cause
