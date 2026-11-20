@@ -214,7 +214,19 @@ public actor ClusterLifecycleCoordinator {
                     // nothing of the step having run. Only this sequence: a
                     // step that ran earlier, with other steps since, answers
                     // as the plan does.
-                    stepStop = askedForAgain(next, site: currentSite, observed: observed)
+                    //
+                    // For most steps this is a wait. For the two whose every
+                    // run costs a scheduler job (or a whole bootstrap) it is
+                    // a failure: an interval tells an unattended caller to
+                    // repeat, and each repeat would spend another job for as
+                    // long as the layer stays as it is. A person looks first.
+                    if Self.spendsAJobOnEveryRun(next.step) {
+                        stepFailure = askedForAgainAfterAJob(
+                            next, site: currentSite, observed: observed, record: record,
+                            followedJobNote: followedJobNote)
+                    } else {
+                        stepStop = askedForAgain(next, site: currentSite, observed: observed)
+                    }
                 }
                 lastStep = next.step
                 break
@@ -431,17 +443,13 @@ public actor ClusterLifecycleCoordinator {
     ) -> StepStop {
         let step = next.step
         let layer = failingLayer(for: step)
-        let reads = observed.layerSummaries.first { $0.layer == layer }?.state
-            ?? "not reported"
         let repeats = Self.whatARepeatDoes(
             for: step, site: site,
             submitsAJob: ClusterProvisioningOperations
                 .looksForAPendingBootstrapJob(configuration))
         return StepStop(
             state: .degraded,
-            message: "the \(step.rawValue) step ran in this invocation and reported "
-                + "success, and the plan made after it asks for the same step again: "
-                + "\(next.reason) [\(layer): \(reads)]",
+            message: askedForAgainSentence(next, observed: observed, job: nil),
             retryAfterSeconds: 15,
             detail: { again in
                 "Run `\(again)` again. A repeat runs the \(step.rawValue) step again, "
@@ -449,6 +457,103 @@ public actor ClusterLifecycleCoordinator {
                     + "reports a success that the `\(layer)` layer does not show: read "
                     + "the layer with `steerlab-cli cluster status --site \(site.id)`."
             })
+    }
+
+    /// The sentence both answers of a step that is asked for again begin
+    /// with: the step, the job it ran as where there is one, the plan's
+    /// reason for asking again, and the step's layer with what it reads now.
+    private func askedForAgainSentence(
+        _ next: ClusterLifecycleTransition, observed: ClusterObservedState, job: String?
+    ) -> String {
+        let layer = failingLayer(for: next.step)
+        let reads = observed.layerSummaries.first { $0.layer == layer }?.state
+            ?? "not reported"
+        return "the \(next.step.rawValue) step ran in this invocation and reported "
+            + "success\(job.map { " (\($0))" } ?? ""), and the plan made after it asks "
+            + "for the same step again: \(next.reason) [\(layer): \(reads)]"
+    }
+
+    /// The two steps whose every run spends a scheduler job, or a whole
+    /// bootstrap: the bootstrap apply and the controller submission.
+    private static func spendsAJobOnEveryRun(_ step: ClusterLifecycleStep) -> Bool {
+        step == .bootstrapApply || step == .controllerStart
+    }
+
+    /// The same sequence, for a step whose every run spends a job: a failure,
+    /// not a wait.
+    ///
+    /// The step reported success, and the site does not show its result. A
+    /// repeat would run the step again, which is one more bootstrap job (or
+    /// one more bootstrap on the SSH host), or one more controller job, for
+    /// every repeat, for as long as the layer stays as it is. An interval
+    /// would tell an unattended caller to do exactly that. So the answer is
+    /// `failed`, under the step's own code, with no interval, and a repair
+    /// that begins with a look at the layer.
+    ///
+    /// The repair, in order: read the layer; where it now shows the step's
+    /// result, a repeat goes on from there and does not run the step; where
+    /// it does not, find out why first, and where to look; then the command
+    /// to repeat, what a repeat does, and what it costs.
+    private func askedForAgainAfterAJob(
+        _ next: ClusterLifecycleTransition, site: ClusterSiteRecord,
+        observed: ClusterObservedState, record: ClusterOperationRecord,
+        followedJobNote: String?
+    ) -> StepFailure {
+        let step = next.step
+        let layer = failingLayer(for: step)
+        let status = "`steerlab-cli cluster status --site \(site.id)`"
+        let readTheLayer = "Read the `\(layer)` layer first, with \(status). Where it now "
+            + "shows the step's result, a repeat goes on from there and does not run the "
+            + "step. Where it does not, find out why before a repeat, because a repeat "
+
+        let job: String?
+        let whereToLook: String
+        let afterARepeat: String
+        if step == .controllerStart {
+            let jobID = record.controllerJobID
+            job = jobID.map { "controller job \($0)" }
+            whereToLook = "submits another controller job: `steerlab-cli cluster "
+                + "controller logs --site \(site.id)` shows what "
+                + (job ?? "the controller job") + " wrote"
+            afterARepeat = "A repeat before the cause is corrected submits another "
+                + "controller job, which leaves the queue as this one did."
+        } else if let jobID = record.bootstrapJobID {
+            job = "bootstrap job \(jobID)"
+            // The helper names the job's log after its status file.
+            let statusFile = record.bootstrapStatusFile
+            let log = statusFile.flatMap {
+                $0.hasSuffix(".status") ? String($0.dropLast(".status".count)) + ".log" : nil
+            }
+            whereToLook = "submits another bootstrap job: look at the log of bootstrap "
+                + "job \(jobID) on the site"
+                + (log.map { " (`\($0)`)" } ?? ", in the site's workspace folder")
+                + (statusFile.map { ", and at its status file (`\($0)`)" } ?? "")
+            afterARepeat = "A repeat before the cause is corrected submits another "
+                + "bootstrap job and ends the same way."
+        } else {
+            // The bootstrap ran on the SSH host: there is no job and no log.
+            job = nil
+            let envFile = ClusterLifecycleInspector.envFile(for: configuration)
+            whereToLook = "runs the bootstrap again: look at the `environmentFile` layer "
+                + "beside it, and at the file itself on the site (`\(envFile)`)"
+            afterARepeat = "A repeat before the cause is corrected runs the bootstrap "
+                + "again and ends the same way."
+        }
+
+        var message = askedForAgainSentence(next, observed: observed, job: job)
+        // The job the step followed to success was not this invocation's
+        // plan's: the answer still says whose result it is.
+        if let followedJobNote { message += Self.followedJobSentence(followedJobNote) }
+        return StepFailure(
+            step: step, code: Self.failedCode(for: step), message: message,
+            repair: readTheLayer + whereToLook, afterARepeat: afterARepeat)
+    }
+
+    /// What an answer adds where the bootstrap step followed, to success, a
+    /// job this invocation's plan did not submit.
+    private static func followedJobSentence(_ note: String) -> String {
+        "; the bootstrap step followed a job that this invocation did not submit, and "
+            + "this is that job's result: \(note)"
     }
 
     /// A step's failure as the step itself gave it. The repair is finished
@@ -465,11 +570,15 @@ public actor ClusterLifecycleCoordinator {
         var exitCode: Int32 = 0
         var jobID: String?
         var statusFile: String?
+        /// The repair's last sentence, where "A repeat before the cause is
+        /// corrected fails the same way" is not what a repeat does.
+        var afterARepeat: String?
 
         init(
             step: ClusterLifecycleStep, code: String, message: String,
             repair: String? = nil, exitCode: Int32 = 0,
-            jobID: String? = nil, statusFile: String? = nil
+            jobID: String? = nil, statusFile: String? = nil,
+            afterARepeat: String? = nil
         ) {
             self.step = step
             self.code = code
@@ -478,6 +587,7 @@ public actor ClusterLifecycleCoordinator {
             self.exitCode = exitCode
             self.jobID = jobID
             self.statusFile = statusFile
+            self.afterARepeat = afterARepeat
         }
 
         /// The failure of a step whose operation reports one outcome: the
@@ -581,7 +691,7 @@ public actor ClusterLifecycleCoordinator {
                 for: step, site: site, submitsAJob: submitsAJob)
             let unrepaired = sessionLost
                 ? "A repeat while the session is not alive stops at the authentication step."
-                : "A repeat before the cause is corrected fails the same way."
+                : (afterARepeat ?? "A repeat before the cause is corrected fails the same way.")
             return ClusterLifecycleResult.Failure(
                 code: code, reason: message,
                 repairAction: "\(first). Then run `\(again)` again, with any other "
@@ -1230,8 +1340,7 @@ public actor ClusterLifecycleCoordinator {
         // site). The environment the rest of the ladder now stands on is
         // that job's, and the answer says so, in the step's own words.
         if let followedJobNote, failure == nil {
-            message += "; the bootstrap step followed a job that this invocation "
-                + "did not submit, and this is that job's result: \(followedJobNote)"
+            message += Self.followedJobSentence(followedJobNote)
         }
 
         return ClusterLifecycleResult(

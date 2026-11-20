@@ -826,7 +826,18 @@ struct ClusterLifecycleCoordinatorTests {
     @Test func ensureAppliesItsOwnPlanWhereTheBootstrapIsNotASchedulerJob() async throws {
         let harness = try makeHarness("ensure-ssh-host", bootstrapTarget: .sshHost)
         await scriptHealthySite(harness)
-        await harness.shell.on("STEERLAB_PREFIX", exit: 1)
+        // The site sources its environment once the bootstrap has run on the
+        // host, and not before. (A site that still did not source after a
+        // bootstrap that reported success is a failure of its own, and is
+        // not what this test is about.)
+        await harness.shell.on("STEERLAB_PREFIX") { earlier in
+            earlier.contains {
+                $0.contains("bootstrap.sh") && !$0.contains("--dry-run")
+                    && !$0.contains("STEERLAB_RENDERED_ENV_EOF")
+            }
+                ? ClusterShellResult(exitCode: 0, lines: ["/home/me/envs/steerlab"])
+                : ClusterShellResult(exitCode: 1)
+        }
         await harness.shell.on("STEERLAB_RENDERED_ENV_EOF", exit: 0)
         // The run itself, on the SSH host, and then the dry run, which is
         // registered last so that it keeps its own answer.
@@ -1698,6 +1709,213 @@ struct ClusterLifecycleCoordinatorTests {
         expectNoFailure(result, state: .pending, exit: 12, step: .controllerWait)
         #expect(result.retryAfterSeconds == 30)
         #expect(!result.message.contains("reported success"))
+    }
+
+    // MARK: The two steps whose every run spends a job
+    //
+    // The same sequence, where the step is the bootstrap apply or the
+    // controller submission. A wait with an interval would tell an
+    // unattended caller to repeat, and every repeat would spend another
+    // scheduler job (or run a whole bootstrap again) for as long as the
+    // layer stays as it is. So it is a failure, under the step's own code,
+    // with no interval, and its repair begins with a look at the layer.
+
+    /// What the answer of such a step has. The step's own note in the record
+    /// is the success it reported: the failure is the invocation's.
+    private func expectFailedAfterAReportedSuccess(
+        _ result: ClusterLifecycleResult, _ harness: Harness,
+        step: ClusterLifecycleStep, code: String, message: String, repair: String,
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) throws {
+        #expect(result.state == .failed, sourceLocation: sourceLocation)
+        #expect(result.exitCode == 70, sourceLocation: sourceLocation)
+        #expect(result.step == step, sourceLocation: sourceLocation)
+        #expect(result.message == message, sourceLocation: sourceLocation)
+        #expect(result.nextAction == nil, sourceLocation: sourceLocation)
+        #expect(result.retryAfterSeconds == nil, sourceLocation: sourceLocation)
+        let failure = try #require(result.failure, sourceLocation: sourceLocation)
+        #expect(failure.code == code, sourceLocation: sourceLocation)
+        #expect(failure.reason == message, sourceLocation: sourceLocation)
+        #expect(failure.repairAction == repair, sourceLocation: sourceLocation)
+        let record = try #require(
+            harness.operationStore.records(forSite: "test-cluster")
+                .first { $0.operationID == result.operationID },
+            sourceLocation: sourceLocation)
+        #expect(record.state == .failed, sourceLocation: sourceLocation)
+        #expect(record.failureCode == code, sourceLocation: sourceLocation)
+        #expect(record.repairAction == repair, sourceLocation: sourceLocation)
+        let noted = try #require(
+            record.steps.first { $0.step == step }, sourceLocation: sourceLocation)
+        #expect(noted.status != .failed, sourceLocation: sourceLocation)
+    }
+
+    /// A bootstrap job ended with an ok verdict, and the site still has no
+    /// environment that sources. The same for a bootstrap that ran on the
+    /// SSH host. A repeat would submit another job, or run the bootstrap
+    /// again, so the answer is a failure and says to look first.
+    @Test func aBootstrapThatReportedSuccessAndIsAskedForAgainIsAFailure() async throws {
+        let again = "Then run `steerlab-cli cluster ensure --site test-cluster --target "
+            + "bootstrapped --allow-bootstrap` again, with any other option this "
+            + "invocation was given, which "
+        let readTheLayer = "Read the `bootstrap` layer first, with `steerlab-cli cluster "
+            + "status --site test-cluster`. Where it now shows the step's result, a repeat "
+            + "goes on from there and does not run the step. Where it does not, find out "
+            + "why before a repeat, because a repeat "
+
+        // A scheduler job.
+        let harness = try makeHarness("again-bootstrap-job")
+        await scriptUnbootstrappedSite(harness)
+        await harness.shell.on(
+            "submit-bootstrap-job.sh --bootstrap-script", exit: 0,
+            lines: [
+                "STEERLAB_BOOTSTRAP_JOB_ID=4242",
+                "STEERLAB_BOOTSTRAP_STATUS_FILE=/scratch/me/ws/b.status",
+            ])
+        await harness.shell.on(
+            "--status", exit: 0,
+            lines: [
+                "STEERLAB_BOOTSTRAP_STATUS=completed-ok job=4242 exit=0",
+                #"{"ok":true,"steps":{"envFile":"ok"},"envFile":"/e","prefix":"/p","#
+                    + #""envFileOutcome":"installed"}"#,
+            ])
+        await harness.shell.on(
+            "--dry-run", exit: 0,
+            lines: [#"{"ok":true,"steps":{"condaDetect":"planned"},"envFile":"/e","prefix":"/p"}"#])
+
+        let result = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .bootstrapped, permissions: [.bootstrap])
+        try expectFailedAfterAReportedSuccess(
+            result, harness, step: .bootstrapApply, code: "bootstrapApplyFailed",
+            message: "the bootstrapApply step ran in this invocation and reported success "
+                + "(bootstrap job 4242), and the plan made after it asks for the same step "
+                + "again: the site has no bootstrapped environment — apply the reviewed "
+                + "plan [bootstrap: absent]",
+            repair: readTheLayer
+                + "submits another bootstrap job: look at the log of bootstrap job 4242 on "
+                + "the site (`/scratch/me/ws/b.log`), and at its status file "
+                + "(`/scratch/me/ws/b.status`). " + again
+                + "submits a new bootstrap job where the site still has no bootstrapped "
+                + "environment. A repeat before the cause is corrected submits another "
+                + "bootstrap job and ends the same way.")
+        // One job was submitted, and the step is not run twice.
+        #expect(await submitCount(harness) == 1)
+        #expect(harness.operationStore.pendingBootstrapJob(forSite: "test-cluster") == nil)
+
+        // On the SSH host: no job, and no log to name.
+        let host = try makeHarness("again-bootstrap-host", bootstrapTarget: .sshHost)
+        await scriptHealthySite(host)
+        await host.shell.on("STEERLAB_PREFIX", exit: 1)
+        await host.shell.on("STEERLAB_RENDERED_ENV_EOF", exit: 0)
+        await host.shell.on(
+            "bootstrap.sh", exit: 0,
+            lines: [#"{"ok":true,"steps":{"condaDetect":"ok"},"envFile":"/e","prefix":"/p"}"#])
+        await host.shell.on(
+            "--dry-run", exit: 0,
+            lines: [#"{"ok":true,"steps":{"condaDetect":"planned"},"envFile":"/e","prefix":"/p"}"#])
+        let onHost = try await host.coordinator.ensure(
+            siteReference: "test-cluster", target: .bootstrapped, permissions: [.bootstrap])
+        try expectFailedAfterAReportedSuccess(
+            onHost, host, step: .bootstrapApply, code: "bootstrapApplyFailed",
+            message: "the bootstrapApply step ran in this invocation and reported success, "
+                + "and the plan made after it asks for the same step again: the site has "
+                + "no bootstrapped environment — apply the reviewed plan [bootstrap: "
+                + "absent]",
+            repair: readTheLayer
+                + "runs the bootstrap again: look at the `environmentFile` layer beside it, "
+                + "and at the file itself on the site (`~/steerlab-cluster.env`). " + again
+                + "runs the bootstrap again where the site still has no bootstrapped "
+                + "environment. A repeat before the cause is corrected runs the bootstrap "
+                + "again and ends the same way.")
+        let runs = await host.shell.joinedCalls().filter {
+            $0.contains("bootstrap.sh") && !$0.contains("--dry-run")
+                && !$0.contains("STEERLAB_RENDERED_ENV_EOF")
+        }
+        #expect(runs.count == 1)
+
+        // A job this invocation did not submit, followed to its ok verdict:
+        // the failure still says whose result it is.
+        let earlier = try makeHarness("again-bootstrap-followed")
+        await scriptUnbootstrappedSite(earlier)
+        try earlier.operationStore.recordPendingBootstrapJob(
+            ClusterPendingBootstrapJob(
+                siteID: "test-cluster", jobID: "4242",
+                statusFile: "/scratch/me/ws/b.status", planHash: "the-earlier-plan",
+                submittedAt: Date(timeIntervalSince1970: 900)))
+        await earlier.shell.on(
+            "--status", exit: 0,
+            lines: [
+                "STEERLAB_BOOTSTRAP_STATUS=completed-ok job=4242 exit=0",
+                #"{"ok":true,"steps":{"envFile":"ok"},"envFile":"/e","prefix":"/p","#
+                    + #""envFileOutcome":"installed"}"#,
+            ])
+        let followed = try await earlier.coordinator.ensure(
+            siteReference: "test-cluster", target: .bootstrapped, permissions: [.bootstrap])
+        #expect(followed.state == .failed)
+        #expect(followed.failure?.code == "bootstrapApplyFailed")
+        #expect(
+            followed.message.hasPrefix(
+                "the bootstrapApply step ran in this invocation and reported success "
+                    + "(bootstrap job 4242), and the plan made after it asks for the same "
+                    + "step again: the site has no bootstrapped environment — apply the "
+                    + "reviewed plan [bootstrap: absent]; the bootstrap step followed a job "
+                    + "that this invocation did not submit, and this is that job's result: "
+                    + "bootstrap ok — job 4242"))
+        #expect(await submitCount(earlier) == 0)
+    }
+
+    /// A controller job was submitted, and by the time the site is observed
+    /// again it has left the queue: the scheduler shows it ended, or no
+    /// longer shows it. The plan asks for a submission again. A repeat would
+    /// submit another job that leaves the same way, so the answer is a
+    /// failure and says to read the job's log first.
+    @Test func aControllerThatWasSubmittedAndHasLeftTheQueueIsAFailure() async throws {
+        let repair = "Read the `controller` layer first, with `steerlab-cli cluster status "
+            + "--site test-cluster`. Where it now shows the step's result, a repeat goes on "
+            + "from there and does not run the step. Where it does not, find out why "
+            + "before a repeat, because a repeat submits another controller job: "
+            + "`steerlab-cli cluster controller logs --site test-cluster` shows what "
+            + "controller job 5151 wrote. Then run `steerlab-cli cluster ensure --site "
+            + "test-cluster --target connected --allow-push --allow-bootstrap "
+            + "--allow-controller-start` again, with any other option this invocation was "
+            + "given, which submits a controller job again where none is recorded as "
+            + "running or queued for the site. A repeat before the cause is corrected "
+            + "submits another controller job, which leaves the queue as this one did."
+
+        // The scheduler still shows the job, as ended.
+        let ended = try makeHarness("again-controller-failed")
+        await scriptHealthySite(ended, controllerState: "FAILED|NonZeroExitCode")
+        await ended.shell.on("serverd.host", exit: 1)
+        await ended.shell.on("&& sbatch ", exit: 0, lines: ["Submitted batch job 5151"])
+        let failed = try await ended.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: .allMutations)
+        try expectFailedAfterAReportedSuccess(
+            failed, ended, step: .controllerStart, code: "controllerStartFailed",
+            message: "the controllerStart step ran in this invocation and reported success "
+                + "(controller job 5151), and the plan made after it asks for the same "
+                + "step again: controller job 5151 is FAILED — check its log, then submit "
+                + "a new one [controller: failed (5151 FAILED)]",
+            repair: repair)
+        // One job was submitted, and nothing was opened behind it.
+        #expect(await ended.shell.callCount(containing: "&& sbatch ") == 1)
+        #expect(ended.tunnel.openCount == 0)
+        #expect(failed.schedulerJobID == "5151")
+
+        // The scheduler no longer shows the job at all.
+        let gone = try makeHarness("again-controller-gone")
+        await scriptHealthySite(gone)
+        await gone.shell.on("squeue", exit: 0, lines: [])
+        await gone.shell.on("serverd.host", exit: 1)
+        await gone.shell.on("&& sbatch ", exit: 0, lines: ["Submitted batch job 5151"])
+        let absent = try await gone.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: .allMutations)
+        try expectFailedAfterAReportedSuccess(
+            absent, gone, step: .controllerStart, code: "controllerStartFailed",
+            message: "the controllerStart step ran in this invocation and reported success "
+                + "(controller job 5151), and the plan made after it asks for the same "
+                + "step again: no controller job is running for this site [controller: "
+                + "absent]",
+            repair: repair)
+        #expect(await gone.shell.callCount(containing: "&& sbatch ") == 1)
     }
 
     // MARK: An endpoint that did not prove its identity

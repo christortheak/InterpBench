@@ -2347,6 +2347,76 @@ struct ClusterCLIRunnerTests {
         #expect(!text.contains("error ["))
     }
 
+    /// The same sequence for the two steps whose every run spends a job, the
+    /// bootstrap apply and the controller submission, is a failure (exit 70,
+    /// the step's own code, no interval, no next action), not a wait. A
+    /// repeat would submit another job each time.
+    @Test func ensureWhoseJobStepReportedSuccessAndIsAskedForAgainFails() async throws {
+        let readFirst = "Read the `%@` layer first, with `steerlab-cli cluster status "
+            + "--site test-cluster`. Where it now shows the step's result, a repeat goes on "
+            + "from there and does not run the step. Where it does not, find out why "
+            + "before a repeat, because a repeat "
+
+        // A bootstrap job that ended ok, on a site that still does not source.
+        let bootstrap = try makeHarness("ensure-bootstrap-again")
+        await scriptUnbootstrappedSite(bootstrap)
+        await scriptBootstrapJob(
+            bootstrap, jobID: "4242",
+            status: [
+                "STEERLAB_BOOTSTRAP_STATUS=completed-ok job=4242 exit=0",
+                #"{"ok":true,"steps":{"envFile":"ok"},"envFile":"/e","prefix":"/p","#
+                    + #""envFileOutcome":"installed"}"#,
+            ])
+        let applied = await bootstrap.runner.run(
+            invocation(bootstrap, .ensure, target: .bootstrapped, permissions: [.bootstrap]))
+        try expectFailedStep(
+            applied, bootstrap, step: "bootstrapApply", code: "bootstrapApplyFailed",
+            message: "the bootstrapApply step ran in this invocation and reported success "
+                + "(bootstrap job 4242), and the plan made after it asks for the same step "
+                + "again: the site has no bootstrapped environment — apply the reviewed "
+                + "plan [bootstrap: absent]",
+            repair: readFirst.replacingOccurrences(of: "%@", with: "bootstrap")
+                + "submits another bootstrap job: look at the log of bootstrap job 4242 on "
+                + "the site (`/scratch/me/ws/b.log`), and at its status file "
+                + "(`/scratch/me/ws/b.status`). Then run `steerlab-cli cluster ensure "
+                + "--site test-cluster --target bootstrapped --allow-bootstrap` again, with "
+                + "any other option this invocation was given, which submits a new "
+                + "bootstrap job where the site still has no bootstrapped environment. A "
+                + "repeat before the cause is corrected submits another bootstrap job and "
+                + "ends the same way.")
+        #expect(await submitCount(bootstrap) == 1)
+        let text = ClusterCLIRenderer.humanText(applied.envelope)
+        #expect(!text.contains("retry in"))
+        #expect(!text.contains("  next: "))
+
+        // A controller job that has left the queue when the site is observed
+        // again.
+        let controller = try makeHarness("ensure-controller-again")
+        await scriptHealthySite(controller, controllerState: "FAILED|NonZeroExitCode")
+        await controller.shell.on("serverd.host", exit: 1)
+        await controller.shell.on(
+            "&& sbatch ", exit: 0, lines: ["Submitted batch job 5151"])
+        let submitted = await controller.runner.run(
+            invocation(controller, .ensure, permissions: .allMutations))
+        try expectFailedStep(
+            submitted, controller, step: "controllerStart", code: "controllerStartFailed",
+            message: "the controllerStart step ran in this invocation and reported success "
+                + "(controller job 5151), and the plan made after it asks for the same "
+                + "step again: controller job 5151 is FAILED — check its log, then submit "
+                + "a new one [controller: failed (5151 FAILED)]",
+            repair: readFirst.replacingOccurrences(of: "%@", with: "controller")
+                + "submits another controller job: `steerlab-cli cluster controller logs "
+                + "--site test-cluster` shows what controller job 5151 wrote. Then run "
+                + "`steerlab-cli cluster ensure --site test-cluster --target connected "
+                + "--allow-push --allow-bootstrap --allow-controller-start` again, with any "
+                + "other option this invocation was given, which submits a controller job "
+                + "again where none is recorded as running or queued for the site. A "
+                + "repeat before the cause is corrected submits another controller job, "
+                + "which leaves the queue as this one did.")
+        #expect(await controller.shell.callCount(containing: "&& sbatch ") == 1)
+        #expect(submitted.envelope.schedulerJobID == "5151")
+    }
+
     /// Two invocations, as two processes. The first fails at the push and
     /// says so. The cause is removed, and the second goes on from there to
     /// a connected site.
