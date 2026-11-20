@@ -993,7 +993,9 @@ extension ClusterEnvironmentFileComparison {
     /// The ONE helper for this: every remote command that names the
     /// environment file takes its word from here. That is the read of the
     /// file, the source test, the validation, and the controller command
-    /// where the site declares no workspace root.
+    /// where the site declares no workspace root. The controller log's path
+    /// is written the same way (`cluster controller logs`), for a workspace
+    /// root that begins `~/` and holds a space.
     static func remotePathWord(_ envFile: String) -> String {
         let quoted = ClusterProvisioner.shellQuoted(envFile)
         // A word `shellQuoted` leaves bare keeps its tilde live already (the

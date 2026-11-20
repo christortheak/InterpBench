@@ -70,11 +70,14 @@ private struct StubLauncher: ClusterAuthenticationLauncher {
 }
 
 /// What `cluster controller logs` reads from a site for a log that holds
-/// `log`: the lines between the two markers, as the marked command prints
-/// them. A log that ends with a newline, as a log does, leaves one empty line
+/// `log`: the lines between the two markers, each with the prefix the site
+/// puts on a line of the log, as the marked command prints them. A log that
+/// ends with a newline, as a log does, leaves one empty line with no prefix
 /// before the end marker.
 func controllerLogAnswer(_ log: [String], endsWithNewline: Bool = true) -> [String] {
-    ["", ClusterCLIRunner.logBeginMarker] + log + (endsWithNewline ? [""] : [])
+    ["", ClusterCLIRunner.logBeginMarker]
+        + log.map { ClusterCLIRunner.logLinePrefix + $0 }
+        + (endsWithNewline || log.isEmpty ? [""] : [])
         + [ClusterCLIRunner.logEndMarker]
 }
 
