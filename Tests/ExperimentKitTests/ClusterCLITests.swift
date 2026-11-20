@@ -95,8 +95,12 @@ private struct FakeCLIProbe: ClusterEndpointProbe {
     /// Shown a token, something answers over HTTP that is not this server in
     /// working order, and this is what it said.
     var answersAsSomethingElse: String?
+    /// The whole answer, whatever is shown: one the live probe's own sorting
+    /// made.
+    var always: ClusterEndpointProbeResult?
 
     func probe(baseURL: URL, token: String?) async -> ClusterEndpointProbeResult {
+        if let always { return always }
         if mismatch {
             return ClusterEndpointProbeResult(
                 reachable: false, detail: "identity mismatch")
@@ -106,7 +110,8 @@ private struct FakeCLIProbe: ClusterEndpointProbe {
         }
         if let answersAsSomethingElse {
             return ClusterEndpointProbeResult(
-                reachable: false, detail: answersAsSomethingElse, answeredOverHTTP: true)
+                reachable: false, detail: answersAsSomethingElse,
+                failure: .answeredAsSomethingElse)
         }
         guard reachable else {
             return ClusterEndpointProbeResult(reachable: false, detail: "no answer")
@@ -2111,7 +2116,8 @@ struct ClusterCLIRunnerTests {
         #expect(failedAlone.exitCode == 13)
         #expect(failedAlone.envelope.state == ClusterLifecycleState.degraded.rawValue)
         #expect(failedAlone.envelope.error == nil)
-        #expect(failedAlone.envelope.retryAfterSeconds == 15)
+        // A person has to act, and waiting changes nothing: no interval.
+        #expect(failedAlone.envelope.retryAfterSeconds == nil)
         #expect(failedAlone.envelope.message == elsewhere)
         #expect(
             failedAlone.envelope.nextAction
@@ -2123,6 +2129,87 @@ struct ClusterCLIRunnerTests {
         let text = ClusterCLIRenderer.humanText(failedAlone.envelope)
         #expect(text.contains("  next: cluster tunnel open  (a person must act)\n"))
         #expect(!text.contains("a human must authenticate"))
+        #expect(!text.contains("retry in"))
+
+        // The forward serves another site: the same state and exit, no
+        // interval, and the act says what Disconnect ends.
+        let other = try makeHarness("connect-app-forward-other-site", storedToken: Self.secretToken)
+        await scriptHealthySite(other)
+        try seedControllerJob(other)
+        let serves = "127.0.0.1:8712 is held by the Mac app's forward, which serves "
+            + "another site: it points at localhost:8080 through other.example.edu. That "
+            + "is not where this site's server is now (c4-12:8080 through login.test), "
+            + "and nothing answers as a SteerLab server through it (no answer)."
+        let act = "The Mac app is connected to another site through this forward. In the "
+            + "Mac app, choose Disconnect in the connection menu (the toolbar menu that "
+            + "shows the connection's state), which ends the app's connection to that "
+            + "site through the forward and frees the port. Where that menu has no "
+            + "Disconnect, an earlier run of the app left the forward open: select the "
+            + "SSH site the forward was for, choose Connect, which cancels the forward "
+            + "that was left before it opens one, and then choose Disconnect"
+        other.tunnel.cannotOpen = ClusterTunnelOpenOutcome(
+            observation: .conflicted(localPort: 8712, reason: serves), message: serves,
+            appForward: .servesAnotherSite)
+        let otherFailed = await other.runner.run(invocation(other, .connect))
+        try expectFailedStep(
+            otherFailed, other, step: "tunnelOpen", code: "tunnelOpenFailed",
+            message: serves,
+            repair: act + ". Then run `steerlab-cli cluster connect --site test-cluster` "
+                + "again, with any other option this invocation was given, which opens "
+                + "the forward again. A repeat before the cause is corrected fails the "
+                + "same way.")
+        let otherAlone = await other.runner.run(invocation(other, .tunnelOpen))
+        #expect(otherAlone.exitCode == 13)
+        #expect(otherAlone.envelope.retryAfterSeconds == nil)
+        #expect(
+            otherAlone.envelope.nextAction
+                == .init(
+                    verb: "cluster tunnel open", requiresHuman: true,
+                    detail: act + ". Then run `steerlab-cli cluster tunnel open --site "
+                        + "test-cluster` again."))
+    }
+
+    /// An SSH site with a token stored, behind whose forward something else
+    /// answers over HTTP. It used to be a wait for ever at the forward step.
+    /// It is the registration's failure, with what answered, under `ensure`
+    /// and under `connect`.
+    @Test func anSSHSiteWithATokenStoredWhoseServerAnswersAsSomethingElseFails()
+        async throws
+    {
+        let lookAt = "`steerlab-cli cluster status --site test-cluster`, which shows the "
+            + "`controller`, `tunnel`, and `serverHTTP` layers, and `steerlab-cli cluster "
+            + "controller logs --site test-cluster`, which shows what the server wrote"
+        for (verb, typed) in [
+            (ClusterCLIVerb.connect, "steerlab-cli cluster connect --site test-cluster"),
+            (.ensure, "steerlab-cli cluster ensure --site test-cluster --target connected"),
+        ] {
+            let harness = try makeHarness(
+                "mismatch-cli-\(verb.rawValue)", storedToken: Self.secretToken,
+                tunnel: .up(localPort: 8712),
+                probe: FakeCLIProbe(
+                    always: HTTPClusterEndpointProbe.result(
+                        forFailure: ClusterClient.ClientError.badResponse(
+                            404, #"{"detail":"Not Found"}"#))))
+            await scriptHealthySite(harness)
+            try seedControllerJob(harness)
+            for _ in 0..<3 {
+                let outcome = await harness.runner.run(invocation(harness, verb))
+                try expectFailedStep(
+                    outcome, harness, step: "registerConnection",
+                    code: "registerConnectionFailed",
+                    message: "the endpoint did not prove its identity (HTTP 404: Not "
+                        + "Found) — an open port is not a connection",
+                    repair: "Find out what answers at http://127.0.0.1:8712: look at "
+                        + "\(lookAt). Then run `\(typed)` again, with any other option "
+                        + "this invocation was given, which reads the token from the site "
+                        + "again and verifies the endpoint with it. A repeat before the "
+                        + "cause is corrected fails the same way.")
+                // The layer says what answered.
+                #expect(
+                    outcome.envelope.layers?.first { $0.layer == "serverHTTP" }?.state
+                        == "identityMismatch (HTTP 404: Not Found)")
+            }
+        }
     }
 
     /// The registration. A token that was read and not kept, and a server
@@ -2221,13 +2308,13 @@ struct ClusterCLIRunnerTests {
 
         let other = try makeHarness(
             "connect-identity-other", tunnel: .up(localPort: 8712),
-            probe: FakeCLIProbe(answersAsSomethingElse: "HTTP 502: Bad Gateway"))
+            probe: FakeCLIProbe(answersAsSomethingElse: "HTTP 404: Not Found"))
         await scriptHealthySite(other)
         try seedControllerJob(other)
         let failed = await other.runner.run(invocation(other, .connect))
         try expectFailedStep(
             failed, other, step: "registerConnection", code: "registerConnectionFailed",
-            message: "the endpoint did not prove its identity (HTTP 502: Bad Gateway) — an "
+            message: "the endpoint did not prove its identity (HTTP 404: Not Found) — an "
                 + "open port is not a connection",
             repair: "Find out what answers at http://127.0.0.1:8712: look at \(lookAt). "
                 + "Then run `steerlab-cli cluster connect --site test-cluster` again, with "

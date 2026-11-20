@@ -35,20 +35,47 @@ public struct ClusterTunnelOpenOutcome: Sendable, Equatable {
         /// behind it does not answer yet, and a later open adopts the forward
         /// once it does. A wait.
         case awaitsItsServer
-        /// The forward points somewhere else: another node, or another
-        /// site's host. Waiting changes nothing, and the forward is the
+        /// The forward points at another node, or another port, on this
+        /// site's own host. Waiting changes nothing, and the forward is the
         /// app's to close.
         case pointsElsewhere
+        /// The forward goes through another site's host: it serves that
+        /// site. Waiting changes nothing, and closing it ends the app's
+        /// connection to that site.
+        case servesAnotherSite
+
+        /// The act in the app that frees the port: the start of a repair,
+        /// and a next action's detail. Nil for the wait. It names no SSH
+        /// session and no process.
+        public var actInTheApp: String? {
+            switch self {
+            case .awaitsItsServer: nil
+            case .pointsElsewhere: ClusterTunnelOpenOutcome.closeTheAppForward
+            case .servesAnotherSite: ClusterTunnelOpenOutcome.endTheAppsOtherConnection
+            }
+        }
     }
+
+    /// Where the app's menu has no Disconnect to choose.
+    private static let whereThereIsNoDisconnect =
+        "Where that menu has no Disconnect, an earlier run of the app left the forward "
+        + "open: select the SSH site the forward was for, choose Connect, which cancels "
+        + "the forward that was left before it opens one, and then choose Disconnect"
 
     /// What closes the app's forward, as the app labels the act: the end of
     /// a repair. It names no SSH session and no process.
     public static let closeTheAppForward =
         "In the Mac app, choose Disconnect in the connection menu (the toolbar menu "
-        + "that shows the connection's state), which closes the app's forward. Where "
-        + "that menu has no Disconnect, an earlier run of the app left the forward "
-        + "open: select the SSH site the forward was for, choose Connect, which cancels "
-        + "the forward that was left before it opens one, and then choose Disconnect"
+        + "that shows the connection's state), which closes the app's forward. "
+        + whereThereIsNoDisconnect
+
+    /// The same act where the forward serves another site: it says what
+    /// Disconnect ends.
+    public static let endTheAppsOtherConnection =
+        "The Mac app is connected to another site through this forward. In the Mac "
+        + "app, choose Disconnect in the connection menu (the toolbar menu that shows "
+        + "the connection's state), which ends the app's connection to that site "
+        + "through the forward and frees the port. " + whereThereIsNoDisconnect
 
     public init(
         observation: ClusterTunnelObservation, message: String,
@@ -98,6 +125,8 @@ public protocol ClusterTunnelControlling: Sendable {
 /// reconstructed with a different target or bind form fails with "port not
 /// forwarded" while the real forward lives on.
 protocol ClusterForwardRecordStoring: Sendable {
+    /// Every site's record, by the site's registry identity.
+    func allRecords() -> [String: ClusterTunnel.ForwardRecord]
     func record(forSite identity: String) -> ClusterTunnel.ForwardRecord?
     func save(_ record: ClusterTunnel.ForwardRecord, forSite identity: String)
     func removeRecord(forSite identity: String)
@@ -125,6 +154,8 @@ struct FileClusterForwardRecordStore: ClusterForwardRecordStoring {
         guard let data = try? ClusterSupportPaths.encoder().encode(records) else { return }
         try? ClusterSupportPaths.writeAtomically(data, to: fileURL)
     }
+
+    func allRecords() -> [String: ClusterTunnel.ForwardRecord] { load() }
 
     func record(forSite identity: String) -> ClusterTunnel.ForwardRecord? {
         load()[identity]
@@ -336,56 +367,107 @@ public struct SSHClusterTunnelController: ClusterTunnelControlling {
         return trimmed.split(separator: "@").last.map(String.init) ?? trimmed
     }
 
+    /// Whether the SSH master for `host` is alive: `ssh -O check`, which asks
+    /// the control socket on this Mac and makes no connection. The app's
+    /// tunnel asks the same question the same way.
+    private func masterIsAlive(host: String) async -> Bool {
+        let result = await runner.run(
+            ClusterTunnel.sshExecutablePath,
+            arguments: ClusterTunnel.controlOptions + ["-O", "check", host])
+        return result.exitCode == 0
+    }
+
+    /// The records of the Mac app that name `port` and can be believed.
+    ///
+    /// The app keeps its record until it closes the forward itself, so a
+    /// record can outlive the forward. It is believed only where the forward
+    /// can still be there, and where nothing accounts for the listener
+    /// better:
+    /// - no other site's command-line record names the port (that site's
+    ///   forward is then the likelier holder, and the app's record an old
+    ///   one);
+    /// - the SSH master for the record's host is alive (a master that is not
+    ///   alive cannot hold the app's forward).
+    /// The second is the only command this runs, once for each host.
+    private func believedAppForwards(
+        site: ClusterSiteProfile, port: Int
+    ) async -> [ClusterTunnel.ForwardRecord] {
+        let named = appForwards.appForwards().filter { $0.localPort == port }
+        guard !named.isEmpty else { return [] }
+        let identity = site.registryIdentity
+        let anotherSitesForward = forwards.allRecords().contains {
+            $0.key != identity && $0.value.localPort == port
+        }
+        guard !anotherSitesForward else { return [] }
+        var alive: [String: Bool] = [:]
+        var believed: [ClusterTunnel.ForwardRecord] = []
+        for record in named {
+            let host = record.host.trimmingCharacters(in: .whitespacesAndNewlines)
+            if alive[host] == nil { alive[host] = await masterIsAlive(host: host) }
+            if alive[host] == true { believed.append(record) }
+        }
+        return believed
+    }
+
     /// What to answer where the listener on `port` did not answer as a
-    /// SteerLab server, no command-line record names it, and the Mac app's
-    /// own record does. Nil where the app's record does not name the port.
+    /// SteerLab server, no command-line record names it, and a record of the
+    /// Mac app's that can be believed does. Nil where none does.
     ///
     /// The app's forward points where this site's server is now (the same
-    /// SSH host, node, and remote port): the server is most likely still
-    /// starting, and a later open adopts the forward once it answers. It
-    /// points anywhere else: the port is the app's, waiting changes nothing,
-    /// and the message says where the forward points. In neither case is the
-    /// forward cancelled or another opened over it.
+    /// SSH host, node, and remote port): where nothing answers yet, the
+    /// server is most likely still starting, and a later open adopts the
+    /// forward once it answers. Where something else answers there, waiting
+    /// changes nothing and the forward is not at fault: it is left as it is,
+    /// and the registration says what answered. The forward points anywhere
+    /// else: the port is the app's, waiting changes nothing, and the message
+    /// says where the forward points, and whether it serves another site. In
+    /// no case is the forward cancelled or another opened over it.
     private func appForwardOutcome(
-        site: ClusterSiteProfile, targetHost: String, port: Int, probeSaid: String?
-    ) -> ClusterTunnelOpenOutcome? {
+        site: ClusterSiteProfile, targetHost: String, port: Int,
+        probe: ClusterEndpointProbeResult
+    ) async -> ClusterTunnelOpenOutcome? {
         guard case .ssh(let host, _, let remotePort, _) = site.transport else { return nil }
-        let held = appForwards.appForwards().filter { $0.localPort == port }
+        let held = await believedAppForwards(site: site, port: port)
         guard let first = held.first else { return nil }
         let siteHost = Self.named(host).lowercased()
         func isThisSitesServer(_ forward: ClusterTunnel.ForwardRecord) -> Bool {
             Self.named(forward.host).lowercased() == siteHost
                 && forward.targetHost == targetHost && forward.remotePort == remotePort
         }
-        let said = probeSaid.flatMap { $0.isEmpty ? nil : " (\($0))" } ?? ""
+        let said = probe.detail.flatMap { $0.isEmpty ? nil : " (\($0))" } ?? ""
         if held.contains(where: isThisSitesServer) {
-            let message = "the forward on 127.0.0.1:\(port) is the Mac app's, and it "
+            let pointsHere = "the forward on 127.0.0.1:\(port) is the Mac app's, and it "
                 + "points at \(targetHost):\(remotePort), where this site's server is "
-                + "now. The server behind it does not answer yet\(said). A repeat adopts "
-                + "the forward once the server answers."
+                + "now. "
+            if probe.failureClass == .answeredAsSomethingElse {
+                return ClusterTunnelOpenOutcome(
+                    observation: .up(localPort: port),
+                    message: pointsHere + "What answers there is not this site's "
+                        + "server\(said). The forward was left as it is.",
+                    forwardIdentity: Self.forwardIdentity(
+                        site: site, targetHost: targetHost, localPort: port),
+                    changed: false)
+            }
+            let message = pointsHere + "The server behind it does not answer yet\(said). "
+                + "A repeat adopts the forward once the server answers."
             return ClusterTunnelOpenOutcome(
                 observation: .conflicted(localPort: port, reason: message),
                 message: message, appForward: .awaitsItsServer)
         }
         let otherHost = Self.named(first.host)
-        let through = otherHost.lowercased() == siteHost ? "" : " through \(otherHost)"
-        let message = "127.0.0.1:\(port) is held by the Mac app's forward, which points "
-            + "at \(first.targetHost):\(first.remotePort)\(through). That is not where "
-            + "this site's server is now (\(targetHost):\(remotePort)"
-            + (through.isEmpty ? "" : " through \(Self.named(host))")
+        let anotherSite = otherHost.lowercased() != siteHost
+        let message = "127.0.0.1:\(port) is held by the Mac app's forward, which "
+            + (anotherSite
+                ? "serves another site: it points at \(first.targetHost):"
+                    + "\(first.remotePort) through \(otherHost)"
+                : "points at \(first.targetHost):\(first.remotePort)")
+            + ". That is not where this site's server is now (\(targetHost):\(remotePort)"
+            + (anotherSite ? " through \(Self.named(host))" : "")
             + "), and nothing answers as a SteerLab server through it\(said)."
         return ClusterTunnelOpenOutcome(
             observation: .conflicted(localPort: port, reason: message),
-            message: message, appForward: .pointsElsewhere)
-    }
-
-    /// Whether a steerlab server answers through `127.0.0.1:port`. An HTTP
-    /// 401 is the server ANSWERING — identity is proven; the missing token is
-    /// the registration step's problem, not the tunnel's.
-    private func identityAnswers(port: Int) async -> (ok: Bool, detail: String?) {
-        let probe = await endpoint.probe(
-            baseURL: ClusterSiteProfile.localhostBaseURL(port: port), token: nil)
-        return (probe.reachable || probe.authFailed, probe.detail)
+            message: message,
+            appForward: anotherSite ? .servesAnotherSite : .pointsElsewhere)
     }
 
     public func open(
@@ -406,8 +488,13 @@ public struct SSHClusterTunnelController: ClusterTunnelControlling {
                 // not our server is a conflict, not an existing forward — the
                 // live failure mode is a half-cancelled mux forward that
                 // keeps the listener while the claim "tunnel open" is false.
-                let answer = await identityAnswers(port: persistedPort)
-                if answer.ok {
+                // An HTTP 401 or 403 is a server ANSWERING: identity is
+                // proven, and a token is the registration step's matter, not
+                // the tunnel's.
+                let answer = await endpoint.probe(
+                    baseURL: ClusterSiteProfile.localhostBaseURL(port: persistedPort),
+                    token: nil)
+                if answer.reachable || answer.authFailed {
                     return ClusterTunnelOpenOutcome(
                         observation: .up(localPort: persistedPort),
                         message: "adopted the existing forward on "
@@ -424,20 +511,47 @@ public struct SSHClusterTunnelController: ClusterTunnelControlling {
                     // keeps its own record of the forward it opened, and the
                     // answer follows what that record says. It is read, and
                     // the forward is left alone either way.
-                    if let held = appForwardOutcome(
+                    if let held = await appForwardOutcome(
                         site: site, targetHost: targetHost, port: persistedPort,
-                        probeSaid: answer.detail)
+                        probe: answer)
                     {
                         return held
                     }
+                    // Nobody's record names the listener. What holds such a
+                    // port is usually an SSH session's forward, so the words
+                    // never steer anyone to end a session: find what listens
+                    // first, and cancel a forward, not the session it is in.
                     let reason = "the listener on 127.0.0.1:\(persistedPort) failed "
                         + "the server identity probe "
                         + "(\(answer.detail ?? "no answer")) and no SteerLab forward "
-                        + "record names it — close whatever holds the port"
+                        + "record names it. Find what listens on the port first "
+                        + "(`lsof -nP -iTCP:\(persistedPort) -sTCP:LISTEN`). Where it is "
+                        + "an SSH session's forward, cancel that forward and leave the "
+                        + "session open."
                     return ClusterTunnelOpenOutcome(
                         observation: .conflicted(
                             localPort: persistedPort, reason: reason),
                         message: reason)
+                }
+                if answer.failureClass == .answeredAsSomethingElse {
+                    // This command line's own forward, to where the
+                    // controller is now (a record with another target reads
+                    // stale, above), carries HTTP, and what answers there is
+                    // not this site's server. Cancelling it and installing
+                    // it again would change nothing, and every repeat would
+                    // do it again. It is left as it is, and the registration
+                    // says what answered.
+                    return ClusterTunnelOpenOutcome(
+                        observation: .up(localPort: persistedPort),
+                        message: "the forward on 127.0.0.1:\(persistedPort) is this "
+                            + "command line's own, and it points at \(record.targetHost):"
+                            + "\(record.remotePort), where this site's server is now. "
+                            + "What answers there is not this site's server"
+                            + (answer.detail.map { " (\($0))" } ?? "")
+                            + ". The forward was left as it is.",
+                        forwardIdentity: Self.forwardIdentity(
+                            site: site, targetHost: targetHost, localPort: persistedPort),
+                        changed: false)
                 }
                 // Repair: cancel OUR forward by its exact recorded spec, then
                 // reinstall. A failed cancel with the listener still there is
@@ -759,6 +873,12 @@ public struct ClusterLifecycleInspector: Sendable {
             } else if probe.authFailed {
                 state.serverHTTP = .authFailed
                 state.bearerToken = token == nil ? .absent : .rejected
+            } else if probe.failureClass == .answeredAsSomethingElse {
+                // Something answered, and it is not this site's server in
+                // working order. What answered is kept: the registration
+                // gives it as a failure, and a wait would never end.
+                state.serverHTTP = .identityMismatch(
+                    reason: probe.detail ?? "an answer that is not this site's server")
             } else {
                 state.serverHTTP = .unreachable(
                     reason: probe.detail ?? "the endpoint did not answer")

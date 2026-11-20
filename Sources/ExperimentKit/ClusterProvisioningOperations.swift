@@ -102,27 +102,57 @@ public struct ProvisionShellRunner: ClusterShellRunner {
     }
 }
 
+/// How a probe ended where it did not get the engine's description of
+/// itself, sorted by what the registration has to answer for it: a token
+/// matter, something that waiting may change, or something that it does not.
+public enum ClusterEndpointProbeFailure: String, Sendable, Equatable {
+    /// HTTP 401, which is what the engine answers for a missing or wrong
+    /// bearer token. Nothing else is a token matter: a 403 is the engine
+    /// refusing for another reason (a peer that is not on loopback where the
+    /// server authenticates nothing, a host header, a cross-site request), or
+    /// a proxy's refusal.
+    case tokenRefused
+    /// Waiting may change it. Nothing answered at the connection (refused,
+    /// timed out, reset, lost), or a gateway said that the server behind it
+    /// is not there yet: HTTP 502, HTTP 504, and an HTTP 503 that is not the
+    /// engine's own.
+    case mayChangeByWaiting
+    /// Waiting does not change it, and something answered: any other HTTP
+    /// status (a 403 among them), the engine's own 503, whose detail says
+    /// what is not configured, and a 2xx that is not the engine's
+    /// description of itself.
+    case answeredAsSomethingElse
+    /// Waiting does not change it, and the matter is the URL: a host name
+    /// that cannot be found or resolved, a TLS or certificate failure, or a
+    /// URL that cannot be used at all.
+    case urlCannotBeUsed
+}
+
 /// What answered at an endpoint. Identity, not "the port is open".
 public struct ClusterEndpointProbeResult: Sendable, Equatable {
     public var reachable: Bool
+    /// A server answered and refused: HTTP 401 or 403. This is what the
+    /// tunnel's identity probe and the observation count as "a server
+    /// answered". Which of the two it was is in `httpStatus`, and only a 401
+    /// is a token matter (`failureClass`).
     public var authFailed: Bool
     public var serverBuild: String?
     public var serverRole: String?
     public var root: String?
     public var detail: String?
     public var deployedBuild: String?
-    /// An HTTP answer came back that is neither the engine's description of
-    /// itself nor a refusal of the token: a server error, or a page from
-    /// something else that holds the port. False where nothing answered over
-    /// HTTP at all (refused, timed out, reset), which may be a server that is
-    /// still starting. The two are told apart because the first does not
-    /// change by waiting and the second may.
-    public var answeredOverHTTP: Bool
+    /// The status of an HTTP answer that was not the engine's description.
+    /// Nil where the description came back, and where nothing answered over
+    /// HTTP.
+    public var httpStatus: Int?
+    /// How the probe ended, where the live probe sorted it. See
+    /// `failureClass`.
+    public var failure: ClusterEndpointProbeFailure?
 
     public init(
         reachable: Bool, authFailed: Bool = false, serverBuild: String? = nil,
         serverRole: String? = nil, root: String? = nil, detail: String? = nil, deployedBuild: String? = nil,
-        answeredOverHTTP: Bool = false
+        httpStatus: Int? = nil, failure: ClusterEndpointProbeFailure? = nil
     ) {
         self.reachable = reachable
         self.authFailed = authFailed
@@ -131,7 +161,17 @@ public struct ClusterEndpointProbeResult: Sendable, Equatable {
         self.root = root
         self.detail = detail
         self.deployedBuild = deployedBuild
-        self.answeredOverHTTP = answeredOverHTTP
+        self.httpStatus = httpStatus
+        self.failure = failure
+    }
+
+    /// The one sorting of a probe that did not prove the endpoint's
+    /// identity. Nil for a probe that did. A result that names no class (a
+    /// conformer other than the live probe) is a token matter where the
+    /// server refused, and may change by waiting otherwise.
+    public var failureClass: ClusterEndpointProbeFailure? {
+        if reachable { return nil }
+        return failure ?? (authFailed ? .tokenRefused : .mayChangeByWaiting)
     }
 }
 
@@ -159,38 +199,104 @@ public struct HTTPClusterEndpointProbe: ClusterEndpointProbe {
                 serverRole: capabilities.serverRole,
                 root: capabilities.root, deployedBuild: capabilities.deployedBuildCommit)
         } catch {
-            return Self.result(forFailure: error)
+            return Self.result(forFailure: error, token: token)
         }
     }
 
-    /// What a probe that did not return the engine's description amounts to.
-    /// Pure, so that each case is tested without a socket.
+    /// What a probe that did not return the engine's description amounts to,
+    /// with its class (`ClusterEndpointProbeFailure`). Pure, so that each
+    /// case is tested without a socket.
     ///
-    /// - 401 or 403: the server answered and refused the token.
-    /// - Any other HTTP status, and a 2xx whose body is not the engine's
-    ///   description of itself: something answered over HTTP, and it is not
-    ///   this server in working order.
-    /// - Anything else (refused, timed out, reset, no route): nothing
-    ///   answered over HTTP.
-    static func result(forFailure error: any Error) -> ClusterEndpointProbeResult {
+    /// `token` is the one the probe sent. It is used for one thing: a body
+    /// that holds it is not quoted.
+    ///
+    /// - HTTP 401: the engine refused the token, or asks for one. Also
+    ///   `authFailed`, as before.
+    /// - HTTP 403: a refusal that is not about the token. `authFailed` as
+    ///   before, so that it still counts as a server that answered, and
+    ///   sorted as something else that answered, with its body.
+    /// - HTTP 502 and 504, and a 503 whose body is not the engine's own
+    ///   `{"detail": …}`: a gateway whose server is not there yet. Waiting
+    ///   may change it.
+    /// - Any other HTTP status, the engine's own 503, and a 2xx whose body is
+    ///   not the engine's description: something else answered.
+    /// - A host name that cannot be found, a TLS or certificate failure, and
+    ///   a URL that cannot be used: the URL.
+    /// - Anything else (refused, timed out, reset, connection lost): nothing
+    ///   answered, and waiting may change it.
+    static func result(
+        forFailure error: any Error, token: String? = nil
+    ) -> ClusterEndpointProbeResult {
         if case ClusterClient.ClientError.badResponse(let code, let body) = error {
-            if code == 401 || code == 403 {
-                return ClusterEndpointProbeResult(reachable: false, authFailed: true)
+            let enginesOwn = enginesOwnDetail(inBody: body)
+            let quoted = said(inBody: enginesOwn ?? body, token: token)
+            let detail = "HTTP \(code)" + (quoted.map { ": \($0)" } ?? "")
+            switch code {
+            case 401:
+                return ClusterEndpointProbeResult(
+                    reachable: false, authFailed: true, httpStatus: code,
+                    failure: .tokenRefused)
+            case 403:
+                return ClusterEndpointProbeResult(
+                    reachable: false, authFailed: true, detail: detail, httpStatus: code,
+                    failure: .answeredAsSomethingElse)
+            case 502, 504:
+                return ClusterEndpointProbeResult(
+                    reachable: false, detail: detail, httpStatus: code,
+                    failure: .mayChangeByWaiting)
+            case 503:
+                return ClusterEndpointProbeResult(
+                    reachable: false, detail: detail, httpStatus: code,
+                    failure: enginesOwn == nil ? .mayChangeByWaiting : .answeredAsSomethingElse)
+            default:
+                return ClusterEndpointProbeResult(
+                    reachable: false, detail: detail, httpStatus: code,
+                    failure: .answeredAsSomethingElse)
             }
-            return ClusterEndpointProbeResult(
-                reachable: false,
-                detail: "HTTP \(code)" + (said(inBody: body).map { ": \($0)" } ?? ""),
-                answeredOverHTTP: true)
         }
         if error is DecodingError {
             return ClusterEndpointProbeResult(
                 reachable: false,
                 detail: "an HTTP answer that is not a SteerLab server's description of "
                     + "itself",
-                answeredOverHTTP: true)
+                failure: .answeredAsSomethingElse)
+        }
+        if case ClusterClient.ClientError.badURL = error {
+            return ClusterEndpointProbeResult(
+                reachable: false, detail: "the URL cannot be used as a server's address",
+                failure: .urlCannotBeUsed)
+        }
+        if let urlError = error as? URLError, urlCodes.contains(urlError.code) {
+            return ClusterEndpointProbeResult(
+                reachable: false, detail: error.localizedDescription,
+                failure: .urlCannotBeUsed)
         }
         return ClusterEndpointProbeResult(
-            reachable: false, detail: error.localizedDescription)
+            reachable: false, detail: error.localizedDescription,
+            failure: .mayChangeByWaiting)
+    }
+
+    /// The transport's errors that are about the URL, and that waiting does
+    /// not change: the host name, the secure connection and its certificates,
+    /// and a URL that cannot be loaded at all.
+    static let urlCodes: Set<URLError.Code> = [
+        .cannotFindHost, .dnsLookupFailed,
+        .secureConnectionFailed, .serverCertificateHasBadDate,
+        .serverCertificateUntrusted, .serverCertificateHasUnknownRoot,
+        .serverCertificateNotYetValid, .clientCertificateRejected,
+        .clientCertificateRequired, .appTransportSecurityRequiresSecureConnection,
+        .badURL, .unsupportedURL,
+    ]
+
+    /// The `detail` of a body that is the engine's own way of refusing: a
+    /// JSON object whose `detail` is a string, and nothing else. Nil for any
+    /// other body (a gateway's page, another service's JSON).
+    static func enginesOwnDetail(inBody body: String) -> String? {
+        guard let object = try? JSONSerialization.jsonObject(with: Data(body.utf8))
+                as? [String: Any],
+            object.count == 1, let detail = object["detail"] as? String
+        else { return nil }
+        return detail
     }
 
     /// The most of an answer's body that a detail quotes.
@@ -198,10 +304,12 @@ public struct HTTPClusterEndpointProbe: ClusterEndpointProbe {
 
     /// What the body of an HTTP answer adds to its status, on one line: the
     /// body with each run of white space made one space, cut to a length a
-    /// person can read. Nil for an empty body, and for one with the shape of
-    /// a credential, which is not quoted: the detail goes into a message, and
-    /// a message goes into an envelope, a record, and a log.
-    static func said(inBody body: String) -> String? {
+    /// person can read. Nil for an empty body. Nil too for a body that is
+    /// not to be quoted: one that holds the token the probe sent, and one
+    /// with the shape of a credential. The detail goes into a message, and a
+    /// message goes into an envelope, a record, and a log.
+    static func said(inBody body: String, token: String? = nil) -> String? {
+        if let token, !token.isEmpty, body.contains(token) { return nil }
         let line = body.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         guard !line.isEmpty,
             !ClusterEnvironmentRenderer.looksLikeCredential(line),

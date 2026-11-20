@@ -406,6 +406,17 @@ public enum ClusterLifecyclePlanner {
                             reason: "the forward on 127.0.0.1:\(localPort) is up and the "
                                 + "server answers behind it",
                             gating: .satisfied))
+                } else if case .identityMismatch(let what) = observed.serverHTTP {
+                    // Something answers through the listener, and it is not
+                    // this site's server. The forward step is still what
+                    // settles whose listener it is.
+                    transitions.append(
+                        ClusterLifecycleTransition(
+                            step: .tunnelOpen,
+                            reason: "the forward on 127.0.0.1:\(localPort) is up, and "
+                                + "what answers behind it is not this site's server "
+                                + "(\(what)): the forward is checked first",
+                            gating: ClusterTransitionGating(isReadOnly: false)))
                 } else {
                     transitions.append(
                         ClusterLifecycleTransition(
