@@ -798,10 +798,33 @@ public actor ClusterLifecycleCoordinator {
                         : nil)
             }
             let build = verification.serverBuild.flatMap { $0.isEmpty ? nil : $0 }
-            // 3. Update THE ONE saved registration (never add a second).
+            // 3. Update THE ONE saved registration (never add a second). A
+            //    write that fails is a failure of the step. It used to be
+            //    behind `try?`, and the step then said "registered" of an
+            //    endpoint it had not saved, so the next invocation found no
+            //    registration and the site read as connected only in the
+            //    answer that had just been given.
             let endpoint = baseURL.absoluteString
-            let updated = try? repository.noteConnection(
-                siteID: site.id, endpoint: endpoint, serverBuild: build, now: now())
+            let updated: ClusterSiteRecord
+            do {
+                guard let saved = try repository.noteConnection(
+                    siteID: site.id, endpoint: endpoint, serverBuild: build, now: now())
+                else {
+                    // Nothing was written: the site's own file is gone.
+                    throw ClusterLifecycleError.unknownSite(site.id)
+                }
+                updated = saved
+            } catch {
+                let refusal = error as? ClusterLifecycleError
+                let message = "the registration of \(endpoint) could not be saved: "
+                    + (refusal?.errorDescription ?? error.localizedDescription)
+                record.note(step: step, status: .failed, message: message, now: now())
+                return ExecutionOutcome(
+                    succeeded: false, changed: false, site: nil,
+                    failure: StepFailure(
+                        step: step, code: Self.failedCode(for: step), message: message,
+                        repair: refusal.map(ClusterCLIRunner.repairAction(for:))))
+            }
             record.lastServerBuild = build
             record.tokenAvailable = true
             record.tokenSource = "keychain"

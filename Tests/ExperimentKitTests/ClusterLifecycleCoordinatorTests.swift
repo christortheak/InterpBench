@@ -1355,6 +1355,70 @@ struct ClusterLifecycleCoordinatorTests {
         }
     }
 
+    /// The registration's write. It was behind `try?`: a write that threw
+    /// was reported as "registered", the invocation ended `ready`, and the
+    /// next one found no registration. It is a failure of the step, with
+    /// the error's own words, and the endpoint is not called registered.
+    @Test func aRegistrationThatCouldNotBeSavedIsAFailureAndIsNotCalledRegistered()
+        async throws
+    {
+        let harness = try makeHarness(
+            "registration-unsaved", storedToken: Self.secretToken, tunnel: .up(localPort: 8712))
+        await scriptHealthySite(harness)
+        try seedControllerJob(harness)
+        // The per-machine file the registration is written to cannot be
+        // written: a folder that is not empty stands where the file goes.
+        let runtime = harness.repository.runtime.fileURL
+        try? FileManager.default.removeItem(at: runtime)
+        try FileManager.default.createDirectory(
+            at: runtime.appending(component: "in the way"), withIntermediateDirectories: true)
+
+        let result = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: .allMutations)
+        #expect(result.state == .failed)
+        #expect(result.exitCode == 70)
+        #expect(result.step == .registerConnection)
+        #expect(result.nextAction == nil)
+        let failure = try #require(result.failure)
+        #expect(failure.code == "registerConnectionFailed")
+        #expect(
+            result.message.hasPrefix(
+                "the registration of http://127.0.0.1:8712 could not be saved: the cluster "
+                    + "operation store is not writable: "))
+        #expect(result.message.contains("site-runtime.json"))
+        #expect(failure.reason == result.message)
+        // The error's own repair, then the command to repeat.
+        #expect(
+            failure.repairAction.hasPrefix(
+                "Check permissions on the SteerLab home's Sites/cluster-sites directory"))
+        #expect(
+            failure.repairAction.hasSuffix(
+                "Then run `steerlab-cli cluster ensure --site test-cluster --target "
+                    + "connected --allow-push --allow-bootstrap --allow-controller-start` "
+                    + "again, with any other option this invocation was given, which reads "
+                    + "the token from the site again and verifies the endpoint with it. A "
+                    + "repeat before the cause is corrected fails the same way."))
+        // Nothing says "registered", in the answer or in the record.
+        #expect(try harness.repository.site(id: "test-cluster")?.lastEndpoint == nil)
+        let record = try #require(
+            harness.operationStore.records(forSite: "test-cluster")
+                .first { $0.operationID == result.operationID })
+        #expect(record.state == .failed)
+        #expect(record.failureCode == "registerConnectionFailed")
+        let noted = try #require(record.steps.first { $0.step == .registerConnection })
+        #expect(noted.status == .failed)
+        #expect(!noted.message.contains("registered http"))
+
+        // The cause removed, the next invocation registers the endpoint.
+        try FileManager.default.removeItem(at: runtime)
+        let second = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: .allMutations)
+        #expect(second.state == .ready)
+        #expect(
+            try harness.repository.site(id: "test-cluster")?.lastEndpoint
+                == "http://127.0.0.1:8712")
+    }
+
     // MARK: A wait and a boundary are not failures, and answer as they did
 
     /// Every way `ensure` stops that is not a failure: the state, the exit
