@@ -3178,4 +3178,342 @@ struct ClusterProvisioningOperationsTests {
         #expect(await shell.callCount() == 1)
     }
 
+    // MARK: A failed command's message says what the command said
+    //
+    // "rsync exited 23", with a question about the ControlMaster, gives an
+    // exit code and a guess, and leaves out the one thing rsync said for
+    // itself.
+    // Each of these messages keeps its words and adds the last line of the
+    // command's output that says anything. Where the exit code is ssh's own
+    // (255), it also says that the session was lost.
+
+    @Test func theWordsOfAFailedCommandAreTheLastLineItPrinted() {
+        // Trimmed, the last line that says anything, and nil for none.
+        #expect(ClusterCommandWords.lastLine(of: ["first", "  second  ", "", "   "]) == "second")
+        #expect(ClusterCommandWords.lastLine(of: []) == nil)
+        #expect(ClusterCommandWords.lastLine(of: ["", "  "]) == nil)
+        // A long line is cut to a length a person can read.
+        let long = String(repeating: "x", count: 300)
+        #expect(
+            ClusterCommandWords.lastLine(of: [long])
+                == String(repeating: "x", count: 240) + "…")
+        // A sentence is added after a full stop, and one is supplied where
+        // the message has none.
+        #expect(ClusterCommandWords.appending("B.", to: "a, is it?") == "a, is it? B.")
+        #expect(ClusterCommandWords.appending("B.", to: "a (exit 1)") == "a (exit 1). B.")
+        #expect(ClusterCommandWords.appending("B.", to: "a.") == "a. B.")
+        // Nothing printed: the message is as it was.
+        #expect(
+            ClusterCommandWords.describing("x exited 2", exitCode: 2, lines: ["", " "])
+                == "x exited 2")
+        // Only 255 is ssh's own.
+        #expect(ClusterCommandWords.sessionWasLost(255))
+        #expect(!ClusterCommandWords.sessionWasLost(1))
+        #expect(!ClusterCommandWords.sessionWasLost(0))
+        #expect(
+            ClusterCommandWords.describing("x exited 255", exitCode: 255, lines: [])
+                == "x exited 255. The SSH session to the site was lost: exit 255 is "
+                + "ssh's own.")
+    }
+
+    /// A line with the shape of a credential is not quoted: a message goes
+    /// into an envelope, a record, and a log. That it was left out is said.
+    @Test func aLastLineThatLooksLikeACredentialIsNotQuoted() {
+        let withURL = ClusterCommandWords.describing(
+            "bootstrap exited 1", exitCode: 1,
+            lines: [
+                "ERROR: no matching distribution",
+                "Looking in indexes: https://someone:hunter2hunter2@pypi.example.edu/simple",
+            ])
+        #expect(
+            withURL
+                == "bootstrap exited 1. Its last line of output is not quoted, because "
+                + "it has the shape of a credential.")
+        #expect(!withURL.contains("hunter2"))
+        let withAssignment = ClusterCommandWords.describing(
+            "bootstrap exited 1", exitCode: 1, lines: ["export HF_TOKEN=abc123"])
+        #expect(!withAssignment.contains("abc123"))
+        #expect(withAssignment.hasSuffix("it has the shape of a credential."))
+    }
+
+    @Test func aFailedPushSaysWhatRsyncSaid() async {
+        func push(_ result: ClusterShellResult) async -> ClusterOperationOutcome {
+            await ClusterProvisioningOperations(
+                shell: RecordingShell([result]), secrets: RecordingSecretStore()
+            ).push(site: site(), configuration: configuration())
+        }
+        let refused = await push(
+            ClusterShellResult(
+                exitCode: 23,
+                lines: [
+                    "rsync: [receiver] mkdir \"/scratch/me/steerlab\" failed: "
+                        + "Permission denied (13)",
+                    "rsync error: error in file IO (code 11) at main.c(791) [Receiver=3.2.7]",
+                    "",
+                ]))
+        #expect(!refused.succeeded)
+        #expect(refused.exitCode == 23)
+        #expect(refused.failureCode == nil)
+        #expect(
+            refused.message
+                == "rsync exited 23 — is the ControlMaster still alive? Its output ended: "
+                + "rsync error: error in file IO (code 11) at main.c(791) [Receiver=3.2.7]")
+
+        // Nothing printed: the words are as they were.
+        let silent = await push(ClusterShellResult(exitCode: 12))
+        #expect(silent.message == "rsync exited 12 — is the ControlMaster still alive?")
+
+        // ssh's own exit code: the session was lost, and that is said.
+        let lost = await push(
+            ClusterShellResult(
+                exitCode: 255,
+                lines: ["rsync error: unexplained error (code 255) at io.c(232) [sender=3.2.7]"]))
+        #expect(lost.exitCode == 255)
+        #expect(
+            lost.message
+                == "rsync exited 255 — is the ControlMaster still alive? The SSH session "
+                + "to the site was lost: exit 255 is ssh's own. Its output ended: rsync "
+                + "error: unexplained error (code 255) at io.c(232) [sender=3.2.7]")
+    }
+
+    @Test func aFailedControllerCommandSaysWhatTheSchedulerSaid() async {
+        // The submission.
+        let start = await ClusterProvisioningOperations(
+            shell: RecordingShell([
+                ClusterShellResult(
+                    exitCode: 1,
+                    lines: [
+                        "sbatch: error: invalid partition specified: batch",
+                        "sbatch: error: Batch job submission failed: Invalid partition "
+                            + "name specified",
+                    ])
+            ]),
+            secrets: RecordingSecretStore()
+        ).controllerStart(
+            site: site(), configuration: configuration(),
+            envFile: "~/steerlab-cluster.env", prefix: nil)
+        #expect(!start.outcome.succeeded)
+        #expect(start.jobID == nil)
+        #expect(start.outcome.failureCode == nil)
+        #expect(
+            start.outcome.message
+                == "sbatch did not report a job id (exit 1) — check "
+                + "partition/walltime/account for this site. Its output ended: sbatch: "
+                + "error: Batch job submission failed: Invalid partition name specified")
+
+        // A submission that exited 0 and printed no job id says what it did print.
+        let quiet = await ClusterProvisioningOperations(
+            shell: RecordingShell([
+                ClusterShellResult(exitCode: 0, lines: ["Submitted to the debug queue"])
+            ]),
+            secrets: RecordingSecretStore()
+        ).controllerStart(
+            site: site(), configuration: configuration(),
+            envFile: "~/steerlab-cluster.env", prefix: nil)
+        #expect(
+            quiet.outcome.message
+                == "sbatch did not report a job id (exit 0) — check "
+                + "partition/walltime/account for this site. Its output ended: Submitted "
+                + "to the debug queue")
+
+        // The cancellation.
+        let stop = await ClusterProvisioningOperations(
+            shell: RecordingShell([
+                ClusterShellResult(
+                    exitCode: 1,
+                    lines: ["scancel: error: Kill job error on job id 4242: Invalid job id specified"])
+            ]),
+            secrets: RecordingSecretStore()
+        ).controllerStop(site: site(), jobID: "4242")
+        #expect(!stop.succeeded)
+        #expect(stop.exitCode == 1)
+        #expect(
+            stop.message
+                == "scancel exited 1 — the job may already be gone. Its output ended: "
+                + "scancel: error: Kill job error on job id 4242: Invalid job id specified")
+
+        // The render alone.
+        let render = await ClusterProvisioningOperations(
+            shell: RecordingShell([
+                ClusterShellResult(
+                    exitCode: 1,
+                    lines: ["tail: cannot open 'controller-job.sbatch.template' for reading"])
+            ]),
+            secrets: RecordingSecretStore()
+        ).controllerRender(
+            site: site(), configuration: configuration(),
+            envFile: "~/steerlab-cluster.env", prefix: nil)
+        #expect(!render.succeeded)
+        #expect(
+            render.message
+                == "the controller script could not be re-rendered (exit 1) — is the "
+                + "template deployed and the ControlMaster alive? Its output ended: tail: "
+                + "cannot open 'controller-job.sbatch.template' for reading")
+
+        // ssh's own exit code, on each.
+        let lostStop = await ClusterProvisioningOperations(
+            shell: RecordingShell([ClusterShellResult(exitCode: 255)]),
+            secrets: RecordingSecretStore()
+        ).controllerStop(site: site(), jobID: "4242")
+        #expect(
+            lostStop.message
+                == "scancel exited 255 — the job may already be gone. The SSH session to "
+                + "the site was lost: exit 255 is ssh's own.")
+    }
+
+    @Test func aFailedDryRunSaysHowItsOutputEnded() async {
+        // No report at all: the last line is what the shell said.
+        let unreported = await ClusterProvisioningOperations(
+            shell: RecordingShell([
+                ClusterShellResult(
+                    exitCode: 127,
+                    lines: ["bash: Server/scripts/bootstrap.sh: No such file or directory", ""])
+            ]),
+            secrets: RecordingSecretStore()
+        ).bootstrapPlan(site: site(), configuration: materializing())
+        #expect(!unreported.outcome.succeeded)
+        #expect(unreported.planHash == nil)
+        #expect(unreported.outcome.failureCode == nil)
+        #expect(
+            unreported.outcome.message
+                == "dry run produced no machine-readable plan (exit 127). Its output "
+                + "ended: bash: Server/scripts/bootstrap.sh: No such file or directory")
+
+        // A report and an error: the script's report line is parsed, and is
+        // not what is quoted.
+        let reported = await ClusterProvisioningOperations(
+            shell: RecordingShell([
+                ClusterShellResult(
+                    exitCode: 1,
+                    lines: [
+                        "bootstrap.sh plan (dry run — nothing executed):",
+                        "[condaDetect] no conda on the login shell's PATH",
+                        #"{"ok":false,"steps":{"condaDetect":"failed"},"envFile":"/e","prefix":"/p"}"#,
+                    ])
+            ]),
+            secrets: RecordingSecretStore()
+        ).bootstrapPlan(site: site(), configuration: materializing())
+        #expect(!reported.outcome.succeeded)
+        #expect(
+            reported.outcome.message
+                == "dry run exited 1. Its output ended: [condaDetect] no conda on the "
+                + "login shell's PATH")
+    }
+
+    @Test func aFailedBootstrapCommandSaysHowItsOutputEnded() async throws {
+        // On the SSH host: the push of the render, then the run, which ends
+        // without a report.
+        let hostShell = RecordingShell([
+            ClusterShellResult(exitCode: 0),
+            ClusterShellResult(
+                exitCode: 2, lines: ["bootstrap.sh: line 40: conda: command not found"]),
+        ])
+        let hostHash = try #require(
+            ClusterProvisioningOperations.bootstrapPlanHash(
+                site: site(), configuration: onSSHHost()))
+        let onHost = try await pollingOperations(shell: hostShell).bootstrapApply(
+            site: site(), configuration: onSSHHost(), reviewedPlanHash: hostHash)
+        #expect(!onHost.outcome.succeeded)
+        #expect(onHost.outcome.exitCode == 2)
+        #expect(
+            onHost.outcome.message
+                == "bootstrap exited 2. Its output ended: bootstrap.sh: line 40: conda: "
+                + "command not found")
+
+        // A run that names the step that failed says that, and no more.
+        let namedShell = RecordingShell([
+            ClusterShellResult(exitCode: 0),
+            ClusterShellResult(
+                exitCode: 1,
+                lines: [
+                    "pip: no matching distribution",
+                    #"{"ok":false,"steps":{"pipInstall":"failed"},"envFile":"/e","prefix":"/p"}"#,
+                ]),
+        ])
+        let named = try await pollingOperations(shell: namedShell).bootstrapApply(
+            site: site(), configuration: onSSHHost(), reviewedPlanHash: hostHash)
+        #expect(named.outcome.message == "bootstrap step(s) failed: pipInstall")
+
+        // The submission of a scheduler job.
+        let submitShell = RecordingShell([
+            ClusterShellResult(
+                exitCode: 1, lines: ["sbatch: error: invalid partition specified: batch"])
+        ])
+        let jobHash = try #require(
+            ClusterProvisioningOperations.bootstrapPlanHash(
+                site: site(), configuration: legacyConfiguration()))
+        let submitted = try await pollingOperations(shell: submitShell).bootstrapApply(
+            site: site(), configuration: legacyConfiguration(), reviewedPlanHash: jobHash)
+        #expect(!submitted.outcome.succeeded)
+        #expect(submitted.jobID == nil)
+        #expect(
+            submitted.outcome.message
+                == "bootstrap submission exited 1. Its output ended: sbatch: error: "
+                + "invalid partition specified: batch")
+
+        // The push of the rendered environment file.
+        let pushShell = RecordingShell([
+            ClusterShellResult(exitCode: 1, lines: ["bash: line 1: cannot create: Permission denied"])
+        ])
+        let renderHash = try #require(
+            ClusterProvisioningOperations.bootstrapPlanHash(
+                site: site(), configuration: materializing()))
+        let unpushed = try await pollingOperations(shell: pushShell).bootstrapApply(
+            site: site(), configuration: materializing(), reviewedPlanHash: renderHash)
+        #expect(!unpushed.outcome.succeeded)
+        #expect(unpushed.outcome.message.hasPrefix("could not push the rendered environment to "))
+        #expect(
+            unpushed.outcome.message.hasSuffix(
+                "(exit 1) — nothing was submitted. Its output ended: bash: line 1: cannot "
+                    + "create: Permission denied"))
+
+        // A session lost at the submission: ssh's own exit code.
+        let lostShell = RecordingShell([ClusterShellResult(exitCode: 255)])
+        let lost = try await pollingOperations(shell: lostShell).bootstrapApply(
+            site: site(), configuration: legacyConfiguration(), reviewedPlanHash: jobHash)
+        #expect(lost.outcome.exitCode == 255)
+        #expect(
+            lost.outcome.message
+                == "bootstrap submission exited 255. The SSH session to the site was "
+                + "lost: exit 255 is ssh's own.")
+    }
+
+    /// A token that was read and that the secret store did not take is not a
+    /// token that is not there yet: the two have different outcomes, and
+    /// neither carries the token or a line of the command's output.
+    @Test func aTokenThatWasReadAndNotStoredIsNotOneThatIsNotThereYet() async {
+        final class RefusingStore: ClusterSecretStore, @unchecked Sendable {
+            struct Locked: LocalizedError {
+                var errorDescription: String? { "the keychain is locked" }
+            }
+            func token(forKey key: String) -> String? { nil }
+            func hasToken(forKey key: String) -> Bool { false }
+            func store(_ token: String, forKey key: String) throws { throw Locked() }
+            func removeToken(forKey key: String) {}
+        }
+        let secret = "sk-OPERATIONS-SECRET-never-quote-31"
+        let notStored = await ClusterProvisioningOperations(
+            shell: RecordingShell([ClusterShellResult(exitCode: 0, lines: [secret])]),
+            secrets: RefusingStore()
+        ).importRemoteToken(site: site(), tokenKey: "login.test:8080")
+        #expect(
+            notStored
+                == .notStored(
+                    reason: "the token could not be saved to the Keychain (the keychain "
+                        + "is locked)"))
+        #expect(!notStored.succeeded)
+
+        // The read failed, and what the command printed is not quoted: it
+        // could be the token.
+        let unread = await ClusterProvisioningOperations(
+            shell: RecordingShell([ClusterShellResult(exitCode: 1, lines: [secret])]),
+            secrets: RecordingSecretStore()
+        ).importRemoteToken(site: site(), tokenKey: "login.test:8080")
+        #expect(
+            unread
+                == .unavailable(
+                    reason: "could not read ~/.steerlab-token — complete authentication, "
+                        + "then retry"))
+    }
+
 }

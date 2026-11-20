@@ -15,6 +15,11 @@ import Foundation
 //     typed state, never a half-done mutation;
 //   * a queued scheduler job is `pending` forever if need be — repeating the
 //     command polls it, and it never becomes a timeout failure;
+//   * a step that ran and failed ends the invocation as `failed`, with the
+//     step's own message, the code the single-step verb gives the same
+//     failure, and a repair that ends with the command to repeat. It is
+//     never answered from the plan made before the step, which would read
+//     `planned` and point at a repeat;
 //   * repeating at ready changes nothing (`changed: false`);
 //   * existing scheduler jobs, forwards, and registrations are ADOPTED, never
 //     re-created;
@@ -94,12 +99,39 @@ public actor ClusterLifecycleCoordinator {
 
     // MARK: Ensure
 
+    /// The command line that reached `ensure`. A failure's repair ends with
+    /// the command to repeat, and that is the one that was typed.
+    public enum Entry: Sendable {
+        /// `cluster ensure --site <id> --target <target>` and its permissions.
+        case ensure
+        /// `cluster connect --site <id>`, which is `ensure --target connected`
+        /// with no permission.
+        case connect
+
+        func command(
+            site: ClusterSiteRecord, target: ClusterLifecycleTarget,
+            permissions: ClusterLifecyclePermissions
+        ) -> String {
+            switch self {
+            case .ensure:
+                (["steerlab-cli cluster ensure --site \(site.id)",
+                    "--target \(target.cliName)"] + permissions.flags)
+                    .joined(separator: " ")
+            case .connect:
+                "steerlab-cli cluster connect --site \(site.id)"
+            }
+        }
+    }
+
     /// Execute the permitted missing transitions, in ladder order, stopping at
-    /// the first boundary the caller has not authorized.
+    /// the first boundary the caller has not authorized, at the first wait,
+    /// or at the first step that ran and failed. A step that failed ends the
+    /// invocation as `failed`, with the step's own message, code, and repair.
     public func ensure(
         siteReference: String,
         target: ClusterLifecycleTarget = .connected,
-        permissions: ClusterLifecyclePermissions = []
+        permissions: ClusterLifecyclePermissions = [],
+        entry: Entry = .ensure
     ) async throws -> ClusterLifecycleResult {
         let site = try resolve(siteReference)
 
@@ -135,9 +167,9 @@ public actor ClusterLifecycleCoordinator {
         var plan = ClusterLifecyclePlanner.plan(
             site: currentSite.profile, observed: observed, target: target,
             permissions: permissions)
-        // What the `bootstrapApply` step has to put in front of the caller:
-        // its failure, or whose job it followed. See `result`.
-        var bootstrapFailure: StepFailure?
+        // What a step has to put in front of the caller: its failure, or,
+        // for `bootstrapApply`, whose job it followed. See `result`.
+        var stepFailure: StepFailure?
         var followedJobNote: String?
 
         while let next = plan.next {
@@ -176,20 +208,25 @@ public actor ClusterLifecycleCoordinator {
             try? operationStore.save(record)
             if let note = outcome.followedJobNote { followedJobNote = note }
             if !outcome.succeeded {
-                // A bootstrap apply that ran and failed ends the invocation as
-                // a failure, with the step's own words. The plan alone would
-                // answer `planned`, "apply the reviewed plan", next action
-                // `cluster ensure`: and a caller that did as it was told
-                // would submit one more bootstrap job on every repeat, since
-                // a job that has finished is no longer pending.
-                if next.step == .bootstrapApply { bootstrapFailure = outcome.failure }
+                // A step that ran and failed ends the invocation as a
+                // failure, with the step's own words. The plan was made
+                // before the step, so the plan alone would answer `planned`,
+                // exit 0, with the reason the step was needed and the next
+                // action `cluster ensure`: a push whose rsync failed read as
+                // "no server payload is deployed at this site", and a caller
+                // that did as it was told repeated the failure for good (or,
+                // for a bootstrap, submitted one more job on every repeat).
+                //
+                // A step that did not succeed and reached no failure is a
+                // wait (a bootstrap job still pending, a token that is not
+                // on the site yet), and answers as the plan does.
+                stepFailure = outcome.failure
                 // A validation that ran and did not pass is a fact about the
-                // site, and the result has to carry it (public issue #19).
-                // Without this the result kept the observation made BEFORE
-                // the step, and said the profile "has not been validated yet"
-                // of a validation that had just failed, with nothing naming
-                // what failed. No new remote command: the answer is the one
-                // the step just recorded.
+                // site, and the result has to carry it (public issue #19):
+                // the layer, and each finding with its repair. Without this
+                // the result kept the observation made BEFORE the step. No
+                // new remote command: the answer is the one the step just
+                // recorded.
                 if next.step == .validate,
                     recordedValidationProfileHash == currentSite.profileHash
                 {
@@ -211,9 +248,11 @@ public actor ClusterLifecycleCoordinator {
             operationID: record.operationID, site: currentSite, target: target,
             observed: observed, plan: plan, permissions: permissions,
             changed: changed, step: lastStep,
-            failure: bootstrapFailure.map {
+            failure: stepFailure.map {
                 $0.asResultFailure(
-                    site: currentSite, target: target, permissions: permissions,
+                    site: currentSite,
+                    again: entry.command(
+                        site: currentSite, target: target, permissions: permissions),
                     submitsAJob: ClusterProvisioningOperations
                         .looksForAPendingBootstrapJob(configuration))
             },
@@ -242,8 +281,11 @@ public actor ClusterLifecycleCoordinator {
         var succeeded: Bool
         var changed: Bool
         var site: ClusterSiteRecord?
-        /// The `bootstrapApply` step ran and reached a failure. Nil for a job
-        /// that is still pending, which is a wait and not a failure.
+        /// The step ran and reached a failure. Nil for a step that succeeded,
+        /// and for one that did not succeed and did not fail either: a
+        /// bootstrap job that is still pending, a token that could not be
+        /// read from the site yet, a forward with nothing to point at yet.
+        /// Those are waits, and they answer as the plan does.
         var failure: StepFailure?
         /// The `bootstrapApply` step followed, to success, a job this
         /// invocation's plan did not submit: the step's own message, which
@@ -251,55 +293,181 @@ public actor ClusterLifecycleCoordinator {
         var followedJobNote: String?
     }
 
+    /// The code of a step that failed without a code of its own. It is the
+    /// one the single-step verb gives the same failure (`cluster push`
+    /// answers `pushCodeFailed`, `cluster validate` answers `validateFailed`),
+    /// so a caller matches one code whichever command ran the step.
+    static func failedCode(for step: ClusterLifecycleStep) -> String {
+        "\(step.rawValue)Failed"
+    }
+
     /// The code of a bootstrap apply that failed without a code of its own,
     /// the same one `cluster bootstrap apply` gives it.
-    static let bootstrapApplyFailedCode = "\(ClusterLifecycleStep.bootstrapApply.rawValue)Failed"
+    static let bootstrapApplyFailedCode = failedCode(for: .bootstrapApply)
+
+    /// What the repair of a failed validation says to do first, where a
+    /// failed check names a repair: the same words `cluster validate` uses.
+    static let carryOutEachFailuresRepair =
+        "carry out the repair of each failure listed in advisoryDetails "
+        + "(printed as ADVISORY lines without --json)"
 
     /// A step's failure as the step itself gave it. The repair is finished
-    /// where the site, the target, and the permissions are known.
+    /// where the site and the command to repeat are known.
     private struct StepFailure {
+        var step: ClusterLifecycleStep
         var code: String
         var message: String
         /// The step's own repair, when it has one. `<id>` in it is the site.
         var repair: String?
+        /// The exit code of the step's command, where the failure is a
+        /// command's. 255 is ssh's own: the session was lost, and the repair
+        /// is about the session.
+        var exitCode: Int32 = 0
         var jobID: String?
         var statusFile: String?
 
-        /// The failure as a result carries it, with a repair that names this
-        /// site, can be carried out, and says what a repeat does.
-        func asResultFailure(
-            site: ClusterSiteRecord, target: ClusterLifecycleTarget,
-            permissions: ClusterLifecyclePermissions, submitsAJob: Bool
-        ) -> ClusterLifecycleResult.Failure {
-            let again = (["steerlab-cli cluster ensure --site \(site.id)",
-                "--target \(target.cliName)"] + permissions.flags)
-                .joined(separator: " ")
-            let repeats = submitsAJob
-                ? "submits a new bootstrap job" : "runs the bootstrap again"
-            var first: String
-            if let repair, !repair.isEmpty {
-                first = repair.replacingOccurrences(of: "<id>", with: site.id)
-                if let initial = first.first { first = initial.uppercased() + first.dropFirst() }
-            } else if let jobID {
+        init(
+            step: ClusterLifecycleStep, code: String, message: String,
+            repair: String? = nil, exitCode: Int32 = 0,
+            jobID: String? = nil, statusFile: String? = nil
+        ) {
+            self.step = step
+            self.code = code
+            self.message = message
+            self.repair = repair
+            self.exitCode = exitCode
+            self.jobID = jobID
+            self.statusFile = statusFile
+        }
+
+        /// The failure of a step whose operation reports one outcome: the
+        /// outcome's own code and repair where it names them.
+        init(
+            step: ClusterLifecycleStep, outcome: ClusterOperationOutcome,
+            jobID: String? = nil, statusFile: String? = nil
+        ) {
+            self.init(
+                step: step,
+                code: outcome.failureCode ?? ClusterLifecycleCoordinator.failedCode(for: step),
+                message: outcome.message, repair: outcome.repairAction,
+                exitCode: outcome.exitCode, jobID: jobID, statusFile: statusFile)
+        }
+
+        /// What to do first where the step names no repair of its own: a
+        /// sentence that can be carried out, and that says where to look.
+        private func unnamedRepair(siteID: String) -> String {
+            switch step {
+            case .pushCode:
+                return "Find the cause first: the message says what failed, and ends with "
+                    + "how rsync's output ended where rsync ran. Correct it on this Mac, "
+                    + "where the payload is, or on the site, where it is pushed to"
+            case .bootstrapPlan:
+                return "Find the cause first: the message says what failed, and "
+                    + "`steerlab-cli cluster bootstrap plan --site \(siteID)` prints the "
+                    + "whole dry run. Correct it on the site or in the site profile"
+            case .bootstrapApply:
+                guard let jobID else {
+                    return "Find the cause first: the message says what failed. Correct it "
+                        + "on the site or in the site profile"
+                }
                 // The helper names the job's log after its status file.
                 let log = statusFile.flatMap {
                     $0.hasSuffix(".status") ? String($0.dropLast(".status".count)) + ".log" : nil
                 }
-                first = "Find the cause first: the message names what failed, and the "
+                return "Find the cause first: the message names what failed, and the "
                     + "log of bootstrap job \(jobID) is on the site"
                     + (log.map { " (`\($0)`)" } ?? ", in the site's workspace folder")
                     + ". Correct it on the site or in the site profile"
+            case .validate:
+                return "Find the cause first: each failed check is listed in "
+                    + "advisoryDetails (printed as ADVISORY lines without --json), and "
+                    + "none of them names a repair. Correct what they name on the site or "
+                    + "in the site profile"
+            case .controllerStart:
+                return "Find the cause first: the message says what failed, and ends with "
+                    + "how the submission's output ended. Correct it on the site or in "
+                    + "the site profile"
+            case .tunnelOpen:
+                return "Find the cause first: the message says what kept the forward from "
+                    + "opening. Correct it on this Mac, where the forward listens"
+            case .registerConnection:
+                return "Find the cause first: the message says what failed, and "
+                    + "`steerlab-cli cluster status --site \(siteID)` shows the `tunnel`, "
+                    + "`serverHTTP`, and `bearerToken` layers. Correct it on this Mac or "
+                    + "on the site"
+            case .authenticate, .controllerWait:
+                // Neither is ever executed, so neither fails.
+                return "Find the cause first: the message says what failed"
+            }
+        }
+
+        /// What repeating the command does for this step.
+        private func whatARepeatDoes(site: ClusterSiteRecord, submitsAJob: Bool) -> String {
+            switch step {
+            case .pushCode:
+                "pushes the server payload again"
+            case .bootstrapPlan:
+                "makes the bootstrap plan again, a dry run that changes nothing on the site"
+            case .bootstrapApply:
+                (submitsAJob ? "submits a new bootstrap job" : "runs the bootstrap again")
+                    + " where the site still has no bootstrapped environment"
+            case .validate:
+                "runs the validation again"
+            case .controllerStart:
+                "submits a controller job again where none is recorded as running or "
+                    + "queued for the site"
+            case .tunnelOpen:
+                "opens the forward again"
+            case .registerConnection:
+                site.profile.isSSHTransport
+                    ? "reads the token from the site again and verifies the endpoint with it"
+                    : "verifies the endpoint again"
+            case .authenticate, .controllerWait:
+                "takes the step again"
+            }
+        }
+
+        /// The failure as a result carries it, with a repair that names this
+        /// site, can be carried out, ends with the command to repeat
+        /// (`again`), and says what a repeat does for this step.
+        func asResultFailure(
+            site: ClusterSiteRecord, again: String, submitsAJob: Bool
+        ) -> ClusterLifecycleResult.Failure {
+            let sessionLost = ClusterCommandWords.sessionWasLost(exitCode)
+            var first: String
+            if sessionLost {
+                // The command ended with ssh's own exit code. What there is
+                // to repair is the session: a repair about the site or its
+                // profile would send the reader to look for a fault that is
+                // not there.
+                first = "The SSH session to the site was lost, so there is nothing to "
+                    + "correct on the site or in the site profile. Check the session "
+                    + "with `steerlab-cli cluster auth status --site \(site.id)`, and "
+                    + "where it is not alive authenticate again with `steerlab-cli "
+                    + "cluster auth open --site \(site.id)`"
+                if step == .controllerStart {
+                    // A submission that was cut off may have gone through.
+                    // A repeat that finds no recorded job submits another.
+                    first += ". Then look in the site's queue for a controller job that "
+                        + "the submission queued before it was cut off, and record one "
+                        + "that is there with `steerlab-cli cluster controller adopt "
+                        + "--site \(site.id) --job-id <job id>`"
+                }
+            } else if let repair, !repair.isEmpty {
+                first = repair.replacingOccurrences(of: "<id>", with: site.id)
+                if let initial = first.first { first = initial.uppercased() + first.dropFirst() }
             } else {
-                first = "Find the cause first: the message says what failed. Correct it "
-                    + "on the site or in the site profile"
+                first = unnamedRepair(siteID: site.id)
             }
             while first.hasSuffix(".") { first.removeLast() }
+            let repeats = whatARepeatDoes(site: site, submitsAJob: submitsAJob)
+            let unrepaired = sessionLost
+                ? "A repeat while the session is not alive stops at the authentication step."
+                : "A repeat before the cause is corrected fails the same way."
             return ClusterLifecycleResult.Failure(
                 code: code, reason: message,
                 repairAction: "\(first). Then run `\(again)` again, with any other "
-                    + "option this invocation was given, which \(repeats) "
-                    + "where the site still has no bootstrapped environment. A repeat "
-                    + "before the cause is corrected fails the same way.")
+                    + "option this invocation was given, which \(repeats). \(unrepaired)")
         }
     }
 
@@ -332,8 +500,12 @@ public actor ClusterLifecycleCoordinator {
                 step: step, status: outcome.succeeded ? .succeeded : .failed,
                 message: outcome.message, now: now())
             record.transcript += outcome.transcript
+            // A push that did not succeed has failed: there is no push that
+            // is still under way when the command returns.
             return ExecutionOutcome(
-                succeeded: outcome.succeeded, changed: outcome.succeeded, site: nil)
+                succeeded: outcome.succeeded, changed: outcome.succeeded, site: nil,
+                failure: outcome.succeeded
+                    ? nil : StepFailure(step: step, outcome: outcome))
 
         case .bootstrapPlan:
             record.note(step: step, status: .running, now: now())
@@ -350,9 +522,13 @@ public actor ClusterLifecycleCoordinator {
             // environment file is written to disk here.
             record.transcript += ClusterEnvironmentFileReport.recordable(
                 outcome.outcome.transcript, environmentFile: outcome.environmentFile)
-            // Rendering a plan changes nothing remotely.
+            // Rendering a plan changes nothing remotely. A plan that was
+            // refused, or whose dry run failed, is a failure under the
+            // refusal's own code: there is then no plan to apply.
             return ExecutionOutcome(
-                succeeded: outcome.outcome.succeeded, changed: false, site: nil)
+                succeeded: outcome.outcome.succeeded, changed: false, site: nil,
+                failure: outcome.outcome.succeeded
+                    ? nil : StepFailure(step: step, outcome: outcome.outcome))
 
         case .bootstrapApply:
             record.note(step: step, status: .running, now: now())
@@ -422,9 +598,7 @@ public actor ClusterLifecycleCoordinator {
                     succeeded: outcome.outcome.succeeded, changed: true, site: nil,
                     failure: failed
                         ? StepFailure(
-                            code: outcome.outcome.failureCode ?? Self.bootstrapApplyFailedCode,
-                            message: outcome.outcome.message,
-                            repair: outcome.outcome.repairAction,
+                            step: step, outcome: outcome.outcome,
                             jobID: outcome.jobID, statusFile: outcome.statusFile)
                         : nil,
                     followedJobNote: followedAnothersJob ? outcome.outcome.message : nil)
@@ -436,10 +610,10 @@ public actor ClusterLifecycleCoordinator {
                 return ExecutionOutcome(
                     succeeded: false, changed: false, site: nil,
                     failure: StepFailure(
+                        step: step,
                         code: refusal?.code ?? Self.bootstrapApplyFailedCode,
                         message: message,
-                        repair: refusal.map(ClusterCLIRunner.repairAction(for:)),
-                        jobID: nil, statusFile: nil))
+                        repair: refusal.map(ClusterCLIRunner.repairAction(for:))))
             }
 
         case .validate:
@@ -460,8 +634,32 @@ public actor ClusterLifecycleCoordinator {
                 step: step, status: outcome.outcome.succeeded ? .succeeded : .failed,
                 message: outcome.outcome.message, now: now())
             record.transcript += outcome.outcome.transcript
+            guard !outcome.outcome.succeeded else {
+                // A pass, with or without warnings: the client's own warning
+                // for a report it could not read is one of them.
+                return ExecutionOutcome(succeeded: true, changed: false, site: nil)
+            }
+            // A validation that ran and failed is a failure of this command,
+            // as it is of `cluster validate`: the same code, and a repair
+            // that points at the failures' own repairs, which the result
+            // carries beside it.
+            let failures = outcome.observation.findings.filter { $0.severity == .failure }
+            // The session was lost only where the client's own finding says
+            // that the command did not report. A report that lists a failed
+            // check was read, whatever the exit code.
+            let engineReported = failures.contains {
+                $0.code != ProfileValidationReading.didNotReportCode
+                    && $0.code != ProfileValidationReading.exitedNonzeroCode
+            }
             return ExecutionOutcome(
-                succeeded: outcome.outcome.succeeded, changed: false, site: nil)
+                succeeded: false, changed: false, site: nil,
+                failure: StepFailure(
+                    step: step,
+                    code: outcome.outcome.failureCode ?? Self.failedCode(for: step),
+                    message: outcome.outcome.message,
+                    repair: failures.contains { $0.repairAction != nil }
+                        ? Self.carryOutEachFailuresRepair : nil,
+                    exitCode: engineReported ? 0 : outcome.outcome.exitCode))
 
         case .controllerStart:
             record.note(step: step, status: .running, now: now())
@@ -481,12 +679,19 @@ public actor ClusterLifecycleCoordinator {
                 status: outcome.outcome.succeeded ? .awaitingScheduler : .failed,
                 message: outcome.outcome.message, now: now())
             record.transcript += outcome.outcome.transcript
+            // A submission that did not return a job id has failed. A job
+            // that is queued is the next plan's `controllerWait`, not this.
             return ExecutionOutcome(
-                succeeded: outcome.outcome.succeeded, changed: true, site: nil)
+                succeeded: outcome.outcome.succeeded, changed: true, site: nil,
+                failure: outcome.outcome.succeeded
+                    ? nil : StepFailure(step: step, outcome: outcome.outcome))
 
         case .tunnelOpen:
             record.note(step: step, status: .running, now: now())
             guard let targetHost = tunnelTargetHost(site: site, observed: observed) else {
+                // A wait, not a failure: the controller has not said where it
+                // runs yet. (The planner puts `controllerWait` before this
+                // step in that state, so the loop does not reach here.)
                 record.note(
                     step: step, status: .failed,
                     message: "the controller has not published a usable node record "
@@ -505,8 +710,20 @@ public actor ClusterLifecycleCoordinator {
             record.note(
                 step: step, status: up ? .succeeded : .failed,
                 message: outcome.message, now: now())
+            // The tunnel controller was asked to open the forward and says
+            // that it could not, and why: a port something else holds, a
+            // stale forward it could not cancel, an `ssh -O forward` that
+            // failed. `cluster tunnel open` has no code for this, so the
+            // code is formed as every other step's is.
+            let couldNotOpen = !up && outcome.observation != .notApplicable
             return ExecutionOutcome(
-                succeeded: up, changed: outcome.changed, site: nil)
+                succeeded: up, changed: outcome.changed, site: nil,
+                failure: couldNotOpen
+                    ? StepFailure(
+                        step: step, code: Self.failedCode(for: step),
+                        message: outcome.message,
+                        exitCode: outcome.commandExitCode ?? 0)
+                    : nil)
 
         case .registerConnection:
             record.note(step: step, status: .running, now: now())
@@ -521,9 +738,19 @@ public actor ClusterLifecycleCoordinator {
                 case .imported: importNote = "imported the server token into Keychain; "
                 case .alreadyPresent: importNote = ""
                 case .unavailable(let reason):
+                    // A wait, not a failure: the token is not on the site
+                    // yet, or there is no session to read it over.
                     record.note(
                         step: step, status: .failed, message: reason, now: now())
                     return ExecutionOutcome(succeeded: false, changed: false, site: nil)
+                case .notStored(let reason):
+                    // The token was read and this Mac did not keep it.
+                    record.note(
+                        step: step, status: .failed, message: reason, now: now())
+                    return ExecutionOutcome(
+                        succeeded: false, changed: false, site: nil,
+                        failure: StepFailure(
+                            step: step, code: Self.failedCode(for: step), message: reason))
                 }
             }
             // 2. Prove endpoint IDENTITY and authentication before registering
@@ -534,24 +761,38 @@ public actor ClusterLifecycleCoordinator {
             guard let baseURL = ClusterLifecycleInspector.baseURL(
                 for: site, tunnel: observed.tunnel)
             else {
+                // A wait, not a failure: the tunnel is not up yet.
                 record.note(
                     step: step, status: .failed,
                     message: "there is no endpoint to verify yet — the tunnel is not up",
                     now: now())
                 return ExecutionOutcome(succeeded: false, changed: false, site: nil)
             }
+            let storedToken = secrets.token(forKey: site.tokenKey)
             let verification = await endpointProbe.probe(
-                baseURL: baseURL, token: secrets.token(forKey: site.tokenKey))
+                baseURL: baseURL, token: storedToken)
             guard verification.reachable else {
-                record.note(
-                    step: step, status: .failed,
-                    message: verification.authFailed
-                        ? "the endpoint rejected the stored bearer token"
-                        : "the endpoint did not prove its identity "
-                            + "(\(verification.detail ?? "no answer")) — an open port "
-                            + "is not a connection",
-                    now: now())
-                return ExecutionOutcome(succeeded: false, changed: false, site: nil)
+                let message = verification.authFailed
+                    ? "the endpoint rejected the stored bearer token"
+                    : "the endpoint did not prove its identity "
+                        + "(\(verification.detail ?? "no answer")) — an open port "
+                        + "is not a connection"
+                record.note(step: step, status: .failed, message: message, now: now())
+                // A server that answered and refused a token that IS stored
+                // has failed the step. On an SSH site that token was read
+                // from the site in this step where the stored one was
+                // missing or had been rejected, so a repeat reads the same
+                // one. Two outcomes are not failures here, and answer as the
+                // plan does: a site with no token stored at all (there is
+                // none to reject yet), and an endpoint that did not answer,
+                // which may be a server that is still starting.
+                let rejectedAStoredToken = verification.authFailed && storedToken != nil
+                return ExecutionOutcome(
+                    succeeded: false, changed: false, site: nil,
+                    failure: rejectedAStoredToken
+                        ? StepFailure(
+                            step: step, code: Self.failedCode(for: step), message: message)
+                        : nil)
             }
             let build = verification.serverBuild.flatMap { $0.isEmpty ? nil : $0 }
             // 3. Update THE ONE saved registration (never add a second).

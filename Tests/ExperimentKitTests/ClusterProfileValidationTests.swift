@@ -508,9 +508,41 @@ struct ClusterValidateOperationTests {
     }
 
     @Test func aCommandThatPrintedNothingSaysSo() async throws {
-        let (result, _) = await validate(exit: 255, lines: [])
-        #expect(result.outcome.message == "profile validate exited 255, and it printed nothing")
+        let (result, _) = await validate(exit: 1, lines: [])
+        #expect(result.outcome.message == "profile validate exited 1, and it printed nothing")
         #expect(result.observation.findings.map(\.code) == ["profileValidateDidNotReport"])
+    }
+
+    /// Exit 255 is ssh's own: the command did not fail on the site, the
+    /// session was lost. The finding says so, after what it said before, in
+    /// the message, in the finding, and in the transcript.
+    @Test func aValidationWhoseSessionWasLostSaysSo() async throws {
+        let (silent, _) = await validate(exit: 255, lines: [])
+        #expect(
+            silent.outcome.message
+                == "profile validate exited 255, and it printed nothing. The SSH session "
+                + "to the site was lost: exit 255 is ssh's own.")
+        #expect(silent.observation.findings.map(\.code) == ["profileValidateDidNotReport"])
+        #expect(silent.observation.findings.first?.message == silent.outcome.message)
+
+        let (spoken, _) = await validate(
+            exit: 255, lines: ["ssh: connect to host login.example.edu port 22: timed out"])
+        #expect(
+            spoken.outcome.message
+                == "profile validate exited 255, and its output could not be read as a "
+                + "report (its output ended: ssh: connect to host login.example.edu port "
+                + "22: timed out). The SSH session to the site was lost: exit 255 is "
+                + "ssh's own.")
+        #expect(spoken.outcome.exitCode == 255)
+        #expect(
+            spoken.outcome.transcript.contains {
+                $0.hasPrefix("FAIL profileValidateDidNotReport:")
+                    && $0.hasSuffix("exit 255 is ssh's own.")
+            })
+
+        // Any other exit code says nothing about the session.
+        let (other, _) = await validate(exit: 127, lines: ["bash: command not found"])
+        #expect(!other.outcome.message.contains("SSH session"))
     }
 
     // MARK: Output that cannot be read is never a pass
@@ -1177,9 +1209,15 @@ struct ClusterValidateEnvelopeTests {
         })
     }
 
+    /// A validation that ran and failed is a failure of `ensure`, as it is
+    /// of `cluster validate`: `failed`, exit 70, the code `validateFailed`,
+    /// the validation's own message, and a repair that points at the
+    /// failures' own repairs, which the answer carries beside it.
+    ///
+    /// It used to answer `planned`, exit 0, with the next action `cluster
+    /// ensure`. Before 0.9.25 it also said that the profile "has not been
+    /// validated … yet", beside `notRun`.
     @Test func ensureCarriesAFailedValidationIntoItsResult() async throws {
-        // The step ran and failed, and the result used to say that the
-        // profile "has not been validated … yet", beside `notRun`.
         let harness = try ClusterJSONHarness.make("ensure-failed")
         await harness.scriptSiteUpToValidation()
         await harness.scriptValidation(
@@ -1187,18 +1225,155 @@ struct ClusterValidateEnvelopeTests {
 
         let outcome = await harness.runner.run(
             harness.invocation(.ensure, target: .validated))
+        #expect(outcome.envelope.state == ClusterLifecycleState.failed.rawValue)
+        #expect(outcome.exitCode == 70)
+        #expect(outcome.envelope.step == "validate")
+        #expect(outcome.envelope.nextAction == nil)
+        #expect(outcome.envelope.retryAfterSeconds == nil)
         #expect(outcome.envelope.layers?.first { $0.layer == "profileValidation" }?.state
             == "fail (2)")
-        #expect(outcome.envelope.message.contains("last validated with failures"))
-        #expect(outcome.envelope.message.contains("FAIL metadataRoot:"))
+        // The validation's own message: the one `cluster validate` gives.
+        let alone = try ClusterJSONHarness.make("validate-failed-alone")
+        await alone.scriptSiteUpToValidation()
+        await alone.scriptValidation(exit: 1, lines: try EngineReportFixture.load().printed)
+        let validated = await alone.runner.run(alone.invocation(.validate))
+        #expect(outcome.envelope.message == validated.envelope.message)
+        #expect(outcome.envelope.message.hasPrefix("FAIL metadataRoot:"))
+        #expect(!outcome.envelope.message.contains("last validated with failures"))
         #expect(!outcome.envelope.message.contains("has not been validated"))
+        // The same code as `cluster validate`, and a repair that points at
+        // the failures' own repairs and ends with the command to repeat.
+        let error = try #require(outcome.envelope.error)
+        #expect(error.code == "validateFailed")
+        #expect(error.code == validated.envelope.error?.code)
+        #expect(error.reason == outcome.envelope.message)
+        #expect(
+            error.repairAction
+                == "Carry out the repair of each failure listed in advisoryDetails "
+                + "(printed as ADVISORY lines without --json). Then run `steerlab-cli "
+                + "cluster ensure --site example-cluster --target validated` again, with "
+                + "any other option this invocation was given, which runs the validation "
+                + "again. A repeat before the cause is corrected fails the same way.")
         let details = try #require(outcome.envelope.advisoryDetails)
         #expect(details.filter { $0.severity == "failure" }.map(\.code)
             == ["metadataRoot", "runRoot"])
         #expect(details.allSatisfy { $0.repairAction != nil })
+        // Every sentence `cluster validate` gives about the findings is here.
+        let sentences = try #require(outcome.envelope.advisories)
+        for sentence in try #require(validated.envelope.advisories) {
+            #expect(sentences.contains(sentence))
+        }
         // One validation, not a second to find out what the first said.
         let calls = await harness.shell.joinedCalls()
         #expect(calls.filter { $0.contains("profile validate") }.count == 1)
+        // The record keeps the code and the repair.
+        let record = try #require(
+            harness.operationStore.records(forSite: Self.site)
+                .first { $0.operationID == outcome.envelope.operationID })
+        #expect(record.state == .failed)
+        #expect(record.failureCode == "validateFailed")
+        #expect(record.repairAction == error.repairAction)
+        // The document and the text carry the error and its repair.
+        let document = try ClusterJSONHarness.document(outcome.envelope)
+        #expect(document["state"] as? String == "failed")
+        #expect((document["error"] as? [String: Any])?["code"] as? String == "validateFailed")
+        #expect(document["nextAction"] == nil)
+        let text = ClusterCLIRenderer.humanText(outcome.envelope)
+        #expect(text.contains("  error [validateFailed]: FAIL metadataRoot:"))
+        #expect(text.contains("  repair: Carry out the repair of each failure"))
+    }
+
+    /// `cluster connect` is the same coordinator with no permission, and a
+    /// failed validation ends it the same way. Its repair names `connect`
+    /// as the command to repeat.
+    @Test func connectCarriesAFailedValidationTheSameWay() async throws {
+        let harness = try ClusterJSONHarness.make("connect-failed-validation")
+        await harness.scriptSiteUpToValidation()
+        await harness.scriptValidation(
+            exit: 1, lines: try EngineReportFixture.load().printed)
+
+        let outcome = await harness.runner.run(harness.invocation(.connect))
+        #expect(outcome.envelope.state == ClusterLifecycleState.failed.rawValue)
+        #expect(outcome.exitCode == 70)
+        #expect(outcome.envelope.step == "validate")
+        #expect(outcome.envelope.nextAction == nil)
+        let error = try #require(outcome.envelope.error)
+        #expect(error.code == "validateFailed")
+        #expect(
+            error.repairAction
+                == "Carry out the repair of each failure listed in advisoryDetails "
+                + "(printed as ADVISORY lines without --json). Then run `steerlab-cli "
+                + "cluster connect --site example-cluster` again, with any other option "
+                + "this invocation was given, which runs the validation again. A repeat "
+                + "before the cause is corrected fails the same way.")
+        #expect(
+            try ClusterCLIParser.parse(["connect", "--site", "example-cluster"]).verb
+                == .connect)
+    }
+
+    /// A validation that passed is not a failure, whatever it warned about:
+    /// the engine's warnings, and the client's own warning for a report it
+    /// could not read.
+    @Test func aValidationThatPassedWithWarningsIsNotAFailureUnderEnsure() async throws {
+        let unreadable = try ClusterJSONHarness.make("ensure-unreadable-report")
+        await unreadable.scriptSiteUpToValidation()
+        await unreadable.scriptValidation(exit: 0, lines: ["a banner and no report"])
+        let unread = await unreadable.runner.run(
+            unreadable.invocation(.ensure, target: .validated))
+        #expect(unread.envelope.state == ClusterLifecycleState.ready.rawValue)
+        #expect(unread.exitCode == 0)
+        #expect(unread.envelope.error == nil)
+        #expect(unread.envelope.advisoryDetails?.map(\.code) == ["profileValidateUnreadable"])
+        #expect(unread.envelope.advisoryDetails?.map(\.severity) == ["warning"])
+
+        let warned = try ClusterJSONHarness.make("ensure-warned")
+        await warned.scriptSiteUpToValidation()
+        await warned.scriptValidation(
+            exit: 0,
+            lines: [
+                "OK   profile: cluster/login/slurm",
+                "WARN transfer: no transfer method is declared",
+                "0 failure(s), 1 warning(s)",
+            ])
+        let passed = await warned.runner.run(warned.invocation(.ensure, target: .validated))
+        #expect(passed.envelope.state == ClusterLifecycleState.ready.rawValue)
+        #expect(passed.exitCode == 0)
+        #expect(passed.envelope.error == nil)
+        #expect(passed.envelope.advisoryDetails?.map(\.code) == ["transfer"])
+    }
+
+    /// The client's own failure for a command that did not report, with
+    /// ssh's own exit code: the session was lost, the message says so, and
+    /// the repair is about the session and not about the failed checks.
+    @Test func ensureWhoseValidationLostItsSessionSaysSoAndRepairsTheSession() async throws {
+        let harness = try ClusterJSONHarness.make("ensure-validation-session")
+        await harness.scriptSiteUpToValidation()
+        await harness.scriptValidation(
+            exit: 255, lines: ["ssh: connect to host login.example.edu port 22: timed out"])
+
+        let outcome = await harness.runner.run(
+            harness.invocation(.ensure, target: .validated))
+        #expect(outcome.envelope.state == ClusterLifecycleState.failed.rawValue)
+        #expect(outcome.exitCode == 70)
+        #expect(
+            outcome.envelope.message
+                == "profile validate exited 255, and its output could not be read as a "
+                + "report (its output ended: ssh: connect to host login.example.edu port "
+                + "22: timed out). The SSH session to the site was lost: exit 255 is "
+                + "ssh's own.")
+        let error = try #require(outcome.envelope.error)
+        #expect(error.code == "validateFailed")
+        #expect(
+            error.repairAction
+                == "The SSH session to the site was lost, so there is nothing to correct "
+                + "on the site or in the site profile. Check the session with "
+                + "`steerlab-cli cluster auth status --site example-cluster`, and where "
+                + "it is not alive authenticate again with `steerlab-cli cluster auth "
+                + "open --site example-cluster`. Then run `steerlab-cli cluster ensure "
+                + "--site example-cluster --target validated` again, with any other "
+                + "option this invocation was given, which runs the validation again. A "
+                + "repeat while the session is not alive stops at the authentication "
+                + "step.")
     }
 
     @Test func aPlanOrAnyLifecycleResultThatCarriesTheLayerNamesItsFindings() throws {

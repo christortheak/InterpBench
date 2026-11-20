@@ -19,15 +19,21 @@ public struct ClusterTunnelOpenOutcome: Sendable, Equatable {
     /// False when an already-correct forward was ADOPTED rather than opened —
     /// opening an already-correct forward must be a no-op.
     public var changed: Bool
+    /// The exit code of the `ssh -O forward` that did not install the
+    /// forward. Nil for every other outcome. 255 is ssh's own, and says that
+    /// the session the forward rides on was lost.
+    public var commandExitCode: Int32?
 
     public init(
         observation: ClusterTunnelObservation, message: String,
-        forwardIdentity: String? = nil, changed: Bool = false
+        forwardIdentity: String? = nil, changed: Bool = false,
+        commandExitCode: Int32? = nil
     ) {
         self.observation = observation
         self.message = message
         self.forwardIdentity = forwardIdentity
         self.changed = changed
+        self.commandExitCode = commandExitCode
     }
 }
 
@@ -311,14 +317,21 @@ public struct SSHClusterTunnelController: ClusterTunnelControlling {
         guard result.exitCode == 0 else {
             let detail = result.standardError
                 .trimmingCharacters(in: .whitespacesAndNewlines)
+            let message = detail.isEmpty
+                ? "could not install the SSH forward (exit \(result.exitCode))"
+                : "could not install the SSH forward: \(detail)"
+            // ssh's own exit code: the master the forward is asked of is
+            // gone. Said as that, after what ssh itself said.
             return ClusterTunnelOpenOutcome(
                 observation: .conflicted(
                     localPort: localPort,
                     reason: detail.isEmpty
                         ? "ssh -O forward exited \(result.exitCode)" : detail),
-                message: detail.isEmpty
-                    ? "could not install the SSH forward (exit \(result.exitCode))"
-                    : "could not install the SSH forward: \(detail)")
+                message: ClusterCommandWords.sessionWasLost(result.exitCode)
+                    ? ClusterCommandWords.appending(
+                        ClusterCommandWords.sessionLost, to: message)
+                    : message,
+                commandExitCode: result.exitCode)
         }
         // The record is what makes the forward repairable later: the exact
         // spec for a future cancel, and the target the next observation

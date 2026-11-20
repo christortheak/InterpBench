@@ -592,13 +592,83 @@ public struct ClusterControllerAdoptionOutcome: Sendable, Equatable {
 public enum ClusterTokenImportOutcome: Sendable, Equatable {
     case imported
     case alreadyPresent
+    /// The token could not be read from the site: there is none there yet,
+    /// or there is no session to read it over. Nothing was attempted here.
     case unavailable(reason: String)
+    /// The token was read from the site and this Mac's secret store did not
+    /// take it. That is a failure of the import, and not a token that is not
+    /// there yet.
+    case notStored(reason: String)
 
     public var succeeded: Bool {
         switch self {
         case .imported, .alreadyPresent: true
-        case .unavailable: false
+        case .unavailable, .notStored: false
         }
+    }
+}
+
+// MARK: - What a failed command said
+
+/// The words a failure's message takes from the command that failed. A
+/// message that gives an exit code and a guess at the cause ("rsync exited
+/// 23", and a question about the ControlMaster) leaves out the one thing
+/// the command said for itself, which is in its output.
+enum ClusterCommandWords {
+
+    /// The exit code `ssh` gives for a failure of its own: the connection
+    /// could not be made, or it was lost. Every remote command here runs
+    /// through `ssh`, so a step that ends with it did not fail on the site.
+    static let sshOwnExitCode: Int32 = 255
+
+    /// What the message of such a step says.
+    static let sessionLost =
+        "The SSH session to the site was lost: exit 255 is ssh's own."
+
+    /// The most of one output line that a message quotes.
+    static let quotedLineLimit = 240
+
+    /// What is said in place of a line that has the shape of a credential.
+    static let lineNotQuoted =
+        "Its last line of output is not quoted, because it has the shape of a credential."
+
+    /// Whether `exitCode` says that the SSH session was lost.
+    static func sessionWasLost(_ exitCode: Int32) -> Bool { exitCode == sshOwnExitCode }
+
+    /// The last line of `lines` that says anything, trimmed, and cut to a
+    /// length a person can read. Nil when the command printed nothing.
+    static func lastLine(of lines: [String]) -> String? {
+        guard
+            let line = lines.lazy
+                .map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+                .last(where: { !$0.isEmpty })
+        else { return nil }
+        return line.count > quotedLineLimit
+            ? String(line.prefix(quotedLineLimit)) + "…" : line
+    }
+
+    /// `sentence` after `message`, with a full stop between them where the
+    /// message does not end with one.
+    static func appending(_ sentence: String, to message: String) -> String {
+        let closed = message.hasSuffix(".") || message.hasSuffix("?")
+        return message + (closed ? " " : ". ") + sentence
+    }
+
+    /// `message`, then that the session was lost where `exitCode` says so,
+    /// then how the command's output ended. The message's own words are kept
+    /// as they are. A line with the shape of a credential is not quoted: a
+    /// message goes into an envelope, a record, and a log.
+    static func describing(
+        _ message: String, exitCode: Int32, lines: [String]
+    ) -> String {
+        var out = message
+        if sessionWasLost(exitCode) { out = appending(sessionLost, to: out) }
+        if let line = lastLine(of: lines) {
+            let shown = !ClusterEnvironmentRenderer.looksLikeCredential(line)
+                && !ClusterEnvironmentRenderer.holdsSecretLikeAssignment(line)
+            out = appending(shown ? "Its output ended: \(line)" : lineNotQuoted, to: out)
+        }
+        return out
     }
 }
 
@@ -1038,9 +1108,13 @@ public struct ClusterProvisioningOperations: Sendable {
         let result = await shell.run(argv)
         var transcript = ["$ " + ClusterProvisioner.displayCommand(argv)] + result.lines
         guard result.succeeded else {
+            // The exit code and a question say less than rsync did: its own
+            // last line names the file or the folder it stopped at.
             return ClusterOperationOutcome(
                 succeeded: false,
-                message: "rsync exited \(result.exitCode) — is the ControlMaster still alive?",
+                message: ClusterCommandWords.describing(
+                    "rsync exited \(result.exitCode) — is the ControlMaster still alive?",
+                    exitCode: result.exitCode, lines: result.lines),
                 transcript: transcript, exitCode: result.exitCode)
         }
         let hostLabel: String
@@ -1607,6 +1681,14 @@ public struct ClusterProvisioningOperations: Sendable {
             let scriptLacksTheFlag = result.lines.contains {
                 $0.contains("unknown flag: --replace-env-file")
             }
+            // What the dry run said for itself, after the exit code. The
+            // script's machine report is parsed and is not a line to quote.
+            let unnamed = ClusterCommandWords.describing(
+                report == nil
+                    ? "dry run produced no machine-readable plan (exit \(result.exitCode))"
+                    : "dry run exited \(result.exitCode)",
+                exitCode: result.exitCode,
+                lines: BootstrapReport.readableLines(ofTranscript: result.lines))
             return ClusterBootstrapPlanOutcome(
                 planHash: nil, report: report,
                 outcome: ClusterOperationOutcome(
@@ -1615,9 +1697,7 @@ public struct ClusterProvisioningOperations: Sendable {
                         ? "the bootstrap script deployed at this site does not know "
                             + "--replace-env-file, so a replacement cannot be planned "
                             + "with it — nothing was planned"
-                        : report == nil
-                            ? "dry run produced no machine-readable plan (exit \(result.exitCode))"
-                            : "dry run exited \(result.exitCode)",
+                        : unnamed,
                     transcript: transcript, exitCode: result.exitCode,
                     failureCode: scriptLacksTheFlag ? "bootstrapScriptOutdated" : nil,
                     repairAction: scriptLacksTheFlag
@@ -1910,8 +1990,15 @@ public struct ClusterProvisioningOperations: Sendable {
                 jobID: nil, report: report,
                 outcome: ClusterOperationOutcome(
                     succeeded: false,
+                    // A run that names no failed step is described by how its
+                    // output ended. One that names them is not: the names
+                    // are what it said.
                     message: failed.isEmpty
-                        ? "bootstrap exited \(result.exitCode)"
+                        ? ClusterCommandWords.describing(
+                            "bootstrap exited \(result.exitCode)",
+                            exitCode: result.exitCode,
+                            lines: BootstrapReport.readableLines(
+                                ofTranscript: result.lines))
                         : "bootstrap step(s) failed: \(failed)",
                     transcript: transcript, exitCode: result.exitCode)),
             site: site, configuration: configuration, envFile: envFile)
@@ -2167,9 +2254,11 @@ public struct ClusterProvisioningOperations: Sendable {
             return .refused(
                 ClusterOperationOutcome(
                     succeeded: false,
-                    message: "could not push the rendered environment to "
-                        + "\(plan.remotePath) (exit \(result.exitCode)) — nothing was "
-                        + "submitted",
+                    message: ClusterCommandWords.describing(
+                        "could not push the rendered environment to "
+                            + "\(plan.remotePath) (exit \(result.exitCode)) — nothing was "
+                            + "submitted",
+                        exitCode: result.exitCode, lines: result.lines),
                     transcript: [description] + result.lines, exitCode: result.exitCode))
         }
         return .pushed(
@@ -2256,10 +2345,14 @@ public struct ClusterProvisioningOperations: Sendable {
                     report: BootstrapReport.parse(fromTranscript: result.lines),
                     outcome: ClusterOperationOutcome(
                         succeeded: false,
-                        message: result.succeeded
-                            ? "the bootstrap helper reported no job id — nothing was "
-                                + "queued to follow"
-                            : "bootstrap submission exited \(result.exitCode)",
+                        message: ClusterCommandWords.describing(
+                            result.succeeded
+                                ? "the bootstrap helper reported no job id — nothing was "
+                                    + "queued to follow"
+                                : "bootstrap submission exited \(result.exitCode)",
+                            exitCode: result.exitCode,
+                            lines: BootstrapReport.readableLines(
+                                ofTranscript: result.lines)),
                         transcript: transcript, exitCode: result.exitCode))
             }
             submission = parsed
@@ -2556,7 +2649,7 @@ public struct ClusterProvisioningOperations: Sendable {
         // Output that could not be read is never a pass: with an error, the
         // command most likely never ran to a report; without one, the engine
         // found no failure, and which warnings it named is not known.
-        let finding: ClusterProfileValidationFinding
+        var finding: ClusterProfileValidationFinding
         if reading.wasRead {
             finding = ProfileValidationReading.exitedNonzero(
                 exitCode: result.exitCode, outputLines: reading.displayLines,
@@ -2568,6 +2661,13 @@ public struct ClusterProvisioningOperations: Sendable {
             finding = ProfileValidationReading.didNotReport(
                 exitCode: result.exitCode, outputLines: reading.displayLines,
                 readOnSite: readOnSite)
+        }
+        // The command ended with ssh's own exit code: the session was lost,
+        // and the finding says so. Its message already ends with how the
+        // output ended.
+        if ClusterCommandWords.sessionWasLost(result.exitCode) {
+            finding.message = ClusterCommandWords.appending(
+                ClusterCommandWords.sessionLost, to: finding.message)
         }
         let named = finding.addressed(toSite: siteID)
         // Said under the shell's own lines, in the engine's form, so that the
@@ -2622,8 +2722,11 @@ public struct ClusterProvisioningOperations: Sendable {
                 jobID: nil,
                 outcome: ClusterOperationOutcome(
                     succeeded: false,
-                    message: "sbatch did not report a job id (exit \(result.exitCode)) — "
-                        + "check partition/walltime/account for this site",
+                    // What sbatch said, after the guess at what to check.
+                    message: ClusterCommandWords.describing(
+                        "sbatch did not report a job id (exit \(result.exitCode)) — "
+                            + "check partition/walltime/account for this site",
+                        exitCode: result.exitCode, lines: result.lines),
                     transcript: transcript, exitCode: result.exitCode))
         }
         return ClusterControllerStartOutcome(
@@ -2684,9 +2787,11 @@ public struct ClusterProvisioningOperations: Sendable {
         guard result.succeeded else {
             return ClusterOperationOutcome(
                 succeeded: false,
-                message: "the controller script could not be re-rendered "
-                    + "(exit \(result.exitCode)) — is the template deployed and "
-                    + "the ControlMaster alive?",
+                message: ClusterCommandWords.describing(
+                    "the controller script could not be re-rendered "
+                        + "(exit \(result.exitCode)) — is the template deployed and "
+                        + "the ControlMaster alive?",
+                    exitCode: result.exitCode, lines: result.lines),
                 transcript: transcript, exitCode: result.exitCode)
         }
         // The render-only command echoes the stamp it just wrote; report it
@@ -2776,7 +2881,10 @@ public struct ClusterProvisioningOperations: Sendable {
         guard result.succeeded else {
             return ClusterOperationOutcome(
                 succeeded: false,
-                message: "scancel exited \(result.exitCode) — the job may already be gone",
+                // What scancel said: whether the job is gone is in its words.
+                message: ClusterCommandWords.describing(
+                    "scancel exited \(result.exitCode) — the job may already be gone",
+                    exitCode: result.exitCode, lines: result.lines),
                 transcript: transcript, exitCode: result.exitCode)
         }
         return ClusterOperationOutcome(
@@ -2968,6 +3076,8 @@ public struct ClusterProvisioningOperations: Sendable {
         }
         let result = await shell.run(argv)
         guard result.succeeded, !result.text.isEmpty else {
+            // No line of this command's output is quoted, here or anywhere:
+            // what it prints is the token.
             return .unavailable(
                 reason: "could not read \(Self.remoteTokenPath) — complete "
                     + "authentication, then retry")
@@ -2976,7 +3086,8 @@ public struct ClusterProvisioningOperations: Sendable {
             try secrets.store(result.text, forKey: tokenKey)
         } catch {
             // Deliberately does not interpolate the value into the reason.
-            return .unavailable(
+            // The token WAS read: this is not a token that is not there yet.
+            return .notStored(
                 reason: "the token could not be saved to the Keychain "
                     + "(\(error.localizedDescription))")
         }
