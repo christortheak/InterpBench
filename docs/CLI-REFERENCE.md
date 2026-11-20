@@ -2981,10 +2981,10 @@ Every verb above also accepts `--json` and `--help`. `--site <id>` is required w
 | `validate` | Remote `steerlab-server profile validate --json`. **Every warning and every failure is named** (0.9.25, public issue #19): the message lists the checks (`profile validate passed with 2 warning(s): transfer, quotaCommand`), `advisoryDetails` carries each one as fields (the engine's check name as `code`, `severity`, what it found as `message`, the engine's `repairAction`, and `path` where the check is about one), and `advisories` carries the same findings as sentences, which the text output prints as `ADVISORY:` lines. Before 0.9.25 the answer was the count and an empty `advisories`. Warnings leave the state `ready` (exit 0); a failure is `failed` (exit 70) with `error.code` `validateFailed`, and its `repairAction` points at the failures' own repairs. The same findings ride on every verb that runs the validation and reports the `profileValidation` layer: `status --refresh`, `diagnose`, `ensure`, and `connect`. Under `ensure` and `connect` a validation that failed is `failed` (exit 70) with `validateFailed` too, and one that passed with warnings is not a failure. (`plan` does not run the validation, so from the command line its layer is `notRun` and it names no finding.) An engine older than 0.9.25 sends no repairs: the findings are still named, each without a `repairAction`; the message says the engine names none, whether the validation passed or failed, and so does a sentence at the end of `advisories` on every verb that reports the layer. An engine that does not answer `--json` is read from its text lines, the same way. **Output that cannot be read is never a pass.** The report is found among the lines a login shell prints, around a banner, a stray brace, or a line from another stream. Where nothing can be read, the answer is the client's own finding, with the last lines of the output and a repair: with exit code 0 it is the warning `profileValidateUnreadable` (the engine found no failure, and its warnings are not known; the state stays `ready`), and otherwise the failure `profileValidateDidNotReport`. A report that lists a failed check fails the validation whatever the exit code, and an error beside a report that lists none is the failure `profileValidateExitedNonzero`. The verb reads the site and changes nothing, and reports `changed: false` (it reported `true` before 0.9.25). See §3.9.3. |
 | `controller start` | Reconciles first, then **submits and returns**. Never waits on the queue. Refuses to submit a second job when one is running, queued, or unreadable. A submission that fails says what the scheduler said: its message ends with the last line the command printed. `--render-only` is the render half alone: it refreshes `<metadataRoot>/controller-job.sbatch` from the deployed template and stops before `sbatch` — see §3.9.7. |
 | `controller status` | Scheduler state + `serverd.host` + the log path. |
-| `controller logs` | The last 200 lines of the controller job's log (`tail -n 201`, one more than is carried, to learn whether there are earlier lines; `tail -n 200 -f` with `--follow`). The text output prints the lines. With `--json` the envelope carries them as `logLines`, oldest first, beside `logPath` and `logLineCount` (0.9.25, public issue #20; before it the envelope had the path and the count, and not the lines). `logTruncated` says whether the log holds lines before those: it is `true` only when the extra line came back, the oldest line is then dropped, and `message` says that earlier lines are in the file. The text output prints the same lines the envelope carries. A log that cannot be read is `degraded` (exit 13), with what `tail` said in `message` and no `logLines`. **`--follow --json` is refused** (`followWithJSON`, exit 64): following prints lines until it is interrupted, so it cannot be one document. Run the verb without `--follow` and repeat it to read newer lines, or drop `--json` to follow the log in a terminal. |
+| `controller logs` | The last 200 lines of the controller job's log (`tail -n 201`, one more than is carried, to learn whether there are earlier lines; `tail -n 200 -f` with `--follow`). Without `--follow` the log is read between two marker lines that the command prints around it, so a line that `ssh` prints of its own (a banner, a notice about a host key) is neither carried nor counted. The text output prints the lines. With `--json` the envelope carries them as `logLines`, oldest first, beside `logPath` and `logLineCount` (0.9.25, public issue #20; before it the envelope had the path and the count, and not the lines). `logTruncated` says whether the log holds lines before those: it is `true` only when the extra line came back, the oldest line is then dropped, and `message` says that earlier lines are in the file. The text output prints the same lines the envelope carries. A log that cannot be read is `degraded` (exit 13), with what `tail` said in `message` and no `logLines`. An answer in which the markers did not come back is reported the same way. **`--follow --json` is refused** (`followWithJSON`, exit 64): following prints lines until it is interrupted, so it cannot be one document. Run the verb without `--follow` and repeat it to read newer lines, or drop `--json` to follow the log in a terminal. |
 | `controller stop` | `scancel` the recorded job. A cancellation that fails says what `scancel` said: its message ends with the last line the command printed. |
 | `controller adopt` | **Beyond the v1 lifecycle contract.** Records a hand-started controller after verifying it — see §3.9.5. |
-| `tunnel open` | Installs or **adopts** the local forward. Refuses when the controller has published no trustworthy node record. A forward it could not open is `degraded` (exit 13) with no `error`; the same outcome under `ensure` and `connect` is `failed` (exit 70) with `tunnelOpenFailed`. |
+| `tunnel open` | Installs or **adopts** the local forward. Refuses when the controller has published no trustworthy node record. A forward it could not open is `degraded` (exit 13) with no `error`; the same outcome under `ensure` and `connect` is `failed` (exit 70) with `tunnelOpenFailed`. A port held by a forward the Mac app opened is said as that, and the command line never cancels it (see "The Mac app's forward", below). |
 | `tunnel status` | absent / up / stale / conflicted. |
 | `tunnel close` | Cancels SteerLab's exact forward only. |
 | `connect` | `ensure --target connected` with **no** mutation authority: opens/adopts the tunnel, imports the token into the Keychain, proves endpoint identity, and updates the one saved registration (in this machine's runtime cache — never in the shared registry; see §3.9.6). A step that ran and failed answers `failed` (exit 70) with `error`, as under `ensure`: the bootstrap plan, the validation, the forward, and the registration are the steps it runs. See "A step that ran and failed", below. |
@@ -2998,6 +2998,12 @@ Configuration overrides, accepted by every verb that issues a remote command
 `--payload`, `--remote-repo`, `--env-prefix`, `--python-version`,
 `--bootstrap-partition`, `--squeue`, `--env-file`, and the one toggle
 `--materialize-env` / `--no-materialize-env`.
+
+`--env-file` names the environment file on the site. A path may begin with
+`~/`, which the site's shell expands, and may hold a space: the rest of the
+path is quoted. Every command that names the file on the site writes the path
+the same way. Before 0.9.25, `validate` and `controller start` did not find a
+path that begins `~/` and holds a space.
 
 **Environment materialization (WP5 step 6's mechanism, ON by default since
 step 7).** The bootstrap step pushes the env file `cluster preview` shows to
@@ -3267,28 +3273,131 @@ deployed at this site". Such a step now ends the command as `failed` (exit
 | `bootstrapApply` | `bootstrapApplyFailed`, or the code of a refusal the run reported (`environmentFileChanged` and the other environment-file codes) | The bootstrap ran and failed, or the run reported a refusal. | `bootstrap apply`: the same code, `failed`, 70. |
 | `validate` | `validateFailed` | A check failed, or the validation did not report (the client's own findings `profileValidateDidNotReport` and `profileValidateExitedNonzero`, which are in `advisoryDetails`). The repair points at the failures' own repairs there. | `validate`: the same code, `failed`, 70. |
 | `controllerStart` | `controllerStartFailed` | The submission failed, or printed no job id. | `controller start`: the same code, `failed`, 70. |
-| `tunnelOpen` | `tunnelOpenFailed` | The forward could not be opened: a port something else holds, a stale forward that could not be cancelled, no free local port, or an `ssh -O forward` that failed. | `tunnel open`: `degraded`, 13, with no `error`. |
-| `registerConnection` | `registerConnectionFailed` | The token was read from the site and the Keychain did not take it, or the server answered and refused the stored token. | There is none: `connect` is this step's verb. |
+| `tunnelOpen` | `tunnelOpenFailed` | The forward could not be opened: a port something else holds, a port held by a forward of the Mac app that points somewhere else, a stale forward that could not be cancelled, no free local port, or an `ssh -O forward` that failed. | `tunnel open`: `degraded`, 13, with no `error`. |
+| `registerConnection` | `registerConnectionFailed` | The token was read from the site and the Keychain did not take it, the server answered and refused the stored token, something answered over HTTP that is not this server in working order, or the registration could not be saved. | There is none: `connect` is this step's verb. |
 
 `connect` has no permission to push, to apply a bootstrap, or to submit a
 controller, and stops at those as boundaries (`needsApproval`, 11). The steps
 it runs, and can fail at, are the bootstrap plan, the validation, the forward,
 and the registration.
 
-A wait and a boundary are not failures, and answer as they always did:
+A wait and a boundary are not failures. These answer as they always did:
 
 | What stopped the command | `state`, exit |
 |---|---|
 | The site's configuration is invalid. | `blocked`, 64 |
-| Authentication is needed. | `needsHumanAuthentication`, 10 |
+| The SSH login is needed. | `needsHumanAuthentication`, 10 |
 | A permission flag is missing. | `needsApproval`, 11 |
 | A controller job is queued, or is running and has not published its node. | `pending`, 12 |
 | The scheduler could not be read, so no second controller is submitted. | `degraded`, 13 |
 | Another operation holds the site. | `failed`, 70, `operationInProgress` |
 | A bootstrap job is still pending when the poll ends. | `planned`, 0 |
 | The token cannot be read from the site yet (`connect` and the last step of `ensure`). | `planned`, 0 |
-| The endpoint does not answer when the registration asks: it may be a server that is still starting. | `planned`, 0 |
-| A step reported success and its layer is still as it was. The step is not run twice in one invocation. | `planned`, 0 |
+
+Four more are not failures either, and have an answer of their own since
+0.9.25. Each used to answer `planned`, exit 0, with the next action `cluster
+ensure`, and a repeat answered the same for as long as it was asked. None
+carries `error`. `nextAction.verb` is the command that was typed (`cluster
+ensure` or `cluster connect`), and `nextAction.detail` says what to do.
+
+| What stopped the command | `step` | `state`, exit | `retryAfterSeconds` |
+|---|---|---|---|
+| The server asks for a bearer token, and none is stored for the site on this Mac. | `registerConnection` | `needsHumanAuthentication`, 10 | none |
+| Nothing answers over HTTP at the endpoint when the registration asks (refused, timed out, reset): the server may still be starting. | `registerConnection` | `degraded`, 13 | 15 |
+| A step ran in this invocation and reported success, and the plan made after it asks for the same step again. | that step | `degraded`, 13 | 15 |
+| The port is held by the Mac app's forward, which points at this site's server, and the server does not answer yet. | `tunnelOpen` | `degraded`, 13 | 15 |
+
+**A token that is not stored.** This is a site reached directly: an SSH
+site's token is read from the site by the registration step. The message says
+that the server asks for a bearer token and that none is stored for the site
+on this Mac. It does not say that a token was rejected, which is the failure
+of a token that is stored. Nothing changes by waiting, so there is no
+`retryAfterSeconds`, and `nextAction.requiresHuman` is `true`. The detail
+names the act: save the server's token in the Mac app (select the site in the
+Compute menu, choose Edit for it in the same menu, enter the token in the
+"bearer token" field, and press Connect), then repeat the command. The app
+saves the token in the Keychain under the name the command line reads. The
+command line has no verb that stores a token. Where the Keychain holds a
+token for the site and the read of it gave nothing, the message says that,
+and the detail says to allow the read.
+
+**An endpoint that does not prove its identity.** The registration asks the
+endpoint to describe itself before it saves anything, and an open port is not
+a connection. What the answer is depends on what came back:
+
+- The server refused the stored token (HTTP 401 or 403): `failed`, 70,
+  `registerConnectionFailed`, as in the table of codes.
+- Something answered over HTTP, and it is not this server in working order (a
+  server error, or a page from something else that holds the port): `failed`,
+  70, `registerConnectionFailed`. Waiting does not change it. The message
+  says what answered: the status, and the body on one line, cut to 200
+  characters. A body that has the shape of a credential is not quoted. The
+  repair says where to look, and ends with the command to repeat.
+- Nothing answered over HTTP (refused, timed out, reset): the wait in the
+  table above. The message says that the server did not answer and may still
+  be starting, and the detail says where to look if a repeat keeps answering
+  the same.
+
+Where to look is the same in both: for a site whose controller is a job,
+`cluster status --site <id>` (the `controller`, `tunnel`, and `serverHTTP`
+layers) and `cluster controller logs --site <id>`; for another SSH site,
+`cluster status --site <id>` and the server on the site; for a site reached
+directly, the URL in the site profile, which `cluster sites show --site <id>`
+prints, and the server at that URL.
+
+On an SSH site with a token already stored, a server that does not answer yet
+is usually met one step earlier: the plan asks for the forward to be repaired,
+the forward opens, and the plan asks for it again. That is the next case.
+
+**A step that reported success and is asked for again.** The message names
+the step, the plan's reason for asking again, and the step's layer with what
+it reads now: "the tunnelOpen step ran in this invocation and reported
+success, and the plan made after it asks for the same step again: …
+[tunnel: up (127.0.0.1:8712)]". The detail says that a repeat runs the step
+again and what that does (for `bootstrapApply` on a Slurm site, it submits a
+new bootstrap job), and to read the layer with `cluster status` where a
+repeat keeps answering the same. A step is not run twice in one invocation.
+Only this sequence has this answer: a step that ran earlier in the
+invocation, with another step since, answers as the plan does, and a
+controller that was just submitted is the wait for its job (`pending`, 12).
+
+**The Mac app's forward.** The app and the command line each open a forward
+for an SSH site, and each adopts the other's when a SteerLab server answers
+through it. The command line keeps a record of the forwards it opened, and
+the app keeps a record of its own in the app's preferences. Where nothing
+answers as a SteerLab server through the listener on the remembered port, and
+no command-line record names it, the command line reads the app's record. It
+only reads it: it never cancels the app's forward, never opens a forward over
+it, and never tells anyone to close an SSH session or to end a process.
+
+- The app's record names this port, the same SSH host, and the node this
+  site's server is on now: the forward is the app's and points at the right
+  place, so the server is most likely still starting. Under `ensure` and
+  `connect` this is the wait in the table above. The message says that the
+  forward is the Mac app's and that the server behind it does not answer yet,
+  and a repeat adopts the forward once the server answers. Nothing needs to
+  be closed.
+- The app's record names this port and another target (another node, or
+  another site's host): `failed`, 70, `tunnelOpenFailed` under `ensure` and
+  `connect`. The message says where the app's forward points and that this
+  site's server is not there. The repair is an act in the app: choose
+  Disconnect in the connection menu, the toolbar menu that shows the
+  connection's state, and then repeat the command. Where that menu has no
+  Disconnect, an earlier run of the app left the forward open, and the repair
+  says how the app cancels it.
+- No app record names the port: as before, "the listener … failed the server
+  identity probe … and no SteerLab forward record names it".
+
+`cluster tunnel open` keeps its state and exit code for all three
+(`degraded`, 13, with no `error`), with the same messages. Where the app's
+forward points somewhere else, its `nextAction` names the act in the app.
+
+**A registration that could not be saved.** The last step saves the endpoint
+it verified, in this machine's runtime cache. A save that fails is `failed`,
+70, `registerConnectionFailed`, and the message says that the registration
+could not be saved, with the error's words. Before 0.9.25 the failure was not
+noticed: the command said that the endpoint was registered and answered
+`ready`, and the next command found no registration.
 
 **Exit 255 is most likely a lost SSH session.** 255 is the exit code `ssh`
 gives for a failure of its own, so a step whose command ends with it most
@@ -3490,19 +3599,28 @@ callers, and both come from the same vocabulary:
 | `ready` | 0 | the requested target is reached |
 | `planned` | 0 | work remains and nothing is blocking it |
 | `running` | 0 | in progress |
-| `needsHumanAuthentication` | 10 | a human must complete auth in their own Terminal |
+| `needsHumanAuthentication` | 10 | a human must complete auth in their own Terminal, or save a server's token in the Mac app (§3.9.1, "A token that is not stored") |
 | `needsApproval` | 11 | a mutation needs its `--allow-…` flag |
 | `pending` | 12 | valid asynchronous work (a queued job) is in flight |
-| `degraded` | 13 | retryable: a layer could not be read, or a forward is stale |
+| `degraded` | 13 | retryable: a layer could not be read, a forward is stale, or a server does not answer yet |
 | `blocked` | 64 | invalid usage or invalid site configuration |
 | `failed` | 70 | non-retryable operational failure |
 
-`retryAfterSeconds` accompanies 10 (5s), 12 (30s), and 13 (15s).
+`retryAfterSeconds` accompanies 10 (5s), 12 (30s), and 13 (15s). The one
+exception is 10 for a token that has to be saved, which has none: nothing
+changes by waiting.
 
 `ensure` and `connect` answer `failed` (70) when a step ran and failed, with
 an `error` and no `nextAction` (§3.9.1, "A step that ran and failed"). They
 answer `planned` (0) when work remains that this invocation did not do, which
-includes a bootstrap job that is still pending.
+includes a bootstrap job that is still pending and a token that cannot be
+read from the site yet. They answer 10 or 13, with a `nextAction` that names
+the command that was typed, for the four outcomes §3.9.1 lists after its
+table of waits.
+
+In the text output, a next action that needs a person is marked "(a human
+must authenticate)" where the act is the SSH login, and "(a person must act)"
+where it is another act, which the line under it names.
 
 #### 3.9.4 Traps
 
@@ -3517,7 +3635,33 @@ includes a bootstrap job that is still pending.
   `ready` must stop on `failed` and read `error`: a repeat before the cause is
   corrected fails the same way, and after a failed bootstrap, or a controller
   submission that was cut off, it submits another job. Exit 0 with `planned`
-  still means that work remains and that no step reported a failure.
+  still means that work remains and that no step reported a failure. It is no
+  longer the answer for four outcomes that a plain repeat does not move on
+  from, or moves on from only after a wait (§3.9.1): those exit 10 or 13.
+- **Exit 10 from `ensure` or `connect` is not always the SSH login** (0.9.25).
+  At the `registerConnection` step it means that the server asks for a bearer
+  token and that none is stored for the site on this Mac. It has no
+  `retryAfterSeconds`, and a repeat answers the same until a person has saved
+  the token in the Mac app. Read `step` and `nextAction.detail`.
+- **Exit 13 from `ensure` or `connect` can be a server that is still
+  starting** (0.9.25): an endpoint that does not answer, a forward that
+  opened onto a server that does not answer yet, or the Mac app's forward to
+  the right node with the same server behind it. Repeat after
+  `retryAfterSeconds`. Where a repeat keeps answering the same,
+  `nextAction.detail` says where to look.
+- **The command line never closes the Mac app's forward.** Where the app's
+  forward holds the port and points somewhere else, the repair is Disconnect
+  in the app's connection menu. No command here cancels a forward it did not
+  open.
+- **A controller job that will not listen without a token says which case it
+  found** (0.9.25). The job refuses to listen on the compute node where no
+  `STEERLAB_AUTH_TOKEN` is exported, and says so in its log (`controller
+  logs`). Where a token file is there and the environment file does not
+  export it, the log gives the line to add, and says to make no new token: a
+  new one would no longer match the one this Mac holds. Where there is no
+  token file, it gives a command that writes one only where none is there.
+  Before 0.9.25 it gave one command for both, and that command replaced a
+  token that was there.
 - **A step that failed under `ensure` can have another state under its own
   verb.** `tunnel open` answers a forward it could not open as `degraded`
   (13), and `bootstrap plan` answers some refusals as `blocked` (64). Under
@@ -5087,6 +5231,13 @@ warnings — **the only way to see what your environment actually resolved to**,
 given that invalid choice values fall back silently. `profile validate` prints
 one line per check and **exits 1** when any check fails. `--json` prints the
 raw snapshot (or the validation report).
+
+The auth warning of `profile show` and the `auth` check of `profile validate`
+are one finding, so the two cannot disagree (0.9.25). On a cluster profile
+whose mode reads `none`, both warn where `STEERLAB_AUTH_MODE` is set and where
+`STEERLAB_DEV_OPEN_LOOPBACK` is set, and neither warns where the mode is not
+set: the controller job runs in token mode, and `serve` chooses it by default.
+Before 0.9.25 `profile show` warned on every cluster site.
 
 **Every check that does not pass says how to repair it** (0.9.25, public issue
 #19). In the validation report each check has a `name`, a `status` (`ok`,
