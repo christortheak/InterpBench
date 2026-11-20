@@ -521,7 +521,7 @@ struct ClusterValidateOperationTests {
         #expect(
             silent.outcome.message
                 == "profile validate exited 255, and it printed nothing. The SSH session "
-                + "to the site was lost: exit 255 is ssh's own.")
+                + "to the site was lost, most likely: 255 is the exit code ssh gives for a failure of its own.")
         #expect(silent.observation.findings.map(\.code) == ["profileValidateDidNotReport"])
         #expect(silent.observation.findings.first?.message == silent.outcome.message)
 
@@ -531,13 +531,13 @@ struct ClusterValidateOperationTests {
             spoken.outcome.message
                 == "profile validate exited 255, and its output could not be read as a "
                 + "report (its output ended: ssh: connect to host login.example.edu port "
-                + "22: timed out). The SSH session to the site was lost: exit 255 is "
-                + "ssh's own.")
+                + "22: timed out). The SSH session to the site was lost, most likely: 255 is the exit "
+                + "code ssh gives for a failure of its own.")
         #expect(spoken.outcome.exitCode == 255)
         #expect(
             spoken.outcome.transcript.contains {
                 $0.hasPrefix("FAIL profileValidateDidNotReport:")
-                    && $0.hasSuffix("exit 255 is ssh's own.")
+                    && $0.hasSuffix("ssh gives for a failure of its own.")
             })
 
         // Any other exit code says nothing about the session.
@@ -1359,17 +1359,19 @@ struct ClusterValidateEnvelopeTests {
             outcome.envelope.message
                 == "profile validate exited 255, and its output could not be read as a "
                 + "report (its output ended: ssh: connect to host login.example.edu port "
-                + "22: timed out). The SSH session to the site was lost: exit 255 is "
-                + "ssh's own.")
+                + "22: timed out). The SSH session to the site was lost, most likely: 255 is the exit "
+                + "code ssh gives for a failure of its own.")
         let error = try #require(outcome.envelope.error)
         #expect(error.code == "validateFailed")
         #expect(
             error.repairAction
-                == "The SSH session to the site was lost, so there is nothing to correct "
-                + "on the site or in the site profile. Check the session with "
-                + "`steerlab-cli cluster auth status --site example-cluster`, and where "
-                + "it is not alive authenticate again with `steerlab-cli cluster auth "
-                + "open --site example-cluster`. Then run `steerlab-cli cluster ensure "
+                == "The SSH session to the site was most likely lost, and then there is "
+                + "nothing to correct on the site or in the site profile. Check the "
+                + "session with `steerlab-cli cluster auth status --site "
+                + "example-cluster`, and where it is not alive authenticate again with "
+                + "`steerlab-cli cluster auth open --site example-cluster`. Where it is "
+                + "alive, the command itself ended with 255, and the message says how "
+                + "its output ended. Then run `steerlab-cli cluster ensure "
                 + "--site example-cluster --target validated` again, with any other "
                 + "option this invocation was given, which runs the validation again. A "
                 + "repeat while the session is not alive stops at the authentication "

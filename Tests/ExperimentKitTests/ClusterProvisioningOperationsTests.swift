@@ -3212,8 +3212,8 @@ struct ClusterProvisioningOperationsTests {
         #expect(!ClusterCommandWords.sessionWasLost(0))
         #expect(
             ClusterCommandWords.describing("x exited 255", exitCode: 255, lines: [])
-                == "x exited 255. The SSH session to the site was lost: exit 255 is "
-                + "ssh's own.")
+                == "x exited 255. The SSH session to the site was lost, most likely: 255 is the exit "
+                + "code ssh gives for a failure of its own.")
     }
 
     /// A line with the shape of a credential is not quoted: a message goes
@@ -3234,6 +3234,21 @@ struct ClusterProvisioningOperationsTests {
             "bootstrap exited 1", exitCode: 1, lines: ["export HF_TOKEN=abc123"])
         #expect(!withAssignment.contains("abc123"))
         #expect(withAssignment.hasSuffix("it has the shape of a credential."))
+        // The test is made on the whole line, before it is cut to the length
+        // a message quotes: a token the cut would divide is not quoted in part.
+        let token = String(repeating: "0123456789abcdef", count: 4)
+        let long = String(repeating: "x ", count: 112) + token
+        #expect(long.count > ClusterCommandWords.quotedLineLimit)
+        let divided = ClusterCommandWords.describing(
+            "bootstrap exited 1", exitCode: 1, lines: [long])
+        #expect(!divided.contains("0123456789abcdef"))
+        #expect(divided.hasSuffix("it has the shape of a credential."))
+        // A long line with nothing of that shape is still quoted, cut.
+        let plain = String(repeating: "word ", count: 80)
+        let quoted = ClusterCommandWords.describing(
+            "bootstrap exited 1", exitCode: 1, lines: [plain])
+        #expect(quoted.hasPrefix("bootstrap exited 1. Its output ended: word word"))
+        #expect(quoted.hasSuffix("…"))
     }
 
     @Test func aFailedPushSaysWhatRsyncSaid() async {
@@ -3272,7 +3287,7 @@ struct ClusterProvisioningOperationsTests {
         #expect(
             lost.message
                 == "rsync exited 255 — is the ControlMaster still alive? The SSH session "
-                + "to the site was lost: exit 255 is ssh's own. Its output ended: rsync "
+                + "to the site was lost, most likely: 255 is the exit code ssh gives for a failure of its own. Its output ended: rsync "
                 + "error: unexplained error (code 255) at io.c(232) [sender=3.2.7]")
     }
 
@@ -3358,7 +3373,7 @@ struct ClusterProvisioningOperationsTests {
         #expect(
             lostStop.message
                 == "scancel exited 255 — the job may already be gone. The SSH session to "
-                + "the site was lost: exit 255 is ssh's own.")
+                + "the site was lost, most likely: 255 is the exit code ssh gives for a failure of its own.")
     }
 
     @Test func aFailedDryRunSaysHowItsOutputEnded() async {
@@ -3475,7 +3490,7 @@ struct ClusterProvisioningOperationsTests {
         #expect(
             lost.outcome.message
                 == "bootstrap submission exited 255. The SSH session to the site was "
-                + "lost: exit 255 is ssh's own.")
+                + "lost, most likely: 255 is the exit code ssh gives for a failure of its own.")
     }
 
     /// A token that was read and that the secret store did not take is not a

@@ -1671,10 +1671,12 @@ struct ClusterCLIRunnerTests {
     /// The repair of a step whose command ended with ssh's own exit code,
     /// up to the command to repeat.
     private static let sessionRepair =
-        "The SSH session to the site was lost, so there is nothing to correct on the "
-        + "site or in the site profile. Check the session with `steerlab-cli cluster "
-        + "auth status --site test-cluster`, and where it is not alive authenticate "
-        + "again with `steerlab-cli cluster auth open --site test-cluster`"
+        "The SSH session to the site was most likely lost, and then there is nothing to "
+        + "correct on the site or in the site profile. Check the session with "
+        + "`steerlab-cli cluster auth status --site test-cluster`, and where it is not "
+        + "alive authenticate again with `steerlab-cli cluster auth open --site "
+        + "test-cluster`. Where it is alive, the command itself ended with 255, and the "
+        + "message says how its output ended"
 
     /// A payload whose manifest verifies, so that a push reaches rsync.
     /// Returns what the site's copy of the manifest reads as once deployed.
@@ -1762,7 +1764,7 @@ struct ClusterCLIRunnerTests {
             "/usr/bin/rsync", exit: 255,
             lines: ["rsync error: unexplained error (code 255) at io.c(232) [sender=3.2.7]"])
         let message = "rsync exited 255 — is the ControlMaster still alive? The SSH "
-            + "session to the site was lost: exit 255 is ssh's own. Its output ended: "
+            + "session to the site was lost, most likely: 255 is the exit code ssh gives for a failure of its own. Its output ended: "
             + "rsync error: unexplained error (code 255) at io.c(232) [sender=3.2.7]"
 
         let failed = await harness.runner.run(
@@ -2014,13 +2016,13 @@ struct ClusterCLIRunnerTests {
         harness.tunnel.cannotOpen = ClusterTunnelOpenOutcome(
             observation: .conflicted(localPort: 8712, reason: "Control socket connect"),
             message: "could not install the SSH forward: Control socket connect. The SSH "
-                + "session to the site was lost: exit 255 is ssh's own.",
+                + "session to the site was lost, most likely: 255 is the exit code ssh gives for a failure of its own.",
             commandExitCode: 255)
         let lost = await harness.runner.run(invocation(harness, .connect))
         try expectFailedStep(
             lost, harness, step: "tunnelOpen", code: "tunnelOpenFailed",
             message: "could not install the SSH forward: Control socket connect. The SSH "
-                + "session to the site was lost: exit 255 is ssh's own.",
+                + "session to the site was lost, most likely: 255 is the exit code ssh gives for a failure of its own.",
             repair: Self.sessionRepair
                 + ". Then run `steerlab-cli cluster connect --site test-cluster` again, "
                 + "with any other option this invocation was given, which opens the "

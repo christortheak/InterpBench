@@ -3244,7 +3244,8 @@ deployed at this site". Such a step now ends the command as `failed` (exit
 
 - `message` is the step's own sentence, and `step` names the step.
 - `error.code` is the step's own code where it has one, and otherwise the code
-  the single-step verb gives the same failure (the table below).
+  the single-step verb gives the same failure, where that verb gives one (the
+  table below).
 - `error.reason` is the message.
 - `error.repairAction` is the step's own repair where it has one, with the
   site's id in the commands it names, and otherwise a sentence that says where
@@ -3263,7 +3264,7 @@ deployed at this site". Such a step now ends the command as `failed` (exit
 |---|---|---|---|
 | `pushCode` | `pushCodeFailed` | The payload path is blank, the payload does not verify against its manifest, or `rsync` failed. | `push`: the same code, `failed`, 70. |
 | `bootstrapPlan` | `bootstrapPlanFailed`, or the code of the plan's refusal (`environmentRenderInvalid`, `environmentFileIsLink`, `environmentFileIsDirectory`, `environmentFileChanged`, `bootstrapPlanDisagrees`, `bootstrapScriptOutdated`) | The dry run failed, or the plan was refused. | `bootstrap plan`: the same code; `blocked`, 64 for the refusals the table above lists so, and `failed`, 70 otherwise. |
-| `bootstrapApply` | `bootstrapApplyFailed`, or the code of a refusal (`bootstrapPlanMismatch`, `bootstrapJobForAnotherPlan`, `environmentFileChanged`, and the other environment-file codes) | The bootstrap ran and failed, a gate refused before it ran, or the run reported a refusal. | `bootstrap apply`: the same code, `failed`, 70. |
+| `bootstrapApply` | `bootstrapApplyFailed`, or the code of a refusal the run reported (`environmentFileChanged` and the other environment-file codes) | The bootstrap ran and failed, or the run reported a refusal. | `bootstrap apply`: the same code, `failed`, 70. |
 | `validate` | `validateFailed` | A check failed, or the validation did not report (the client's own findings `profileValidateDidNotReport` and `profileValidateExitedNonzero`, which are in `advisoryDetails`). The repair points at the failures' own repairs there. | `validate`: the same code, `failed`, 70. |
 | `controllerStart` | `controllerStartFailed` | The submission failed, or printed no job id. | `controller start`: the same code, `failed`, 70. |
 | `tunnelOpen` | `tunnelOpenFailed` | The forward could not be opened: a port something else holds, a stale forward that could not be cancelled, no free local port, or an `ssh -O forward` that failed. | `tunnel open`: `degraded`, 13, with no `error`. |
@@ -3289,15 +3290,18 @@ A wait and a boundary are not failures, and answer as they always did:
 | The endpoint does not answer when the registration asks: it may be a server that is still starting. | `planned`, 0 |
 | A step reported success and its layer is still as it was. The step is not run twice in one invocation. | `planned`, 0 |
 
-**Exit 255 is a lost SSH session.** 255 is the exit code of `ssh` itself, so a
-step whose command ends with it did not fail on the site. Its message says
-"The SSH session to the site was lost: exit 255 is ssh's own.", in the
-single-step verb and under `ensure` and `connect`. Under `ensure` and
-`connect` the repair is then about the session and not about the site or its
-profile: check it with `steerlab-cli cluster auth status --site <id>`,
-authenticate again with `steerlab-cli cluster auth open --site <id>` where it
-is not alive, and repeat. A repeat while the session is not alive stops at the
-authentication step. For a controller submission that was cut off, the repair
+**Exit 255 is most likely a lost SSH session.** 255 is the exit code `ssh`
+gives for a failure of its own, so a step whose command ends with it most
+likely did not fail on the site. Its message says "The SSH session to the site
+was lost, most likely: 255 is the exit code ssh gives for a failure of its
+own.", in the single-step verb and under `ensure` and `connect`. Under
+`ensure` and `connect` the repair is then about the session first: check it
+with `steerlab-cli cluster auth status --site <id>`, authenticate again with
+`steerlab-cli cluster auth open --site <id>` where it is not alive, and
+repeat. Where the session is alive, the command itself ended with 255 (a
+forward a live session refused, or a command on the site that ended so), and
+the message says how its output ended. A repeat while the session is not alive
+stops at the authentication step. For a controller submission that was cut off, the repair
 also says to look in the site's queue for a job that was queued and not
 recorded, and to record it with `controller adopt`, because a repeat that
 finds none recorded submits another.
@@ -3513,16 +3517,18 @@ includes a bootstrap job that is still pending.
   `ready` must stop on `failed` and read `error`: a repeat before the cause is
   corrected fails the same way, and after a failed bootstrap, or a controller
   submission that was cut off, it submits another job. Exit 0 with `planned`
-  still means that work remains and nothing failed.
+  still means that work remains and that no step reported a failure.
 - **A step that failed under `ensure` can have another state under its own
   verb.** `tunnel open` answers a forward it could not open as `degraded`
   (13), and `bootstrap plan` answers some refusals as `blocked` (64). Under
   `ensure` and `connect` both are `failed` (70), with the same message and,
   for the plan, the same code.
-- **Exit 255 from a step is the session, not the site.** The message says that
-  the SSH session was lost, and the repair under `ensure` and `connect` is to
-  check the session and authenticate again. Nothing on the site or in the
-  profile needs correcting.
+- **Exit 255 from a step is most likely the session, not the site.** The
+  message says that the SSH session was most likely lost, and the repair under
+  `ensure` and `connect` is to check the session first and authenticate again
+  where it is not alive. Where the session was lost, nothing on the site or in
+  the profile needs correcting; where it is alive, the command itself ended
+  with 255, and the message says how its output ended.
 - **A queued controller stays `pending` forever if need be.** It never decays
   into a timeout failure. Poll it; do not "retry" by starting another.
 - **A failed scheduler *query* is `degraded`, not `absent`.** An unproven death

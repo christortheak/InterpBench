@@ -946,10 +946,12 @@ struct ClusterLifecycleCoordinatorTests {
     /// The repair of a step whose command ended with ssh's own exit code,
     /// up to the command to repeat.
     private static let sessionRepair =
-        "The SSH session to the site was lost, so there is nothing to correct on the "
-        + "site or in the site profile. Check the session with `steerlab-cli cluster "
-        + "auth status --site test-cluster`, and where it is not alive authenticate "
-        + "again with `steerlab-cli cluster auth open --site test-cluster`"
+        "The SSH session to the site was most likely lost, and then there is nothing to "
+        + "correct on the site or in the site profile. Check the session with "
+        + "`steerlab-cli cluster auth status --site test-cluster`, and where it is not "
+        + "alive authenticate again with `steerlab-cli cluster auth open --site "
+        + "test-cluster`. Where it is alive, the command itself ended with 255, and the "
+        + "message says how its output ended"
 
     /// A payload whose manifest verifies, so that a push reaches rsync.
     /// Returns what the site's copy of the manifest reads as once deployed.
@@ -1042,7 +1044,7 @@ struct ClusterLifecycleCoordinatorTests {
         try expectFailed(
             result, harness, step: .pushCode, code: "pushCodeFailed",
             message: "rsync exited 255 — is the ControlMaster still alive? The SSH "
-                + "session to the site was lost: exit 255 is ssh's own. Its output "
+                + "session to the site was lost, most likely: 255 is the exit code ssh gives for a failure of its own. Its output "
                 + "ended: rsync error: unexplained error (code 255) at io.c(232) "
                 + "[sender=3.2.7]",
             repair: Self.sessionRepair
@@ -1136,7 +1138,7 @@ struct ClusterLifecycleCoordinatorTests {
         try expectFailed(
             applied, cut, step: .bootstrapApply, code: "bootstrapApplyFailed",
             message: "bootstrap submission exited 255. The SSH session to the site was "
-                + "lost: exit 255 is ssh's own. Its output ended: Connection to "
+                + "lost, most likely: 255 is the exit code ssh gives for a failure of its own. Its output ended: Connection to "
                 + "login.test closed by remote host.",
             repair: Self.sessionRepair + ". " + again
                 + "submits a new bootstrap job where the site still has no bootstrapped "
@@ -1156,7 +1158,7 @@ struct ClusterLifecycleCoordinatorTests {
         try expectFailed(
             planned, unreached, step: .bootstrapPlan, code: "bootstrapPlanFailed",
             message: "dry run produced no machine-readable plan (exit 255). The SSH "
-                + "session to the site was lost: exit 255 is ssh's own. Its output "
+                + "session to the site was lost, most likely: 255 is the exit code ssh gives for a failure of its own. Its output "
                 + "ended: ssh: connect to host login.test port 22: Operation timed out",
             repair: Self.sessionRepair + ". " + again
                 + "makes the bootstrap plan again, a dry run that changes nothing on the "
@@ -1247,7 +1249,7 @@ struct ClusterLifecycleCoordinatorTests {
             lost, cut, step: .controllerStart, code: "controllerStartFailed",
             message: "sbatch did not report a job id (exit 255) — check "
                 + "partition/walltime/account for this site. The SSH session to the site "
-                + "was lost: exit 255 is ssh's own. Its output ended: Connection to "
+                + "was lost, most likely: 255 is the exit code ssh gives for a failure of its own. Its output ended: Connection to "
                 + "login.test closed by remote host.",
             repair: Self.sessionRepair
                 + ". Then look in the site's queue for a controller job that the "
@@ -1290,14 +1292,14 @@ struct ClusterLifecycleCoordinatorTests {
         cut.tunnel.cannotOpen = ClusterTunnelOpenOutcome(
             observation: .conflicted(localPort: 8712, reason: "Control socket connect"),
             message: "could not install the SSH forward: Control socket connect. The SSH "
-                + "session to the site was lost: exit 255 is ssh's own.",
+                + "session to the site was lost, most likely: 255 is the exit code ssh gives for a failure of its own.",
             commandExitCode: 255)
         let lost = try await cut.coordinator.ensure(
             siteReference: "test-cluster", target: .connected, permissions: .allMutations)
         try expectFailed(
             lost, cut, step: .tunnelOpen, code: "tunnelOpenFailed",
             message: "could not install the SSH forward: Control socket connect. The SSH "
-                + "session to the site was lost: exit 255 is ssh's own.",
+                + "session to the site was lost, most likely: 255 is the exit code ssh gives for a failure of its own.",
             repair: Self.sessionRepair + ". " + again
                 + " A repeat while the session is not alive stops at the authentication "
                 + "step.")

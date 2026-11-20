@@ -437,14 +437,17 @@ public actor ClusterLifecycleCoordinator {
             var first: String
             if sessionLost {
                 // The command ended with ssh's own exit code. What there is
-                // to repair is the session: a repair about the site or its
-                // profile would send the reader to look for a fault that is
-                // not there.
-                first = "The SSH session to the site was lost, so there is nothing to "
-                    + "correct on the site or in the site profile. Check the session "
-                    + "with `steerlab-cli cluster auth status --site \(site.id)`, and "
-                    + "where it is not alive authenticate again with `steerlab-cli "
-                    + "cluster auth open --site \(site.id)`"
+                // to repair is most likely the session: a repair about the
+                // site or its profile would send the reader to look for a
+                // fault that is not there. Not certainly, so the repair also
+                // says what a session that is alive means.
+                first = "The SSH session to the site was most likely lost, and then "
+                    + "there is nothing to correct on the site or in the site profile. "
+                    + "Check the session with `steerlab-cli cluster auth status --site "
+                    + "\(site.id)`, and where it is not alive authenticate again with "
+                    + "`steerlab-cli cluster auth open --site \(site.id)`. Where it is "
+                    + "alive, the command itself ended with 255, and the message says "
+                    + "how its output ended"
                 if step == .controllerStart {
                     // A submission that was cut off may have gone through.
                     // A repeat that finds no recorded job submits another.

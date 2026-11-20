@@ -322,7 +322,7 @@ struct ClusterTunnelControllerTests {
         #expect(
             lost.message
                 == "could not install the SSH forward: forward failed. The SSH session to "
-                + "the site was lost: exit 255 is ssh's own.")
+                + "the site was lost, most likely: 255 is the exit code ssh gives for a failure of its own.")
 
         // A forward that was installed names no exit code.
         let installed = await makeController(

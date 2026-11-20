@@ -560,7 +560,8 @@ migration that rewrites frozen bytes.
   (exit 70), in the text output and with `--json`.
   - **What the answer carries.** `message` is the step's own sentence, and
     `step` names the step. `error.code` is the step's own code where it has
-    one, and otherwise the code the single-step verb gives the same failure.
+    one, and otherwise the code the single-step verb gives the same failure,
+    where that verb gives one.
     `error.reason` is the message. `error.repairAction` is the step's own
     repair where it has one, with the site's id in the commands it names,
     and otherwise a sentence that says where to look. It ends with the
@@ -610,13 +611,16 @@ migration that rewrites frozen bytes.
     quoted, and the message says that it was left out. The read of the
     token file quotes nothing, because what that command prints is the
     token.
-  - **A lost SSH session is said as that.** Exit 255 is the exit code of
-    `ssh` itself: the command did not fail on the site, the session was
-    lost. Where a step's command ends with it, the message says "The SSH
-    session to the site was lost: exit 255 is ssh's own." Under `ensure`
-    and `connect` the repair is then about the session: check it with
-    `cluster auth status --site <id>`, authenticate again with `cluster
-    auth open --site <id>` where it is not alive, and repeat. This holds
+  - **A lost SSH session is said as that.** Exit 255 is the exit code `ssh`
+    gives for a failure of its own, so a command that ends with it most
+    likely did not fail on the site: the session was lost. Where a step's
+    command ends with it, the message says "The SSH session to the site was
+    lost, most likely: 255 is the exit code ssh gives for a failure of its
+    own." Under `ensure` and `connect` the repair is then about the session:
+    check it with `cluster auth status --site <id>`, authenticate again with
+    `cluster auth open --site <id>` where it is not alive, and repeat. Where
+    the session is alive, the command itself ended with 255, and the message
+    says how its output ended. This holds
     for the bootstrap step too, whose repair used to say to correct the
     site or the profile. For a controller submission that was cut off, the
     repair also says to look in the site's queue for a job that was queued

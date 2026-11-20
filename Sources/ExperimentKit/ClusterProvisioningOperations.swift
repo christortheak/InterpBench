@@ -618,12 +618,17 @@ enum ClusterCommandWords {
 
     /// The exit code `ssh` gives for a failure of its own: the connection
     /// could not be made, or it was lost. Every remote command here runs
-    /// through `ssh`, so a step that ends with it did not fail on the site.
+    /// through `ssh`, so a step that ends with it most likely did not fail on
+    /// the site. Not certainly: `ssh` also ends with 255 when a live master
+    /// refuses a forward or a session, and a remote command can end with 255
+    /// of its own. So the words say "most likely", and the repair says what
+    /// to do where the session turns out to be alive.
     static let sshOwnExitCode: Int32 = 255
 
     /// What the message of such a step says.
     static let sessionLost =
-        "The SSH session to the site was lost: exit 255 is ssh's own."
+        "The SSH session to the site was lost, most likely: 255 is the exit code ssh "
+        + "gives for a failure of its own."
 
     /// The most of one output line that a message quotes.
     static let quotedLineLimit = 240
@@ -638,13 +643,21 @@ enum ClusterCommandWords {
     /// The last line of `lines` that says anything, trimmed, and cut to a
     /// length a person can read. Nil when the command printed nothing.
     static func lastLine(of lines: [String]) -> String? {
-        guard
-            let line = lines.lazy
-                .map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) })
-                .last(where: { !$0.isEmpty })
-        else { return nil }
-        return line.count > quotedLineLimit
-            ? String(line.prefix(quotedLineLimit)) + "…" : line
+        lastWholeLine(of: lines).map(cut)
+    }
+
+    /// The same line, whole. The test for the shape of a credential is made
+    /// on this, before the cut: a token that the cut divides would otherwise
+    /// be quoted in part.
+    static func lastWholeLine(of lines: [String]) -> String? {
+        lines.lazy
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .last { !$0.isEmpty }
+    }
+
+    /// `line`, cut to the length a message quotes.
+    static func cut(_ line: String) -> String {
+        line.count > quotedLineLimit ? String(line.prefix(quotedLineLimit)) + "…" : line
     }
 
     /// `sentence` after `message`, with a full stop between them where the
@@ -663,10 +676,11 @@ enum ClusterCommandWords {
     ) -> String {
         var out = message
         if sessionWasLost(exitCode) { out = appending(sessionLost, to: out) }
-        if let line = lastLine(of: lines) {
+        if let line = lastWholeLine(of: lines) {
             let shown = !ClusterEnvironmentRenderer.looksLikeCredential(line)
                 && !ClusterEnvironmentRenderer.holdsSecretLikeAssignment(line)
-            out = appending(shown ? "Its output ended: \(line)" : lineNotQuoted, to: out)
+            out = appending(
+                shown ? "Its output ended: \(cut(line))" : lineNotQuoted, to: out)
         }
         return out
     }
