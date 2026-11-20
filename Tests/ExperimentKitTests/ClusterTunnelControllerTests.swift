@@ -719,6 +719,21 @@ struct ClusterTunnelControllerTests {
         #expect(ClusterConnectionStore.legacyAppDefaultsDomain == "SteerLabApp")
     }
 
+    /// During a build script's launch check the live reader names no domain,
+    /// so no preferences are opened. Otherwise it names the packaged
+    /// identifier and the development name, after the bundle's own where
+    /// there is one. Only the names are asked for here: nothing is read.
+    @Test func theLiveReaderNamesNoDomainDuringALaunchCheck() async {
+        let during = await LaunchCheckMode.withOverride(true) {
+            PreferencesClusterAppForwardReader.live.domains()
+        }
+        #expect(during.isEmpty)
+        let otherwise = await LaunchCheckMode.withOverride(false) {
+            PreferencesClusterAppForwardReader.live.domains()
+        }
+        #expect(Array(otherwise.suffix(2)) == ["org.steerlab.SteerLab", "SteerLabApp"])
+    }
+
     /// The reader decodes what each domain holds under the app's key, and
     /// passes over a domain that holds nothing or holds something else. The
     /// bytes are given by the test: no preferences are read.
