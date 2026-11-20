@@ -3431,7 +3431,8 @@ struct ClusterCLIRunnerTests {
         #expect(none.envelope.nextAction?.verb == "cluster controller adopt")
 
         try seedControllerJob(harness)
-        await harness.shell.on("tail", exit: 0, lines: ["line one", "line two"])
+        await harness.shell.on(
+            "tail", exit: 0, lines: controllerLogAnswer(["line one", "line two"]))
         let recorder = LineRecorder()
         let tailed = await harness.runner.run(invocation(harness, .controllerLogs)) {
             recorder.record($0)
