@@ -429,6 +429,12 @@ def test_the_open_loopback_setting_on_a_cluster_is_a_warning(site, monkeypatch):
     assert _one("auth", "ok")
 
 
+def _is_about_auth(sentence: str) -> bool:
+    """Whether a warning is about the auth mode, in any of its wordings."""
+    lowered = sentence.lower()
+    return "auth" in lowered or "token" in lowered or "loopback" in lowered
+
+
 @pytest.mark.parametrize("settings, warns", [
     # Not set: what every site shows, and not a finding.
     ({}, False),
@@ -456,14 +462,17 @@ def test_profile_show_warns_about_auth_exactly_where_the_validation_does(
     check = next(c for c in validate_profile(profile)["checks"]
                  if c["name"] == "auth")
     assert (check["status"] == "warn") == warns, check
-    about_auth = [w for w in profile.warnings() if " auth" in w]
+    # Any warning that is about auth, whatever its words: the sentence of a
+    # check that passed names STEERLAB_AUTH_MODE too, and must not be printed
+    # as a warning.
+    about_auth = [w for w in profile.warnings() if _is_about_auth(w)]
     assert about_auth == ([check["message"]] if warns else [])
     assert [w for w in capability_snapshot()["profileWarnings"]
-            if " auth" in w] == about_auth
+            if _is_about_auth(w)] == about_auth
     # And what the command prints.
     assert cli.main(["profile", "show"]) == 0
     printed = [line for line in capsys.readouterr().out.splitlines()
-               if line.startswith("WARNING: ") and " auth" in line]
+               if line.startswith("WARNING: ") and _is_about_auth(line)]
     assert printed == [f"WARNING: {message}" for message in about_auth]
     # One function decides it, and it is the one both ask.
     finding = profile_module.cluster_auth_finding(profile)
@@ -483,7 +492,7 @@ def test_the_auth_finding_applies_to_a_cluster_profile_only(site, monkeypatch):
     local = profile_module.ServerProfile.from_env()
     assert local.profile == "local"
     assert profile_module.cluster_auth_finding(local) is None
-    assert not [w for w in local.warnings() if " auth" in w]
+    assert not [w for w in local.warnings() if _is_about_auth(w)]
 
 
 # --- the service role -----------------------------------------------------------
