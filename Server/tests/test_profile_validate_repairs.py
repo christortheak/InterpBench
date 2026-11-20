@@ -429,6 +429,63 @@ def test_the_open_loopback_setting_on_a_cluster_is_a_warning(site, monkeypatch):
     assert _one("auth", "ok")
 
 
+@pytest.mark.parametrize("settings, warns", [
+    # Not set: what every site shows, and not a finding.
+    ({}, False),
+    # Set to `none` on purpose, or to a word that is not a mode.
+    ({"STEERLAB_AUTH_MODE": "none"}, True),
+    ({"STEERLAB_AUTH_MODE": "tokens"}, True),
+    # The open loopback tier.
+    ({"STEERLAB_DEV_OPEN_LOOPBACK": "1"}, True),
+    # Token mode, with its token.
+    ({"STEERLAB_AUTH_MODE": "token", "STEERLAB_AUTH_TOKEN": "t"}, False),
+])
+def test_profile_show_warns_about_auth_exactly_where_the_validation_does(
+        site, monkeypatch, capsys, settings, warns):
+    """`profile show` printed "cluster profile should use token or external
+    auth" on every cluster site, from a copy of the condition the validation
+    had before it learned that an unset mode is fine. Both now ask one
+    function, so what `profile show` warns about, what the capability
+    snapshot carries as `profileWarnings`, and what `profile validate` says
+    in its `auth` check are the same answer."""
+    monkeypatch.setenv("STEERLAB_SERVER_PROFILE", "cluster")
+    monkeypatch.setenv("STEERLAB_RUN_ROOT", str(site / "workspace"))
+    for name, value in settings.items():
+        monkeypatch.setenv(name, value)
+    profile = profile_module.ServerProfile.from_env()
+    check = next(c for c in validate_profile(profile)["checks"]
+                 if c["name"] == "auth")
+    assert (check["status"] == "warn") == warns, check
+    about_auth = [w for w in profile.warnings() if " auth" in w]
+    assert about_auth == ([check["message"]] if warns else [])
+    assert [w for w in capability_snapshot()["profileWarnings"]
+            if " auth" in w] == about_auth
+    # And what the command prints.
+    assert cli.main(["profile", "show"]) == 0
+    printed = [line for line in capsys.readouterr().out.splitlines()
+               if line.startswith("WARNING: ") and " auth" in line]
+    assert printed == [f"WARNING: {message}" for message in about_auth]
+    # One function decides it, and it is the one both ask.
+    finding = profile_module.cluster_auth_finding(profile)
+    if profile.auth_mode == "none":
+        assert (finding.status, finding.message) == (check["status"], check["message"])
+        assert finding.repair == check.get("repair")
+        # A warning always has a repair, and a pass never does.
+        assert (finding.status == "warn") == bool(finding.repair)
+    else:
+        assert finding is None
+
+
+def test_the_auth_finding_applies_to_a_cluster_profile_only(site, monkeypatch):
+    """A local profile with no auth is not a cluster finding, whatever the
+    mode was set to."""
+    monkeypatch.setenv("STEERLAB_AUTH_MODE", "none")
+    local = profile_module.ServerProfile.from_env()
+    assert local.profile == "local"
+    assert profile_module.cluster_auth_finding(local) is None
+    assert not [w for w in local.warnings() if " auth" in w]
+
+
 # --- the service role -----------------------------------------------------------
 
 

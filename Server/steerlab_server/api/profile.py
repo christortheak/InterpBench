@@ -128,8 +128,14 @@ class ServerProfile:
         out: list[str] = []
         if self.profile == "cluster" and self.bind not in {"127.0.0.1", "localhost"}:
             out.append("cluster profile should bind to localhost behind OOD or SSH tunnel")
-        if self.profile == "cluster" and self.auth_mode == "none":
-            out.append("cluster profile should use token or external auth")
+        # The same answer `profile validate` gives for its `auth` check, from
+        # the one function that decides it. This used to be a copy of the
+        # condition as it was before that check learned that an unset mode is
+        # what every site shows, so `profile show` and the capability snapshot
+        # warned where the validation said the mode was fine.
+        auth = cluster_auth_finding(self)
+        if auth is not None and auth.status == "warn":
+            out.append(auth.message)
         if self.launch_topology in {"ood", "tunnel"} and self.executor == "slurm":
             out.append(
                 "OOD/tunnel Slurm orchestration should be CPU-only and not hold an idle GPU"
@@ -137,6 +143,68 @@ class ServerProfile:
         if self.profile == "cluster" and not self.run_root:
             out.append("cluster profile should set STEERLAB_RUN_ROOT to a scratch-backed path")
         return out
+
+
+@dataclass(frozen=True)
+class ClusterAuthFinding:
+    """What a cluster profile whose auth mode reads `none` amounts to."""
+
+    #: `ok` or `warn`, as a check of `profile validate` is.
+    status: str
+    message: str
+    repair: str | None = None
+
+
+def cluster_auth_finding(profile: "ServerProfile") -> ClusterAuthFinding | None:
+    """The one answer to "is this cluster profile's auth mode a finding".
+
+    `validate_profile` reports it as its `auth` check, and
+    `ServerProfile.warnings()` (what `profile show` prints, and the
+    `profileWarnings` of the capability snapshot) reports it when it is a
+    warning. Both ask here, so they cannot disagree.
+
+    None for any profile this does not apply to: one that is not a cluster
+    profile, or one whose mode is not `none`.
+
+    What this can see is the environment it is asked in. The site's
+    environment file never sets the mode: the controller job exports token
+    mode itself, and `serve` chooses it by default
+    (`posture.resolve_posture`). So an unset mode is what every site shows
+    where the file alone was sourced, and it is not a finding: a warning
+    whose repair is "nothing needs changing" would stand on every site for
+    ever. What is worth a warning is a setting that makes `serve` leave the
+    routes open: a mode set on purpose, or the open loopback tier, which is
+    asked of `posture.resolve_posture` itself so that this and `serve`
+    cannot read the setting differently.
+    """
+    if profile.profile != "cluster" or profile.auth_mode != "none":
+        return None
+    from .posture import resolve_posture
+    if (os.environ.get("STEERLAB_AUTH_MODE") or "").strip():
+        return ClusterAuthFinding(
+            "warn", "cluster profile should use token or external auth",
+            repair=(
+                "Set STEERLAB_AUTH_MODE to `token` where this engine is "
+                "started, or remove the variable, after which "
+                "`steerlab-server serve` chooses token mode by default. "
+                "Token mode asks for the bearer token on every route."))
+    if resolve_posture(os.environ, host=profile.bind).source == "dev-open":
+        return ClusterAuthFinding(
+            "warn",
+            "STEERLAB_DEV_OPEN_LOOPBACK is set, which asks "
+            "`steerlab-server serve` to leave every route open with no "
+            "token; a cluster profile should use token or external auth",
+            repair=(
+                "Remove STEERLAB_DEV_OPEN_LOOPBACK where this engine is "
+                "started, and do not pass `--dev-open-loopback`; "
+                "`steerlab-server serve` then chooses token mode by "
+                "default. Token mode asks for the bearer token on every "
+                "route."))
+    return ClusterAuthFinding(
+        "ok",
+        "STEERLAB_AUTH_MODE is not set in this environment; the "
+        "controller job runs in token mode, and `steerlab-server "
+        "serve` chooses token mode by default")
 
 
 def _expanded_path(value: str | None) -> str | None:
@@ -762,42 +830,14 @@ def validate_profile(profile: ServerProfile | None = None) -> dict[str, Any]:
                     "STEERLAB_AUTH_TOKEN_FILE names); this check reads the "
                     "variable only. Never write the token itself into the "
                     "environment file or the profile."))
-    elif profile.profile == "cluster" and profile.auth_mode == "none":
-        # What this check can see is the environment it was run in. The
-        # site's environment file never sets the mode: the controller job
-        # exports token mode itself, and `serve` chooses it by default
-        # (`posture.resolve_posture`). So an unset mode is what every site
-        # shows where the file alone was sourced, and it is not a finding: a
-        # warning whose repair is "nothing needs changing" would stand on
-        # every site for ever. What is worth a warning is a setting that makes
-        # `serve` leave the routes open: a mode set on purpose, or the open
-        # loopback tier, which is asked of `posture.resolve_posture` itself so
-        # that this check and `serve` cannot read the setting differently.
-        from .posture import resolve_posture
-        if (os.environ.get("STEERLAB_AUTH_MODE") or "").strip():
-            add("auth", "warn",
-                "cluster profile should use token or external auth",
-                repair=(
-                    "Set STEERLAB_AUTH_MODE to `token` where this engine is "
-                    "started, or remove the variable, after which "
-                    "`steerlab-server serve` chooses token mode by default. "
-                    "Token mode asks for the bearer token on every route."))
-        elif resolve_posture(os.environ, host=profile.bind).source == "dev-open":
-            add("auth", "warn",
-                "STEERLAB_DEV_OPEN_LOOPBACK is set, which asks "
-                "`steerlab-server serve` to leave every route open with no "
-                "token; a cluster profile should use token or external auth",
-                repair=(
-                    "Remove STEERLAB_DEV_OPEN_LOOPBACK where this engine is "
-                    "started, and do not pass `--dev-open-loopback`; "
-                    "`steerlab-server serve` then chooses token mode by "
-                    "default. Token mode asks for the bearer token on every "
-                    "route."))
+    elif (finding := cluster_auth_finding(profile)) is not None:
+        # A cluster profile whose mode reads `none`: decided in one place,
+        # which `ServerProfile.warnings()` asks too. A check that passes
+        # carries no `repair` key, as before.
+        if finding.status == "ok":
+            add("auth", "ok", finding.message)
         else:
-            add("auth", "ok",
-                "STEERLAB_AUTH_MODE is not set in this environment; the "
-                "controller job runs in token mode, and `steerlab-server "
-                "serve` chooses token mode by default")
+            add("auth", finding.status, finding.message, repair=finding.repair)
     else:
         add("auth", "ok", f"auth mode {profile.auth_mode}")
 
