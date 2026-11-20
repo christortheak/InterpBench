@@ -139,7 +139,45 @@ struct ClusterControllerLogsTests {
     // before it, a closed connection after it. Such a line was counted as a
     // line of the log, so the count was one too many, and a log of exactly
     // 200 lines was said to hold earlier ones and lost its first line. The
-    // log is now read between two markers.
+    // log is now read between two markers, and each of its lines carries a
+    // prefix: a line on the other stream can arrive between the markers
+    // too, and a line is the log's only where it has the prefix.
+
+    /// A stray line sits between the markers: a login script's line on the
+    /// other stream, which the runner merges in by arrival. It has no
+    /// prefix, so it is neither carried nor counted, wherever it lands.
+    @Test func aStrayLineBetweenTheMarkersIsNotALineOfTheLog() async throws {
+        let stray = "module: loading site defaults"
+        let log = (1...200).map { "line \($0)" }
+        let marked = controllerLogAnswer(log)
+        // After the begin marker, in the middle of the log, and before the
+        // end marker.
+        for position in [2, 100, marked.count - 1] {
+            let harness = try ClusterJSONHarness.make("logs-stray-\(position)")
+            try harness.recordControllerJob()
+            var answer = marked
+            answer.insert(stray, at: position)
+            await harness.shell.on("tail", exit: 0, lines: answer)
+            let emitted = EmittedLines()
+            let outcome = await harness.runner.run(
+                harness.invocation(.controllerLogs, json: true)) { emitted.record($0) }
+            #expect(outcome.exitCode == 0)
+            #expect(outcome.envelope.logLines == log)
+            #expect(outcome.envelope.logLineCount == 200)
+            // Exactly 200 lines: the stray one does not make it 201.
+            #expect(outcome.envelope.logTruncated == false)
+            #expect(emitted.lines == log)
+        }
+        // A stray line that is all there is between the markers: an empty log.
+        let harness = try ClusterJSONHarness.make("logs-stray-only")
+        try harness.recordControllerJob()
+        await harness.shell.on(
+            "tail", exit: 0,
+            lines: ["", ClusterCLIRunner.logBeginMarker, stray, ClusterCLIRunner.logEndMarker])
+        let outcome = await harness.runner.run(harness.invocation(.controllerLogs, json: true))
+        #expect(outcome.envelope.logLines == [])
+        #expect(outcome.envelope.logLineCount == 0)
+    }
 
     @Test func aLineSshPrintsBesideTheLogIsNotCountedOrCarried() async throws {
         let notice = "Warning: Permanently added 'login.example.edu' (ED25519) to the "
@@ -216,10 +254,13 @@ struct ClusterControllerLogsTests {
     }
 
     /// The marked command, run by a real shell against real files: the
-    /// markers are on lines of their own, the log's lines are between them
-    /// whether or not the log ends with a newline, and the exit code is
-    /// `tail`'s.
-    @Test func theMarkedCommandPrintsTheLogBetweenItsMarkers() throws {
+    /// markers are on lines of their own, the log's lines are between them,
+    /// each with the prefix, whether or not the log ends with a newline, and
+    /// the exit code is `tail`'s. Every shell this Mac has is tried: the
+    /// command is plain POSIX `sh`.
+    @Test(arguments: ["/bin/sh", "/bin/bash", "/bin/dash", "/bin/ksh", "/bin/zsh"])
+    func theMarkedCommandPrintsTheLogBetweenItsMarkers(shell: String) throws {
+        guard FileManager.default.isExecutableFile(atPath: shell) else { return }
         let directory = FileManager.default.temporaryDirectory
             .appending(component: "steerlab-controller-log-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -229,7 +270,7 @@ struct ClusterControllerLogsTests {
             let file = directory.appending(component: "a log \(UUID().uuidString).out")
             if let text { try Data(text.utf8).write(to: file) }
             let process = Process()
-            process.executableURL = URL(filePath: "/bin/sh")
+            process.executableURL = URL(filePath: shell)
             process.arguments = [
                 "-c", ClusterCLIRunner.markedTailCommand(path: file.path, lines: lines),
             ]
@@ -255,9 +296,17 @@ struct ClusterControllerLogsTests {
         // No newline at the end: the last line is still the log's.
         let unended = try read("first\nlast")
         #expect(ClusterCLIRunner.logLines(betweenMarkersIn: unended.output) == ["first", "last"])
-        // A last line that is blank is kept.
+        // A last line that is blank is kept, and so are several.
         let blankLast = try read("first\n\n")
         #expect(ClusterCLIRunner.logLines(betweenMarkersIn: blankLast.output) == ["first", ""])
+        let blanks = try read("first\n\n\n\n")
+        #expect(
+            ClusterCLIRunner.logLines(betweenMarkersIn: blanks.output) == ["first", "", "", ""])
+        // The count is exact: 201 lines of a longer log, and no more.
+        let long = try read((1...300).map { "line \($0)\n" }.joined())
+        #expect(
+            ClusterCLIRunner.logLines(betweenMarkersIn: long.output)
+                == (100...300).map { "line \($0)" })
         // An empty log has no lines.
         let empty = try read("")
         #expect(empty.exit == 0)
@@ -265,21 +314,93 @@ struct ClusterControllerLogsTests {
         // Only the last lines that were asked for.
         let tail = try read("1\n2\n3\n4\n", lines: 2)
         #expect(ClusterCLIRunner.logLines(betweenMarkersIn: tail.output) == ["3", "4"])
-        // A log that holds a marker's own text is read whole.
-        let tricky = try read("a\n\(ClusterCLIRunner.logEndMarker)\nb\n")
+        // A log that holds a marker's own text, or the prefix's, is read
+        // whole and as it is.
+        let tricky = try read(
+            "a\n\(ClusterCLIRunner.logEndMarker)\n\(ClusterCLIRunner.logLinePrefix)b\n"
+                + "\(ClusterCLIRunner.logBeginMarker)\n")
         #expect(
             ClusterCLIRunner.logLines(betweenMarkersIn: tricky.output)
-                == ["a", ClusterCLIRunner.logEndMarker, "b"])
+                == [
+                    "a", ClusterCLIRunner.logEndMarker, ClusterCLIRunner.logLinePrefix + "b",
+                    ClusterCLIRunner.logBeginMarker,
+                ])
         // A file that is not there: `tail`'s own exit code, and what it said
-        // between the markers.
+        // between the markers, as a line with the prefix.
         let missing = try read(nil)
-        #expect(missing.exit != 0)
+        #expect(missing.exit == 1)
         let said = try #require(ClusterCLIRunner.logLines(betweenMarkersIn: missing.output))
-        #expect(said.contains { $0.contains("No such file") })
+        #expect(said.count == 1)
+        #expect(said.first?.contains("No such file") == true)
         // What the test double answers is what the real command prints.
         #expect(ended.output == controllerLogAnswer(["first", "", "third"]))
         #expect(empty.output == controllerLogAnswer([]))
         #expect(unended.output == controllerLogAnswer(["first", "last"], endsWithNewline: false))
+
+        // A stray line on the other stream, written while the command runs
+        // (as a login script's would be): whatever the order of arrival, it
+        // has no prefix and is not the log's.
+        let file = directory.appending(component: "strays.out")
+        try Data("one\ntwo\n".utf8).write(to: file)
+        let process = Process()
+        process.executableURL = URL(filePath: shell)
+        process.arguments = [
+            "-c",
+            "echo 'a line from a login script' >&2; "
+                + ClusterCLIRunner.markedTailCommand(path: file.path, lines: 201),
+        ]
+        process.environment = ["PATH": "/usr/bin:/bin"]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        try process.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        let lines = String(decoding: data, as: UTF8.self)
+            .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        #expect(lines.contains("a line from a login script"))
+        #expect(ClusterCLIRunner.logLines(betweenMarkersIn: lines) == ["one", "two"])
+    }
+
+    /// The log's path is one word for the shell on the site, made by the
+    /// path helper: a workspace root that begins `~/` and holds a space is
+    /// found, read once or followed. It used to be quoted whole, tilde and
+    /// all, and the log was not found.
+    @Test func aLogUnderAHomeFolderWhoseNameHoldsASpaceIsFound() throws {
+        let home = FileManager.default.temporaryDirectory
+            .appending(component: "steerlab-log-home-\(UUID().uuidString)")
+        let runs = home.appending(components: "my runs", "runs")
+        try FileManager.default.createDirectory(at: runs, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        try Data("up\nlistening\n".utf8).write(
+            to: runs.appending(component: "steerlab-serverd.4242.out"))
+        let path = "~/my runs/runs/steerlab-serverd.4242.out"
+
+        let command = ClusterCLIRunner.markedTailCommand(path: path, lines: 201)
+        #expect(command.contains(#"tail -n 201 "$HOME"/'my runs/runs/steerlab-serverd.4242.out'"#))
+        let process = Process()
+        process.executableURL = URL(filePath: "/bin/sh")
+        process.arguments = ["-c", command]
+        process.environment = ["PATH": "/usr/bin:/bin", "HOME": home.path]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        try process.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
+        let lines = String(decoding: data, as: UTF8.self)
+            .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        #expect(ClusterCLIRunner.logLines(betweenMarkersIn: lines) == ["up", "listening"])
+
+        // Followed: the same word for the path.
+        #expect(
+            ClusterCLIRunner.followCommand(path: path, lines: 200)
+                == #"exec tail -n 200 -f "$HOME"/'my runs/runs/steerlab-serverd.4242.out'"#)
+        // A path with nothing to quote is written as it was.
+        #expect(
+            ClusterCLIRunner.followCommand(path: "/scratch/me/ws/runs/x.out", lines: 200)
+                == "exec tail -n 200 -f /scratch/me/ws/runs/x.out")
     }
 
     @Test func withNoRecordedJobThereIsNothingToRead() async throws {

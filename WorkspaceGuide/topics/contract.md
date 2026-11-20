@@ -91,7 +91,7 @@ straight answer, not a null.
 | `ready` | 0 | the requested target is reached |
 | `planned` / `running` | 0 | work remains / in progress |
 | `okWithAdvisories` | 0 | succeeded, and `advisories[]` is non-empty |
-| `needsHumanAuthentication` | 10 | a person must authenticate at their own terminal |
+| `needsHumanAuthentication` | 10 | a person must act, which is the SSH sign-in, or supplying a credential that the answer names |
 | `needsApproval` | 11 | a mutation needs its explicit `--allow-…` flag |
 | `pending` | 12 | valid asynchronous work is in flight; repeat the command |
 | `degraded` | 13 | retryable: a layer could not be read |

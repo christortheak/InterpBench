@@ -531,7 +531,7 @@ public enum ClusterServerHTTPObservation: Sendable, Equatable {
         switch self {
         case .unreachable: "unreachable"
         case .reachable: "reachable"
-        case .identityMismatch: "identityMismatch"
+        case .identityMismatch(let reason): "identityMismatch (\(reason))"
         case .authFailed: "authFailed"
         }
     }

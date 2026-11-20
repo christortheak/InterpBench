@@ -367,11 +367,16 @@ migration that rewrites frozen bytes.
     back, and says in `message` that earlier lines are in the file only
     then. The text output prints the same lines the envelope carries. A log
     that cannot be read says in `message` what `tail` said. The log is read
-    between two marker lines that the command prints around it (`command`
-    shows the whole remote command), so a line that `ssh` prints of its own,
-    such as a banner or a notice about a host key, is neither carried nor
-    counted. Such a line would otherwise make `logLineCount` one too many,
-    and `logTruncated` true for a log of exactly 200 lines.
+    between two marker lines that the command prints around it, and each of
+    its lines carries a prefix that the site adds and this Mac removes
+    (`command` shows the whole remote command). A line without the prefix is
+    neither carried nor counted: one that `ssh` prints of its own, such as a
+    banner or a notice about a host key, and one that a login script prints
+    on the other stream, which can arrive between the markers. Such a line
+    would otherwise make `logLineCount` one too many, and `logTruncated`
+    true for a log of exactly 200 lines. The log's path is written for the
+    site's shell as an environment file's is, so a workspace root that
+    begins `~/` and holds a space is found.
   - **`--follow --json` is refused.** Following prints lines until it is
     interrupted, so it cannot be one document: the pair held a caller until
     the session ended and then gave it nothing to parse. It is now refused
@@ -608,8 +613,9 @@ migration that rewrites frozen bytes.
     cancelled, or an `ssh -O forward` that failed); and
     `registerConnectionFailed` (the token was read from the site and the
     Keychain did not take it, the server refused the stored token, something
-    answered over HTTP that is not this server in working order, or the
-    registration could not be saved).
+    answered that is not this server in working order and that waiting does
+    not change, the URL cannot be used, or the registration could not be
+    saved).
     `cluster connect` has no permission to push, to apply a bootstrap, or
     to submit a controller, so the steps it runs, and can now fail at, are
     the bootstrap plan, the validation, the forward, and the registration.
@@ -659,20 +665,27 @@ migration that rewrites frozen bytes.
     typed (`cluster ensure` or `cluster connect`), and `nextAction.detail`
     says what to do.
     - *A server that asks for a token where none is stored.* At the
-      registration, a server that asks for a bearer token while this Mac
-      holds none for the site answers `needsHumanAuthentication` (exit 10) at
-      `registerConnection`, with `nextAction.requiresHuman` and no
-      `retryAfterSeconds`, because nothing changes by waiting. This is a site
-      reached directly: an SSH site's token is read from the site. The
+      registration, a server that asks for a bearer token (HTTP 401) while
+      this Mac holds none for the site answers `needsHumanAuthentication`
+      (exit 10) at `registerConnection`, with `nextAction.requiresHuman` and
+      no `retryAfterSeconds`, because nothing changes by waiting. This is a
+      site reached directly: an SSH site's token is read from the site. The
       message says that the server asks for a token and that none is stored.
       The detail names the act: save the token in the Mac app (select the
       site in the Compute menu, choose Edit for it in the same menu, enter
       the token in the "bearer token" field, and press Connect), then repeat
-      the command. The app saves the token in the Keychain under the name
-      the command line reads. The command line has no verb that stores a
-      token.
+      the command from a terminal a person is at. The app saves the token in
+      the Keychain under the name the command line reads. The detail also
+      says that pressing Connect makes that server the app's active machine,
+      and that the first read of a token another program saved may bring up
+      the Keychain's own prompt, which a person has to allow. Where a token
+      is stored and could not be read, the answer says only to repeat the
+      command from a terminal a person is at and to allow the read. The
+      command line has no verb that stores a token.
     - *An endpoint that does not answer.* At the registration, an endpoint at
-      which nothing answers over HTTP (refused, timed out, reset) answers
+      which nothing answers at the connection (refused, timed out, reset), or
+      whose gateway answers that the server behind it is not there yet (HTTP
+      502, HTTP 504, and a 503 that is not the engine's own), answers
       `degraded` (exit 13) with `retryAfterSeconds` 15. The message says that
       the server did not answer and may still be starting, and the detail
       says where to look if a repeat keeps answering the same.
@@ -682,8 +695,10 @@ migration that rewrites frozen bytes.
       `retryAfterSeconds` 15 at that step. The usual case is a forward that
       was opened onto a server that does not answer yet. The message names
       the step, the plan's reason, and the step's layer with what it reads
-      now. The detail says that a repeat runs the step again, and what that
-      does. The step is still not run twice in one invocation. This is the
+      now. For the forward, whose own layer reads `up`, it names the
+      `serverHTTP` layer and its reason. The detail says that a repeat runs
+      the step again, and what that does. The step is still not run twice in
+      one invocation. This is the
       answer for the push, the bootstrap plan, the validation, the forward,
       and the registration, whose repeat costs nothing on the site. The
       bootstrap apply and the controller submission do not wait: see the
@@ -708,42 +723,90 @@ migration that rewrites frozen bytes.
     a repeat, from the bootstrap job's log and status file or from `cluster
     controller logs`, because a repeat submits another job.
   - **An endpoint that answers as something else is a failure.** At the
-    registration, an HTTP answer that is neither the engine's description of
-    itself nor a refusal of the token (a server error, or a page from
-    something else that holds the port) answers `failed` (exit 70) with
-    `registerConnectionFailed`, where it answered `planned`, exit 0. The
-    message is the sentence it had, with what answered. The repair says where
-    to look: for a site whose controller is a job, `cluster status` and
-    `cluster controller logs`; for another SSH site, `cluster status` and
-    the server on the site; for a site reached directly, the URL in the site
-    profile and the server at it.
+    registration, an answer that is not the engine's description of itself,
+    and that waiting does not change, answers `failed` (exit 70) with
+    `registerConnectionFailed`, where it answered `planned`, exit 0. That is
+    any HTTP status other than 401, 502, and 504 (a 403 among them, with or
+    without a token stored), a 503 whose body is the engine's own
+    `{"detail": …}`, and a 2xx that is not the engine's description. The
+    message is the sentence it had, with what answered: the status and the
+    body on one line, or the engine's detail, which for a 503 says what is
+    not configured. A body that holds the token the probe sent, or has the
+    shape of a credential, is not quoted. The repair says where to look: for
+    a site whose controller is a job, `cluster status` and `cluster
+    controller logs`; for another SSH site, `cluster status` and the server
+    on the site; for a site reached directly, the URL in the site profile
+    and the server at it. A host name that cannot be found, and a secure
+    connection or a certificate that was not accepted, are the same failure,
+    and their repair points at the URL in the site profile.
+  - **A token matter is HTTP 401 only.** A 403 was taken for a refused
+    token: with a token stored the answer was "the endpoint rejected the
+    stored bearer token", and with none stored it would have been "save the
+    token". The engine answers 401 for a missing or wrong token. Its 403 is
+    a refusal for another reason (a peer that is not on loopback where the
+    server authenticates nothing, a host header, a cross-site request), and
+    a proxy's 403 is the proxy's. A 403 is now the failure above, with its
+    body.
+  - **On an SSH site with a token stored, something else answering behind
+    the forward is that failure, not a wait.** The observation turned every
+    answer that is neither the identity nor a refusal into `unreachable`
+    and dropped what answered. The plan then asked for the forward to be
+    repaired, the forward opened, the plan asked again, and the command
+    waited for ever, cancelling its forward and installing it again on every
+    repeat. The observation now keeps what answered (the `serverHTTP` layer
+    reads `identityMismatch (HTTP 404: Not Found)`). The forward step still
+    settles whose listener it is, and leaves a forward that is not at fault
+    as it is. The registration then runs and answers
+    `registerConnectionFailed` at `registerConnection`, as on a site reached
+    directly.
   - **A registration that could not be saved is a failure.** The last step
     saves the endpoint it verified. A save that failed was not noticed: the
     command said that the endpoint was registered and answered `ready`, and
     the next command found no registration. It now answers `failed` (exit 70)
     with `registerConnectionFailed`, and the message says that the
-    registration could not be saved, with the error's words.
+    registration could not be saved, with the error's words. The file is
+    named by its last path component, and never by its whole path.
   - **The Mac app's forward is told from a port nobody can account for.**
     The app and the command line each open a forward for an SSH site, and
     each adopts the other's when a SteerLab server answers through it. Where
     nothing answers through the listener and the command line has no record
     of the forward, the answer was "close whatever holds the port", whoever
-    held it. The command line now reads the forward the app has recorded as
-    its own, and never changes it. Where the app's forward points at the
-    node this site's server is on now, the server is most likely still
-    starting: `ensure` and `connect` answer `degraded` (exit 13) with
-    `retryAfterSeconds` 15, say that the forward is the Mac app's and that
-    the server behind it does not answer yet, and adopt the forward on a
-    repeat once the server answers. Where the app's forward points somewhere
-    else (another node, or another site's host), they answer `failed` (exit
-    70) with `tunnelOpenFailed`. The message says where the forward points,
-    and the repair is an act in the app: Disconnect in the connection menu,
-    the toolbar menu that shows the connection's state. Where no record of
-    the app's names the port, the answer is as before. `cluster tunnel open`
-    keeps its state and exit code (`degraded`, 13) with the same messages,
-    and names the act in the app as its next action where the forward points
-    somewhere else. The command line never cancels the app's forward, and
-    never tells anyone to close an SSH session or to end a process.
+    held it. `ensure`, `connect`, and `tunnel open` now read the forward the
+    app has recorded as its own, and never change it.
+    - *When the record is believed.* The app keeps its record until it
+      closes the forward itself, so a record can outlive its forward. It is
+      believed only where the SSH master for its host is alive (`ssh -O
+      check`, which asks the control socket on this Mac) and no other site's
+      command-line record names the port.
+    - *The forward points at this site's server.* Where nothing answers
+      through it, the server is most likely still starting: `ensure` and
+      `connect` answer `degraded` (exit 13) with `retryAfterSeconds` 15, say
+      that the forward is the Mac app's and that the server behind it does
+      not answer yet, and adopt the forward on a repeat once the server
+      answers. Where something else answers through it, the forward is left
+      as it is, and the registration says what answered.
+    - *The forward points somewhere else.* `ensure` and `connect` answer
+      `failed` (exit 70) with `tunnelOpenFailed`. The message says where the
+      forward points, and the repair is an act in the app: Disconnect in the
+      connection menu, the toolbar menu that shows the connection's state.
+      Where the forward goes through another site's host, the message says
+      that it serves another site, and the repair says that Disconnect ends
+      the app's connection to that site through it.
+    - *No record that can be believed names the port.* The same failure. The
+      message no longer says "close whatever holds the port", because what
+      holds such a port is usually an SSH session's forward. It says to find
+      what listens on the port first, and, where it is an SSH session's
+      forward, to cancel that forward and leave the session open.
+    - *`cluster tunnel open`* keeps its state and exit code (`degraded`, 13)
+      with the same messages, and names the act in the app as its next
+      action where the forward points somewhere else. That answer has no
+      `retryAfterSeconds`: a person has to act, and waiting changes nothing.
+    `ensure`, `connect`, and `tunnel open` never cancel the app's forward,
+    and no answer of theirs tells anyone to close an SSH session or to end a
+    process. `cluster tunnel close` and `cluster disconnect` do close the
+    forward to a site, whoever opened it, as they always did: they cancel it
+    by its specification, and the app's forward for the same site has the
+    same one.
   - **What is unchanged.** A wait and a boundary are not failures. These
     answer as they did: the SSH login needed (`needsHumanAuthentication`,
     10); a permission flag missing (`needsApproval`, 11); a controller job
@@ -778,7 +841,14 @@ migration that rewrites frozen bytes.
     saved exits 70 where the command exited 0 with `ready`.
     In the text output, a next action that needs a person is marked "(a
     person must act)" where the act is not the SSH login; every such action
-    used to be marked "(a human must authenticate)".
+    used to be marked "(a human must authenticate)". A 403 at the
+    registration no longer reads "the endpoint rejected the stored bearer
+    token": match `error.code`, which is the same. `cluster tunnel open` has
+    no `retryAfterSeconds` where the Mac app's forward points somewhere
+    else, and its message for a listener that no record names has new words
+    after "no SteerLab forward record names it". In the `layers` of every
+    verb that reports them, `serverHTTP` can now read `identityMismatch
+    (<what answered>)`, where it read `unreachable`.
 
 
 ## [0.9.24] — 2026-11-11

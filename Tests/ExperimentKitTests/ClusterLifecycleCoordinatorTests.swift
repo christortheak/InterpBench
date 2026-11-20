@@ -95,14 +95,19 @@ private struct FakeEndpointProbe: ClusterEndpointProbe {
     /// Shown a token, something answers over HTTP that is not this server in
     /// working order, and this is what it said.
     var answersAsSomethingElse: String?
+    /// The whole answer, whatever is shown: one the live probe's own sorting
+    /// made (`HTTPClusterEndpointProbe.result(forFailure:)`).
+    var always: ClusterEndpointProbeResult?
 
     func probe(baseURL: URL, token: String?) async -> ClusterEndpointProbeResult {
+        if let always { return always }
         guard token != nil, !rejectsEveryToken else {
             return ClusterEndpointProbeResult(reachable: false, authFailed: true)
         }
         if let answersAsSomethingElse {
             return ClusterEndpointProbeResult(
-                reachable: false, detail: answersAsSomethingElse, answeredOverHTTP: true)
+                reachable: false, detail: answersAsSomethingElse,
+                failure: .answeredAsSomethingElse)
         }
         guard reachableWithToken else {
             // Nothing answered over HTTP at all.
@@ -148,6 +153,55 @@ private final class FakeTunnelController: ClusterTunnelControlling, @unchecked S
     func close(
         site: ClusterSiteProfile, localPort: Int, targetHost: String
     ) async -> String? { nil }
+}
+
+/// The tunnel's process seam, for a test that runs the real tunnel
+/// controller: the busy ports are the test's, every command is recorded,
+/// and every command answers exit 0.
+private actor RecordingTunnelRunner: TunnelProcessRunner {
+    private let busy: Set<Int>
+    private(set) var calls: [[String]] = []
+
+    init(busy: Set<Int>) { self.busy = busy }
+
+    func run(_ executablePath: String, arguments: [String]) async -> TunnelProcessResult {
+        calls.append([executablePath] + arguments)
+        return TunnelProcessResult(exitCode: 0, standardOutput: "", standardError: "")
+    }
+
+    func run(
+        _ executablePath: String, arguments: [String], input: Data
+    ) async -> TunnelProcessResult {
+        await run(executablePath, arguments: arguments)
+    }
+
+    func launch(
+        _ executablePath: String, arguments: [String]
+    ) async throws -> any TunnelProcessHandle {
+        throw CocoaError(.featureUnsupported)
+    }
+
+    func isLocalPortFree(_ port: Int) async -> Bool { !busy.contains(port) }
+}
+
+/// The command line's forward records, in memory.
+private final class MemoryForwards: ClusterForwardRecordStoring, @unchecked Sendable {
+    // @unchecked Sendable: same rationale as FakeSecretStore.
+    var records: [String: ClusterTunnel.ForwardRecord] = [:]
+
+    func allRecords() -> [String: ClusterTunnel.ForwardRecord] { records }
+    func record(forSite identity: String) -> ClusterTunnel.ForwardRecord? {
+        records[identity]
+    }
+    func save(_ record: ClusterTunnel.ForwardRecord, forSite identity: String) {
+        records[identity] = record
+    }
+    func removeRecord(forSite identity: String) { records.removeValue(forKey: identity) }
+}
+
+/// A Mac app that has recorded no forward. No preferences are read.
+private struct NoAppForwards: ClusterAppForwardReading {
+    func appForwards() -> [ClusterTunnel.ForwardRecord] { [] }
 }
 
 private final class FakeAuthenticationLauncher: ClusterAuthenticationLauncher,
@@ -239,7 +293,8 @@ struct ClusterLifecycleCoordinatorTests {
         storedToken: String? = nil,
         tunnel: ClusterTunnelObservation = .absent,
         endpoint: FakeEndpointProbe = FakeEndpointProbe(),
-        bootstrapTarget: BootstrapExecutionTarget = .slurmBatch
+        bootstrapTarget: BootstrapExecutionTarget = .slurmBatch,
+        tunnelController: (any ClusterTunnelControlling)? = nil
     ) throws -> Harness {
         let root = try temporaryDirectory(name)
         let payloadRoot = root.appending(component: "payload")
@@ -260,7 +315,11 @@ struct ClusterLifecycleCoordinatorTests {
         let shell = FakeClusterShell()
         let secrets = FakeSecretStore(
             storedToken.map { ["login.test:8080": $0] } ?? [:])
-        let tunnelController = FakeTunnelController(observation: tunnel)
+        // The test double, unless the test brings a controller of its own
+        // (the real one, over a runner that records). `Harness.tunnel` is
+        // the double either way.
+        let fakeTunnel = FakeTunnelController(observation: tunnel)
+        let tunnelController: any ClusterTunnelControlling = tunnelController ?? fakeTunnel
         let launcher = FakeAuthenticationLauncher()
 
         var configuration = ClusterProvisioningConfiguration()
@@ -281,7 +340,7 @@ struct ClusterLifecycleCoordinatorTests {
 
         return Harness(
             repository: repository, operationStore: operationStore, shell: shell,
-            secrets: secrets, tunnel: tunnelController, launcher: launcher,
+            secrets: secrets, tunnel: fakeTunnel, launcher: launcher,
             coordinator: coordinator, root: root, payloadRoot: payloadRoot,
             manifestBytes: manifestBytes)
     }
@@ -1479,6 +1538,21 @@ struct ClusterLifecycleCoordinatorTests {
                     + "operation store is not writable: "))
         #expect(result.message.contains("site-runtime.json"))
         #expect(failure.reason == result.message)
+        // The file is named by its last component, and never by its path:
+        // not in the message, the reason, the repair, or the step's note.
+        let folder = runtime.deletingLastPathComponent()
+        for path in [
+            runtime.path, folder.path, folder.resolvingSymlinksInPath().path,
+            harness.root.path, harness.root.resolvingSymlinksInPath().path,
+            FileManager.default.homeDirectoryForCurrentUser.path,
+        ] {
+            #expect(!result.message.contains(path), "\(result.message)")
+            #expect(!failure.repairAction.contains(path))
+        }
+        #expect(
+            result.message.hasPrefix(
+                "the registration of http://127.0.0.1:8712 could not be saved: the cluster "
+                    + "operation store is not writable: site-runtime.json: "))
         // The error's own repair, then the command to repeat.
         #expect(
             failure.repairAction.hasPrefix(
@@ -1500,6 +1574,8 @@ struct ClusterLifecycleCoordinatorTests {
         let noted = try #require(record.steps.first { $0.step == .registerConnection })
         #expect(noted.status == .failed)
         #expect(!noted.message.contains("registered http"))
+        #expect(noted.message == result.message)
+        #expect(!noted.message.contains(harness.root.path))
 
         // The cause removed, the next invocation registers the endpoint.
         try FileManager.default.removeItem(at: runtime)
@@ -1509,6 +1585,65 @@ struct ClusterLifecycleCoordinatorTests {
         #expect(
             try harness.repository.site(id: "test-cluster")?.lastEndpoint
                 == "http://127.0.0.1:8712")
+    }
+
+    /// The paths an error names are replaced by last components, the longest
+    /// first, as written and as the system resolves them, and the home
+    /// folder is written `~` wherever else it stands.
+    @Test func aPathInAnErrorIsNamedByItsLastComponent() {
+        let file = URL(filePath: "/var/tmp/steerlab home/site-runtime.json")
+        let folder = file.deletingLastPathComponent()
+        let named = ClusterLifecycleCoordinator.namingByLastComponent(
+            "not writable: \(file.path): no room. The folder \(folder.path) is full, and "
+                + "so is \(file.resolvingSymlinksInPath().path).",
+            files: [folder, file])
+        #expect(
+            named
+                == "not writable: site-runtime.json: no room. The folder steerlab home is "
+                + "full, and so is site-runtime.json.")
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        #expect(
+            ClusterLifecycleCoordinator.namingByLastComponent(
+                "see \(home)/notes.txt", files: [file]) == "see ~/notes.txt")
+        #expect(
+            ClusterLifecycleCoordinator.namingByLastComponent("nothing to name", files: [])
+                == "nothing to name")
+    }
+
+    /// A registration for which nothing was written is not a success. The
+    /// write answers "nothing" where the site's own file is gone, which here
+    /// happens while the step runs: the file is removed as the token is
+    /// read. The answer is the failure, and nothing says "registered".
+    @Test func aRegistrationForWhichNothingWasWrittenIsNotASuccess() async throws {
+        let harness = try makeHarness("registration-nothing-written", tunnel: .up(localPort: 8712))
+        await scriptHealthySite(harness)
+        try seedControllerJob(harness)
+        let siteFile = harness.repository.fileURL(forSite: "test-cluster")
+        #expect(FileManager.default.fileExists(atPath: siteFile.path))
+        await harness.shell.on(".steerlab-token") { _ in
+            try? FileManager.default.removeItem(at: siteFile)
+            return ClusterShellResult(exitCode: 0, lines: [Self.secretToken])
+        }
+
+        let result = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: [],
+            entry: .connect)
+        #expect(result.state == .failed)
+        #expect(result.exitCode == 70)
+        #expect(result.step == .registerConnection)
+        #expect(result.failure?.code == "registerConnectionFailed")
+        #expect(
+            result.message.hasPrefix(
+                "the registration of http://127.0.0.1:8712 could not be saved: "))
+        #expect(!result.message.contains("registered"))
+        #expect(!result.message.contains(harness.root.path))
+        let record = try #require(
+            harness.operationStore.records(forSite: "test-cluster")
+                .first { $0.operationID == result.operationID })
+        #expect(record.state == .failed)
+        let noted = try #require(record.steps.first { $0.step == .registerConnection })
+        #expect(noted.status == .failed)
+        #expect(!noted.message.contains("registered http"))
     }
 
     // MARK: A wait and a boundary are not failures, and answer as they did
@@ -1647,21 +1782,126 @@ struct ClusterLifecycleCoordinatorTests {
         #expect(result.retryAfterSeconds == 15)
         // The local port is the one the forward was given.
         let port = try #require(result.observed.tunnel.localPort)
+        // The forward is up. The layer that says why the plan asks again is
+        // `serverHTTP`, with its reason, and not `tunnel`, which reads `up`.
         #expect(
             result.message
                 == "the tunnelOpen step ran in this invocation and reported success, and "
                 + "the plan made after it asks for the same step again: the forward on "
                 + "127.0.0.1:\(port) is up but the server does not answer behind it — "
-                + "repair the forward [tunnel: up (127.0.0.1:\(port))]")
+                + "repair the forward [serverHTTP: unreachable (no answer)]")
         #expect(result.nextAction?.verb == "cluster connect")
         #expect(
             result.nextAction?.detail
                 == "Run `steerlab-cli cluster connect --site test-cluster` again. A repeat "
-                + "runs the tunnelOpen step again, which opens the forward again. Where a "
-                + "repeat keeps answering this, the step reports a success that the "
-                + "`tunnel` layer does not show: read the layer with `steerlab-cli cluster "
-                + "status --site test-cluster`.")
+                + "runs the tunnelOpen step again, which opens the forward again. The "
+                + "forward is up, and the server behind it does not answer yet. Where a "
+                + "repeat keeps answering this, look at \(Self.lookAtAControllerSite).")
+        let detail = result.nextAction?.detail ?? ""
+        #expect(!detail.contains("`tunnel` layer"))
         #expect(harness.tunnel.openCount == 1)
+    }
+
+    // MARK: An SSH site with a token stored, behind whose forward something else answers
+    //
+    // The observation used to turn every answer that is neither the identity
+    // nor a refusal into `unreachable`, and to drop what answered. The plan
+    // then asked for the forward, the forward opened, the plan asked again,
+    // and the answer was a wait for ever, with words about the `tunnel`
+    // layer, which read `up`. The observation now keeps what answered. The
+    // forward step still settles whose listener it is, and where the forward
+    // is not at fault the registration runs and gives its own failure.
+
+    private static let somethingElseAnswered = HTTPClusterEndpointProbe.result(
+        forFailure: ClusterClient.ClientError.badResponse(404, #"{"detail":"Not Found"}"#))
+
+    /// With the test double for the forward: the answer, under `ensure` and
+    /// under `connect`, three times over.
+    @Test func anSSHSiteWithATokenStoredWhoseServerAnswersAsSomethingElseFails()
+        async throws
+    {
+        for entry in [ClusterLifecycleCoordinator.Entry.ensure, .connect] {
+            let harness = try makeHarness(
+                "mismatch-\(entry.verb)", storedToken: Self.secretToken,
+                tunnel: .up(localPort: 8712),
+                endpoint: FakeEndpointProbe(always: Self.somethingElseAnswered))
+            await scriptHealthySite(harness)
+            try seedControllerJob(harness)
+            let typed = entry == .ensure
+                ? "steerlab-cli cluster ensure --site test-cluster --target connected"
+                : "steerlab-cli cluster connect --site test-cluster"
+
+            for _ in 0..<3 {
+                let result = try await harness.coordinator.ensure(
+                    siteReference: "test-cluster", target: .connected, permissions: [],
+                    entry: entry)
+                // The registration's own failure, at the registration: the
+                // same code and the same repair as on a site reached
+                // directly, with what answered.
+                try expectFailed(
+                    result, harness, step: .registerConnection,
+                    code: "registerConnectionFailed",
+                    message: "the endpoint did not prove its identity (HTTP 404: Not "
+                        + "Found) — an open port is not a connection",
+                    repair: "Find out what answers at http://127.0.0.1:8712: look at "
+                        + "\(Self.lookAtAControllerSite). Then run `\(typed)` again, with "
+                        + "any other option this invocation was given, which reads the "
+                        + "token from the site again and verifies the endpoint with it. A "
+                        + "repeat before the cause is corrected fails the same way.")
+                #expect(result.retryAfterSeconds == nil)
+                // What answered is in the observation too.
+                #expect(
+                    result.observed.serverHTTP
+                        == .identityMismatch(reason: "HTTP 404: Not Found"))
+                #expect(try harness.repository.site(id: "test-cluster")?.lastEndpoint == nil)
+            }
+            // The token was not read from the site again: one is stored.
+            #expect(await harness.shell.callCount(containing: ".steerlab-token") == 0)
+        }
+    }
+
+    /// With the real tunnel controller, over a runner that records every
+    /// command: this command line's own forward is up, and three repeats do
+    /// not open it three times. Nothing is cancelled and nothing is
+    /// installed, where every repeat used to cancel the forward and install
+    /// it again.
+    @Test func threeRepeatsDoNotOpenTheForwardThreeTimes() async throws {
+        let profile = slurmProfile()
+        let port = try #require(profile.preferredLocalPort)
+        for entry in [ClusterLifecycleCoordinator.Entry.ensure, .connect] {
+            let runner = RecordingTunnelRunner(busy: [port])
+            let forwards = MemoryForwards()
+            forwards.records["ssh://login.test:8080"] = ClusterTunnel.ForwardRecord(
+                host: "login.test", proxyJump: nil, localPort: port, targetHost: "c4-12",
+                remotePort: 8080)
+            let probe = FakeEndpointProbe(always: Self.somethingElseAnswered)
+            let harness = try makeHarness(
+                "mismatch-real-\(entry.verb)", storedToken: Self.secretToken,
+                endpoint: probe,
+                tunnelController: SSHClusterTunnelController(
+                    runner: runner, endpoint: probe, forwards: forwards,
+                    appForwards: NoAppForwards()))
+            await scriptHealthySite(harness)
+            try seedControllerJob(harness)
+
+            for _ in 0..<3 {
+                let result = try await harness.coordinator.ensure(
+                    siteReference: "test-cluster", target: .connected, permissions: [],
+                    entry: entry)
+                #expect(result.state == .failed)
+                #expect(result.step == .registerConnection)
+                #expect(result.failure?.code == "registerConnectionFailed")
+                #expect(
+                    result.message
+                        == "the endpoint did not prove its identity (HTTP 404: Not Found) "
+                        + "— an open port is not a connection")
+            }
+            let calls = await runner.calls
+            #expect(calls.filter { $0.contains("forward") }.isEmpty, "\(calls)")
+            #expect(calls.filter { $0.contains("cancel") }.isEmpty, "\(calls)")
+            // The forward is still this command line's own, where it was.
+            #expect(forwards.records["ssh://login.test:8080"]?.localPort == port)
+        }
     }
 
     /// Only that sequence. A step that ran earlier in the invocation, with
@@ -2053,7 +2293,7 @@ struct ClusterLifecycleCoordinatorTests {
     @Test func anEndpointThatAnswersAsSomethingElseIsAFailure() async throws {
         let sites = try await sitesAtTheRegistration(
             "identity-other",
-            endpoint: FakeEndpointProbe(answersAsSomethingElse: "HTTP 502: Bad Gateway"))
+            endpoint: FakeEndpointProbe(answersAsSomethingElse: "HTTP 404: Not Found"))
         for (harness, endpoint, lookAt) in sites {
             let ssh = endpoint.hasSuffix(":8712")
             let result = try await harness.coordinator.ensure(
@@ -2062,7 +2302,7 @@ struct ClusterLifecycleCoordinatorTests {
             try expectFailed(
                 result, harness, step: .registerConnection,
                 code: "registerConnectionFailed",
-                message: "the endpoint did not prove its identity (HTTP 502: Bad Gateway) "
+                message: "the endpoint did not prove its identity (HTTP 404: Not Found) "
                     + "— an open port is not a connection",
                 repair: "Find out what answers at \(endpoint): look at \(lookAt). Then run "
                     + "`steerlab-cli cluster connect --site test-cluster` again, with any "
@@ -2076,40 +2316,81 @@ struct ClusterLifecycleCoordinatorTests {
         }
     }
 
-    /// What the probe makes of each way it can fail to get the engine's
-    /// description: a refusal of the token, an HTTP answer that is something
-    /// else, and no HTTP answer at all. No socket is opened.
-    @Test func theProbeTellsAnHTTPAnswerFromNoAnswer() {
+    /// The one sorting of a probe that did not get the engine's description
+    /// of itself: a token matter, something waiting may change, something
+    /// else that answered, and the URL. No socket is opened.
+    @Test func theProbeSortsEachWayItCanFailToProveTheIdentity() {
         typealias Probe = HTTPClusterEndpointProbe
-        for code in [401, 403] {
-            let refused = Probe.result(
-                forFailure: ClusterClient.ClientError.badResponse(code, "no"))
-            #expect(refused.authFailed)
-            #expect(!refused.reachable)
-            #expect(!refused.answeredOverHTTP)
+        func refused(_ code: Int, _ body: String, token: String? = nil)
+            -> ClusterEndpointProbeResult
+        {
+            Probe.result(
+                forFailure: ClusterClient.ClientError.badResponse(code, body), token: token)
         }
-        let gateway = Probe.result(
-            forFailure: ClusterClient.ClientError.badResponse(
-                502, "<html>\n  <head><title>502 Bad Gateway</title></head>\n</html>\n"))
-        #expect(gateway.answeredOverHTTP)
-        #expect(!gateway.reachable)
-        #expect(!gateway.authFailed)
-        // One line, whatever the body's own lines.
+        let enginesOwn = #"{"detail": "STEERLAB_AUTH_TOKEN is not configured"}"#
+        let gatewaysPage = "<html>\n  <head><title>Bad Gateway</title></head>\n</html>\n"
+
+        // A token matter is HTTP 401, and nothing else.
+        let unauthorized = refused(401, #"{"detail": "missing or invalid bearer token"}"#)
+        #expect(unauthorized.failureClass == .tokenRefused)
+        #expect(unauthorized.authFailed)
+        #expect(unauthorized.httpStatus == 401)
+        #expect(unauthorized.detail == nil)
+
+        // A 403 is a refusal that is not about the token. It still counts as
+        // a server that answered (`authFailed`), and is sorted as something
+        // else that answered, with what it said.
+        let forbidden = refused(403, #"{"detail": "non-loopback Host header refused"}"#)
+        #expect(forbidden.failureClass == .answeredAsSomethingElse)
+        #expect(forbidden.authFailed)
+        #expect(forbidden.httpStatus == 403)
+        #expect(forbidden.detail == "HTTP 403: non-loopback Host header refused")
+        #expect(refused(403, gatewaysPage).failureClass == .answeredAsSomethingElse)
+
+        // A gateway whose server is not there yet: waiting may change it.
+        for code in [502, 504] {
+            let gateway = refused(code, gatewaysPage)
+            #expect(gateway.failureClass == .mayChangeByWaiting)
+            #expect(!gateway.authFailed)
+            #expect(gateway.httpStatus == code)
+            // One line, whatever the body's own lines.
+            #expect(
+                gateway.detail
+                    == "HTTP \(code): <html> <head><title>Bad Gateway</title></head> </html>")
+            // Even with the engine's kind of body: these two are a gateway's.
+            #expect(refused(code, enginesOwn).failureClass == .mayChangeByWaiting)
+        }
+        // A 503 is a gateway's too, unless its body is the engine's own.
+        #expect(refused(503, gatewaysPage).failureClass == .mayChangeByWaiting)
+        #expect(refused(503, "").failureClass == .mayChangeByWaiting)
+        #expect(refused(503, #"{"error": "upstream"}"#).failureClass == .mayChangeByWaiting)
         #expect(
-            gateway.detail
-                == "HTTP 502: <html> <head><title>502 Bad Gateway</title></head> </html>")
-        let empty = Probe.result(forFailure: ClusterClient.ClientError.badResponse(500, ""))
-        #expect(empty.answeredOverHTTP)
-        #expect(empty.detail == "HTTP 500")
-        // A body with the shape of a credential is not quoted.
-        let leaking = Probe.result(
-            forFailure: ClusterClient.ClientError.badResponse(
-                500, "STEERLAB_AUTH_TOKEN=\(Self.secretToken)"))
-        #expect(leaking.answeredOverHTTP)
-        #expect(leaking.detail == "HTTP 500")
-        let long = Probe.result(
-            forFailure: ClusterClient.ClientError.badResponse(
-                500, String(repeating: "no ", count: 200)))
+            refused(503, #"{"detail": "x", "other": 1}"#).failureClass == .mayChangeByWaiting)
+        let notConfigured = refused(503, enginesOwn)
+        #expect(notConfigured.failureClass == .answeredAsSomethingElse)
+        // The engine's detail is quoted: it says what is not configured.
+        #expect(notConfigured.detail == "HTTP 503: STEERLAB_AUTH_TOKEN is not configured")
+
+        // Any other status does not change by waiting.
+        for code in [400, 404, 405, 500, 501] {
+            #expect(refused(code, "no").failureClass == .answeredAsSomethingElse)
+            #expect(refused(code, "no").httpStatus == code)
+            #expect(!refused(code, "no").authFailed)
+        }
+        #expect(refused(404, #"{"detail":"Not Found"}"#).detail == "HTTP 404: Not Found")
+        #expect(refused(500, "").detail == "HTTP 500")
+
+        // What is not quoted: a body that holds the token the probe sent,
+        // whatever its shape, and a body with the shape of a credential.
+        let chosen = "opensesame"
+        #expect(refused(500, "you sent \(chosen)", token: chosen).detail == "HTTP 500")
+        #expect(
+            refused(500, #"{"detail": "bad token \#(chosen)"}"#, token: chosen).detail
+                == "HTTP 500")
+        #expect(refused(500, "you sent \(chosen)").detail == "HTTP 500: you sent \(chosen)")
+        #expect(
+            refused(500, "STEERLAB_AUTH_TOKEN=\(Self.secretToken)").detail == "HTTP 500")
+        let long = refused(500, String(repeating: "no ", count: 200))
         #expect(long.detail?.count == "HTTP 500: ".count + Probe.quotedBodyLimit + 1)
         #expect(long.detail?.hasSuffix("…") == true)
 
@@ -2117,24 +2398,174 @@ struct ClusterLifecycleCoordinatorTests {
         let page = Probe.result(
             forFailure: DecodingError.dataCorrupted(
                 .init(codingPath: [], debugDescription: "not JSON")))
-        #expect(page.answeredOverHTTP)
+        #expect(page.failureClass == .answeredAsSomethingElse)
         #expect(!page.reachable)
         #expect(!page.authFailed)
+        #expect(page.httpStatus == nil)
         #expect(
             page.detail
                 == "an HTTP answer that is not a SteerLab server's description of itself")
 
-        // Nothing answered over HTTP.
+        // The URL: a host name that cannot be found or resolved, a secure
+        // connection or a certificate that was not accepted, a URL that
+        // cannot be used.
+        for code in [
+            URLError.Code.cannotFindHost, .dnsLookupFailed, .secureConnectionFailed,
+            .serverCertificateUntrusted, .serverCertificateHasBadDate,
+            .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid,
+            .clientCertificateRejected, .clientCertificateRequired,
+            .appTransportSecurityRequiresSecureConnection, .badURL, .unsupportedURL,
+        ] {
+            let url = Probe.result(forFailure: URLError(code))
+            #expect(url.failureClass == .urlCannotBeUsed, "\(code)")
+            #expect(!url.authFailed)
+            #expect(url.detail?.isEmpty == false)
+        }
+        #expect(
+            Probe.result(forFailure: ClusterClient.ClientError.badURL).failureClass
+                == .urlCannotBeUsed)
+
+        // Nothing answered at the connection: waiting may change it.
         for code in [
             URLError.Code.cannotConnectToHost, .timedOut, .networkConnectionLost,
-            .cannotFindHost, .badServerResponse,
+            .notConnectedToInternet, .badServerResponse,
         ] {
             let none = Probe.result(forFailure: URLError(code))
-            #expect(!none.answeredOverHTTP)
+            #expect(none.failureClass == .mayChangeByWaiting, "\(code)")
             #expect(!none.reachable)
             #expect(!none.authFailed)
+            #expect(none.httpStatus == nil)
             #expect(none.detail?.isEmpty == false)
         }
+
+        // A result that names no class, as a conformer other than the live
+        // probe makes: a refusal is a token matter, anything else may change
+        // by waiting, and a probe that reached the server has no class.
+        #expect(
+            ClusterEndpointProbeResult(reachable: false, authFailed: true).failureClass
+                == .tokenRefused)
+        #expect(
+            ClusterEndpointProbeResult(reachable: false, detail: "x").failureClass
+                == .mayChangeByWaiting)
+        #expect(ClusterEndpointProbeResult(reachable: true).failureClass == nil)
+    }
+
+    /// The registration's answer for each class, on a site reached directly,
+    /// with the live probe's own sorting of each error. A 502, a 504, and a
+    /// gateway's 503 are the wait. The engine's own 503, a 403 with or
+    /// without a token stored, and a host name that cannot be found are the
+    /// failure, each with what answered.
+    @Test func theRegistrationAnswersEachClassOfAProbeThatDidNotProveTheIdentity()
+        async throws
+    {
+        typealias Probe = HTTPClusterEndpointProbe
+        func site(
+            _ name: String, _ error: any Error, storedToken: Bool = true
+        ) throws -> Harness {
+            let harness = try makeHarness(
+                name, profile: Self.directProfile,
+                endpoint: FakeEndpointProbe(
+                    always: Probe.result(
+                        forFailure: error, token: storedToken ? Self.secretToken : nil)))
+            if storedToken {
+                try harness.secrets.store(Self.secretToken, forKey: "127.0.0.1:8080")
+            }
+            return harness
+        }
+        func connect(_ harness: Harness) async throws -> ClusterLifecycleResult {
+            try await harness.coordinator.ensure(
+                siteReference: "test-cluster", target: .connected, permissions: [],
+                entry: .connect)
+        }
+        let page = "<html><body>the server is starting</body></html>"
+        let again = "Then run `steerlab-cli cluster connect --site test-cluster` again, "
+            + "with any other option this invocation was given, which verifies the "
+            + "endpoint again. A repeat before the cause is corrected fails the same way."
+
+        // The wait: a gateway whose server is not there yet.
+        let waits: [(String, any Error, String)] = [
+            ("class-502", ClusterClient.ClientError.badResponse(502, "Bad Gateway"),
+                "HTTP 502: Bad Gateway"),
+            ("class-504", ClusterClient.ClientError.badResponse(504, "Gateway Timeout"),
+                "HTTP 504: Gateway Timeout"),
+            ("class-503-gateway", ClusterClient.ClientError.badResponse(503, page),
+                "HTTP 503: \(page)"),
+        ]
+        for (name, error, said) in waits {
+            let harness = try site(name, error)
+            let result = try await connect(harness)
+            expectNoFailure(result, state: .degraded, exit: 13, step: .registerConnection)
+            #expect(result.retryAfterSeconds == 15)
+            #expect(
+                result.message
+                    == "the server at http://127.0.0.1:8080 did not answer (\(said)), and "
+                    + "may still be starting")
+        }
+
+        // The failure: the engine's own 503, whose detail says what is not
+        // configured.
+        let engine = try site(
+            "class-503-engine",
+            ClusterClient.ClientError.badResponse(
+                503, #"{"detail": "STEERLAB_AUTH_TOKEN is not configured"}"#))
+        try expectFailed(
+            try await connect(engine), engine, step: .registerConnection,
+            code: "registerConnectionFailed",
+            message: "the endpoint did not prove its identity (HTTP 503: "
+                + "STEERLAB_AUTH_TOKEN is not configured) — an open port is not a "
+                + "connection",
+            repair: "Find out what answers at http://127.0.0.1:8080: look at "
+                + "\(Self.lookAtADirectSite). " + again)
+
+        // A 403 is not a token matter, with a token stored and without one:
+        // the body is quoted, the token is not called rejected, and no one is
+        // told to save a token.
+        for stored in [true, false] {
+            let harness = try site(
+                "class-403-\(stored)",
+                ClusterClient.ClientError.badResponse(
+                    403, #"{"detail": "non-loopback Host header refused"}"#),
+                storedToken: stored)
+            let result = try await connect(harness)
+            try expectFailed(
+                result, harness, step: .registerConnection,
+                code: "registerConnectionFailed",
+                message: "the endpoint did not prove its identity (HTTP 403: non-loopback "
+                    + "Host header refused) — an open port is not a connection",
+                repair: "Find out what answers at http://127.0.0.1:8080: look at "
+                    + "\(Self.lookAtADirectSite). " + again)
+            #expect(!result.message.contains("rejected"))
+            let repair = result.failure?.repairAction ?? ""
+            #expect(!repair.contains("bearer token"))
+        }
+
+        // A host name that cannot be found: the URL, and waiting does not
+        // change it.
+        let unknown = URLError(.cannotFindHost)
+        let host = try site("class-host", unknown)
+        try expectFailed(
+            try await connect(host), host, step: .registerConnection,
+            code: "registerConnectionFailed",
+            message: "the endpoint at http://127.0.0.1:8080 cannot be reached as it is "
+                + "written (\(unknown.localizedDescription)), and waiting does not change "
+                + "that",
+            repair: "Look at the URL in the site profile, which `steerlab-cli cluster "
+                + "sites show --site test-cluster` prints. The message says what is wrong "
+                + "with it: a host name that cannot be found, or a secure connection or a "
+                + "certificate that was not accepted. Correct the URL in the profile, or "
+                + "the certificate of the server at it. " + again)
+
+        // HTTP 401 is the token matter, as it was: with none stored a person
+        // is needed, and with one stored it was refused.
+        let unauthorized = ClusterClient.ClientError.badResponse(401, "no")
+        let none = try site("class-401-none", unauthorized, storedToken: false)
+        expectNoFailure(
+            try await connect(none), state: .needsHumanAuthentication, exit: 10,
+            step: .registerConnection)
+        let wrong = try site("class-401-stored", unauthorized)
+        #expect(
+            try await connect(wrong).message
+                == "the endpoint rejected the stored bearer token")
     }
 
     /// A site reached directly, whose server asks for a token.
@@ -2142,6 +2573,11 @@ struct ClusterLifecycleCoordinatorTests {
         name: "Test Cluster",
         transport: .direct(baseURL: URL(string: "http://127.0.0.1:8080")!),
         topology: .externalServer)
+
+    /// What the answer says of the Keychain's own prompt.
+    private static let theKeychainAsks =
+        "macOS asks before a program other than the one that saved a token may read it, "
+        + "with the Keychain's own prompt, and a person has to allow it"
 
     /// Where the Mac app takes a token for the site, as its menu labels it.
     private static let inTheApp =
@@ -2183,8 +2619,11 @@ struct ClusterLifecycleCoordinatorTests {
                         requiresHuman: true,
                         detail: "Save the server's token for this site in the Mac app, "
                             + "which keeps it in the Keychain where this command reads "
-                            + "it: \(Self.inTheApp). Then run `\(again)` again. This "
-                            + "command line has no verb that stores a token."))
+                            + "it: \(Self.inTheApp). Pressing Connect also makes this "
+                            + "server the app's active machine. Then run `\(again)` "
+                            + "again from a terminal a person is at: "
+                            + "\(Self.theKeychainAsks). This command line has no verb "
+                            + "that stores a token."))
             #expect(!result.tokenAvailable)
             let record = try #require(
                 harness.operationStore.records(forSite: "test-cluster")
@@ -2225,11 +2664,35 @@ struct ClusterLifecycleCoordinatorTests {
             result.nextAction
                 == .init(
                     verb: "cluster ensure", requiresHuman: true,
-                    detail: "Allow the read when the Keychain asks, then run "
-                        + "`steerlab-cli cluster ensure --site test-cluster --target "
-                        + "connected` again. Where it does not ask, save the server's "
-                        + "token again in the Mac app: \(Self.inTheApp). This command "
-                        + "line has no verb that stores a token."))
+                    detail: "Run `steerlab-cli cluster ensure --site test-cluster "
+                        + "--target connected` again from a terminal a person is at, and "
+                        + "allow the read when the Keychain asks: "
+                        + "\(Self.theKeychainAsks). This command line has no verb that "
+                        + "stores a token."))
+        // Saving the token again in the app would not help: the new item
+        // would be the app's again. The answer does not say to.
+        let detail = result.nextAction?.detail ?? ""
+        #expect(!detail.contains("Mac app"))
+        #expect(!detail.contains("Compute menu"))
+    }
+
+    /// The name the answer tells a person to look for is the one the app's
+    /// menu shows, which is the app entry's. For every record the registry
+    /// loads the two are the same, because a record's name is its profile's.
+    /// A record whose own name is its address (as an older store kept them)
+    /// shows in the app under the profile's name, and that is the name the
+    /// answer gives.
+    @Test func theNameInTheAnswerIsTheOneTheAppsMenuShows() {
+        let record = ClusterSiteRecord(
+            id: "test-cluster", displayName: "127.0.0.1:8080",
+            profile: Self.directProfile, createdAt: Date(timeIntervalSince1970: 900),
+            updatedAt: Date(timeIntervalSince1970: 900))
+        #expect(ClusterConnectionStore.entry(for: record).name == "Test Cluster")
+        let stop = ClusterLifecycleCoordinator.tokenNeeded(
+            site: record, endpoint: "http://127.0.0.1:8080", storedButUnread: false)
+        let detail = stop.detail("steerlab-cli cluster connect --site test-cluster")
+        #expect(detail.contains("select “Test Cluster”, choose Edit “Test Cluster”…"))
+        #expect(!detail.contains("“127.0.0.1:8080”"))
     }
 
     /// The act the answer names is saving the token in the Mac app, and it

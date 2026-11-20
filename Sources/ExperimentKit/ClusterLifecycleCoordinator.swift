@@ -204,38 +204,54 @@ public actor ClusterLifecycleCoordinator {
             }
             if !next.isPermitted(by: permissions) { lastStep = next.step; break }
             if next.step == .controllerWait { lastStep = next.step; break }
-            guard executed.insert(next.step).inserted else {
+            // The step to take: the plan's next one, unless it already ran in
+            // this invocation. A step is never run twice.
+            var step = next.step
+            if !executed.insert(step).inserted {
                 // The transition ran and the layer still is not satisfied:
                 // report the honest state rather than looping.
-                if lastStep == next.step {
-                    // It is the step that just ran, and it reported success
-                    // (one that did not has already ended the loop). The
-                    // plan alone would answer `planned`, exit 0, and say
-                    // nothing of the step having run. Only this sequence: a
-                    // step that ran earlier, with other steps since, answers
-                    // as the plan does.
-                    //
+                guard lastStep == step else {
+                    // It ran earlier, with other steps since: the plan's
+                    // answer.
+                    lastStep = step
+                    break
+                }
+                // It is the step that just ran, and it reported success (one
+                // that did not has already ended the loop). The plan alone
+                // would answer `planned`, exit 0, and say nothing of the step
+                // having run.
+                if let onward = registrationBehindAForwardThatIsNotAtFault(
+                    next, observed: observed, plan: plan, executed: executed)
+                {
+                    // The forward step reported the forward good, and is
+                    // asked for again because what answers behind the forward
+                    // is not this site's server. Opening the forward again
+                    // cannot change that. The registration asks the endpoint
+                    // itself, with the token, and its answer is the one that
+                    // is true of this: a failure that says what answered.
+                    step = onward
+                    executed.insert(step)
+                } else {
                     // For most steps this is a wait. For the two whose every
                     // run costs a scheduler job (or a whole bootstrap) it is
                     // a failure: an interval tells an unattended caller to
                     // repeat, and each repeat would spend another job for as
                     // long as the layer stays as it is. A person looks first.
-                    if Self.spendsAJobOnEveryRun(next.step) {
+                    if Self.spendsAJobOnEveryRun(step) {
                         stepFailure = askedForAgainAfterAJob(
                             next, site: currentSite, observed: observed, record: record,
                             followedJobNote: followedJobNote)
                     } else {
                         stepStop = askedForAgain(next, site: currentSite, observed: observed)
                     }
+                    break
                 }
-                lastStep = next.step
-                break
             }
 
             let outcome = await execute(
-                next.step, site: currentSite, observed: observed, record: &record)
+                step, site: currentSite, observed: observed, record: &record)
             changed = changed || outcome.changed
-            lastStep = next.step
+            lastStep = step
             if let updated = outcome.site { currentSite = updated }
             try? operationStore.save(record)
             if let note = outcome.followedJobNote { followedJobNote = note }
@@ -261,7 +277,7 @@ public actor ClusterLifecycleCoordinator {
                 // the result kept the observation made BEFORE the step. No
                 // new remote command: the answer is the one the step just
                 // recorded.
-                if next.step == .validate,
+                if step == .validate,
                     recordedValidationProfileHash == currentSite.profileHash
                 {
                     observed.profileValidation = recordedValidation
@@ -349,7 +365,7 @@ public actor ClusterLifecycleCoordinator {
     /// Where a step stopped without failing, in the step's own words, where
     /// the plan's words would not be true of it. The plan was made before
     /// the step ran, and would answer `planned`, exit 0, "repeat this".
-    private struct StepStop {
+    struct StepStop {
         /// `needsHumanAuthentication` for an act only a person can take, or
         /// `degraded` for a wait.
         var state: ClusterLifecycleState
@@ -364,7 +380,7 @@ public actor ClusterLifecycleCoordinator {
 
         /// The answer as `result` carries it. The next action is always
         /// "repeat the command that was typed".
-        func answer(verb: String, again: String) -> StopAnswer {
+        fileprivate func answer(verb: String, again: String) -> StopAnswer {
             StopAnswer(
                 state: state, message: message, retryAfterSeconds: retryAfterSeconds,
                 nextAction: .init(
@@ -373,7 +389,7 @@ public actor ClusterLifecycleCoordinator {
     }
 
     /// A `StepStop` with its command filled in.
-    private struct StopAnswer {
+    fileprivate struct StopAnswer {
         var state: ClusterLifecycleState
         var message: String
         var retryAfterSeconds: Int?
@@ -447,6 +463,27 @@ public actor ClusterLifecycleCoordinator {
             for: step, site: site,
             submitsAJob: ClusterProvisioningOperations
                 .looksForAPendingBootstrapJob(configuration))
+        if step == .tunnelOpen, case .up = observed.tunnel,
+            case .unreachable(let reason) = observed.serverHTTP
+        {
+            // The forward is up, and the step did what it reports. What is
+            // not there yet is the server behind it, so the layer that says
+            // why is `serverHTTP`, with its reason, and not `tunnel`, which
+            // reads `up`.
+            let lookAt = Self.whereTheServerIsLookedAt(site: site)
+            return StepStop(
+                state: .degraded,
+                message: "the \(step.rawValue) step ran in this invocation and reported "
+                    + "success, and the plan made after it asks for the same step "
+                    + "again: \(next.reason) [serverHTTP: unreachable (\(reason))]",
+                retryAfterSeconds: 15,
+                detail: { again in
+                    "Run `\(again)` again. A repeat runs the \(step.rawValue) step "
+                        + "again, which \(repeats). The forward is up, and the server "
+                        + "behind it does not answer yet. Where a repeat keeps "
+                        + "answering this, look at \(lookAt)."
+                })
+        }
         return StepStop(
             state: .degraded,
             message: askedForAgainSentence(next, observed: observed, job: nil),
@@ -457,6 +494,27 @@ public actor ClusterLifecycleCoordinator {
                     + "reports a success that the `\(layer)` layer does not show: read "
                     + "the layer with `steerlab-cli cluster status --site \(site.id)`."
             })
+    }
+
+    /// The registration step, where it is the step to take in place of a
+    /// forward step that is asked for again and is not at fault.
+    ///
+    /// That is: the step asked for again is `tunnelOpen`, the forward reads
+    /// `up`, what answers behind it was sorted as something else that
+    /// answered (waiting does not change it, `ClusterEndpointProbeFailure`),
+    /// and the registration has not run in this invocation and is still to
+    /// do. Nil in every other case, and then the forward step's own answer
+    /// stands.
+    private func registrationBehindAForwardThatIsNotAtFault(
+        _ next: ClusterLifecycleTransition, observed: ClusterObservedState,
+        plan: ClusterLifecyclePlan, executed: Set<ClusterLifecycleStep>
+    ) -> ClusterLifecycleStep? {
+        guard next.step == .tunnelOpen, case .up = observed.tunnel,
+            case .identityMismatch = observed.serverHTTP,
+            !executed.contains(.registerConnection),
+            plan.remaining.contains(where: { $0.step == .registerConnection })
+        else { return nil }
+        return .registerConnection
     }
 
     /// The sentence both answers of a step that is asked for again begin
@@ -976,8 +1034,7 @@ public actor ClusterLifecycleCoordinator {
                     ? StepFailure(
                         step: step, code: Self.failedCode(for: step),
                         message: outcome.message,
-                        repair: outcome.appForward == .pointsElsewhere
-                            ? ClusterTunnelOpenOutcome.closeTheAppForward : nil,
+                        repair: outcome.appForward?.actInTheApp,
                         exitCode: outcome.commandExitCode ?? 0)
                     : nil)
 
@@ -1028,36 +1085,39 @@ public actor ClusterLifecycleCoordinator {
             let verification = await endpointProbe.probe(
                 baseURL: baseURL, token: storedToken)
             guard verification.reachable else {
-                if verification.authFailed, storedToken == nil {
-                    // The server asks for a token and this Mac has none to
-                    // show it. That is not a token that was refused, and
-                    // nothing changes by waiting: a person has to put the
-                    // token where this command reads it.
+                // One sorting of a probe that did not prove the endpoint's
+                // identity (`ClusterEndpointProbeFailure`), and one answer
+                // for each class.
+                let endpoint = baseURL.absoluteString
+                switch verification.failureClass ?? .mayChangeByWaiting {
+                case .tokenRefused where storedToken == nil:
+                    // HTTP 401, and this Mac has no token to show. That is
+                    // not a token that was refused, and nothing changes by
+                    // waiting: a person has to put the token where this
+                    // command reads it.
                     let stop = Self.tokenNeeded(
-                        site: site, endpoint: baseURL.absoluteString,
+                        site: site, endpoint: endpoint,
                         storedButUnread: secrets.hasToken(forKey: site.tokenKey))
                     record.note(step: step, status: .failed, message: stop.message, now: now())
                     return ExecutionOutcome(succeeded: false, changed: false, stop: stop)
-                }
-                if verification.authFailed {
-                    // A server that answered and refused a token that IS
-                    // stored has failed the step. On an SSH site that token
-                    // was read from the site in this step where the stored
-                    // one was missing or had been rejected, so a repeat
-                    // reads the same one.
+                case .tokenRefused:
+                    // HTTP 401 for a token that IS stored: the step has
+                    // failed. On an SSH site that token was read from the
+                    // site in this step where the stored one was missing or
+                    // had been rejected, so a repeat reads the same one.
                     let message = "the endpoint rejected the stored bearer token"
                     record.note(step: step, status: .failed, message: message, now: now())
                     return ExecutionOutcome(
                         succeeded: false, changed: false, site: nil,
                         failure: StepFailure(
                             step: step, code: Self.failedCode(for: step), message: message))
-                }
-                if verification.answeredOverHTTP {
-                    // Something answered over HTTP, and it is not this
-                    // server in working order: a server error, or a page
-                    // from something else that holds the port. That does not
-                    // change by waiting, so it is a failure, and its repair
-                    // says where to look.
+                case .answeredAsSomethingElse:
+                    // Something answered, and it is not this server in
+                    // working order: a refusal that is not about the token
+                    // (HTTP 403), a server error, the engine's own 503, or a
+                    // page from something else that holds the port. That
+                    // does not change by waiting, so it is a failure, with
+                    // what answered, and its repair says where to look.
                     let message = "the endpoint did not prove its identity "
                         + "(\(verification.detail ?? "no answer")) — an open port "
                         + "is not a connection"
@@ -1066,18 +1126,34 @@ public actor ClusterLifecycleCoordinator {
                         succeeded: false, changed: false, site: nil,
                         failure: StepFailure(
                             step: step, code: Self.failedCode(for: step), message: message,
-                            repair: "Find out what answers at "
-                                + "\(baseURL.absoluteString): look at "
+                            repair: "Find out what answers at \(endpoint): look at "
                                 + Self.whereTheServerIsLookedAt(site: site)))
+                case .urlCannotBeUsed:
+                    // The host name cannot be found, or the secure
+                    // connection or its certificate was not accepted. Waiting
+                    // does not change that either, and what there is to look
+                    // at is the URL.
+                    let message = "the endpoint at \(endpoint) cannot be reached as it is "
+                        + "written (\(verification.detail ?? "no answer")), and waiting "
+                        + "does not change that"
+                    record.note(step: step, status: .failed, message: message, now: now())
+                    return ExecutionOutcome(
+                        succeeded: false, changed: false, site: nil,
+                        failure: StepFailure(
+                            step: step, code: Self.failedCode(for: step), message: message,
+                            repair: Self.whereTheURLIsCorrected(site: site)))
+                case .mayChangeByWaiting:
+                    // Nothing answered at the connection (refused, timed out,
+                    // reset), or a gateway said that the server behind it is
+                    // not there yet (HTTP 502, 504, and a 503 that is not the
+                    // engine's own). A server that has just been started
+                    // answers like this until it listens, so this is a wait,
+                    // with its own interval.
+                    let stop = Self.serverNotAnsweringYet(
+                        site: site, endpoint: endpoint, said: verification.detail)
+                    record.note(step: step, status: .failed, message: stop.message, now: now())
+                    return ExecutionOutcome(succeeded: false, changed: false, stop: stop)
                 }
-                // Nothing answered over HTTP: refused, timed out, reset. A
-                // server that has just been started answers like this until
-                // it listens, so this is a wait, with its own interval.
-                let stop = Self.serverNotAnsweringYet(
-                    site: site, endpoint: baseURL.absoluteString,
-                    said: verification.detail)
-                record.note(step: step, status: .failed, message: stop.message, now: now())
-                return ExecutionOutcome(succeeded: false, changed: false, stop: stop)
             }
             let build = verification.serverBuild.flatMap { $0.isEmpty ? nil : $0 }
             // 3. Update THE ONE saved registration (never add a second). A
@@ -1098,8 +1174,20 @@ public actor ClusterLifecycleCoordinator {
                 updated = saved
             } catch {
                 let refusal = error as? ClusterLifecycleError
+                // The error names the file it could not write by its whole
+                // path, which on a real Mac is a path under the home folder.
+                // An answer goes into an envelope, a record, and a log, so
+                // the file is named by its last component and never by the
+                // path.
                 let message = "the registration of \(endpoint) could not be saved: "
-                    + (refusal?.errorDescription ?? error.localizedDescription)
+                    + Self.namingByLastComponent(
+                        refusal?.errorDescription ?? error.localizedDescription,
+                        files: [
+                            repository.runtime.fileURL,
+                            repository.fileURL(forSite: site.id),
+                            repository.runtime.fileURL.deletingLastPathComponent(),
+                            repository.directoryURL,
+                        ])
                 record.note(step: step, status: .failed, message: message, now: now())
                 return ExecutionOutcome(
                     succeeded: false, changed: false, site: nil,
@@ -1128,18 +1216,24 @@ public actor ClusterLifecycleCoordinator {
     /// `ClusterSiteRecord.tokenKey` are the same key for one site, which a
     /// test pins), and this command line has no verb that stores a token.
     ///
+    /// Two things the detail says because the act has them. Pressing Connect
+    /// in the app's editor saves the token and also makes that server the
+    /// app's active machine (`ServerEditorView.saveAndConnect`). And a token
+    /// the app saved is read here by another program, so the first read may
+    /// bring up the Keychain's own prompt (`ClusterTokenStore.presence` says
+    /// why), which only a person at the Mac can allow.
+    ///
     /// `storedButUnread`: the Keychain holds an item for the site and the
     /// read of it gave nothing (a read that was not allowed). "None is
-    /// stored" would not be true of that, so it is said as it is.
-    private static func tokenNeeded(
+    /// stored" would not be true of that, so it is said as it is. Saving the
+    /// token again in the app would not help: the new item would be the
+    /// app's again. What helps is a person allowing the read.
+    static func tokenNeeded(
         site: ClusterSiteRecord, endpoint: String, storedButUnread: Bool
     ) -> StepStop {
-        // The name as the app's menu shows it, which is not always the
-        // record's own (the app gives a nameless entry the profile's name).
-        let name = ClusterConnectionStore.entry(for: site).name
-        let inTheApp =
-            "in the Compute menu select “\(name)”, choose Edit “\(name)”… in the "
-            + "same menu, enter the token in the “bearer token” field, and press Connect"
+        let theKeychainAsks = "macOS asks before a program other than the one that "
+            + "saved a token may read it, with the Keychain's own prompt, and a person "
+            + "has to allow it"
         if storedButUnread {
             return StepStop(
                 state: .needsHumanAuthentication,
@@ -1147,12 +1241,17 @@ public actor ClusterLifecycleCoordinator {
                     + "stored for this site on this Mac could not be read from the Keychain",
                 retryAfterSeconds: nil, requiresHuman: true,
                 detail: { again in
-                    "Allow the read when the Keychain asks, then run `\(again)` again. "
-                        + "Where it does not ask, save the server's token again in the "
-                        + "Mac app: \(inTheApp). This command line has no verb that "
-                        + "stores a token."
+                    "Run `\(again)` again from a terminal a person is at, and allow the "
+                        + "read when the Keychain asks: \(theKeychainAsks). This command "
+                        + "line has no verb that stores a token."
                 })
         }
+        // The name as the app's menu shows it, which is not always the
+        // record's own (the app gives a nameless entry the profile's name).
+        let name = ClusterConnectionStore.entry(for: site).name
+        let inTheApp =
+            "in the Compute menu select “\(name)”, choose Edit “\(name)”… in the "
+            + "same menu, enter the token in the “bearer token” field, and press Connect"
         return StepStop(
             state: .needsHumanAuthentication,
             message: "the server at \(endpoint) asks for a bearer token, and none is "
@@ -1160,9 +1259,37 @@ public actor ClusterLifecycleCoordinator {
             retryAfterSeconds: nil, requiresHuman: true,
             detail: { again in
                 "Save the server's token for this site in the Mac app, which keeps it "
-                    + "in the Keychain where this command reads it: \(inTheApp). Then run "
-                    + "`\(again)` again. This command line has no verb that stores a token."
+                    + "in the Keychain where this command reads it: \(inTheApp). "
+                    + "Pressing Connect also makes this server the app's active "
+                    + "machine. Then run `\(again)` again from a terminal a person is "
+                    + "at: \(theKeychainAsks). This command line has no verb that "
+                    + "stores a token."
             })
+    }
+
+    /// `text` with each of `files` named by its last path component where
+    /// the text gives its whole path, and with the home folder, wherever
+    /// else it stands, written `~`. A path is looked for as it is written
+    /// and as the system resolves it (`/private/var/…` for `/var/…`), and
+    /// the longest is replaced first, so that a file is not left as its
+    /// folder's name and its own.
+    static func namingByLastComponent(_ text: String, files: [URL]) -> String {
+        var names: [String: String] = [:]
+        for file in files {
+            let name = file.lastPathComponent
+            for path in [
+                file.path, file.standardizedFileURL.path, file.resolvingSymlinksInPath().path,
+            ] where path.count > 1 {
+                names[path] = name
+            }
+        }
+        var out = text
+        for (path, name) in names.sorted(by: { $0.key.count > $1.key.count }) {
+            out = out.replacingOccurrences(of: path, with: name)
+        }
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        if home.count > 1 { out = out.replacingOccurrences(of: home, with: "~") }
+        return out
     }
 
     /// What to look at where a site's server does not answer as itself: the
@@ -1184,6 +1311,21 @@ public actor ClusterLifecycleCoordinator {
         return "\(status), which shows the `controller`, `tunnel`, and `serverHTTP` "
             + "layers, and `steerlab-cli cluster controller logs --site \(site.id)`, "
             + "which shows what the server wrote"
+    }
+
+    /// What to look at where the URL itself cannot be used: the start of a
+    /// repair. A site reached directly has its URL in the site profile. An
+    /// SSH site's endpoint is the local end of its forward, so the places to
+    /// look are the usual ones.
+    private static func whereTheURLIsCorrected(site: ClusterSiteRecord) -> String {
+        guard !site.profile.isSSHTransport else {
+            return "Look at " + whereTheServerIsLookedAt(site: site)
+        }
+        return "Look at the URL in the site profile, which `steerlab-cli cluster sites "
+            + "show --site \(site.id)` prints. The message says what is wrong with it: a "
+            + "host name that cannot be found, or a secure connection or a certificate "
+            + "that was not accepted. Correct the URL in the profile, or the certificate "
+            + "of the server at it"
     }
 
     /// Nothing answered over HTTP at the endpoint. A server that has just

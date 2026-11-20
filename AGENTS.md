@@ -25,7 +25,8 @@ this machine gets, and each has its own verification banner.
   replaces them; do not bypass protected state.
 - **Every study-path verb speaks `--json`.** Use it. One envelope on stdout,
   diagnostics on stderr, sorted keys, stable exit codes (`0` ok, `10` a
-  person must sign in, `11` a permission flag is missing, `12` pending, `13`
+  person must act, which is the SSH sign-in, or supplying a credential that
+  the answer names, `11` a permission flag is missing, `12` pending, `13`
   retry later, `64` malformed, `65` refused, `66` not found, `70` failed).
 - **Refusals are typed and carry a `repairAction`. Follow the repair.** A gate
   that declines is the instrument working, not an obstacle: never work around

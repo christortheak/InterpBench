@@ -1449,15 +1449,23 @@ public struct ClusterCLIRunner: Sendable {
         // more, and the extra line is what says so. A log that is followed
         // has no end to count from, and reads `limit` as before.
         //
-        // A log that is read once is read between two markers. `ssh` can
-        // print a line of its own beside what the command printed (a host
-        // key notice, a banner, a closed connection), and such a line was
-        // counted as a line of the log: the count was one too many, and a
-        // log of exactly `limit` lines was said to hold earlier ones.
+        // A log that is read once is read between two markers, and each of
+        // its lines carries a prefix the site adds and this Mac removes.
+        // `ssh` can print a line of its own beside what the command printed
+        // (a host key notice, a banner, a closed connection), and a login
+        // script can print one on the other stream, which arrives wherever
+        // it arrives. Such a line was counted as a line of the log: the
+        // count was one too many, and a log of exactly `limit` lines was
+        // said to hold earlier ones. A line is the log's only where it has
+        // the prefix.
+        //
+        // The path is one word for the shell on the site, made by the helper
+        // every such path goes through, so a workspace root that begins `~/`
+        // and holds a space is found, read once or followed.
         let argv = invocation.follow
             ? ClusterProvisioner.sshRemoteArgv(
                 site: site.profile,
-                remoteWords: ["tail", "-n", String(limit), "-f", path])
+                remoteWords: ["sh", "-c", Self.followCommand(path: path, lines: limit)])
             : ClusterProvisioner.sshRemoteArgv(
                 site: site.profile,
                 remoteWords: ["sh", "-c", Self.markedTailCommand(path: path, lines: limit + 1)])
@@ -1540,34 +1548,58 @@ public struct ClusterCLIRunner: Sendable {
     static let logBeginMarker = "STEERLAB_CONTROLLER_LOG_BEGIN"
     static let logEndMarker = "STEERLAB_CONTROLLER_LOG_END"
 
+    /// What the site puts in front of every line of the log, and this Mac
+    /// takes off again. A line between the markers that does not begin with
+    /// it is not a line of the log.
+    static let logLinePrefix = "STEERLAB_LOG_LINE|"
+
     /// The command that prints the last `lines` lines of the log at `path`
-    /// between the two markers, and ends with `tail`'s own exit code. It is
-    /// one line, and it is handed to `sh -c`, so the account's login shell
-    /// on the site, whatever it is, sees one quoted word.
+    /// between the two markers, each with the prefix, and ends with `tail`'s
+    /// own exit code. It is one line, and it is handed to `sh -c`, so the
+    /// account's login shell on the site, whatever it is, sees one quoted
+    /// word.
+    ///
+    /// `tail`'s two streams go through one `sed`, which puts the prefix on
+    /// every line, so what `tail` says of a file it cannot open is carried
+    /// too. A pipeline ends with its last command's status, so `tail`'s own
+    /// is written to a third descriptor and read back: that is plain POSIX
+    /// `sh`, with no `pipefail`. The end marker is printed after a newline
+    /// of its own, so that it starts a line even where the log does not end
+    /// with one. The line that newline may leave has no prefix, so it is
+    /// not the log's, and a blank line that is the log's has one.
     static func markedTailCommand(path: String, lines: Int) -> String {
-        "printf '\\n\(logBeginMarker)\\n'; "
-            + "tail -n \(lines) \(ClusterProvisioner.shellQuoted(path)); s=$?; "
-            + "printf '\\n\(logEndMarker)\\n'; exit $s"
+        let file = ClusterEnvironmentFileComparison.remotePathWord(path)
+        return "printf '\\n\(logBeginMarker)\\n'; exec 4>&1; "
+            + "s=$( { { tail -n \(lines) \(file) 2>&1; echo $? >&3; } "
+            + "| sed 's/^/\(logLinePrefix)/' >&4; } 3>&1 ); exec 4>&-; "
+            + "printf '\\n\(logEndMarker)\\n'; exit ${s:-1}"
     }
 
-    /// The log's lines out of what the marked command printed: what is
-    /// between the first begin marker and the last end marker after it, so
-    /// that a log which holds a marker's text as a line of its own is still
-    /// read whole. Nil where the two markers are not both there, which is a
-    /// command that did not run to its end. A line outside the markers is
-    /// not a line of the log.
+    /// The command that follows the log at `path`: `tail -f`, with the path
+    /// written as the one path helper writes it.
+    static func followCommand(path: String, lines: Int) -> String {
+        "exec tail -n \(lines) -f "
+            + ClusterEnvironmentFileComparison.remotePathWord(path)
+    }
+
+    /// The log's lines out of what the marked command printed: the lines
+    /// between the first begin marker and the last end marker after it that
+    /// begin with the prefix, with the prefix taken off. Nil where the two
+    /// markers are not both there, which is a command that did not run to
+    /// its end.
     ///
-    /// The end marker is printed after a newline of its own, so that it
-    /// starts a line even where the log does not end with one. A log that
-    /// does end with a newline therefore leaves one empty line before the
-    /// marker, and that one is not the log's.
+    /// A line outside the markers is not a line of the log, and neither is
+    /// a line between them that has no prefix: one from `ssh` itself, or
+    /// from a login script on the other stream, lands wherever it arrives. A
+    /// line of the log that holds a marker's text, or the prefix's, is read
+    /// as it is, because it carries the prefix in front.
     static func logLines(betweenMarkersIn output: [String]) -> [String]? {
         guard let begin = output.firstIndex(of: logBeginMarker),
             let end = output[(begin + 1)...].lastIndex(of: logEndMarker)
         else { return nil }
-        var lines = Array(output[(begin + 1)..<end])
-        if lines.last == "" { lines.removeLast() }
-        return lines
+        return output[(begin + 1)..<end].compactMap {
+            $0.hasPrefix(logLinePrefix) ? String($0.dropFirst(logLinePrefix.count)) : nil
+        }
     }
 
     /// The last line of `lines` that says anything, trimmed.
@@ -1711,14 +1743,16 @@ public struct ClusterCLIRunner: Sendable {
                 .absoluteString
         }
         if !isUp { envelope.retryAfterSeconds = 15 }
-        if outcome.appForward == .pointsElsewhere {
+        if let act = outcome.appForward?.actInTheApp {
             // The port is the Mac app's, and its forward points somewhere
             // else. The state and the exit code are the ones this verb gives
             // any forward it could not open. What closes the forward is an
-            // act in the app, and the next action says which.
+            // act in the app, and the next action says which. There is no
+            // interval: a person has to act, and waiting changes nothing.
+            envelope.retryAfterSeconds = nil
             envelope.nextAction = .init(
                 verb: invocation.verb.displayName, requiresHuman: true,
-                detail: ClusterTunnelOpenOutcome.closeTheAppForward
+                detail: act
                     + ". Then run `steerlab-cli cluster tunnel open --site \(site.id)` "
                     + "again.")
         }

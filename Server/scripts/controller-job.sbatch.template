@@ -124,8 +124,11 @@ if [ -z "${STEERLAB_AUTH_TOKEN:-}" ]; then
   # The advice must never replace a token that exists: the Mac holds a copy of
   # it, and replacing it would lock that copy out. So the message says which
   # of the two situations this is, and the command it gives for a missing
-  # token writes only where there is none (the test bootstrap.sh makes before
-  # it creates one, and the form `steerlab-server profile validate` gives).
+  # token writes only where there is none, or where the file is empty. That
+  # is the test `-s`, the form `steerlab-server profile validate` gives.
+  # bootstrap.sh tests `-f` before it creates a token: it keeps a file that
+  # is there even where the file is empty, and this message then says how to
+  # fill it.
   STEERLAB_TOKEN_FILE_HERE="${STEERLAB_AUTH_TOKEN_FILE:-$HOME/.steerlab-token}"
   echo "controller-job: refusing to bind 0.0.0.0 without STEERLAB_AUTH_TOKEN." >&2
   if [ -s "$STEERLAB_TOKEN_FILE_HERE" ]; then
