@@ -92,12 +92,20 @@ private struct FakeEndpointProbe: ClusterEndpointProbe {
     /// The server answers, and accepts no token it is shown.
     var rejectsEveryToken = false
     var build: String? = "steerlab-server 0.1.0+46bb4f9a"
+    /// Shown a token, something answers over HTTP that is not this server in
+    /// working order, and this is what it said.
+    var answersAsSomethingElse: String?
 
     func probe(baseURL: URL, token: String?) async -> ClusterEndpointProbeResult {
         guard token != nil, !rejectsEveryToken else {
             return ClusterEndpointProbeResult(reachable: false, authFailed: true)
         }
+        if let answersAsSomethingElse {
+            return ClusterEndpointProbeResult(
+                reachable: false, detail: answersAsSomethingElse, answeredOverHTTP: true)
+        }
         guard reachableWithToken else {
+            // Nothing answered over HTTP at all.
             return ClusterEndpointProbeResult(reachable: false, detail: "no answer")
         }
         return ClusterEndpointProbeResult(
@@ -1494,19 +1502,6 @@ struct ClusterLifecycleCoordinatorTests {
             unreadRecord.steps.first { $0.step == .registerConnection }?.message
                 == "could not read ~/.steerlab-token — complete authentication, then retry")
 
-        // An endpoint that did not answer when the registration asked: it
-        // may be a server that is still starting. Not decided here, so it
-        // answers as the plan does.
-        let silent = try makeHarness(
-            "wait-identity", tunnel: .up(localPort: 8712),
-            endpoint: FakeEndpointProbe(reachableWithToken: false))
-        await scriptHealthySite(silent)
-        try seedControllerJob(silent)
-        let unproven = try await silent.coordinator.ensure(
-            siteReference: "test-cluster", target: .connected, permissions: .allMutations)
-        expectNoFailure(unproven, state: .planned, exit: 0, step: .registerConnection)
-        #expect(unproven.nextAction?.verb == "cluster ensure")
-
         // A step that ran, said that it succeeded, and left its layer as it
         // was: rsync exited 0 and the site still shows no payload. The step
         // is not run twice, and the answer is the plan's.
@@ -1519,6 +1514,190 @@ struct ClusterLifecycleCoordinatorTests {
             siteReference: "test-cluster", target: .codeDeployed, permissions: [.push])
         expectNoFailure(stillAbsent, state: .planned, exit: 0, step: .pushCode)
         #expect(await unmoved.shell.callCount(containing: "/usr/bin/rsync") == 1)
+    }
+
+    // MARK: An endpoint that did not prove its identity
+    //
+    // It used to answer as the plan does, `planned`, exit 0, whatever came
+    // back. It is now told apart by whether an HTTP answer came back.
+
+    /// An SSH site whose server is a daemon on the login node: no controller
+    /// job, so no controller log.
+    private func loginDaemonProfile() -> ClusterSiteProfile {
+        var profile = slurmProfile()
+        profile.topology = .loginDaemon
+        return profile
+    }
+
+    private static let lookAtAControllerSite =
+        "`steerlab-cli cluster status --site test-cluster`, which shows the `controller`, "
+        + "`tunnel`, and `serverHTTP` layers, and `steerlab-cli cluster controller logs "
+        + "--site test-cluster`, which shows what the server wrote"
+    private static let lookAtALoginDaemonSite =
+        "`steerlab-cli cluster status --site test-cluster`, which shows the `tunnel` and "
+        + "`serverHTTP` layers, and the server on the site"
+    private static let lookAtADirectSite =
+        "the URL in the site profile, which `steerlab-cli cluster sites show --site "
+        + "test-cluster` prints, and the server at that URL"
+
+    /// Three sites whose endpoint is asked for its identity at the
+    /// registration: a controller in a job, a daemon on the login node, and a
+    /// server reached directly.
+    ///
+    /// The two SSH sites have no token stored. The server asks for one when
+    /// the site is observed, which is an answer, so the plan reaches the
+    /// registration. The step reads the token from the site, and the probe
+    /// made with it gets what `endpoint` scripts. (With a token stored and a
+    /// server that does not answer, the plan asks for the forward to be
+    /// repaired first, and never reaches the registration.) The direct site
+    /// has no forward, and has its token stored.
+    private func sitesAtTheRegistration(
+        _ name: String, endpoint: FakeEndpointProbe
+    ) async throws -> [(harness: Harness, endpoint: String, lookAt: String)] {
+        let job = try makeHarness(
+            "\(name)-job", tunnel: .up(localPort: 8712), endpoint: endpoint)
+        await scriptHealthySite(job)
+        try seedControllerJob(job)
+        let daemon = try makeHarness(
+            "\(name)-daemon", profile: loginDaemonProfile(),
+            tunnel: .up(localPort: 8712), endpoint: endpoint)
+        await scriptHealthySite(daemon)
+        let direct = try makeHarness(
+            "\(name)-direct", profile: Self.directProfile, endpoint: endpoint)
+        try direct.secrets.store(Self.secretToken, forKey: "127.0.0.1:8080")
+        return [
+            (job, "http://127.0.0.1:8712", Self.lookAtAControllerSite),
+            (daemon, "http://127.0.0.1:8712", Self.lookAtALoginDaemonSite),
+            (direct, "http://127.0.0.1:8080", Self.lookAtADirectSite),
+        ]
+    }
+
+    /// Nothing answered over HTTP at the endpoint (refused, timed out,
+    /// reset). A server that has just been started answers like this until
+    /// it listens, so it is a wait: `degraded`, exit 13, 15 seconds, no
+    /// error. The next action is the command that was typed, and it says
+    /// what to look at where a repeat keeps answering the same.
+    @Test func anEndpointThatDoesNotAnswerIsAWaitWithItsOwnInterval() async throws {
+        let sites = try await sitesAtTheRegistration(
+            "identity-silent", endpoint: FakeEndpointProbe(reachableWithToken: false))
+        for (harness, endpoint, lookAt) in sites {
+            let result = try await harness.coordinator.ensure(
+                siteReference: "test-cluster", target: .connected, permissions: [],
+                entry: .connect)
+            expectNoFailure(result, state: .degraded, exit: 13, step: .registerConnection)
+            #expect(
+                result.message
+                    == "the server at \(endpoint) did not answer (no answer), and may "
+                    + "still be starting")
+            #expect(result.retryAfterSeconds == 15)
+            #expect(
+                result.nextAction
+                    == .init(
+                        verb: "cluster connect",
+                        detail: "Run `steerlab-cli cluster connect --site test-cluster` "
+                            + "again, which verifies the endpoint again. A server that "
+                            + "has just been started takes a short time to answer. Where "
+                            + "a repeat keeps answering this, look at \(lookAt)."))
+            let record = try #require(
+                harness.operationStore.records(forSite: "test-cluster")
+                    .first { $0.operationID == result.operationID })
+            #expect(record.state == .degraded)
+            #expect(record.failureCode == nil)
+            #expect(record.repairAction == nil)
+            #expect(try harness.repository.site(id: "test-cluster")?.lastEndpoint == nil)
+        }
+    }
+
+    /// An HTTP answer came back that is neither the engine's description of
+    /// itself nor a refusal of the token: a server error, or a page from
+    /// something else that holds the port. That does not change by waiting.
+    /// It is a failure, with today's sentence and what answered, and a
+    /// repair that says where to look and ends with the command to repeat.
+    @Test func anEndpointThatAnswersAsSomethingElseIsAFailure() async throws {
+        let sites = try await sitesAtTheRegistration(
+            "identity-other",
+            endpoint: FakeEndpointProbe(answersAsSomethingElse: "HTTP 502: Bad Gateway"))
+        for (harness, endpoint, lookAt) in sites {
+            let ssh = endpoint.hasSuffix(":8712")
+            let result = try await harness.coordinator.ensure(
+                siteReference: "test-cluster", target: .connected, permissions: [],
+                entry: .connect)
+            try expectFailed(
+                result, harness, step: .registerConnection,
+                code: "registerConnectionFailed",
+                message: "the endpoint did not prove its identity (HTTP 502: Bad Gateway) "
+                    + "— an open port is not a connection",
+                repair: "Find out what answers at \(endpoint): look at \(lookAt). Then run "
+                    + "`steerlab-cli cluster connect --site test-cluster` again, with any "
+                    + "other option this invocation was given, which "
+                    + (ssh
+                        ? "reads the token from the site again and verifies the endpoint "
+                            + "with it"
+                        : "verifies the endpoint again")
+                    + ". A repeat before the cause is corrected fails the same way.")
+            #expect(try harness.repository.site(id: "test-cluster")?.lastEndpoint == nil)
+        }
+    }
+
+    /// What the probe makes of each way it can fail to get the engine's
+    /// description: a refusal of the token, an HTTP answer that is something
+    /// else, and no HTTP answer at all. No socket is opened.
+    @Test func theProbeTellsAnHTTPAnswerFromNoAnswer() {
+        typealias Probe = HTTPClusterEndpointProbe
+        for code in [401, 403] {
+            let refused = Probe.result(
+                forFailure: ClusterClient.ClientError.badResponse(code, "no"))
+            #expect(refused.authFailed)
+            #expect(!refused.reachable)
+            #expect(!refused.answeredOverHTTP)
+        }
+        let gateway = Probe.result(
+            forFailure: ClusterClient.ClientError.badResponse(
+                502, "<html>\n  <head><title>502 Bad Gateway</title></head>\n</html>\n"))
+        #expect(gateway.answeredOverHTTP)
+        #expect(!gateway.reachable)
+        #expect(!gateway.authFailed)
+        // One line, whatever the body's own lines.
+        #expect(
+            gateway.detail
+                == "HTTP 502: <html> <head><title>502 Bad Gateway</title></head> </html>")
+        let empty = Probe.result(forFailure: ClusterClient.ClientError.badResponse(500, ""))
+        #expect(empty.answeredOverHTTP)
+        #expect(empty.detail == "HTTP 500")
+        // A body with the shape of a credential is not quoted.
+        let leaking = Probe.result(
+            forFailure: ClusterClient.ClientError.badResponse(
+                500, "STEERLAB_AUTH_TOKEN=\(Self.secretToken)"))
+        #expect(leaking.answeredOverHTTP)
+        #expect(leaking.detail == "HTTP 500")
+        let long = Probe.result(
+            forFailure: ClusterClient.ClientError.badResponse(
+                500, String(repeating: "no ", count: 200)))
+        #expect(long.detail?.count == "HTTP 500: ".count + Probe.quotedBodyLimit + 1)
+        #expect(long.detail?.hasSuffix("…") == true)
+
+        // A 2xx answer whose body is not the engine's description of itself.
+        let page = Probe.result(
+            forFailure: DecodingError.dataCorrupted(
+                .init(codingPath: [], debugDescription: "not JSON")))
+        #expect(page.answeredOverHTTP)
+        #expect(!page.reachable)
+        #expect(!page.authFailed)
+        #expect(
+            page.detail
+                == "an HTTP answer that is not a SteerLab server's description of itself")
+
+        // Nothing answered over HTTP.
+        for code in [
+            URLError.Code.cannotConnectToHost, .timedOut, .networkConnectionLost,
+            .cannotFindHost, .badServerResponse,
+        ] {
+            let none = Probe.result(forFailure: URLError(code))
+            #expect(!none.answeredOverHTTP)
+            #expect(!none.reachable)
+            #expect(!none.authFailed)
+            #expect(none.detail?.isEmpty == false)
+        }
     }
 
     /// A site reached directly, whose server asks for a token.

@@ -852,24 +852,45 @@ public actor ClusterLifecycleCoordinator {
                     record.note(step: step, status: .failed, message: stop.message, now: now())
                     return ExecutionOutcome(succeeded: false, changed: false, stop: stop)
                 }
-                let message = verification.authFailed
-                    ? "the endpoint rejected the stored bearer token"
-                    : "the endpoint did not prove its identity "
+                if verification.authFailed {
+                    // A server that answered and refused a token that IS
+                    // stored has failed the step. On an SSH site that token
+                    // was read from the site in this step where the stored
+                    // one was missing or had been rejected, so a repeat
+                    // reads the same one.
+                    let message = "the endpoint rejected the stored bearer token"
+                    record.note(step: step, status: .failed, message: message, now: now())
+                    return ExecutionOutcome(
+                        succeeded: false, changed: false, site: nil,
+                        failure: StepFailure(
+                            step: step, code: Self.failedCode(for: step), message: message))
+                }
+                if verification.answeredOverHTTP {
+                    // Something answered over HTTP, and it is not this
+                    // server in working order: a server error, or a page
+                    // from something else that holds the port. That does not
+                    // change by waiting, so it is a failure, and its repair
+                    // says where to look.
+                    let message = "the endpoint did not prove its identity "
                         + "(\(verification.detail ?? "no answer")) — an open port "
                         + "is not a connection"
-                record.note(step: step, status: .failed, message: message, now: now())
-                // A server that answered and refused a token that IS stored
-                // has failed the step. On an SSH site that token was read
-                // from the site in this step where the stored one was
-                // missing or had been rejected, so a repeat reads the same
-                // one. An endpoint that did not answer is not a failure
-                // here, and answers as the plan does.
-                return ExecutionOutcome(
-                    succeeded: false, changed: false, site: nil,
-                    failure: verification.authFailed
-                        ? StepFailure(
-                            step: step, code: Self.failedCode(for: step), message: message)
-                        : nil)
+                    record.note(step: step, status: .failed, message: message, now: now())
+                    return ExecutionOutcome(
+                        succeeded: false, changed: false, site: nil,
+                        failure: StepFailure(
+                            step: step, code: Self.failedCode(for: step), message: message,
+                            repair: "Find out what answers at "
+                                + "\(baseURL.absoluteString): look at "
+                                + Self.whereTheServerIsLookedAt(site: site)))
+                }
+                // Nothing answered over HTTP: refused, timed out, reset. A
+                // server that has just been started answers like this until
+                // it listens, so this is a wait, with its own interval.
+                let stop = Self.serverNotAnsweringYet(
+                    site: site, endpoint: baseURL.absoluteString,
+                    said: verification.detail)
+                record.note(step: step, status: .failed, message: stop.message, now: now())
+                return ExecutionOutcome(succeeded: false, changed: false, stop: stop)
             }
             let build = verification.serverBuild.flatMap { $0.isEmpty ? nil : $0 }
             // 3. Update THE ONE saved registration (never add a second). A
@@ -954,6 +975,48 @@ public actor ClusterLifecycleCoordinator {
                 "Save the server's token for this site in the Mac app, which keeps it "
                     + "in the Keychain where this command reads it: \(inTheApp). Then run "
                     + "`\(again)` again. This command line has no verb that stores a token."
+            })
+    }
+
+    /// What to look at where a site's server does not answer as itself: the
+    /// end of a sentence that begins "look at".
+    ///
+    /// A site whose controller is a job has a log of what the server wrote.
+    /// Any other SSH site has the forward and the server on the site. A site
+    /// reached directly has the URL in its profile and the server at it.
+    private static func whereTheServerIsLookedAt(site: ClusterSiteRecord) -> String {
+        let status = "`steerlab-cli cluster status --site \(site.id)`"
+        guard site.profile.isSSHTransport else {
+            return "the URL in the site profile, which `steerlab-cli cluster sites show "
+                + "--site \(site.id)` prints, and the server at that URL"
+        }
+        guard site.profile.topology == .daemonInJob else {
+            return "\(status), which shows the `tunnel` and `serverHTTP` layers, and "
+                + "the server on the site"
+        }
+        return "\(status), which shows the `controller`, `tunnel`, and `serverHTTP` "
+            + "layers, and `steerlab-cli cluster controller logs --site \(site.id)`, "
+            + "which shows what the server wrote"
+    }
+
+    /// Nothing answered over HTTP at the endpoint. A server that has just
+    /// been started answers like this until it listens, so the answer is a
+    /// wait (`degraded`, exit 13) with an interval, and it says what to look
+    /// at where a repeat keeps answering the same.
+    private static func serverNotAnsweringYet(
+        site: ClusterSiteRecord, endpoint: String, said: String?
+    ) -> StepStop {
+        let said = said.flatMap { $0.isEmpty ? nil : " (\($0))" } ?? ""
+        let lookAt = whereTheServerIsLookedAt(site: site)
+        return StepStop(
+            state: .degraded,
+            message: "the server at \(endpoint) did not answer\(said), and may still be "
+                + "starting",
+            retryAfterSeconds: 15,
+            detail: { again in
+                "Run `\(again)` again, which verifies the endpoint again. A server "
+                    + "that has just been started takes a short time to answer. Where "
+                    + "a repeat keeps answering this, look at \(lookAt)."
             })
     }
 

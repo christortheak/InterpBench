@@ -92,6 +92,9 @@ private struct FakeCLIProbe: ClusterEndpointProbe {
     /// The server answers, and accepts no token it is shown.
     var rejectsEveryToken = false
     var build: String? = "steerlab-server 0.1.0+46bb4f9a"
+    /// Shown a token, something answers over HTTP that is not this server in
+    /// working order, and this is what it said.
+    var answersAsSomethingElse: String?
 
     func probe(baseURL: URL, token: String?) async -> ClusterEndpointProbeResult {
         if mismatch {
@@ -100,6 +103,10 @@ private struct FakeCLIProbe: ClusterEndpointProbe {
         }
         guard token != nil, !rejectsEveryToken else {
             return ClusterEndpointProbeResult(reachable: false, authFailed: true)
+        }
+        if let answersAsSomethingElse {
+            return ClusterEndpointProbeResult(
+                reachable: false, detail: answersAsSomethingElse, answeredOverHTTP: true)
         }
         guard reachable else {
             return ClusterEndpointProbeResult(reachable: false, detail: "no answer")
@@ -2033,8 +2040,7 @@ struct ClusterCLIRunnerTests {
 
     /// The registration. A token that was read and not kept, and a server
     /// that refused a stored token, are failures. A token that cannot be
-    /// read from the site yet, and an endpoint that does not answer yet, are
-    /// not: they answer as they did.
+    /// read from the site yet is not: it answers as it did.
     @Test func connectWhoseTokenWasNotStoredOrWasRejectedAnswersFailed() async throws {
         let repair = "Find the cause first: the message says what failed, and "
             + "`steerlab-cli cluster status --site test-cluster` shows the `tunnel`, "
@@ -2081,19 +2087,67 @@ struct ClusterCLIRunnerTests {
         // What the command printed is not in the answer.
         #expect(!(try unread.envelope.jsonText()).contains("No such file"))
 
-        // An endpoint that does not answer when the registration asks: it
-        // may be a server that is still starting. As it was.
+    }
+
+    /// An endpoint that does not prove its identity at the registration, and
+    /// has not refused a token. Nothing answering over HTTP is a wait
+    /// (`degraded`, 13, 15 seconds, no error): the server may still be
+    /// starting. An HTTP answer that is something else is a failure. Both
+    /// used to be `planned`, exit 0.
+    @Test func connectToAnEndpointThatDoesNotProveItsIdentityWaitsOrFails() async throws {
+        let lookAt = "`steerlab-cli cluster status --site test-cluster`, which shows the "
+            + "`controller`, `tunnel`, and `serverHTTP` layers, and `steerlab-cli cluster "
+            + "controller logs --site test-cluster`, which shows what the server wrote"
+
+        // No token is stored: the server asks for one when the site is
+        // observed, which is an answer, so the plan reaches the registration.
+        // The step reads the token from the site, and the probe made with it
+        // gets no answer.
         let silent = try makeHarness(
-            "connect-identity-unproven", tunnel: .up(localPort: 8712),
+            "connect-identity-silent", tunnel: .up(localPort: 8712),
             probe: FakeCLIProbe(reachable: false))
         await scriptHealthySite(silent)
         try seedControllerJob(silent)
-        let unproven = await silent.runner.run(invocation(silent, .connect))
-        #expect(unproven.exitCode == 0)
-        #expect(unproven.envelope.state == ClusterLifecycleState.planned.rawValue)
-        #expect(unproven.envelope.step == "registerConnection")
-        #expect(unproven.envelope.error == nil)
-        #expect(unproven.envelope.nextAction?.verb == "cluster ensure")
+        let waiting = await silent.runner.run(invocation(silent, .connect))
+        #expect(waiting.exitCode == 13)
+        #expect(waiting.envelope.state == ClusterLifecycleState.degraded.rawValue)
+        #expect(waiting.envelope.step == "registerConnection")
+        #expect(waiting.envelope.error == nil)
+        #expect(waiting.envelope.retryAfterSeconds == 15)
+        #expect(
+            waiting.envelope.message
+                == "the server at http://127.0.0.1:8712 did not answer (no answer), and "
+                + "may still be starting")
+        #expect(
+            waiting.envelope.nextAction
+                == .init(
+                    verb: "cluster connect",
+                    detail: "Run `steerlab-cli cluster connect --site test-cluster` again, "
+                        + "which verifies the endpoint again. A server that has just been "
+                        + "started takes a short time to answer. Where a repeat keeps "
+                        + "answering this, look at \(lookAt)."))
+        let text = ClusterCLIRenderer.humanText(waiting.envelope)
+        #expect(text.contains("  next: cluster connect\n"))
+        #expect(text.contains("  retry in 15s"))
+        #expect(!text.contains("error ["))
+        #expect(try silent.repository.site(id: "test-cluster")?.lastEndpoint == nil)
+
+        let other = try makeHarness(
+            "connect-identity-other", tunnel: .up(localPort: 8712),
+            probe: FakeCLIProbe(answersAsSomethingElse: "HTTP 502: Bad Gateway"))
+        await scriptHealthySite(other)
+        try seedControllerJob(other)
+        let failed = await other.runner.run(invocation(other, .connect))
+        try expectFailedStep(
+            failed, other, step: "registerConnection", code: "registerConnectionFailed",
+            message: "the endpoint did not prove its identity (HTTP 502: Bad Gateway) — an "
+                + "open port is not a connection",
+            repair: "Find out what answers at http://127.0.0.1:8712: look at \(lookAt). "
+                + "Then run `steerlab-cli cluster connect --site test-cluster` again, with "
+                + "any other option this invocation was given, which reads the token from "
+                + "the site again and verifies the endpoint with it. A repeat before the "
+                + "cause is corrected fails the same way.")
+        #expect(try other.repository.site(id: "test-cluster")?.lastEndpoint == nil)
     }
 
     /// A site reached directly, whose server asks for a token, with none
