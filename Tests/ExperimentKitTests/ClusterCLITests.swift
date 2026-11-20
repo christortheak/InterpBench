@@ -2216,6 +2216,47 @@ struct ClusterCLIRunnerTests {
         #expect(try harness.repository.site(id: "test-cluster")?.lastEndpoint == nil)
     }
 
+    /// A step ran, reported success, and the plan made after it asks for the
+    /// same step again: rsync exited 0 and the site still shows no payload.
+    /// It is a wait with an interval (`degraded`, 13, 15 seconds, no error),
+    /// and the answer names the step. It used to be `planned`, exit 0.
+    @Test func ensureWhoseStepReportedSuccessAndIsAskedForAgainWaits() async throws {
+        let harness = try makeHarness("ensure-step-again")
+        _ = try installVerifiablePayload(harness)
+        await scriptHealthySite(harness)
+        await harness.shell.on(ClusterProvisioner.deploymentManifestFileName, exit: 1)
+        await harness.shell.on("BUILD_COMMIT", exit: 0)
+        await harness.shell.on("/usr/bin/rsync", exit: 0)
+
+        let outcome = await harness.runner.run(
+            invocation(harness, .ensure, target: .codeDeployed, permissions: [.push]))
+        #expect(outcome.exitCode == 13)
+        #expect(outcome.envelope.state == ClusterLifecycleState.degraded.rawValue)
+        #expect(outcome.envelope.step == "pushCode")
+        #expect(outcome.envelope.error == nil)
+        #expect(outcome.envelope.retryAfterSeconds == 15)
+        #expect(
+            outcome.envelope.message
+                == "the pushCode step ran in this invocation and reported success, and "
+                + "the plan made after it asks for the same step again: no server payload "
+                + "is deployed at this site [payload: absent]")
+        #expect(
+            outcome.envelope.nextAction
+                == .init(
+                    verb: "cluster ensure",
+                    detail: "Run `steerlab-cli cluster ensure --site test-cluster --target "
+                        + "code-deployed --allow-push` again. A repeat runs the pushCode "
+                        + "step again, which pushes the server payload again. Where a "
+                        + "repeat keeps answering this, the step reports a success that "
+                        + "the `payload` layer does not show: read the layer with "
+                        + "`steerlab-cli cluster status --site test-cluster`."))
+        #expect(await harness.shell.callCount(containing: "/usr/bin/rsync") == 1)
+        let text = ClusterCLIRenderer.humanText(outcome.envelope)
+        #expect(text.contains("  next: cluster ensure\n"))
+        #expect(text.contains("  retry in 15s"))
+        #expect(!text.contains("error ["))
+    }
+
     /// Two invocations, as two processes. The first fails at the push and
     /// says so. The cause is removed, and the second goes on from there to
     /// a connected site.

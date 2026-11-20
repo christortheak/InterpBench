@@ -1501,19 +1501,133 @@ struct ClusterLifecycleCoordinatorTests {
         #expect(
             unreadRecord.steps.first { $0.step == .registerConnection }?.message
                 == "could not read ~/.steerlab-token — complete authentication, then retry")
+    }
 
-        // A step that ran, said that it succeeded, and left its layer as it
-        // was: rsync exited 0 and the site still shows no payload. The step
-        // is not run twice, and the answer is the plan's.
-        let unmoved = try makeHarness("wait-unmoved")
+    // MARK: A step that reported success and is asked for again
+
+    /// A step ran, said that it succeeded, and the plan made after it asks
+    /// for the same step again: rsync exited 0 and the site still shows no
+    /// payload. The step is not run twice in one invocation. It used to
+    /// answer as the plan does, `planned`, exit 0, with nothing to say that
+    /// the step had run. It is a wait with an interval, and the answer
+    /// names the step, its layer, and what the layer reads now.
+    @Test func aStepThatReportedSuccessAndIsAskedForAgainIsAWait() async throws {
+        let unmoved = try makeHarness("again-push")
         _ = try installVerifiablePayload(unmoved)
         await scriptSiteWithNoPayload(unmoved)
         await unmoved.shell.on("/usr/bin/rsync", exit: 0)
         await unmoved.shell.on("BUILD_COMMIT", exit: 0)
         let stillAbsent = try await unmoved.coordinator.ensure(
             siteReference: "test-cluster", target: .codeDeployed, permissions: [.push])
-        expectNoFailure(stillAbsent, state: .planned, exit: 0, step: .pushCode)
+        expectNoFailure(stillAbsent, state: .degraded, exit: 13, step: .pushCode)
+        #expect(stillAbsent.retryAfterSeconds == 15)
+        #expect(
+            stillAbsent.message
+                == "the pushCode step ran in this invocation and reported success, and "
+                + "the plan made after it asks for the same step again: no server "
+                + "payload is deployed at this site [payload: absent]")
+        #expect(
+            stillAbsent.nextAction
+                == .init(
+                    verb: "cluster ensure",
+                    detail: "Run `steerlab-cli cluster ensure --site test-cluster --target "
+                        + "code-deployed --allow-push` again. A repeat runs the pushCode "
+                        + "step again, which pushes the server payload again. Where a "
+                        + "repeat keeps answering this, the step reports a success that "
+                        + "the `payload` layer does not show: read the layer with "
+                        + "`steerlab-cli cluster status --site test-cluster`."))
+        #expect(stillAbsent.changed)
+        // The step ran once.
         #expect(await unmoved.shell.callCount(containing: "/usr/bin/rsync") == 1)
+        let record = try #require(
+            unmoved.operationStore.records(forSite: "test-cluster")
+                .first { $0.operationID == stillAbsent.operationID })
+        #expect(record.state == .degraded)
+        #expect(record.failureCode == nil)
+        #expect(record.repairAction == nil)
+        // The step's own note is the success it reported.
+        #expect(record.steps.first { $0.step == .pushCode }?.status == .succeeded)
+    }
+
+    /// The forward was opened, and the server does not answer behind it yet:
+    /// the plan asks for the forward again. This is the usual way a server
+    /// that is still starting is met where a token is already stored.
+    @Test func aForwardThatOpenedOntoAServerThatDoesNotAnswerYetIsAWait() async throws {
+        let harness = try makeHarness(
+            "again-tunnel", storedToken: Self.secretToken,
+            endpoint: FakeEndpointProbe(reachableWithToken: false))
+        await scriptHealthySite(harness)
+        try seedControllerJob(harness)
+
+        let result = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: [],
+            entry: .connect)
+        expectNoFailure(result, state: .degraded, exit: 13, step: .tunnelOpen)
+        #expect(result.retryAfterSeconds == 15)
+        // The local port is the one the forward was given.
+        let port = try #require(result.observed.tunnel.localPort)
+        #expect(
+            result.message
+                == "the tunnelOpen step ran in this invocation and reported success, and "
+                + "the plan made after it asks for the same step again: the forward on "
+                + "127.0.0.1:\(port) is up but the server does not answer behind it — "
+                + "repair the forward [tunnel: up (127.0.0.1:\(port))]")
+        #expect(result.nextAction?.verb == "cluster connect")
+        #expect(
+            result.nextAction?.detail
+                == "Run `steerlab-cli cluster connect --site test-cluster` again. A repeat "
+                + "runs the tunnelOpen step again, which opens the forward again. Where a "
+                + "repeat keeps answering this, the step reports a success that the "
+                + "`tunnel` layer does not show: read the layer with `steerlab-cli cluster "
+                + "status --site test-cluster`.")
+        #expect(harness.tunnel.openCount == 1)
+    }
+
+    /// Only that sequence. A step that ran earlier in the invocation, with
+    /// another step since, and is asked for again answers as the plan does:
+    /// the push went through, the validation ran, and the site then shows
+    /// no payload.
+    @Test func aStepAskedForAgainAfterAnotherStepAnswersAsThePlanDoes() async throws {
+        let harness = try makeHarness("again-later")
+        let deployed = try installVerifiablePayload(harness)
+        await scriptHealthySite(harness)
+        await harness.shell.on("BUILD_COMMIT", exit: 0)
+        // The site shows the payload after the push, until the validation
+        // has run.
+        await harness.shell.on(ClusterProvisioner.deploymentManifestFileName) { earlier in
+            let pushed = earlier.contains { $0.contains("/usr/bin/rsync") }
+            let validated = earlier.contains { $0.contains("profile validate") }
+            return pushed && !validated
+                ? ClusterShellResult(exitCode: 0, lines: [deployed])
+                : ClusterShellResult(exitCode: 1)
+        }
+        // Registered last: the rsync command names the manifest too.
+        await harness.shell.on("/usr/bin/rsync", exit: 0)
+
+        let result = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .validated, permissions: [.push])
+        expectNoFailure(result, state: .planned, exit: 0, step: .pushCode)
+        #expect(result.retryAfterSeconds == nil)
+        #expect(result.nextAction?.verb == "cluster ensure")
+        #expect(!result.message.contains("reported success"))
+        // Both steps ran, once each.
+        #expect(await harness.shell.callCount(containing: "/usr/bin/rsync") == 1)
+        #expect(await harness.shell.callCount(containing: "profile validate") == 1)
+    }
+
+    /// A controller that was just submitted moves on to a different step,
+    /// the wait for the job, and is untouched.
+    @Test func aControllerThatWasJustSubmittedIsStillAWaitForTheJob() async throws {
+        let harness = try makeHarness("again-not-controller")
+        await scriptHealthySite(harness, controllerState: "PENDING|Resources")
+        await harness.shell.on("serverd.host", exit: 1)
+        await harness.shell.on("&& sbatch ", exit: 0, lines: ["Submitted batch job 5151"])
+
+        let result = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: .allMutations)
+        expectNoFailure(result, state: .pending, exit: 12, step: .controllerWait)
+        #expect(result.retryAfterSeconds == 30)
+        #expect(!result.message.contains("reported success"))
     }
 
     // MARK: An endpoint that did not prove its identity

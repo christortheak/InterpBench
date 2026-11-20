@@ -207,6 +207,15 @@ public actor ClusterLifecycleCoordinator {
             guard executed.insert(next.step).inserted else {
                 // The transition ran and the layer still is not satisfied:
                 // report the honest state rather than looping.
+                if lastStep == next.step {
+                    // It is the step that just ran, and it reported success
+                    // (one that did not has already ended the loop). The
+                    // plan alone would answer `planned`, exit 0, and say
+                    // nothing of the step having run. Only this sequence: a
+                    // step that ran earlier, with other steps since, answers
+                    // as the plan does.
+                    stepStop = askedForAgain(next, site: currentSite, observed: observed)
+                }
                 lastStep = next.step
                 break
             }
@@ -377,6 +386,71 @@ public actor ClusterLifecycleCoordinator {
         "carry out the repair of each failure listed in advisoryDetails "
         + "(printed as ADVISORY lines without --json)"
 
+    /// What repeating the command does for `step`: the end of a sentence
+    /// that begins "which".
+    private static func whatARepeatDoes(
+        for step: ClusterLifecycleStep, site: ClusterSiteRecord, submitsAJob: Bool
+    ) -> String {
+        switch step {
+        case .pushCode:
+            "pushes the server payload again"
+        case .bootstrapPlan:
+            "makes the bootstrap plan again, a dry run that changes nothing on the site"
+        case .bootstrapApply:
+            (submitsAJob ? "submits a new bootstrap job" : "runs the bootstrap again")
+                + " where the site still has no bootstrapped environment"
+        case .validate:
+            "runs the validation again"
+        case .controllerStart:
+            "submits a controller job again where none is recorded as running or "
+                + "queued for the site"
+        case .tunnelOpen:
+            "opens the forward again"
+        case .registerConnection:
+            site.profile.isSSHTransport
+                ? "reads the token from the site again and verifies the endpoint with it"
+                : "verifies the endpoint again"
+        case .authenticate, .controllerWait:
+            "takes the step again"
+        }
+    }
+
+    /// A step ran in this invocation and reported success, and the plan made
+    /// from the observation after it asks for the same step again. The step
+    /// is not run twice in one invocation.
+    ///
+    /// The layer may not show yet what the step did (a server that is still
+    /// starting behind a forward that was just opened), so this is a wait:
+    /// `degraded`, exit 13, with an interval. The message names the step,
+    /// the plan's reason for asking again, and the step's layer with what it
+    /// reads now. The next action says that a repeat runs the step again,
+    /// and what that does.
+    private func askedForAgain(
+        _ next: ClusterLifecycleTransition, site: ClusterSiteRecord,
+        observed: ClusterObservedState
+    ) -> StepStop {
+        let step = next.step
+        let layer = failingLayer(for: step)
+        let reads = observed.layerSummaries.first { $0.layer == layer }?.state
+            ?? "not reported"
+        let repeats = Self.whatARepeatDoes(
+            for: step, site: site,
+            submitsAJob: ClusterProvisioningOperations
+                .looksForAPendingBootstrapJob(configuration))
+        return StepStop(
+            state: .degraded,
+            message: "the \(step.rawValue) step ran in this invocation and reported "
+                + "success, and the plan made after it asks for the same step again: "
+                + "\(next.reason) [\(layer): \(reads)]",
+            retryAfterSeconds: 15,
+            detail: { again in
+                "Run `\(again)` again. A repeat runs the \(step.rawValue) step again, "
+                    + "which \(repeats). Where a repeat keeps answering this, the step "
+                    + "reports a success that the `\(layer)` layer does not show: read "
+                    + "the layer with `steerlab-cli cluster status --site \(site.id)`."
+            })
+    }
+
     /// A step's failure as the step itself gave it. The repair is finished
     /// where the site and the command to repeat are known.
     private struct StepFailure {
@@ -467,32 +541,6 @@ public actor ClusterLifecycleCoordinator {
             }
         }
 
-        /// What repeating the command does for this step.
-        private func whatARepeatDoes(site: ClusterSiteRecord, submitsAJob: Bool) -> String {
-            switch step {
-            case .pushCode:
-                "pushes the server payload again"
-            case .bootstrapPlan:
-                "makes the bootstrap plan again, a dry run that changes nothing on the site"
-            case .bootstrapApply:
-                (submitsAJob ? "submits a new bootstrap job" : "runs the bootstrap again")
-                    + " where the site still has no bootstrapped environment"
-            case .validate:
-                "runs the validation again"
-            case .controllerStart:
-                "submits a controller job again where none is recorded as running or "
-                    + "queued for the site"
-            case .tunnelOpen:
-                "opens the forward again"
-            case .registerConnection:
-                site.profile.isSSHTransport
-                    ? "reads the token from the site again and verifies the endpoint with it"
-                    : "verifies the endpoint again"
-            case .authenticate, .controllerWait:
-                "takes the step again"
-            }
-        }
-
         /// The failure as a result carries it, with a repair that names this
         /// site, can be carried out, ends with the command to repeat
         /// (`again`), and says what a repeat does for this step.
@@ -529,7 +577,8 @@ public actor ClusterLifecycleCoordinator {
                 first = unnamedRepair(siteID: site.id)
             }
             while first.hasSuffix(".") { first.removeLast() }
-            let repeats = whatARepeatDoes(site: site, submitsAJob: submitsAJob)
+            let repeats = ClusterLifecycleCoordinator.whatARepeatDoes(
+                for: step, site: site, submitsAJob: submitsAJob)
             let unrepaired = sessionLost
                 ? "A repeat while the session is not alive stops at the authentication step."
                 : "A repeat before the cause is corrected fails the same way."
