@@ -69,6 +69,15 @@ private struct StubLauncher: ClusterAuthenticationLauncher {
     func openAuthenticationTerminal(for site: ClusterSiteProfile) async -> Bool { false }
 }
 
+/// What `cluster controller logs` reads from a site for a log that holds
+/// `log`: the lines between the two markers, as the marked command prints
+/// them. A log that ends with a newline, as a log does, leaves one empty line
+/// before the end marker.
+func controllerLogAnswer(_ log: [String], endsWithNewline: Bool = true) -> [String] {
+    ["", ClusterCLIRunner.logBeginMarker] + log + (endsWithNewline ? [""] : [])
+        + [ClusterCLIRunner.logEndMarker]
+}
+
 /// A log stream that delivers its lines and ends, counting how often it ran.
 final class CountingLogStreamer: ClusterLogStreamer, @unchecked Sendable {
     // @unchecked Sendable: the count is read after the one call returns.

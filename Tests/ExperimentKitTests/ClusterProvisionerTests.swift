@@ -1129,6 +1129,135 @@ struct ClusterProvisionerTests {
         #expect(command.contains("'s|@PORT@|9090|g'"))
     }
 
+    // MARK: An environment-file path that begins `~/` and holds a space
+    //
+    // `cluster validate` wrote the path bare after `.`, so the shell split
+    // it at the space. `cluster controller start` single-quoted it, tilde
+    // included, so the home was never expanded. Both now use the one word
+    // the read of the file and the source test use, and both are run here
+    // by a real shell against a real file.
+
+    /// Run `command` as the account's login shell on the site would, with
+    /// `home` as its home, and return its exit code and what it printed.
+    private func runAsTheSiteWould(
+        _ command: String, home: URL
+    ) throws -> (exit: Int32, output: String) {
+        let process = Process()
+        process.executableURL = URL(filePath: "/bin/sh")
+        process.arguments = ["-c", command]
+        process.environment = ["HOME": home.path, "PATH": "/usr/bin:/bin"]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        try process.run()
+        let output = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return (process.terminationStatus, String(decoding: output, as: UTF8.self))
+    }
+
+    private func homeWithAnEnvironmentFile(
+        _ name: String, at relative: [String], holding text: String
+    ) throws -> URL {
+        let home = FileManager.default.temporaryDirectory
+            .appending(component: "steerlab-env-path-\(name)-\(UUID().uuidString)")
+        var file = home
+        for component in relative { file.append(component: component) }
+        try FileManager.default.createDirectory(
+            at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try text.write(to: file, atomically: true, encoding: .utf8)
+        return home
+    }
+
+    @Test func theValidationSourcesAnEnvironmentFileWhosePathHoldsASpace() throws {
+        // The environment file names a prefix whose `steerlab-server` says
+        // what it was asked, so that a file that was sourced can be told
+        // from one that was not found.
+        let prefix = FileManager.default.temporaryDirectory
+            .appending(component: "steerlab-env-path-prefix-\(UUID().uuidString)")
+        let binary = prefix.appending(components: "bin", "steerlab-server")
+        try FileManager.default.createDirectory(
+            at: binary.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "#!/bin/sh\necho \"asked: $*\"\n".write(to: binary, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o755], ofItemAtPath: binary.path)
+        let home = try homeWithAnEnvironmentFile(
+            "validate", at: ["a b", "cluster.env"],
+            holding: "export STEERLAB_PREFIX=\"\(prefix.path)\"\n")
+        defer {
+            try? FileManager.default.removeItem(at: home)
+            try? FileManager.default.removeItem(at: prefix)
+        }
+
+        let remote = try #require(
+            ClusterProvisioner.validateArgv(
+                site: slurmSite(), envFile: "~/a b/cluster.env", prefix: nil
+            ).last)
+        let ran = try runAsTheSiteWould(remote, home: home)
+        #expect(ran.exit == 0, "\(ran.output)")
+        #expect(ran.output.contains("asked: profile validate --json"), "\(ran.output)")
+
+        // The word, as the command and the repair that quotes it carry it.
+        #expect(
+            ClusterProvisioner.validateCommand(envFile: "~/a b/cluster.env", prefix: nil)
+                == ". \"$HOME\"/'a b/cluster.env' && "
+                + "${STEERLAB_PREFIX:+$STEERLAB_PREFIX/bin/}steerlab-server profile validate")
+        // The default path is the word it always was.
+        #expect(
+            ClusterProvisioner.validateCommand(envFile: "~/steerlab-cluster.env", prefix: nil)
+                == ". ~/steerlab-cluster.env && "
+                + "${STEERLAB_PREFIX:+$STEERLAB_PREFIX/bin/}steerlab-server profile validate")
+        // A file that is not there is still an error, and not a pass.
+        let missing = try #require(
+            ClusterProvisioner.validateArgv(
+                site: slurmSite(), envFile: "~/a b/none.env", prefix: nil
+            ).last)
+        #expect(try runAsTheSiteWould(missing, home: home).exit != 0)
+    }
+
+    @Test func theControllerCommandSourcesAnEnvironmentFileWhosePathHoldsASpace() throws {
+        // A site that declares no workspace root takes it from the
+        // environment file, which is the one place this command reads it.
+        let home = try homeWithAnEnvironmentFile(
+            "controller", at: ["a b", "cluster.env"], holding: "")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let workspace = home.appending(component: "ws")
+        try "export STEERLAB_ROOT=\"\(workspace.path)\"\n".write(
+            to: home.appending(components: "a b", "cluster.env"),
+            atomically: true, encoding: .utf8)
+        let template = home.appending(
+            components: "repo", "Server", "scripts", "controller-job.sbatch.template")
+        try FileManager.default.createDirectory(
+            at: template.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "#!/bin/bash\n# python @PYTHON@ port @PORT@\n".write(
+            to: template, atomically: true, encoding: .utf8)
+
+        let site = slurmSite(topology: .daemonInJob, storageRoots: [:])
+        func render(_ envFile: String) throws -> (exit: Int32, output: String) {
+            try runAsTheSiteWould(
+                ClusterProvisioner.controllerRemoteCommand(
+                    site: site, remoteRepoPath: home.appending(component: "repo").path,
+                    envPrefix: nil, envFile: envFile, submit: false),
+                home: home)
+        }
+
+        let rendered = try render("~/a b/cluster.env")
+        #expect(rendered.exit == 0, "\(rendered.output)")
+        #expect(!rendered.output.contains("no workspace root"), "\(rendered.output)")
+        #expect(
+            FileManager.default.fileExists(atPath: workspace.appending(component: "runs").path))
+        #expect(
+            FileManager.default.fileExists(
+                atPath: home.appending(
+                    components: ".steerlab", ClusterProvisioner.controllerScriptFileName
+                ).path))
+
+        // A file that is not there is refused as it was, and the message
+        // names the path, also where the path holds a quote of its own.
+        let missing = try render("~/a b/it's not here.env")
+        #expect(missing.exit == 64)
+        #expect(missing.output.contains("STEERLAB_ROOT in ~/a b/it's not here.env"))
+    }
+
     @Test func controllerJobFailsWhenSbatchReportsNoJobID() async {
         let runner = ScriptedProvisionRunner([
             .init(lines: ["sbatch: error: invalid partition specified"], exit: 1)

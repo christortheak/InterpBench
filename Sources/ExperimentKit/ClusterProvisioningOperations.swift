@@ -111,10 +111,18 @@ public struct ClusterEndpointProbeResult: Sendable, Equatable {
     public var root: String?
     public var detail: String?
     public var deployedBuild: String?
+    /// An HTTP answer came back that is neither the engine's description of
+    /// itself nor a refusal of the token: a server error, or a page from
+    /// something else that holds the port. False where nothing answered over
+    /// HTTP at all (refused, timed out, reset), which may be a server that is
+    /// still starting. The two are told apart because the first does not
+    /// change by waiting and the second may.
+    public var answeredOverHTTP: Bool
 
     public init(
         reachable: Bool, authFailed: Bool = false, serverBuild: String? = nil,
-        serverRole: String? = nil, root: String? = nil, detail: String? = nil, deployedBuild: String? = nil
+        serverRole: String? = nil, root: String? = nil, detail: String? = nil, deployedBuild: String? = nil,
+        answeredOverHTTP: Bool = false
     ) {
         self.reachable = reachable
         self.authFailed = authFailed
@@ -123,6 +131,7 @@ public struct ClusterEndpointProbeResult: Sendable, Equatable {
         self.root = root
         self.detail = detail
         self.deployedBuild = deployedBuild
+        self.answeredOverHTTP = answeredOverHTTP
     }
 }
 
@@ -149,16 +158,57 @@ public struct HTTPClusterEndpointProbe: ClusterEndpointProbe {
                     .trimmingCharacters(in: .whitespaces),
                 serverRole: capabilities.serverRole,
                 root: capabilities.root, deployedBuild: capabilities.deployedBuildCommit)
-        } catch ClusterClient.ClientError.badResponse(let code, let body) {
+        } catch {
+            return Self.result(forFailure: error)
+        }
+    }
+
+    /// What a probe that did not return the engine's description amounts to.
+    /// Pure, so that each case is tested without a socket.
+    ///
+    /// - 401 or 403: the server answered and refused the token.
+    /// - Any other HTTP status, and a 2xx whose body is not the engine's
+    ///   description of itself: something answered over HTTP, and it is not
+    ///   this server in working order.
+    /// - Anything else (refused, timed out, reset, no route): nothing
+    ///   answered over HTTP.
+    static func result(forFailure error: any Error) -> ClusterEndpointProbeResult {
+        if case ClusterClient.ClientError.badResponse(let code, let body) = error {
             if code == 401 || code == 403 {
                 return ClusterEndpointProbeResult(reachable: false, authFailed: true)
             }
             return ClusterEndpointProbeResult(
-                reachable: false, detail: "HTTP \(code): \(body.prefix(200))")
-        } catch {
-            return ClusterEndpointProbeResult(
-                reachable: false, detail: error.localizedDescription)
+                reachable: false,
+                detail: "HTTP \(code)" + (said(inBody: body).map { ": \($0)" } ?? ""),
+                answeredOverHTTP: true)
         }
+        if error is DecodingError {
+            return ClusterEndpointProbeResult(
+                reachable: false,
+                detail: "an HTTP answer that is not a SteerLab server's description of "
+                    + "itself",
+                answeredOverHTTP: true)
+        }
+        return ClusterEndpointProbeResult(
+            reachable: false, detail: error.localizedDescription)
+    }
+
+    /// The most of an answer's body that a detail quotes.
+    static let quotedBodyLimit = 200
+
+    /// What the body of an HTTP answer adds to its status, on one line: the
+    /// body with each run of white space made one space, cut to a length a
+    /// person can read. Nil for an empty body, and for one with the shape of
+    /// a credential, which is not quoted: the detail goes into a message, and
+    /// a message goes into an envelope, a record, and a log.
+    static func said(inBody body: String) -> String? {
+        let line = body.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard !line.isEmpty,
+            !ClusterEnvironmentRenderer.looksLikeCredential(line),
+            !ClusterEnvironmentRenderer.holdsSecretLikeAssignment(line)
+        else { return nil }
+        return line.count > quotedBodyLimit
+            ? String(line.prefix(quotedBodyLimit)) + "…" : line
     }
 }
 

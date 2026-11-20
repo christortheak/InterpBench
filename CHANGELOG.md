@@ -284,7 +284,12 @@ migration that rewrites frozen bytes.
     file is missing or empty, so it cannot replace a token the Mac already
     holds; it says to run `cluster connect` afterwards, which imports the new
     token, and what to do when the check was run in a shell that had not
-    sourced the site's environment file. The repair for an undeclared GPU
+    sourced the site's environment file. The controller job's own refusal to
+    listen without a token, which is in the job's log, gave a command that
+    replaced a token that was there. It now says which it found: a token file
+    that the environment file does not export, for which it gives the line to
+    add and says to make no new token, or no token file, for which it gives
+    the same command as the repair above. The repair for an undeclared GPU
     vocabulary says to delete the older `gpuTypes` and `gpuVRAMGB` keys from
     an exported profile, which are then filled from `gpus`; left in place,
     empty, they stayed empty. That repair and the one for undeclared required
@@ -306,7 +311,10 @@ migration that rewrites frozen bytes.
     file never sets the mode: the controller job always runs in token mode,
     and `serve` chooses it by default. With the mode not set, the `auth`
     check now passes and says so. It still warns for a mode set to `none`,
-    for a word that is not a mode, and for `STEERLAB_DEV_OPEN_LOOPBACK`. The
+    for a word that is not a mode, and for `STEERLAB_DEV_OPEN_LOOPBACK`.
+    `steerlab-server profile show` prints its auth warning in those cases
+    and in no other: the warning and the check are now one finding, where
+    `profile show` went on warning on every cluster site. The
     `assetRoot` check warned wherever no asset folder was declared, and the
     engine needs none: it now passes and says so. The site in the issue had
     five warnings; the same site now has three (`slurm:requiredHeaders`,
@@ -358,7 +366,12 @@ migration that rewrites frozen bytes.
     out (`command` shows `tail -n 201`), drops the oldest when all 201 come
     back, and says in `message` that earlier lines are in the file only
     then. The text output prints the same lines the envelope carries. A log
-    that cannot be read says in `message` what `tail` said.
+    that cannot be read says in `message` what `tail` said. The log is read
+    between two marker lines that the command prints around it (`command`
+    shows the whole remote command), so a line that `ssh` prints of its own,
+    such as a banner or a notice about a host key, is neither carried nor
+    counted. Such a line would otherwise make `logLineCount` one too many,
+    and `logTruncated` true for a log of exactly 200 lines.
   - **`--follow --json` is refused.** Following prints lines until it is
     interrupted, so it cannot be one document: the pair held a caller until
     the session ended and then gave it nothing to parse. It is now refused
@@ -402,6 +415,13 @@ migration that rewrites frozen bytes.
     not a declared storage root or a finding's path, and is not under one of
     those four roots is not redacted; nor is a command that a finding
     quotes, such as a declared quota command.
+  - **An environment file whose path holds a space is found.** `cluster
+    validate` and `cluster controller start` did not find an `--env-file`
+    path that begins `~/` and holds a space: one wrote the path bare, so the
+    shell on the site split it at the space, and the other quoted it whole,
+    so the home folder was not expanded. Every command that names the file
+    on the site now writes the path the same way: the home folder expands,
+    and the rest is quoted.
   - **If a script reads these.** Exit codes and `error.code` values are
     unchanged, except for the new refusal above and for a validation that
     fails under `cluster ensure` or `cluster connect`, which now exits 70
@@ -579,11 +599,17 @@ migration that rewrites frozen bytes.
     `bootstrapApplyFailed`, or the code of a refusal the run reported, as
     the entry for issue #18 describes; `validateFailed` (a check failed, or
     the validation did not report); `controllerStartFailed` (the submission
-    failed, or printed no job id); `tunnelOpenFailed` (the forward could not
-    be opened: a port something else holds, a stale forward that could not
-    be cancelled, or an `ssh -O forward` that failed); and
+    failed, or printed no job id); `bootstrapApplyFailed` and
+    `controllerStartFailed` again, where the step reported success and the
+    site does not show its result (see the item on a bootstrap or a
+    controller submission, below); `tunnelOpenFailed` (the forward could not
+    be opened: a port something else holds, a port held by a forward of the
+    Mac app that points somewhere else, a stale forward that could not be
+    cancelled, or an `ssh -O forward` that failed); and
     `registerConnectionFailed` (the token was read from the site and the
-    Keychain did not take it, or the server refused the stored token).
+    Keychain did not take it, the server refused the stored token, something
+    answered over HTTP that is not this server in working order, or the
+    registration could not be saved).
     `cluster connect` has no permission to push, to apply a bootstrap, or
     to submit a controller, so the steps it runs, and can now fail at, are
     the bootstrap plan, the validation, the forward, and the registration.
@@ -626,16 +652,106 @@ migration that rewrites frozen bytes.
     repair also says to look in the site's queue for a job that was queued
     and not recorded, and to record it with `cluster controller adopt`,
     because a repeat that finds none recorded submits another.
-  - **What is unchanged.** A wait and a boundary answer as they did:
-    authentication needed (`needsHumanAuthentication`, 10); a permission
-    flag missing (`needsApproval`, 11); a controller job that is queued, or
-    running and not yet published (`pending`, 12); a scheduler that could
-    not be read (`degraded`, 13); another operation in progress
-    (`operationInProgress`); a bootstrap job still pending when the poll
-    ends (`planned`, 0); a token that cannot be read from the site yet, and
-    an endpoint that does not answer when the registration asks (`planned`,
-    0). So does a step that reported success and left its layer as it was
-    (`planned`, 0). No state, exit code, or `error.code` of a single-step
+  - **Four outcomes that are not failures have an answer of their own.**
+    Each used to answer `planned`, exit 0, with the next action `cluster
+    ensure`, and a repeat answered the same for as long as it was asked.
+    None carries `error`. The next action of each is the command that was
+    typed (`cluster ensure` or `cluster connect`), and `nextAction.detail`
+    says what to do.
+    - *A server that asks for a token where none is stored.* At the
+      registration, a server that asks for a bearer token while this Mac
+      holds none for the site answers `needsHumanAuthentication` (exit 10) at
+      `registerConnection`, with `nextAction.requiresHuman` and no
+      `retryAfterSeconds`, because nothing changes by waiting. This is a site
+      reached directly: an SSH site's token is read from the site. The
+      message says that the server asks for a token and that none is stored.
+      The detail names the act: save the token in the Mac app (select the
+      site in the Compute menu, choose Edit for it in the same menu, enter
+      the token in the "bearer token" field, and press Connect), then repeat
+      the command. The app saves the token in the Keychain under the name
+      the command line reads. The command line has no verb that stores a
+      token.
+    - *An endpoint that does not answer.* At the registration, an endpoint at
+      which nothing answers over HTTP (refused, timed out, reset) answers
+      `degraded` (exit 13) with `retryAfterSeconds` 15. The message says that
+      the server did not answer and may still be starting, and the detail
+      says where to look if a repeat keeps answering the same.
+    - *A step that reported success and is asked for again.* Where a step ran
+      in this invocation and reported success, and the plan made after it
+      asks for the same step again, the answer is `degraded` (exit 13) with
+      `retryAfterSeconds` 15 at that step. The usual case is a forward that
+      was opened onto a server that does not answer yet. The message names
+      the step, the plan's reason, and the step's layer with what it reads
+      now. The detail says that a repeat runs the step again, and what that
+      does. The step is still not run twice in one invocation. This is the
+      answer for the push, the bootstrap plan, the validation, the forward,
+      and the registration, whose repeat costs nothing on the site. The
+      bootstrap apply and the controller submission do not wait: see the
+      next item.
+    - *The Mac app's forward, pointing at this site's server.* See the item
+      on the Mac app's forward, below.
+  - **A bootstrap or a controller submission that reported success and is
+    asked for again is a failure.** Every run of these two steps submits a
+    scheduler job (or, for a bootstrap on the SSH host, runs the whole
+    bootstrap again). A wait with an interval would tell an unattended
+    caller to repeat, and each repeat that still found the site as it was
+    would spend another job. So the same sequence answers `failed` (exit 70)
+    with `bootstrapApplyFailed` or `controllerStartFailed`, no
+    `retryAfterSeconds`, and no `nextAction`, where it answered `planned`,
+    exit 0. For the bootstrap it is a job that ended with an ok verdict on a
+    site whose environment file still does not source. For the controller it
+    is a job that had left the queue when the site was observed again. The
+    message names the step, the job, the plan's reason, and the layer with
+    what it reads. The repair says to read the layer with `cluster status`
+    first; that a repeat goes on without running the step where the layer now
+    shows the step's result; and, where it does not, to find out why before
+    a repeat, from the bootstrap job's log and status file or from `cluster
+    controller logs`, because a repeat submits another job.
+  - **An endpoint that answers as something else is a failure.** At the
+    registration, an HTTP answer that is neither the engine's description of
+    itself nor a refusal of the token (a server error, or a page from
+    something else that holds the port) answers `failed` (exit 70) with
+    `registerConnectionFailed`, where it answered `planned`, exit 0. The
+    message is the sentence it had, with what answered. The repair says where
+    to look: for a site whose controller is a job, `cluster status` and
+    `cluster controller logs`; for another SSH site, `cluster status` and
+    the server on the site; for a site reached directly, the URL in the site
+    profile and the server at it.
+  - **A registration that could not be saved is a failure.** The last step
+    saves the endpoint it verified. A save that failed was not noticed: the
+    command said that the endpoint was registered and answered `ready`, and
+    the next command found no registration. It now answers `failed` (exit 70)
+    with `registerConnectionFailed`, and the message says that the
+    registration could not be saved, with the error's words.
+  - **The Mac app's forward is told from a port nobody can account for.**
+    The app and the command line each open a forward for an SSH site, and
+    each adopts the other's when a SteerLab server answers through it. Where
+    nothing answers through the listener and the command line has no record
+    of the forward, the answer was "close whatever holds the port", whoever
+    held it. The command line now reads the forward the app has recorded as
+    its own, and never changes it. Where the app's forward points at the
+    node this site's server is on now, the server is most likely still
+    starting: `ensure` and `connect` answer `degraded` (exit 13) with
+    `retryAfterSeconds` 15, say that the forward is the Mac app's and that
+    the server behind it does not answer yet, and adopt the forward on a
+    repeat once the server answers. Where the app's forward points somewhere
+    else (another node, or another site's host), they answer `failed` (exit
+    70) with `tunnelOpenFailed`. The message says where the forward points,
+    and the repair is an act in the app: Disconnect in the connection menu,
+    the toolbar menu that shows the connection's state. Where no record of
+    the app's names the port, the answer is as before. `cluster tunnel open`
+    keeps its state and exit code (`degraded`, 13) with the same messages,
+    and names the act in the app as its next action where the forward points
+    somewhere else. The command line never cancels the app's forward, and
+    never tells anyone to close an SSH session or to end a process.
+  - **What is unchanged.** A wait and a boundary are not failures. These
+    answer as they did: the SSH login needed (`needsHumanAuthentication`,
+    10); a permission flag missing (`needsApproval`, 11); a controller job
+    that is queued, or running and not yet published (`pending`, 12); a
+    scheduler that could not be read (`degraded`, 13); another operation in
+    progress (`operationInProgress`); a bootstrap job still pending when the
+    poll ends (`planned`, 0); and a token that cannot be read from the site
+    yet (`planned`, 0). No state, exit code, or `error.code` of a single-step
     verb changed: `cluster push`, `cluster bootstrap plan`, `cluster
     bootstrap apply`, `cluster validate`, `cluster controller start`,
     `cluster controller stop`, and `cluster tunnel open` answer as before,
@@ -653,7 +769,16 @@ migration that rewrites frozen bytes.
     messages of `cluster push`, `cluster controller start`, `cluster
     controller stop`, `cluster bootstrap plan`, and `cluster bootstrap
     apply` continue after the words they had, so match their beginning, or
-    match `error.code`.
+    match `error.code`. For the outcomes above that are not failures, the two
+    commands exit 10 or 13 where they exited 0 with `planned`. Exit 10 at the
+    `registerConnection` step has no `retryAfterSeconds`, and a repeat
+    answers the same until a person has saved the token: a loop must stop
+    there too. Exit 13 is repeated after `retryAfterSeconds`, and is never
+    given where a repeat would submit a job. A registration that could not be
+    saved exits 70 where the command exited 0 with `ready`.
+    In the text output, a next action that needs a person is marked "(a
+    person must act)" where the act is not the SSH login; every such action
+    used to be marked "(a human must authenticate)".
 
 
 ## [0.9.24] — 2026-11-11

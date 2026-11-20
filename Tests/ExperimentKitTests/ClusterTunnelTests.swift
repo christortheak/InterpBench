@@ -496,6 +496,46 @@ struct ClusterTunnelTests {
         #expect(calls.contains { $0.contains("-O") && $0.contains("cancel") })
     }
 
+    /// The command line reads the app's forward record from the app's
+    /// preferences, under the key the app's tunnel writes it with. This is
+    /// the app's tunnel writing to a throwaway domain, and the command line's
+    /// reader decoding what is there: the record while the forward is open,
+    /// and nothing once Disconnect (`close`) has cancelled it.
+    @Test func theForwardTheAppRecordsIsWhatTheCommandLineReads() async throws {
+        let suite = "ClusterTunnelTests.app-forward.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let runner = StubTunnelRunner()
+        let tunnel = ClusterTunnel(runner: runner, defaults: defaults)
+        let site = sshSite()
+        tunnel.configure(site: site)
+        await tunnel.open()
+        let port = try #require(site.preferredLocalPort)
+
+        func read() -> [ClusterTunnel.ForwardRecord] {
+            let bytes = defaults.data(forKey: ClusterTunnel.persistedForwardDefaultsKey)
+            return PreferencesClusterAppForwardReader(
+                domains: { ["the app's domain"] }, data: { _ in bytes }
+            ).appForwards()
+        }
+        #expect(
+            read() == [
+                ClusterTunnel.ForwardRecord(
+                    host: "login.cluster.test", proxyJump: nil, localPort: port,
+                    targetHost: "localhost", remotePort: 8080)
+            ])
+
+        // Disconnect in the app's connection menu is `close()`: it cancels
+        // the forward with its own spec, and the record is gone.
+        await tunnel.close()
+        #expect(read().isEmpty)
+        let cancels = await runner.recordedRunCalls().filter {
+            $0.contains("-O") && $0.contains("cancel")
+        }
+        #expect(cancels.count == 1)
+        #expect(cancels.first?.contains("127.0.0.1:\(port):localhost:8080") == true)
+    }
+
     @Test func directTransportNeedsNoTunnel() async {
         let runner = StubTunnelRunner()
         let tunnel = makeTunnel(runner: runner)

@@ -121,9 +121,28 @@ if [ "${STEERLAB_SERVER_PROFILE:-}" != "cluster" ]; then
   exit 64
 fi
 if [ -z "${STEERLAB_AUTH_TOKEN:-}" ]; then
+  # The advice must never replace a token that exists: the Mac holds a copy of
+  # it, and replacing it would lock that copy out. So the message says which
+  # of the two situations this is, and the command it gives for a missing
+  # token writes only where there is none (the test bootstrap.sh makes before
+  # it creates one, and the form `steerlab-server profile validate` gives).
+  STEERLAB_TOKEN_FILE_HERE="${STEERLAB_AUTH_TOKEN_FILE:-$HOME/.steerlab-token}"
   echo "controller-job: refusing to bind 0.0.0.0 without STEERLAB_AUTH_TOKEN." >&2
-  echo "  Generate one:  umask 077 && openssl rand -hex 32 > ~/.steerlab-token" >&2
-  echo "  and export STEERLAB_AUTH_TOKEN in $STEERLAB_ENV_FILE (bootstrap.sh does this)." >&2
+  if [ -s "$STEERLAB_TOKEN_FILE_HERE" ]; then
+    echo "  A token file is there ($STEERLAB_TOKEN_FILE_HERE), and" >&2
+    echo "  $STEERLAB_ENV_FILE does not export STEERLAB_AUTH_TOKEN from it." >&2
+    echo "  Do not make a new token. Add this line to $STEERLAB_ENV_FILE" >&2
+    echo "  (bootstrap.sh writes it):" >&2
+    echo "    export STEERLAB_AUTH_TOKEN=\"\$(cat \"$STEERLAB_TOKEN_FILE_HERE\")\"" >&2
+  else
+    echo "  There is no token file at $STEERLAB_TOKEN_FILE_HERE, or it is empty." >&2
+    echo "  Make a token, only where there is none:" >&2
+    echo "    [ -s \"$STEERLAB_TOKEN_FILE_HERE\" ] || (umask 077 && openssl rand -hex 32 > \"$STEERLAB_TOKEN_FILE_HERE\" && chmod 600 \"$STEERLAB_TOKEN_FILE_HERE\")" >&2
+    echo "  and export STEERLAB_AUTH_TOKEN from it in $STEERLAB_ENV_FILE" >&2
+    echo "  (bootstrap.sh does this)." >&2
+  fi
+  echo "  Where the site profile names another token file (environment.tokenFilePath)," >&2
+  echo "  that file is the one meant in each place." >&2
   exit 64
 fi
 

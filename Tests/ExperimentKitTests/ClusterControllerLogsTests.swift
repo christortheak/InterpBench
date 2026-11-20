@@ -27,7 +27,7 @@ struct ClusterControllerLogsTests {
             "",
             "INFO:     10.0.0.4 - \"GET /api/capabilities HTTP/1.1\" 200 OK",
         ]
-        await harness.shell.on("tail", exit: 0, lines: log)
+        await harness.shell.on("tail", exit: 0, lines: controllerLogAnswer(log))
 
         let emitted = EmittedLines()
         let outcome = await harness.runner.run(
@@ -46,7 +46,7 @@ struct ClusterControllerLogsTests {
         #expect(document["message"] as? String == "tailed 4 line(s) of controller job 4242")
         // One line more than is carried is asked for, which is how the verb
         // knows whether there are earlier lines.
-        #expect((document["command"] as? [String])?.last?.hasPrefix("tail -n 201 ") == true)
+        #expect((document["command"] as? [String])?.last?.contains("tail -n 201 ") == true)
 
         // The same lines are still what the text output prints, through the
         // sink the binary gives the runner.
@@ -63,7 +63,7 @@ struct ClusterControllerLogsTests {
         // The log holds more than 200 lines, so all 201 that were asked for
         // came back.
         let log = (1...201).map { "line \($0)" }
-        await harness.shell.on("tail", exit: 0, lines: log)
+        await harness.shell.on("tail", exit: 0, lines: controllerLogAnswer(log))
         let emitted = EmittedLines()
         let outcome = await harness.runner.run(
             harness.invocation(.controllerLogs, json: true)) { emitted.record($0) }
@@ -88,7 +88,7 @@ struct ClusterControllerLogsTests {
         let harness = try ClusterJSONHarness.make("logs-exact")
         try harness.recordControllerJob()
         let log = (1...200).map { "line \($0)" }
-        await harness.shell.on("tail", exit: 0, lines: log)
+        await harness.shell.on("tail", exit: 0, lines: controllerLogAnswer(log))
         let emitted = EmittedLines()
         let outcome = await harness.runner.run(
             harness.invocation(.controllerLogs, json: true)) { emitted.record($0) }
@@ -102,7 +102,7 @@ struct ClusterControllerLogsTests {
     @Test func anEmptyLogIsAnEmptyArrayNotAMissingOne() async throws {
         let harness = try ClusterJSONHarness.make("logs-empty")
         try harness.recordControllerJob()
-        await harness.shell.on("tail", exit: 0, lines: [])
+        await harness.shell.on("tail", exit: 0, lines: controllerLogAnswer([]))
         let outcome = await harness.runner.run(harness.invocation(.controllerLogs, json: true))
         let document = try ClusterJSONHarness.document(outcome.envelope)
         #expect(document["logLines"] as? [String] == [])
@@ -115,7 +115,10 @@ struct ClusterControllerLogsTests {
         try harness.recordControllerJob()
         await harness.shell.on(
             "tail", exit: 1,
-            lines: ["tail: cannot open 'steerlab-serverd.4242.out' for reading: No such file or directory"])
+            lines: controllerLogAnswer([
+                "tail: cannot open 'steerlab-serverd.4242.out' for reading: "
+                    + "No such file or directory"
+            ]))
         let outcome = await harness.runner.run(harness.invocation(.controllerLogs, json: true))
         #expect(outcome.exitCode == 13)
         let document = try ClusterJSONHarness.document(outcome.envelope)
@@ -128,6 +131,155 @@ struct ClusterControllerLogsTests {
         #expect(document["logLineCount"] == nil)
         #expect(document["logTruncated"] == nil)
         #expect(document["retryAfterSeconds"] as? Int == 15)
+    }
+
+    // MARK: A line outside the log is not a line of the log
+    //
+    // `ssh` can print a line of its own beside the log's: a host key notice
+    // before it, a closed connection after it. Such a line was counted as a
+    // line of the log, so the count was one too many, and a log of exactly
+    // 200 lines was said to hold earlier ones and lost its first line. The
+    // log is now read between two markers.
+
+    @Test func aLineSshPrintsBesideTheLogIsNotCountedOrCarried() async throws {
+        let notice = "Warning: Permanently added 'login.example.edu' (ED25519) to the "
+            + "list of known hosts."
+        let closed = "Connection to login.example.edu closed."
+
+        // Exactly 200 lines, and one line from ssh on each side.
+        let exact = try ClusterJSONHarness.make("logs-ssh-line-exact")
+        try exact.recordControllerJob()
+        let log = (1...200).map { "line \($0)" }
+        await exact.shell.on(
+            "tail", exit: 0, lines: [notice] + controllerLogAnswer(log) + [closed])
+        let emitted = EmittedLines()
+        let whole = await exact.runner.run(
+            exact.invocation(.controllerLogs, json: true)) { emitted.record($0) }
+        #expect(whole.exitCode == 0)
+        #expect(whole.envelope.logLines == log)
+        #expect(whole.envelope.logLineCount == 200)
+        #expect(whole.envelope.logTruncated == false)
+        #expect(whole.envelope.message == "tailed 200 line(s) of controller job 4242")
+        // The text output prints the log's lines, and not what ssh said.
+        #expect(emitted.lines == log)
+
+        // 201 lines came back between the markers: the log does hold earlier
+        // lines, and the oldest of these is dropped. The lines from ssh
+        // change neither.
+        let longer = try ClusterJSONHarness.make("logs-ssh-line-longer")
+        try longer.recordControllerJob()
+        let more = (1...201).map { "line \($0)" }
+        await longer.shell.on(
+            "tail", exit: 0, lines: [notice] + controllerLogAnswer(more) + [closed])
+        let cut = await longer.runner.run(longer.invocation(.controllerLogs, json: true))
+        #expect(cut.envelope.logLines == Array(more.dropFirst()))
+        #expect(cut.envelope.logLineCount == 200)
+        #expect(cut.envelope.logTruncated == true)
+
+        // A short log with a line from ssh: the count is the log's.
+        let short = try ClusterJSONHarness.make("logs-ssh-line-short")
+        try short.recordControllerJob()
+        await short.shell.on(
+            "tail", exit: 0, lines: [notice] + controllerLogAnswer(["one", "two"]))
+        let few = await short.runner.run(short.invocation(.controllerLogs, json: true))
+        #expect(few.envelope.logLines == ["one", "two"])
+        #expect(few.envelope.logLineCount == 2)
+    }
+
+    @Test func aCommandThatNeverRanSaysWhatSshSaidAndCarriesNoLines() async throws {
+        // No markers: the command did not run on the site. What came back is
+        // what ssh said, and it is never taken for the log.
+        let harness = try ClusterJSONHarness.make("logs-no-session")
+        try harness.recordControllerJob()
+        await harness.shell.on(
+            "tail", exit: 255,
+            lines: ["ssh: connect to host login.example.edu port 22: Operation timed out"])
+        let outcome = await harness.runner.run(harness.invocation(.controllerLogs, json: true))
+        #expect(outcome.exitCode == 13)
+        #expect(outcome.envelope.message
+            == "could not read the controller log (exit 255): ssh: connect to host "
+            + "login.example.edu port 22: Operation timed out")
+        #expect(outcome.envelope.logLines == nil)
+        #expect(outcome.envelope.logLineCount == nil)
+
+        // The same answer with exit 0 is still not a log: there are no
+        // markers to read it between.
+        let unmarked = try ClusterJSONHarness.make("logs-no-markers")
+        try unmarked.recordControllerJob()
+        await unmarked.shell.on("tail", exit: 0, lines: ["something else answered"])
+        let strange = await unmarked.runner.run(
+            unmarked.invocation(.controllerLogs, json: true))
+        #expect(strange.exitCode == 13)
+        #expect(strange.envelope.logLines == nil)
+        #expect(strange.envelope.message
+            == "could not read the controller log (exit 0): something else answered")
+    }
+
+    /// The marked command, run by a real shell against real files: the
+    /// markers are on lines of their own, the log's lines are between them
+    /// whether or not the log ends with a newline, and the exit code is
+    /// `tail`'s.
+    @Test func theMarkedCommandPrintsTheLogBetweenItsMarkers() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(component: "steerlab-controller-log-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        func read(_ text: String?, lines: Int = 201) throws -> (exit: Int32, output: [String]) {
+            let file = directory.appending(component: "a log \(UUID().uuidString).out")
+            if let text { try Data(text.utf8).write(to: file) }
+            let process = Process()
+            process.executableURL = URL(filePath: "/bin/sh")
+            process.arguments = [
+                "-c", ClusterCLIRunner.markedTailCommand(path: file.path, lines: lines),
+            ]
+            process.environment = ["PATH": "/usr/bin:/bin"]
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            process.standardError = pipe
+            try process.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            var output = String(decoding: data, as: UTF8.self)
+                .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            if output.last == "" { output.removeLast() }
+            return (process.terminationStatus, output)
+        }
+
+        // One line, so that it can ride as one quoted word.
+        #expect(!ClusterCLIRunner.markedTailCommand(path: "/x/y.out", lines: 201).contains("\n"))
+
+        let ended = try read("first\n\nthird\n")
+        #expect(ended.exit == 0)
+        #expect(ClusterCLIRunner.logLines(betweenMarkersIn: ended.output) == ["first", "", "third"])
+        // No newline at the end: the last line is still the log's.
+        let unended = try read("first\nlast")
+        #expect(ClusterCLIRunner.logLines(betweenMarkersIn: unended.output) == ["first", "last"])
+        // A last line that is blank is kept.
+        let blankLast = try read("first\n\n")
+        #expect(ClusterCLIRunner.logLines(betweenMarkersIn: blankLast.output) == ["first", ""])
+        // An empty log has no lines.
+        let empty = try read("")
+        #expect(empty.exit == 0)
+        #expect(ClusterCLIRunner.logLines(betweenMarkersIn: empty.output) == [])
+        // Only the last lines that were asked for.
+        let tail = try read("1\n2\n3\n4\n", lines: 2)
+        #expect(ClusterCLIRunner.logLines(betweenMarkersIn: tail.output) == ["3", "4"])
+        // A log that holds a marker's own text is read whole.
+        let tricky = try read("a\n\(ClusterCLIRunner.logEndMarker)\nb\n")
+        #expect(
+            ClusterCLIRunner.logLines(betweenMarkersIn: tricky.output)
+                == ["a", ClusterCLIRunner.logEndMarker, "b"])
+        // A file that is not there: `tail`'s own exit code, and what it said
+        // between the markers.
+        let missing = try read(nil)
+        #expect(missing.exit != 0)
+        let said = try #require(ClusterCLIRunner.logLines(betweenMarkersIn: missing.output))
+        #expect(said.contains { $0.contains("No such file") })
+        // What the test double answers is what the real command prints.
+        #expect(ended.output == controllerLogAnswer(["first", "", "third"]))
+        #expect(empty.output == controllerLogAnswer([]))
+        #expect(unended.output == controllerLogAnswer(["first", "last"], endsWithNewline: false))
     }
 
     @Test func withNoRecordedJobThereIsNothingToRead() async throws {

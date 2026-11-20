@@ -2821,7 +2821,13 @@ public final class ClusterProvisioner {
         let binary =
             prefix.map { "\($0)/bin/steerlab-server" }
             ?? "${STEERLAB_PREFIX:+$STEERLAB_PREFIX/bin/}steerlab-server"
-        return ". \(envFile) && \(binary) profile validate"
+        // The environment file's path is one word for the shell on the site,
+        // made by the helper every such path goes through: the home expands
+        // and the rest is quoted, so a path that begins `~/` and holds a
+        // space is found. It used to be written bare, and such a path was
+        // split at the space.
+        let file = ClusterEnvironmentFileComparison.remotePathWord(envFile)
+        return ". \(file) && \(binary) profile validate"
     }
 
     /// The controller job runs a CPU-only daemon: prefer the first partition
@@ -2960,11 +2966,18 @@ public final class ClusterProvisioner {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let wsAssignment: String
         if workspace.isEmpty {
-            wsAssignment = "WS=\"$( . \(shellQuoted(envFile)) 2>/dev/null; "
+            // The same word the validation and the read of the file use for
+            // the path. `shellQuoted` alone single-quotes a path that holds a
+            // space, tilde included, and the file was then not found. In the
+            // message the path is text inside single quotes, so a quote of
+            // its own is closed and opened again.
+            let file = ClusterEnvironmentFileComparison.remotePathWord(envFile)
+            let named = envFile.replacingOccurrences(of: "'", with: "'\\''")
+            wsAssignment = "WS=\"$( . \(file) 2>/dev/null; "
                 + "printf '%s' \"${STEERLAB_ROOT:-}\" )\" && [ -n \"$WS\" ] || "
                 + "{ echo 'controller-job: no workspace root — set the site "
                 + "profile workspace storage root or STEERLAB_ROOT in "
-                + "\(envFile) (job logs must not land in /home)' >&2; exit 64; };"
+                + "\(named) (job logs must not land in /home)' >&2; exit 64; };"
         } else {
             wsAssignment = "WS=\(shellQuoted(workspace)) &&"
         }

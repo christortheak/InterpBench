@@ -989,6 +989,11 @@ extension ClusterEnvironmentFileComparison {
     /// `"$HOME"/`, and the rest is quoted, so `~/my dir/x.env` is found.
     /// (`shellQuoted` alone single-quotes a path that holds a space, tilde
     /// included, and the file is then reported absent.)
+    ///
+    /// The ONE helper for this: every remote command that names the
+    /// environment file takes its word from here. That is the read of the
+    /// file, the source test, the validation, and the controller command
+    /// where the site declares no workspace root.
     static func remotePathWord(_ envFile: String) -> String {
         let quoted = ClusterProvisioner.shellQuoted(envFile)
         // A word `shellQuoted` leaves bare keeps its tilde live already (the

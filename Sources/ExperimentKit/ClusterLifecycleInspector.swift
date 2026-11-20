@@ -23,17 +23,44 @@ public struct ClusterTunnelOpenOutcome: Sendable, Equatable {
     /// forward. Nil for every other outcome. 255 is ssh's own, and says that
     /// the session the forward rides on was lost.
     public var commandExitCode: Int32?
+    /// The port is held by a forward the Mac app records as its own, and
+    /// this is what that record says of it. Nil for every other outcome.
+    public var appForward: AppForward?
+
+    /// What the Mac app's own forward record says of a listener that did not
+    /// answer as a SteerLab server, and that no command-line record names.
+    /// The command line reads that record and never acts on the forward.
+    public enum AppForward: Sendable, Equatable {
+        /// The forward points where this site's server is now. The server
+        /// behind it does not answer yet, and a later open adopts the forward
+        /// once it does. A wait.
+        case awaitsItsServer
+        /// The forward points somewhere else: another node, or another
+        /// site's host. Waiting changes nothing, and the forward is the
+        /// app's to close.
+        case pointsElsewhere
+    }
+
+    /// What closes the app's forward, as the app labels the act: the end of
+    /// a repair. It names no SSH session and no process.
+    public static let closeTheAppForward =
+        "In the Mac app, choose Disconnect in the connection menu (the toolbar menu "
+        + "that shows the connection's state), which closes the app's forward. Where "
+        + "that menu has no Disconnect, an earlier run of the app left the forward "
+        + "open: select the SSH site the forward was for, choose Connect, which cancels "
+        + "the forward that was left before it opens one, and then choose Disconnect"
 
     public init(
         observation: ClusterTunnelObservation, message: String,
         forwardIdentity: String? = nil, changed: Bool = false,
-        commandExitCode: Int32? = nil
+        commandExitCode: Int32? = nil, appForward: AppForward? = nil
     ) {
         self.observation = observation
         self.message = message
         self.forwardIdentity = forwardIdentity
         self.changed = changed
         self.commandExitCode = commandExitCode
+        self.appForward = appForward
     }
 }
 
@@ -116,6 +143,94 @@ struct FileClusterForwardRecordStore: ClusterForwardRecordStoring {
     }
 }
 
+// MARK: - The Mac app's own forward record (read only)
+
+/// The forward a SteerLab app on this Mac records as its own.
+///
+/// The app keeps one record, of the forward it has open, in its own
+/// preferences (`ClusterTunnel.persistedForwardDefaultsKey`). The command
+/// line keeps its records in a file of its own, so a forward the app opened
+/// is named by no command-line record. Reading the app's record is what tells
+/// such a forward from a listener nobody can account for.
+///
+/// Read only. The command line never cancels the app's forward, never opens
+/// one over it, and never writes the app's preferences.
+protocol ClusterAppForwardReading: Sendable {
+    func appForwards() -> [ClusterTunnel.ForwardRecord]
+}
+
+/// Reads the record from the preferences a SteerLab app writes.
+///
+/// The app writes to its standard domain, which is named after what the app
+/// is: a packaged app's is its bundle identifier, and a development build,
+/// which has no bundle, uses its executable's name. The command line is
+/// another process with another standard domain, so it opens the app's by
+/// name, as it does for the saved servers (`ClusterSiteRepository`) and for
+/// the update preferences (`UpdateCheckPreferences.forApp`).
+struct PreferencesClusterAppForwardReader: ClusterAppForwardReading {
+
+    /// The domains to read, in order.
+    let domains: @Sendable () -> [String]
+    /// The bytes under `ClusterTunnel.persistedForwardDefaultsKey` in one
+    /// domain. Injected, so that no test reads real preferences.
+    let data: @Sendable (_ domain: String) -> Data?
+
+    init(
+        domains: @escaping @Sendable () -> [String],
+        data: @escaping @Sendable (_ domain: String) -> Data?
+    ) {
+        self.domains = domains
+        self.data = data
+    }
+
+    /// The reader a command line uses. Nothing is read until a listener has
+    /// to be accounted for, and nothing at all during a build script's
+    /// launch check, which never touches the researcher's preferences.
+    static let live = PreferencesClusterAppForwardReader(
+        domains: {
+            guard !LaunchCheckMode.isActive else { return [] }
+            // The app this command line is bundled in says its own
+            // identifier, which a build may have set (`scripts/build-app.sh
+            // --bundle-id`). A command line built from a checkout is in no
+            // app, and is left with the two names below.
+            let bundled = InstallProvenance.resolve().app.flatMap {
+                LiveUpdateFileSystem().bundleInfo(at: $0.bundle).identifier
+            }
+            return appDomains(bundledAppIdentifier: bundled)
+        },
+        data: { domain in
+            // A process whose own identifier is the domain already has it as
+            // its standard domain, and cannot open it by name.
+            let defaults = Bundle.main.bundleIdentifier == domain
+                ? UserDefaults.standard : UserDefaults(suiteName: domain)
+            return defaults?.data(forKey: ClusterTunnel.persistedForwardDefaultsKey)
+        })
+
+    /// The preference domains a SteerLab app on this Mac may have written its
+    /// forward record to: the identifier of the app this command line is
+    /// bundled in, where it is in one and the name is a plausible identifier;
+    /// the identifier a packaged app has by default; and the name a
+    /// development build runs under. Each once.
+    static func appDomains(bundledAppIdentifier: String?) -> [String] {
+        var seen: Set<String> = []
+        let bundled = bundledAppIdentifier.flatMap {
+            UpdateSignatureRequirement.isPlausibleBundleIdentifier($0) ? $0 : nil
+        }
+        return [
+            bundled, CommandLineUpdate.packagedBundleIdentifier,
+            ClusterConnectionStore.legacyAppDefaultsDomain,
+        ].compactMap { $0 }.filter { seen.insert($0).inserted }
+    }
+
+    func appForwards() -> [ClusterTunnel.ForwardRecord] {
+        domains().compactMap { domain in
+            data(domain).flatMap {
+                try? JSONDecoder().decode(ClusterTunnel.ForwardRecord.self, from: $0)
+            }
+        }
+    }
+}
+
 /// Live implementation over the SAME `ssh -O forward/cancel` commands and the
 /// SAME forward-identity rule `ClusterTunnel` uses, so a forward opened by the
 /// app is adoptable by the CLI and vice versa.
@@ -124,21 +239,25 @@ public struct SSHClusterTunnelController: ClusterTunnelControlling {
     private let runner: any TunnelProcessRunner
     private let endpoint: any ClusterEndpointProbe
     private let forwards: any ClusterForwardRecordStoring
+    private let appForwards: any ClusterAppForwardReading
 
     public init(runner: any TunnelProcessRunner = SystemTunnelProcessRunner()) {
         self.init(
             runner: runner, endpoint: HTTPClusterEndpointProbe(),
-            forwards: FileClusterForwardRecordStore())
+            forwards: FileClusterForwardRecordStore(),
+            appForwards: PreferencesClusterAppForwardReader.live)
     }
 
     init(
         runner: any TunnelProcessRunner,
         endpoint: any ClusterEndpointProbe,
-        forwards: any ClusterForwardRecordStoring
+        forwards: any ClusterForwardRecordStoring,
+        appForwards: any ClusterAppForwardReading
     ) {
         self.runner = runner
         self.endpoint = endpoint
         self.forwards = forwards
+        self.appForwards = appForwards
     }
 
     /// Forward identity = site remote identity + target host + remote port +
@@ -210,6 +329,56 @@ public struct SSHClusterTunnelController: ClusterTunnelControlling {
         return nil
     }
 
+    /// A host as a message names it: without the account an SSH destination
+    /// may begin with.
+    private static func named(_ host: String) -> String {
+        let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.split(separator: "@").last.map(String.init) ?? trimmed
+    }
+
+    /// What to answer where the listener on `port` did not answer as a
+    /// SteerLab server, no command-line record names it, and the Mac app's
+    /// own record does. Nil where the app's record does not name the port.
+    ///
+    /// The app's forward points where this site's server is now (the same
+    /// SSH host, node, and remote port): the server is most likely still
+    /// starting, and a later open adopts the forward once it answers. It
+    /// points anywhere else: the port is the app's, waiting changes nothing,
+    /// and the message says where the forward points. In neither case is the
+    /// forward cancelled or another opened over it.
+    private func appForwardOutcome(
+        site: ClusterSiteProfile, targetHost: String, port: Int, probeSaid: String?
+    ) -> ClusterTunnelOpenOutcome? {
+        guard case .ssh(let host, _, let remotePort, _) = site.transport else { return nil }
+        let held = appForwards.appForwards().filter { $0.localPort == port }
+        guard let first = held.first else { return nil }
+        let siteHost = Self.named(host).lowercased()
+        func isThisSitesServer(_ forward: ClusterTunnel.ForwardRecord) -> Bool {
+            Self.named(forward.host).lowercased() == siteHost
+                && forward.targetHost == targetHost && forward.remotePort == remotePort
+        }
+        let said = probeSaid.flatMap { $0.isEmpty ? nil : " (\($0))" } ?? ""
+        if held.contains(where: isThisSitesServer) {
+            let message = "the forward on 127.0.0.1:\(port) is the Mac app's, and it "
+                + "points at \(targetHost):\(remotePort), where this site's server is "
+                + "now. The server behind it does not answer yet\(said). A repeat adopts "
+                + "the forward once the server answers."
+            return ClusterTunnelOpenOutcome(
+                observation: .conflicted(localPort: port, reason: message),
+                message: message, appForward: .awaitsItsServer)
+        }
+        let otherHost = Self.named(first.host)
+        let through = otherHost.lowercased() == siteHost ? "" : " through \(otherHost)"
+        let message = "127.0.0.1:\(port) is held by the Mac app's forward, which points "
+            + "at \(first.targetHost):\(first.remotePort)\(through). That is not where "
+            + "this site's server is now (\(targetHost):\(remotePort)"
+            + (through.isEmpty ? "" : " through \(Self.named(host))")
+            + "), and nothing answers as a SteerLab server through it\(said)."
+        return ClusterTunnelOpenOutcome(
+            observation: .conflicted(localPort: port, reason: message),
+            message: message, appForward: .pointsElsewhere)
+    }
+
     /// Whether a steerlab server answers through `127.0.0.1:port`. An HTTP
     /// 401 is the server ANSWERING — identity is proven; the missing token is
     /// the registration step's problem, not the tunnel's.
@@ -251,6 +420,16 @@ public struct SSHClusterTunnelController: ClusterTunnelControlling {
                     let record = forwards.record(forSite: identity),
                     record.localPort == persistedPort
                 else {
+                    // No command-line record names the listener. The Mac app
+                    // keeps its own record of the forward it opened, and the
+                    // answer follows what that record says. It is read, and
+                    // the forward is left alone either way.
+                    if let held = appForwardOutcome(
+                        site: site, targetHost: targetHost, port: persistedPort,
+                        probeSaid: answer.detail)
+                    {
+                        return held
+                    }
                     let reason = "the listener on 127.0.0.1:\(persistedPort) failed "
                         + "the server identity probe "
                         + "(\(answer.detail ?? "no answer")) and no SteerLab forward "

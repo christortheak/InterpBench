@@ -753,6 +753,120 @@ def test_controller_template_refuses_without_token(tmp_path):
     assert "refusing to bind 0.0.0.0 without STEERLAB_AUTH_TOKEN" in proc.stderr
 
 
+def _controller_without_token(tmp_path, home, **extra):
+    """Run the controller template with no token in its environment and
+    `home` as the account's home."""
+    env_file = tmp_path / "cluster.env"
+    env_file.write_text(
+        "export STEERLAB_SERVER_PROFILE=cluster\n"
+        "export STEERLAB_EXECUTOR=slurm\n", encoding="utf-8")
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("STEERLAB_AUTH_TOKEN", "STEERLAB_AUTH_TOKEN_FILE")}
+    env.update({"STEERLAB_ENV_FILE": str(env_file), "HOME": str(home),
+                "STEERLAB_AUTH_TOKEN": "", **extra})
+    proc = subprocess.run(
+        [bash, CONTROLLER], text=True, capture_output=True, check=False,
+        env=env)
+    return proc, env_file
+
+
+def test_controller_template_never_tells_a_site_to_replace_its_token(tmp_path):
+    """The refusal used to say `openssl rand -hex 32 > ~/.steerlab-token`,
+    which replaces a token that exists, and the Mac holds a copy of that
+    token. With a token file there, the cause is an environment file that
+    does not export it: the message says so, tells the reader not to make a
+    new one, and gives the line to add, and no command that writes the
+    file."""
+    home = tmp_path / "home"
+    home.mkdir()
+    token = home / ".steerlab-token"
+    token.write_text("the-token-the-mac-holds\n", encoding="utf-8")
+    proc, env_file = _controller_without_token(tmp_path, home)
+    assert proc.returncode == 64
+    assert "refusing to bind 0.0.0.0 without STEERLAB_AUTH_TOKEN" in proc.stderr
+    assert f"A token file is there ({token})" in proc.stderr
+    assert f"{env_file} does not export STEERLAB_AUTH_TOKEN from it" in proc.stderr
+    assert "Do not make a new token" in proc.stderr
+    assert f'export STEERLAB_AUTH_TOKEN="$(cat "{token}")"' in proc.stderr
+    assert "openssl" not in proc.stderr
+    assert "There is no token file" not in proc.stderr
+    # Nothing was written, and the token did not reach the output.
+    assert token.read_text(encoding="utf-8") == "the-token-the-mac-holds\n"
+    assert "the-token-the-mac-holds" not in proc.stdout + proc.stderr
+    # The line it gives does export the token when it is sourced.
+    line = next(ln.strip() for ln in proc.stderr.splitlines()
+                if ln.strip().startswith("export STEERLAB_AUTH_TOKEN="))
+    sourced = subprocess.run(
+        [bash, "-c", line + '; printf %s "$STEERLAB_AUTH_TOKEN"'],
+        text=True, capture_output=True, check=False,
+        env={"HOME": str(home), "PATH": os.environ.get("PATH", "")})
+    assert sourced.stdout == "the-token-the-mac-holds"
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_controller_template_gives_a_command_that_only_writes_a_missing_token(
+        tmp_path, empty):
+    """With no token file, or an empty one, the message says that, and the
+    command it gives makes a token only where there is none: run a second
+    time, or against a token that is there, it changes nothing."""
+    home = tmp_path / "home"
+    home.mkdir()
+    token = home / ".steerlab-token"
+    if empty:
+        token.write_text("", encoding="utf-8")
+    proc, env_file = _controller_without_token(tmp_path, home)
+    assert proc.returncode == 64
+    assert f"There is no token file at {token}, or it is empty." in proc.stderr
+    assert "only where there is none" in proc.stderr
+    assert f"export STEERLAB_AUTH_TOKEN from it in {env_file}" in proc.stderr
+    assert "A token file is there" not in proc.stderr
+    command = next(ln.strip() for ln in proc.stderr.splitlines()
+                   if ln.strip().startswith("[ -s "))
+    assert command == (
+        f'[ -s "{token}" ] || (umask 077 && openssl rand -hex 32 > '
+        f'"{token}" && chmod 600 "{token}")')
+    # The old, replacing form is gone from the message and from the file.
+    assert "> ~/.steerlab-token" not in proc.stderr
+    assert "> ~/.steerlab-token" not in open(CONTROLLER, encoding="utf-8").read()
+
+    # The command, run as printed, with a stand-in for openssl so that the
+    # test needs none: it writes a token where there was none…
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    fake = bindir / "openssl"
+    fake.write_text('#!/bin/sh\necho "made-$$"\n', encoding="utf-8")
+    fake.chmod(0o755)
+    run_env = {"HOME": str(home),
+               "PATH": f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}"}
+    first = subprocess.run([bash, "-c", command], env=run_env, check=False)
+    assert first.returncode == 0
+    made = token.read_text(encoding="utf-8")
+    assert made.startswith("made-")
+    assert stat.S_IMODE(token.stat().st_mode) == 0o600
+    # …and leaves a token that is there exactly as it is.
+    second = subprocess.run([bash, "-c", command], env=run_env, check=False)
+    assert second.returncode == 0
+    assert token.read_text(encoding="utf-8") == made
+
+
+def test_controller_template_names_the_token_file_the_engine_reads(tmp_path):
+    """Where `STEERLAB_AUTH_TOKEN_FILE` names the token file, that is the
+    file the message is about, in both situations."""
+    home = tmp_path / "home"
+    home.mkdir()
+    elsewhere = tmp_path / "secrets" / "site.token"
+    proc, _ = _controller_without_token(
+        tmp_path, home, STEERLAB_AUTH_TOKEN_FILE=str(elsewhere))
+    assert f"There is no token file at {elsewhere}, or it is empty." in proc.stderr
+    elsewhere.parent.mkdir()
+    elsewhere.write_text("kept\n", encoding="utf-8")
+    proc, _ = _controller_without_token(
+        tmp_path, home, STEERLAB_AUTH_TOKEN_FILE=str(elsewhere))
+    assert f"A token file is there ({elsewhere})" in proc.stderr
+    assert elsewhere.read_text(encoding="utf-8") == "kept\n"
+    assert "environment.tokenFilePath" in proc.stderr
+
+
 def test_controller_template_refuses_non_cluster_profile(tmp_path):
     env_file = tmp_path / "cluster.env"
     env_file.write_text("export STEERLAB_SERVER_PROFILE=local\n",

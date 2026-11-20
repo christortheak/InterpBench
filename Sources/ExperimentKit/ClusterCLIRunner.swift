@@ -1448,11 +1448,19 @@ public struct ClusterCLIRunner: Sendable {
         // of exactly `limit` lines says nothing about whether the log holds
         // more, and the extra line is what says so. A log that is followed
         // has no end to count from, and reads `limit` as before.
-        let argv = ClusterProvisioner.sshRemoteArgv(
-            site: site.profile,
-            remoteWords: invocation.follow
-                ? ["tail", "-n", String(limit), "-f", path]
-                : ["tail", "-n", String(limit + 1), path])
+        //
+        // A log that is read once is read between two markers. `ssh` can
+        // print a line of its own beside what the command printed (a host
+        // key notice, a banner, a closed connection), and such a line was
+        // counted as a line of the log: the count was one too many, and a
+        // log of exactly `limit` lines was said to hold earlier ones.
+        let argv = invocation.follow
+            ? ClusterProvisioner.sshRemoteArgv(
+                site: site.profile,
+                remoteWords: ["tail", "-n", String(limit), "-f", path])
+            : ClusterProvisioner.sshRemoteArgv(
+                site: site.profile,
+                remoteWords: ["sh", "-c", Self.markedTailCommand(path: path, lines: limit + 1)])
         guard !argv.isEmpty else {
             return envelope(
                 invocation, site: site, state: .blocked,
@@ -1461,13 +1469,32 @@ public struct ClusterCLIRunner: Sendable {
         let result: ClusterShellResult
         var lines: [String] = []
         var truncated = false
+        // Whether what came back is the log. A log that is followed has no
+        // markers, and is what the stream delivered.
+        var wasRead = true
+        // What the command said, where it did not give the log.
+        var said = ""
         if invocation.follow {
             result = await logStreamer.stream(argv, onLine: emit)
             lines = result.lines
+            wasRead = result.succeeded
+            said = Self.lastWords(of: result.lines)
         } else {
             result = await shell.run(argv)
-            lines = result.lines
-            if result.succeeded, lines.count > limit {
+            let marked = Self.logLines(betweenMarkersIn: result.lines)
+            wasRead = result.succeeded && marked != nil
+            lines = wasRead ? (marked ?? []) : []
+            // `tail` says which file it could not open, between the markers.
+            // Where there are no markers, the command did not run, and what
+            // is there is what `ssh` said.
+            said = Self.lastWords(of: marked ?? [])
+            if said.isEmpty {
+                said = Self.lastWords(
+                    of: result.lines.filter {
+                        $0 != Self.logBeginMarker && $0 != Self.logEndMarker
+                    })
+            }
+            if wasRead, lines.count > limit {
                 // The extra line came back, so there are earlier lines. It
                 // is dropped: the verb carries the last `limit`.
                 truncated = true
@@ -1477,28 +1504,23 @@ public struct ClusterCLIRunner: Sendable {
             for line in lines { emit(line) }
         }
         var message: String
-        if result.succeeded {
+        if wasRead {
             message = "tailed \(lines.count) line(s) of controller job \(jobID)"
             if truncated {
                 message += " (the last \(limit); earlier lines are in the file at logPath)"
             }
         } else {
-            // Why, in the command's own words: `tail` says which file it
-            // could not open.
+            // Why, in the command's own words.
             message = "could not read the controller log (exit \(result.exitCode))"
-            if let said = result.lines.last(where: {
-                !$0.trimmingCharacters(in: .whitespaces).isEmpty
-            }) {
-                message += ": \(said.trimmingCharacters(in: .whitespaces))"
-            }
+            if !said.isEmpty { message += ": \(said)" }
         }
         var envelope = self.envelope(
             invocation, site: site,
-            state: result.succeeded ? .ready : .degraded, message: message)
+            state: wasRead ? .ready : .degraded, message: message)
         envelope.schedulerJobID = jobID
         envelope.logPath = path
         envelope.command = argv
-        if result.succeeded, !invocation.follow {
+        if wasRead, !invocation.follow {
             // The lines themselves (public issue #20). They were printed in
             // text mode and left out of the envelope, so an agent reading
             // `--json` got a path it could not read and a count.
@@ -1506,12 +1528,53 @@ public struct ClusterCLIRunner: Sendable {
             envelope.logLineCount = lines.count
             envelope.logTruncated = truncated
         }
-        if !result.succeeded { envelope.retryAfterSeconds = 15 }
+        if !wasRead { envelope.retryAfterSeconds = 15 }
         return envelope
     }
 
     /// How many lines `controller logs` reads from the end of the log.
     static let controllerLogTailLines = 200
+
+    /// The lines that open and close the log in what `controller logs`
+    /// reads. Each is printed on a line of its own.
+    static let logBeginMarker = "STEERLAB_CONTROLLER_LOG_BEGIN"
+    static let logEndMarker = "STEERLAB_CONTROLLER_LOG_END"
+
+    /// The command that prints the last `lines` lines of the log at `path`
+    /// between the two markers, and ends with `tail`'s own exit code. It is
+    /// one line, and it is handed to `sh -c`, so the account's login shell
+    /// on the site, whatever it is, sees one quoted word.
+    static func markedTailCommand(path: String, lines: Int) -> String {
+        "printf '\\n\(logBeginMarker)\\n'; "
+            + "tail -n \(lines) \(ClusterProvisioner.shellQuoted(path)); s=$?; "
+            + "printf '\\n\(logEndMarker)\\n'; exit $s"
+    }
+
+    /// The log's lines out of what the marked command printed: what is
+    /// between the first begin marker and the last end marker after it, so
+    /// that a log which holds a marker's text as a line of its own is still
+    /// read whole. Nil where the two markers are not both there, which is a
+    /// command that did not run to its end. A line outside the markers is
+    /// not a line of the log.
+    ///
+    /// The end marker is printed after a newline of its own, so that it
+    /// starts a line even where the log does not end with one. A log that
+    /// does end with a newline therefore leaves one empty line before the
+    /// marker, and that one is not the log's.
+    static func logLines(betweenMarkersIn output: [String]) -> [String]? {
+        guard let begin = output.firstIndex(of: logBeginMarker),
+            let end = output[(begin + 1)...].lastIndex(of: logEndMarker)
+        else { return nil }
+        var lines = Array(output[(begin + 1)..<end])
+        if lines.last == "" { lines.removeLast() }
+        return lines
+    }
+
+    /// The last line of `lines` that says anything, trimmed.
+    private static func lastWords(of lines: [String]) -> String {
+        lines.last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty })?
+            .trimmingCharacters(in: .whitespaces) ?? ""
+    }
 
     private func controllerStop(
         _ invocation: ClusterCLIInvocation
@@ -1648,6 +1711,17 @@ public struct ClusterCLIRunner: Sendable {
                 .absoluteString
         }
         if !isUp { envelope.retryAfterSeconds = 15 }
+        if outcome.appForward == .pointsElsewhere {
+            // The port is the Mac app's, and its forward points somewhere
+            // else. The state and the exit code are the ones this verb gives
+            // any forward it could not open. What closes the forward is an
+            // act in the app, and the next action says which.
+            envelope.nextAction = .init(
+                verb: invocation.verb.displayName, requiresHuman: true,
+                detail: ClusterTunnelOpenOutcome.closeTheAppForward
+                    + ". Then run `steerlab-cli cluster tunnel open --site \(site.id)` "
+                    + "again.")
+        }
         return envelope
     }
 
