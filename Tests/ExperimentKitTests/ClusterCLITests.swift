@@ -642,6 +642,7 @@ struct ClusterCLIRunnerTests {
 
     private func makeHarness(
         _ name: String,
+        profile: ClusterSiteProfile? = nil,
         storedToken: String? = nil,
         tunnel: ClusterTunnelObservation = .absent,
         probe: FakeCLIProbe = FakeCLIProbe(),
@@ -659,7 +660,7 @@ struct ClusterCLIRunnerTests {
         let repository = ClusterSiteRepository(
             directory: root.appending(component: "cluster-sites"),
             legacyRegistryData: { nil })
-        _ = try repository.upsert(profile: slurmProfile())
+        _ = try repository.upsert(profile: profile ?? slurmProfile())
         let operationStore = ClusterOperationStore(
             rootDirectory: root.appending(component: "cluster-operations"))
         let shell = FakeCLIShell()
@@ -2093,6 +2094,72 @@ struct ClusterCLIRunnerTests {
         #expect(unproven.envelope.step == "registerConnection")
         #expect(unproven.envelope.error == nil)
         #expect(unproven.envelope.nextAction?.verb == "cluster ensure")
+    }
+
+    /// A site reached directly, whose server asks for a token, with none
+    /// stored on this Mac. A person has to save the token, so the answer is
+    /// the state for that (exit 10) with no error and no interval, and it
+    /// names the act. It used to be `planned`, exit 0, "repeat this".
+    @Test func connectToAServerThatAsksForATokenWhereNoneIsStoredNeedsAPerson()
+        async throws
+    {
+        let direct = ClusterSiteProfile(
+            name: "Test Cluster",
+            transport: .direct(baseURL: URL(string: "http://127.0.0.1:8080")!),
+            topology: .externalServer)
+        let harness = try makeHarness("connect-direct-no-token", profile: direct)
+        let message = "the server at http://127.0.0.1:8080 asks for a bearer token, and "
+            + "none is stored for this site on this Mac"
+
+        for (verb, typed) in [
+            (ClusterCLIVerb.connect, "steerlab-cli cluster connect --site test-cluster"),
+            (.ensure, "steerlab-cli cluster ensure --site test-cluster --target connected"),
+        ] {
+            let outcome = await harness.runner.run(invocation(harness, verb))
+            #expect(outcome.exitCode == 10)
+            #expect(
+                outcome.envelope.state
+                    == ClusterLifecycleState.needsHumanAuthentication.rawValue)
+            #expect(outcome.envelope.step == "registerConnection")
+            #expect(outcome.envelope.message == message)
+            #expect(outcome.envelope.error == nil)
+            #expect(outcome.envelope.retryAfterSeconds == nil)
+            let detail = "Save the server's token for this site in the Mac app, which keeps "
+                + "it in the Keychain where this command reads it: in the Compute menu "
+                + "select “Test Cluster”, choose Edit “Test Cluster”… in the same menu, "
+                + "enter the token in the “bearer token” field, and press Connect. Then "
+                + "run `\(typed)` again. This command line has no verb that stores a token."
+            #expect(
+                outcome.envelope.nextAction
+                    == .init(verb: verb.displayName, requiresHuman: true, detail: detail))
+
+            let document = try #require(
+                try JSONSerialization.jsonObject(
+                    with: Data(try outcome.envelope.jsonText().utf8)) as? [String: Any])
+            #expect(document["state"] as? String == "needsHumanAuthentication")
+            #expect(document["step"] as? String == "registerConnection")
+            #expect(document["error"] == nil)
+            #expect(document["retryAfterSeconds"] == nil)
+            let next = document["nextAction"] as? [String: Any]
+            #expect(next?["requiresHuman"] as? Bool == true)
+            #expect(next?["verb"] as? String == verb.displayName)
+            #expect(next?["detail"] as? String == detail)
+
+            let text = ClusterCLIRenderer.humanText(outcome.envelope)
+            #expect(text.contains(message))
+            #expect(text.contains("    \(detail)"))
+            #expect(!text.contains("retry in"))
+            #expect(!text.contains("error ["))
+
+            let record = try #require(
+                harness.operationStore.records(forSite: "test-cluster")
+                    .first { $0.operationID == outcome.envelope.operationID })
+            #expect(record.state == .needsHumanAuthentication)
+            #expect(record.failureCode == nil)
+        }
+        // No Terminal window: the act is not an SSH login.
+        #expect(harness.launcher.openCount == 0)
+        #expect(try harness.repository.site(id: "test-cluster")?.lastEndpoint == nil)
     }
 
     /// Two invocations, as two processes. The first fails at the push and

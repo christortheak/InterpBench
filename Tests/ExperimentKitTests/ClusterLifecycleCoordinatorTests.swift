@@ -65,6 +65,9 @@ private final class FakeSecretStore: ClusterSecretStore, @unchecked Sendable {
     private var storage: [String: String]
     /// What the store says when it will not take a token: a locked keychain.
     var refusesToStore: String?
+    /// A read gives nothing while the item is there: a read the Keychain did
+    /// not allow.
+    var readsNothing = false
 
     struct Refusal: LocalizedError {
         var errorDescription: String?
@@ -72,7 +75,7 @@ private final class FakeSecretStore: ClusterSecretStore, @unchecked Sendable {
 
     init(_ storage: [String: String] = [:]) { self.storage = storage }
 
-    func token(forKey key: String) -> String? { storage[key] }
+    func token(forKey key: String) -> String? { readsNothing ? nil : storage[key] }
     /// Explicit rather than inherited: the protocol has no default, so a
     /// presence claim can never silently become a secret read.
     func hasToken(forKey key: String) -> Bool { storage[key] != nil }
@@ -1518,31 +1521,142 @@ struct ClusterLifecycleCoordinatorTests {
         #expect(await unmoved.shell.callCount(containing: "/usr/bin/rsync") == 1)
     }
 
+    /// A site reached directly, whose server asks for a token.
+    private static let directProfile = ClusterSiteProfile(
+        name: "Test Cluster",
+        transport: .direct(baseURL: URL(string: "http://127.0.0.1:8080")!),
+        topology: .externalServer)
+
+    /// Where the Mac app takes a token for the site, as its menu labels it.
+    private static let inTheApp =
+        "in the Compute menu select “Test Cluster”, choose Edit “Test Cluster”… in the "
+        + "same menu, enter the token in the “bearer token” field, and press Connect"
+
     /// A direct site whose server asks for a token, with none stored at all.
-    /// There is no token for the server to have refused, so this is not the
-    /// failure of a stored token that was refused. It is not decided in this
-    /// round whether it is a failure of its own: it answers as it did.
-    @Test func anEndpointThatAsksForATokenWhereNoneIsStoredAnswersAsItDid() async throws {
-        let direct = ClusterSiteProfile(
-            name: "Test Cluster",
-            transport: .direct(baseURL: URL(string: "http://127.0.0.1:8080")!),
-            topology: .externalServer)
-        let harness = try makeHarness("direct-no-token", profile: direct)
-        #expect(harness.secrets.storedKeys.isEmpty)
+    /// There is no token for the server to have refused, and nothing changes
+    /// by waiting: a person has to save the token where this command reads
+    /// it. The answer is the state for an act only a person can take (exit
+    /// 10), with no error and no interval. It used to be `planned`, exit 0,
+    /// "repeat this", and a repeat answered the same for ever.
+    @Test func anEndpointThatAsksForATokenWhereNoneIsStoredNeedsAPerson() async throws {
+        for entry in [ClusterLifecycleCoordinator.Entry.ensure, .connect] {
+            let harness = try makeHarness("direct-no-token", profile: Self.directProfile)
+            #expect(harness.secrets.storedKeys.isEmpty)
+
+            let result = try await harness.coordinator.ensure(
+                siteReference: "test-cluster", target: .connected, permissions: [],
+                entry: entry)
+            expectNoFailure(
+                result, state: .needsHumanAuthentication, exit: 10,
+                step: .registerConnection)
+            #expect(
+                result.message
+                    == "the server at http://127.0.0.1:8080 asks for a bearer token, and "
+                    + "none is stored for this site on this Mac")
+            // No token was refused: there was none to show.
+            #expect(!result.message.contains("rejected"))
+            // Nothing changes by waiting.
+            #expect(result.retryAfterSeconds == nil)
+            let again = entry == .ensure
+                ? "steerlab-cli cluster ensure --site test-cluster --target connected"
+                : "steerlab-cli cluster connect --site test-cluster"
+            #expect(
+                result.nextAction
+                    == .init(
+                        verb: entry == .ensure ? "cluster ensure" : "cluster connect",
+                        requiresHuman: true,
+                        detail: "Save the server's token for this site in the Mac app, "
+                            + "which keeps it in the Keychain where this command reads "
+                            + "it: \(Self.inTheApp). Then run `\(again)` again. This "
+                            + "command line has no verb that stores a token."))
+            #expect(!result.tokenAvailable)
+            let record = try #require(
+                harness.operationStore.records(forSite: "test-cluster")
+                    .first { $0.operationID == result.operationID })
+            #expect(record.failureCode == nil)
+            #expect(record.repairAction == nil)
+            #expect(record.state == .needsHumanAuthentication)
+            #expect(
+                record.steps.first { $0.step == .registerConnection }?.message
+                    == result.message)
+            // Nothing was read from a site, nothing was registered, and the
+            // Terminal window for an SSH login was not opened: this is not
+            // that act.
+            #expect(await harness.shell.callCount(containing: ".steerlab-token") == 0)
+            #expect(try harness.repository.site(id: "test-cluster")?.lastEndpoint == nil)
+            #expect(harness.launcher.openCount == 0)
+        }
+    }
+
+    /// The Keychain holds a token for the site and the read of it gave
+    /// nothing. "None is stored" would not be true of that.
+    @Test func aStoredTokenThatCouldNotBeReadIsNotCalledAbsent() async throws {
+        let harness = try makeHarness("direct-unread-token", profile: Self.directProfile)
+        try harness.secrets.store(Self.secretToken, forKey: "127.0.0.1:8080")
+        harness.secrets.readsNothing = true
 
         let result = try await harness.coordinator.ensure(
             siteReference: "test-cluster", target: .connected, permissions: [])
-        expectNoFailure(result, state: .planned, exit: 0, step: .registerConnection)
-        #expect(result.nextAction?.verb == "cluster ensure")
-        #expect(!result.tokenAvailable)
-        let record = try #require(
-            harness.operationStore.records(forSite: "test-cluster")
-                .first { $0.operationID == result.operationID })
-        #expect(record.failureCode == nil)
-        #expect(record.state == .planned)
-        // Nothing was read from a site, and nothing was registered.
-        #expect(await harness.shell.callCount(containing: ".steerlab-token") == 0)
-        #expect(try harness.repository.site(id: "test-cluster")?.lastEndpoint == nil)
+        expectNoFailure(
+            result, state: .needsHumanAuthentication, exit: 10, step: .registerConnection)
+        #expect(
+            result.message
+                == "the server at http://127.0.0.1:8080 asks for a bearer token, and the "
+                + "one stored for this site on this Mac could not be read from the Keychain")
+        #expect(!result.message.contains("none is stored"))
+        #expect(result.retryAfterSeconds == nil)
+        #expect(
+            result.nextAction
+                == .init(
+                    verb: "cluster ensure", requiresHuman: true,
+                    detail: "Allow the read when the Keychain asks, then run "
+                        + "`steerlab-cli cluster ensure --site test-cluster --target "
+                        + "connected` again. Where it does not ask, save the server's "
+                        + "token again in the Mac app: \(Self.inTheApp). This command "
+                        + "line has no verb that stores a token."))
+    }
+
+    /// The act the answer names is saving the token in the Mac app, and it
+    /// is only true where the app saves under the key this command reads.
+    /// The app's key for a saved machine is `tokenKey(forEntry:)`, of the
+    /// entry it builds from the site's record. For a site reached directly
+    /// both are the host and port of the URL in the profile, and for an SSH
+    /// site both are the remote host and port.
+    @Test func theMacAppSavesATokenUnderTheKeyTheCommandLineReads() throws {
+        let profiles: [(ClusterSiteProfile, String)] = [
+            (Self.directProfile, "127.0.0.1:8080"),
+            (
+                ClusterSiteProfile(
+                    name: "Workstation",
+                    transport: .direct(
+                        baseURL: URL(string: "https://gpu.example.edu:8443/steerlab/")!),
+                    topology: .externalServer),
+                "gpu.example.edu:8443"
+            ),
+            (
+                ClusterSiteProfile(
+                    name: "No Port",
+                    transport: .direct(baseURL: URL(string: "https://gpu.example.edu")!),
+                    topology: .externalServer),
+                "gpu.example.edu"
+            ),
+            (slurmProfile(), "login.test:8080"),
+        ]
+        for (index, (profile, key)) in profiles.enumerated() {
+            let root = try temporaryDirectory("token-key-\(index)")
+            let repository = ClusterSiteRepository(
+                directory: root.appending(component: "cluster-sites"),
+                legacyRegistryData: { nil })
+            let record = try repository.upsert(profile: profile)
+            // What the command line reads.
+            #expect(record.tokenKey == key)
+            // What the app's editor saves under, for the entry the app shows
+            // for this record (`ClusterConnectionStore.setStoredToken`).
+            let entry = ClusterConnectionStore.entry(for: record)
+            #expect(ClusterConnectionStore.tokenKey(forEntry: entry) == record.tokenKey)
+            // The name the answer tells a person to look for is that entry's.
+            #expect(entry.name == profile.name)
+        }
     }
 
     // MARK: A failure, then the cause removed

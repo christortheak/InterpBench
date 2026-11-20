@@ -121,6 +121,15 @@ public actor ClusterLifecycleCoordinator {
                 "steerlab-cli cluster connect --site \(site.id)"
             }
         }
+
+        /// The verb as an envelope names it, for a next action that is
+        /// "repeat this command".
+        var verb: String {
+            switch self {
+            case .ensure: "cluster ensure"
+            case .connect: "cluster connect"
+            }
+        }
     }
 
     /// Execute the permitted missing transitions, in ladder order, stopping at
@@ -167,9 +176,11 @@ public actor ClusterLifecycleCoordinator {
         var plan = ClusterLifecyclePlanner.plan(
             site: currentSite.profile, observed: observed, target: target,
             permissions: permissions)
-        // What a step has to put in front of the caller: its failure, or,
-        // for `bootstrapApply`, whose job it followed. See `result`.
+        // What a step has to put in front of the caller: its failure, its
+        // own answer where it stopped without failing, or, for
+        // `bootstrapApply`, whose job it followed. See `result`.
         var stepFailure: StepFailure?
+        var stepStop: StepStop?
         var followedJobNote: String?
 
         while let next = plan.next {
@@ -219,8 +230,10 @@ public actor ClusterLifecycleCoordinator {
                 //
                 // A step that did not succeed and reached no failure is a
                 // wait (a bootstrap job still pending, a token that is not
-                // on the site yet), and answers as the plan does.
+                // on the site yet), and answers as the plan does, unless the
+                // step has an answer of its own for where it stopped.
                 stepFailure = outcome.failure
+                stepStop = outcome.stop
                 // A validation that ran and did not pass is a fact about the
                 // site, and the result has to carry it (public issue #19):
                 // the layer, and each finding with its repair. Without this
@@ -244,18 +257,19 @@ public actor ClusterLifecycleCoordinator {
                 permissions: permissions)
         }
 
+        let again = entry.command(
+            site: currentSite, target: target, permissions: permissions)
         let final = result(
             operationID: record.operationID, site: currentSite, target: target,
             observed: observed, plan: plan, permissions: permissions,
             changed: changed, step: lastStep,
             failure: stepFailure.map {
                 $0.asResultFailure(
-                    site: currentSite,
-                    again: entry.command(
-                        site: currentSite, target: target, permissions: permissions),
+                    site: currentSite, again: again,
                     submitsAJob: ClusterProvisioningOperations
                         .looksForAPendingBootstrapJob(configuration))
             },
+            stop: stepStop.map { $0.answer(verb: entry.verb, again: again) },
             followedJobNote: followedJobNote)
         record.state = final.state
         record.controllerJobID = observed.controller.jobID ?? record.controllerJobID
@@ -287,10 +301,62 @@ public actor ClusterLifecycleCoordinator {
         /// read from the site yet, a forward with nothing to point at yet.
         /// Those are waits, and they answer as the plan does.
         var failure: StepFailure?
+        /// The step did not succeed, did not fail, and has an answer of its
+        /// own for where it stopped: an act only a person can take, or a
+        /// wait with its own interval. Nil for the waits that answer as the
+        /// plan does.
+        var stop: StepStop?
         /// The `bootstrapApply` step followed, to success, a job this
         /// invocation's plan did not submit: the step's own message, which
         /// says whose result it is.
         var followedJobNote: String?
+
+        init(
+            succeeded: Bool, changed: Bool, site: ClusterSiteRecord? = nil,
+            failure: StepFailure? = nil, stop: StepStop? = nil,
+            followedJobNote: String? = nil
+        ) {
+            self.succeeded = succeeded
+            self.changed = changed
+            self.site = site
+            self.failure = failure
+            self.stop = stop
+            self.followedJobNote = followedJobNote
+        }
+    }
+
+    /// Where a step stopped without failing, in the step's own words, where
+    /// the plan's words would not be true of it. The plan was made before
+    /// the step ran, and would answer `planned`, exit 0, "repeat this".
+    private struct StepStop {
+        /// `needsHumanAuthentication` for an act only a person can take, or
+        /// `degraded` for a wait.
+        var state: ClusterLifecycleState
+        var message: String
+        /// How long to wait before a repeat. Nil where nothing changes by
+        /// waiting.
+        var retryAfterSeconds: Int?
+        var requiresHuman = false
+        /// What the next action says: the act to take, or what to look at
+        /// if a repeat answers the same. It is given the command to repeat.
+        var detail: (_ again: String) -> String
+
+        /// The answer as `result` carries it. The next action is always
+        /// "repeat the command that was typed".
+        func answer(verb: String, again: String) -> StopAnswer {
+            StopAnswer(
+                state: state, message: message, retryAfterSeconds: retryAfterSeconds,
+                nextAction: .init(
+                    verb: verb, requiresHuman: requiresHuman, detail: detail(again)))
+        }
+    }
+
+    /// A `StepStop` with its command filled in.
+    private struct StopAnswer {
+        var state: ClusterLifecycleState
+        var message: String
+        var retryAfterSeconds: Int?
+        var nextAction: ClusterLifecycleResult.NextAction
     }
 
     /// The code of a step that failed without a code of its own. It is the
@@ -775,6 +841,17 @@ public actor ClusterLifecycleCoordinator {
             let verification = await endpointProbe.probe(
                 baseURL: baseURL, token: storedToken)
             guard verification.reachable else {
+                if verification.authFailed, storedToken == nil {
+                    // The server asks for a token and this Mac has none to
+                    // show it. That is not a token that was refused, and
+                    // nothing changes by waiting: a person has to put the
+                    // token where this command reads it.
+                    let stop = Self.tokenNeeded(
+                        site: site, endpoint: baseURL.absoluteString,
+                        storedButUnread: secrets.hasToken(forKey: site.tokenKey))
+                    record.note(step: step, status: .failed, message: stop.message, now: now())
+                    return ExecutionOutcome(succeeded: false, changed: false, stop: stop)
+                }
                 let message = verification.authFailed
                     ? "the endpoint rejected the stored bearer token"
                     : "the endpoint did not prove its identity "
@@ -785,14 +862,11 @@ public actor ClusterLifecycleCoordinator {
                 // has failed the step. On an SSH site that token was read
                 // from the site in this step where the stored one was
                 // missing or had been rejected, so a repeat reads the same
-                // one. Two outcomes are not failures here, and answer as the
-                // plan does: a site with no token stored at all (there is
-                // none to reject yet), and an endpoint that did not answer,
-                // which may be a server that is still starting.
-                let rejectedAStoredToken = verification.authFailed && storedToken != nil
+                // one. An endpoint that did not answer is not a failure
+                // here, and answers as the plan does.
                 return ExecutionOutcome(
                     succeeded: false, changed: false, site: nil,
-                    failure: rejectedAStoredToken
+                    failure: verification.authFailed
                         ? StepFailure(
                             step: step, code: Self.failedCode(for: step), message: message)
                         : nil)
@@ -834,6 +908,53 @@ public actor ClusterLifecycleCoordinator {
                 now: now())
             return ExecutionOutcome(succeeded: true, changed: true, site: updated)
         }
+    }
+
+    /// The server asks for a bearer token and this Mac has none to show it.
+    ///
+    /// A person has to act, so the state is the one for that
+    /// (`needsHumanAuthentication`, exit 10), with no interval: nothing
+    /// changes by waiting. The act is saving the token in the Mac app. The
+    /// app keeps it in the Keychain under the key this command reads
+    /// (`ClusterConnectionStore.tokenKey(forEntry:)` and
+    /// `ClusterSiteRecord.tokenKey` are the same key for one site, which a
+    /// test pins), and this command line has no verb that stores a token.
+    ///
+    /// `storedButUnread`: the Keychain holds an item for the site and the
+    /// read of it gave nothing (a read that was not allowed). "None is
+    /// stored" would not be true of that, so it is said as it is.
+    private static func tokenNeeded(
+        site: ClusterSiteRecord, endpoint: String, storedButUnread: Bool
+    ) -> StepStop {
+        // The name as the app's menu shows it, which is not always the
+        // record's own (the app gives a nameless entry the profile's name).
+        let name = ClusterConnectionStore.entry(for: site).name
+        let inTheApp =
+            "in the Compute menu select “\(name)”, choose Edit “\(name)”… in the "
+            + "same menu, enter the token in the “bearer token” field, and press Connect"
+        if storedButUnread {
+            return StepStop(
+                state: .needsHumanAuthentication,
+                message: "the server at \(endpoint) asks for a bearer token, and the one "
+                    + "stored for this site on this Mac could not be read from the Keychain",
+                retryAfterSeconds: nil, requiresHuman: true,
+                detail: { again in
+                    "Allow the read when the Keychain asks, then run `\(again)` again. "
+                        + "Where it does not ask, save the server's token again in the "
+                        + "Mac app: \(inTheApp). This command line has no verb that "
+                        + "stores a token."
+                })
+        }
+        return StepStop(
+            state: .needsHumanAuthentication,
+            message: "the server at \(endpoint) asks for a bearer token, and none is "
+                + "stored for this site on this Mac",
+            retryAfterSeconds: nil, requiresHuman: true,
+            detail: { again in
+                "Save the server's token for this site in the Mac app, which keeps it "
+                    + "in the Keychain where this command reads it: \(inTheApp). Then run "
+                    + "`\(again)` again. This command line has no verb that stores a token."
+            })
     }
 
     /// Where the forward should point: the published node for daemon-in-a-job
@@ -902,12 +1023,14 @@ public actor ClusterLifecycleCoordinator {
         changed: Bool,
         step: ClusterLifecycleStep? = nil,
         failure: ClusterLifecycleResult.Failure? = nil,
+        stop: StopAnswer? = nil,
         followedJobNote: String? = nil
     ) -> ClusterLifecycleResult {
         // A step that ran and failed outranks what the plan alone implies:
-        // the plan would say `planned` and point at a repeat.
+        // the plan would say `planned` and point at a repeat. So does a
+        // step's own answer for where it stopped without failing.
         let state: ClusterLifecycleState =
-            failure == nil ? plan.state(permissions: permissions) : .failed
+            failure != nil ? .failed : (stop?.state ?? plan.state(permissions: permissions))
         let endpoint = ClusterLifecycleInspector.baseURL(
             for: site, tunnel: observed.tunnel)?.absoluteString
         var message: String
@@ -952,6 +1075,14 @@ public actor ClusterLifecycleCoordinator {
             message = failure.reason
             nextAction = nil
             retryAfter = nil
+        } else if let stop {
+            // The step's own sentence, its own interval, and a next action
+            // that is the command that was typed. The state's usual words
+            // above are about another case: `needsHumanAuthentication` there
+            // is the SSH login, and `degraded` a layer that was not read.
+            message = stop.message
+            nextAction = stop.nextAction
+            retryAfter = stop.retryAfterSeconds
         } else if state != .ready, let failing = observed.layerSummaries.first(where: {
             $0.layer == failingLayer(for: plan.next?.step)
         }) {
