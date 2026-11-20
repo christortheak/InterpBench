@@ -1538,6 +1538,21 @@ struct ClusterLifecycleCoordinatorTests {
                     + "operation store is not writable: "))
         #expect(result.message.contains("site-runtime.json"))
         #expect(failure.reason == result.message)
+        // The file is named by its last component, and never by its path:
+        // not in the message, the reason, the repair, or the step's note.
+        let folder = runtime.deletingLastPathComponent()
+        for path in [
+            runtime.path, folder.path, folder.resolvingSymlinksInPath().path,
+            harness.root.path, harness.root.resolvingSymlinksInPath().path,
+            FileManager.default.homeDirectoryForCurrentUser.path,
+        ] {
+            #expect(!result.message.contains(path), "\(result.message)")
+            #expect(!failure.repairAction.contains(path))
+        }
+        #expect(
+            result.message.hasPrefix(
+                "the registration of http://127.0.0.1:8712 could not be saved: the cluster "
+                    + "operation store is not writable: site-runtime.json: "))
         // The error's own repair, then the command to repeat.
         #expect(
             failure.repairAction.hasPrefix(
@@ -1559,6 +1574,8 @@ struct ClusterLifecycleCoordinatorTests {
         let noted = try #require(record.steps.first { $0.step == .registerConnection })
         #expect(noted.status == .failed)
         #expect(!noted.message.contains("registered http"))
+        #expect(noted.message == result.message)
+        #expect(!noted.message.contains(harness.root.path))
 
         // The cause removed, the next invocation registers the endpoint.
         try FileManager.default.removeItem(at: runtime)
@@ -1568,6 +1585,65 @@ struct ClusterLifecycleCoordinatorTests {
         #expect(
             try harness.repository.site(id: "test-cluster")?.lastEndpoint
                 == "http://127.0.0.1:8712")
+    }
+
+    /// The paths an error names are replaced by last components, the longest
+    /// first, as written and as the system resolves them, and the home
+    /// folder is written `~` wherever else it stands.
+    @Test func aPathInAnErrorIsNamedByItsLastComponent() {
+        let file = URL(filePath: "/var/tmp/steerlab home/site-runtime.json")
+        let folder = file.deletingLastPathComponent()
+        let named = ClusterLifecycleCoordinator.namingByLastComponent(
+            "not writable: \(file.path): no room. The folder \(folder.path) is full, and "
+                + "so is \(file.resolvingSymlinksInPath().path).",
+            files: [folder, file])
+        #expect(
+            named
+                == "not writable: site-runtime.json: no room. The folder steerlab home is "
+                + "full, and so is site-runtime.json.")
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        #expect(
+            ClusterLifecycleCoordinator.namingByLastComponent(
+                "see \(home)/notes.txt", files: [file]) == "see ~/notes.txt")
+        #expect(
+            ClusterLifecycleCoordinator.namingByLastComponent("nothing to name", files: [])
+                == "nothing to name")
+    }
+
+    /// A registration for which nothing was written is not a success. The
+    /// write answers "nothing" where the site's own file is gone, which here
+    /// happens while the step runs: the file is removed as the token is
+    /// read. The answer is the failure, and nothing says "registered".
+    @Test func aRegistrationForWhichNothingWasWrittenIsNotASuccess() async throws {
+        let harness = try makeHarness("registration-nothing-written", tunnel: .up(localPort: 8712))
+        await scriptHealthySite(harness)
+        try seedControllerJob(harness)
+        let siteFile = harness.repository.fileURL(forSite: "test-cluster")
+        #expect(FileManager.default.fileExists(atPath: siteFile.path))
+        await harness.shell.on(".steerlab-token") { _ in
+            try? FileManager.default.removeItem(at: siteFile)
+            return ClusterShellResult(exitCode: 0, lines: [Self.secretToken])
+        }
+
+        let result = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: [],
+            entry: .connect)
+        #expect(result.state == .failed)
+        #expect(result.exitCode == 70)
+        #expect(result.step == .registerConnection)
+        #expect(result.failure?.code == "registerConnectionFailed")
+        #expect(
+            result.message.hasPrefix(
+                "the registration of http://127.0.0.1:8712 could not be saved: "))
+        #expect(!result.message.contains("registered"))
+        #expect(!result.message.contains(harness.root.path))
+        let record = try #require(
+            harness.operationStore.records(forSite: "test-cluster")
+                .first { $0.operationID == result.operationID })
+        #expect(record.state == .failed)
+        let noted = try #require(record.steps.first { $0.step == .registerConnection })
+        #expect(noted.status == .failed)
+        #expect(!noted.message.contains("registered http"))
     }
 
     // MARK: A wait and a boundary are not failures, and answer as they did

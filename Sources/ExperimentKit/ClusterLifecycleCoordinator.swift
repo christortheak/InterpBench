@@ -1174,8 +1174,20 @@ public actor ClusterLifecycleCoordinator {
                 updated = saved
             } catch {
                 let refusal = error as? ClusterLifecycleError
+                // The error names the file it could not write by its whole
+                // path, which on a real Mac is a path under the home folder.
+                // An answer goes into an envelope, a record, and a log, so
+                // the file is named by its last component and never by the
+                // path.
                 let message = "the registration of \(endpoint) could not be saved: "
-                    + (refusal?.errorDescription ?? error.localizedDescription)
+                    + Self.namingByLastComponent(
+                        refusal?.errorDescription ?? error.localizedDescription,
+                        files: [
+                            repository.runtime.fileURL,
+                            repository.fileURL(forSite: site.id),
+                            repository.runtime.fileURL.deletingLastPathComponent(),
+                            repository.directoryURL,
+                        ])
                 record.note(step: step, status: .failed, message: message, now: now())
                 return ExecutionOutcome(
                     succeeded: false, changed: false, site: nil,
@@ -1253,6 +1265,31 @@ public actor ClusterLifecycleCoordinator {
                     + "at: \(theKeychainAsks). This command line has no verb that "
                     + "stores a token."
             })
+    }
+
+    /// `text` with each of `files` named by its last path component where
+    /// the text gives its whole path, and with the home folder, wherever
+    /// else it stands, written `~`. A path is looked for as it is written
+    /// and as the system resolves it (`/private/var/…` for `/var/…`), and
+    /// the longest is replaced first, so that a file is not left as its
+    /// folder's name and its own.
+    static func namingByLastComponent(_ text: String, files: [URL]) -> String {
+        var names: [String: String] = [:]
+        for file in files {
+            let name = file.lastPathComponent
+            for path in [
+                file.path, file.standardizedFileURL.path, file.resolvingSymlinksInPath().path,
+            ] where path.count > 1 {
+                names[path] = name
+            }
+        }
+        var out = text
+        for (path, name) in names.sorted(by: { $0.key.count > $1.key.count }) {
+            out = out.replacingOccurrences(of: path, with: name)
+        }
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        if home.count > 1 { out = out.replacingOccurrences(of: home, with: "~") }
+        return out
     }
 
     /// What to look at where a site's server does not answer as itself: the
