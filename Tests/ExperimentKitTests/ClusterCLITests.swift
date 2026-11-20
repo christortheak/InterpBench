@@ -1051,6 +1051,17 @@ struct ClusterCLIRunnerTests {
         #expect(harness.launcher.openCount == 1)
         #expect(first.envelope.nextAction?.requiresHuman == true)
         #expect(first.envelope.retryAfterSeconds == 5)
+        // The act is the SSH login, and the text says so: for this verb,
+        // which has no step, and for `ensure` at its authentication step.
+        #expect(
+            ClusterCLIRenderer.humanText(first.envelope)
+                .contains("  next: cluster auth status  (a human must authenticate)\n"))
+        let boundary = await harness.runner.run(invocation(harness, .ensure))
+        #expect(boundary.exitCode == 10)
+        #expect(boundary.envelope.step == "authenticate")
+        #expect(
+            ClusterCLIRenderer.humanText(boundary.envelope)
+                .contains("  next: cluster ensure  (a human must authenticate)\n"))
 
         // Repeating inside the window REPORTS the open attempt instead of
         // spawning another window (§6.2).
