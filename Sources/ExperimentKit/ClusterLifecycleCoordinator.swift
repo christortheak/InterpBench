@@ -541,9 +541,13 @@ public actor ClusterLifecycleCoordinator {
         }
 
         var message = askedForAgainSentence(next, observed: observed, job: job)
-        // The job the step followed to success was not this invocation's
-        // plan's: the answer still says whose result it is.
-        if let followedJobNote { message += Self.followedJobSentence(followedJobNote) }
+        // The job the bootstrap step followed to success was not this
+        // invocation's plan's: the answer still says whose result it is.
+        // (The note is about the bootstrap, and is not said of a controller
+        // submission that came later in the same invocation.)
+        if step == .bootstrapApply, let followedJobNote {
+            message += Self.followedJobSentence(followedJobNote)
+        }
         return StepFailure(
             step: step, code: Self.failedCode(for: step), message: message,
             repair: readTheLayer + whereToLook, afterARepeat: afterARepeat)

@@ -1916,6 +1916,41 @@ struct ClusterLifecycleCoordinatorTests {
                 + "absent]",
             repair: repair)
         #expect(await gone.shell.callCount(containing: "&& sbatch ") == 1)
+
+        // Earlier in the same invocation the bootstrap step followed a job
+        // this invocation did not submit, and the ladder went on. That
+        // sentence is about the bootstrap, and is not said of the controller
+        // submission's failure.
+        let later = try makeHarness("again-controller-after-followed-job")
+        await scriptUnbootstrappedSite(later)
+        await scriptEnvironmentThatSourcesAfterTheJob(later)
+        try later.operationStore.recordPendingBootstrapJob(
+            ClusterPendingBootstrapJob(
+                siteID: "test-cluster", jobID: "4242",
+                statusFile: "/scratch/me/ws/b.status", planHash: "the-earlier-plan",
+                submittedAt: Date(timeIntervalSince1970: 900)))
+        await later.shell.on("squeue", exit: 0, lines: ["FAILED|NonZeroExitCode"])
+        await later.shell.on("serverd.host", exit: 1)
+        await later.shell.on("&& sbatch ", exit: 0, lines: ["Submitted batch job 5151"])
+        // The bootstrap helper's commands name the queue command too. They
+        // are registered after it, so that each keeps its own answer.
+        await later.shell.on(
+            "--status", exit: 0,
+            lines: [
+                "STEERLAB_BOOTSTRAP_STATUS=completed-ok job=4242 exit=0",
+                #"{"ok":true,"steps":{"envFile":"ok"},"envFile":"/e","prefix":"/p","#
+                    + #""envFileOutcome":"installed"}"#,
+            ])
+        await later.shell.on(
+            "--dry-run", exit: 0,
+            lines: [#"{"ok":true,"steps":{"condaDetect":"planned"},"envFile":"/e","prefix":"/p"}"#])
+        let afterFollowed = try await later.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: .allMutations)
+        #expect(afterFollowed.state == .failed)
+        #expect(afterFollowed.step == .controllerStart)
+        #expect(afterFollowed.failure?.code == "controllerStartFailed")
+        #expect(afterFollowed.message.hasSuffix("[controller: failed (5151 FAILED)]"))
+        #expect(!afterFollowed.message.contains("the bootstrap step followed a job"))
     }
 
     // MARK: An endpoint that did not prove its identity
