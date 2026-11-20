@@ -1110,6 +1110,60 @@ struct ClusterLifecycleCoordinatorTests {
         #expect(await submitCount(refused) == 0)
     }
 
+    /// The two bootstrap steps, with ssh's own exit code. The repair of the
+    /// apply step used to say to correct the site or the site profile for a
+    /// submission that had lost its session. It is about the session, for
+    /// the plan and for the apply.
+    @Test func aBootstrapStepWhoseSessionWasLostRepairsTheSessionAndNotTheSite() async throws {
+        let again = "Then run `steerlab-cli cluster ensure --site test-cluster --target "
+            + "bootstrapped --allow-bootstrap` again, with any other option this "
+            + "invocation was given, which "
+        let unrepaired = " A repeat while the session is not alive stops at the "
+            + "authentication step."
+
+        // The submission of the bootstrap job was cut off.
+        let cut = try makeHarness("apply-session")
+        await scriptUnbootstrappedSite(cut)
+        await cut.shell.on(
+            "submit-bootstrap-job.sh --bootstrap-script", exit: 255,
+            lines: ["Connection to login.test closed by remote host."])
+        // The dry run goes through the same helper, and must keep its answer.
+        await cut.shell.on(
+            "--dry-run", exit: 0,
+            lines: [#"{"ok":true,"steps":{"condaDetect":"planned"},"envFile":"/e","prefix":"/p"}"#])
+        let applied = try await cut.coordinator.ensure(
+            siteReference: "test-cluster", target: .bootstrapped, permissions: [.bootstrap])
+        try expectFailed(
+            applied, cut, step: .bootstrapApply, code: "bootstrapApplyFailed",
+            message: "bootstrap submission exited 255. The SSH session to the site was "
+                + "lost: exit 255 is ssh's own. Its output ended: Connection to "
+                + "login.test closed by remote host.",
+            repair: Self.sessionRepair + ". " + again
+                + "submits a new bootstrap job where the site still has no bootstrapped "
+                + "environment." + unrepaired)
+        #expect(!applied.failure!.repairAction.contains("Correct it on the site"))
+        #expect(await submitCount(cut) == 1)
+        #expect(cut.operationStore.pendingBootstrapJob(forSite: "test-cluster") == nil)
+
+        // The dry run never reached the site.
+        let unreached = try makeHarness("plan-session")
+        await scriptUnbootstrappedSite(unreached)
+        await unreached.shell.on(
+            "--dry-run", exit: 255,
+            lines: ["ssh: connect to host login.test port 22: Operation timed out"])
+        let planned = try await unreached.coordinator.ensure(
+            siteReference: "test-cluster", target: .bootstrapped, permissions: [.bootstrap])
+        try expectFailed(
+            planned, unreached, step: .bootstrapPlan, code: "bootstrapPlanFailed",
+            message: "dry run produced no machine-readable plan (exit 255). The SSH "
+                + "session to the site was lost: exit 255 is ssh's own. Its output "
+                + "ended: ssh: connect to host login.test port 22: Operation timed out",
+            repair: Self.sessionRepair + ". " + again
+                + "makes the bootstrap plan again, a dry run that changes nothing on the "
+                + "site." + unrepaired)
+        #expect(await submitCount(unreached) == 0)
+    }
+
     /// A validation that ran and failed. Its findings are in the observation
     /// the result carries, and the repair points at them.
     @Test func aValidationThatFailedEndsEnsureAsFailedUnderValidateFailed() async throws {
