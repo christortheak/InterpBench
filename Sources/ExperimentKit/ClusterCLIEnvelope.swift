@@ -546,7 +546,16 @@ public enum ClusterCLIRenderer {
             if !next.missingPermissionFlags.isEmpty {
                 line += " \(next.missingPermissionFlags.joined(separator: " "))"
             }
-            if next.requiresHuman { line += "  (a human must authenticate)" }
+            if next.requiresHuman {
+                // The SSH login is the act at the authentication step, and
+                // for the verbs that have no step. At any other step the act
+                // is another one (saving a token, closing the app's forward),
+                // and the detail below says which.
+                let isTheLogin = envelope.step.map {
+                    $0 == ClusterLifecycleStep.authenticate.rawValue
+                } ?? (envelope.state == ClusterLifecycleState.needsHumanAuthentication.rawValue)
+                line += isTheLogin ? "  (a human must authenticate)" : "  (a person must act)"
+            }
             lines.append(line)
             if let detail = next.detail { lines.append("    \(detail)") }
         }

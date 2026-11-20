@@ -828,11 +828,33 @@ public actor ClusterLifecycleCoordinator {
             record.note(
                 step: step, status: up ? .succeeded : .failed,
                 message: outcome.message, now: now())
+            if !up, outcome.appForward == .awaitsItsServer {
+                // The port is held by the Mac app's forward, which points
+                // where this site's server is now, and the server does not
+                // answer yet. A wait: a repeat adopts the forward once the
+                // server answers. Nothing is said about closing anything.
+                let lookAt = Self.whereTheServerIsLookedAt(site: site)
+                return ExecutionOutcome(
+                    succeeded: false, changed: false,
+                    stop: StepStop(
+                        state: .degraded, message: outcome.message,
+                        retryAfterSeconds: 15,
+                        detail: { again in
+                            "Run `\(again)` again, which adopts the Mac app's forward "
+                                + "once the server answers through it. Where a repeat "
+                                + "keeps answering this, look at \(lookAt)."
+                        }))
+            }
             // The tunnel controller was asked to open the forward and says
             // that it could not, and why: a port something else holds, a
             // stale forward it could not cancel, an `ssh -O forward` that
             // failed. `cluster tunnel open` has no code for this, so the
             // code is formed as every other step's is.
+            //
+            // A port held by the Mac app's forward, which points somewhere
+            // else, is one of these, with a repair of its own: the act in
+            // the app that closes the forward. This command line never
+            // closes it.
             let couldNotOpen = !up && outcome.observation != .notApplicable
             return ExecutionOutcome(
                 succeeded: up, changed: outcome.changed, site: nil,
@@ -840,6 +862,8 @@ public actor ClusterLifecycleCoordinator {
                     ? StepFailure(
                         step: step, code: Self.failedCode(for: step),
                         message: outcome.message,
+                        repair: outcome.appForward == .pointsElsewhere
+                            ? ClusterTunnelOpenOutcome.closeTheAppForward : nil,
                         exitCode: outcome.commandExitCode ?? 0)
                     : nil)
 

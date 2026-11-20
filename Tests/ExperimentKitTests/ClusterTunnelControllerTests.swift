@@ -82,6 +82,13 @@ private final class MemoryForwardStore: ClusterForwardRecordStoring, @unchecked 
     }
 }
 
+/// What the Mac app's preferences hold, as a test says. No preferences are
+/// read.
+private struct StubAppForwards: ClusterAppForwardReading {
+    var records: [ClusterTunnel.ForwardRecord]
+    func appForwards() -> [ClusterTunnel.ForwardRecord] { records }
+}
+
 // MARK: - Tests
 
 /// §7.7 forward custody, against the 2026-08-12 live failures: a controller
@@ -115,11 +122,12 @@ struct ClusterTunnelControllerTests {
         runner: ControllerStubRunner,
         probe: ClusterEndpointProbeResult = ClusterEndpointProbeResult(
             reachable: true, serverBuild: "steerlab-server 0.1.0"),
-        store: MemoryForwardStore
+        store: MemoryForwardStore,
+        appForwards: [ClusterTunnel.ForwardRecord] = []
     ) -> SSHClusterTunnelController {
         SSHClusterTunnelController(
             runner: runner, endpoint: StubEndpointProbe(result: probe),
-            forwards: store)
+            forwards: store, appForwards: StubAppForwards(records: appForwards))
     }
 
     // MARK: Observation — target drift is stale, not up
@@ -295,6 +303,212 @@ struct ClusterTunnelControllerTests {
         // CURRENT target (which would be c4-15 and fail to match).
         let cancels = await runner.calls(containing: "cancel")
         #expect(cancels.first?.contains("127.0.0.1:8718:c4-11:8080") == true)
+    }
+
+    // MARK: The Mac app's own forward
+    //
+    // The app keeps its own record of the forward it opened, in its own
+    // preferences. A listener that does not answer as a SteerLab server, and
+    // that no command-line record names, used to be "close whatever holds
+    // the port" whoever held it. The app's record is now read, and the
+    // answer follows it. The forward is never cancelled and never replaced.
+
+    private func appForward(
+        host: String = "login.test", localPort: Int = 8718, targetHost: String,
+        remotePort: Int = 8080
+    ) -> ClusterTunnel.ForwardRecord {
+        ClusterTunnel.ForwardRecord(
+            host: host, proxyJump: nil, localPort: localPort, targetHost: targetHost,
+            remotePort: remotePort)
+    }
+
+    private static let silent = ClusterEndpointProbeResult(
+        reachable: false, detail: "no answer")
+
+    /// The app's record names this port, the same SSH host, and the node the
+    /// controller is on now: the forward is the app's and points at the right
+    /// place, so the server is most likely still starting. A wait.
+    @Test func theAppsForwardToThisSitesServerIsAWaitAndIsLeftAlone() async {
+        // The account an SSH destination begins with, and its letter case,
+        // do not make it another host.
+        for host in ["login.test", "someone@LOGIN.test"] {
+            let runner = ControllerStubRunner()
+            await runner.setBusyPorts([8718])
+            let controller = makeController(
+                runner: runner, probe: Self.silent, store: MemoryForwardStore(),
+                appForwards: [appForward(host: host, targetHost: "c4-15")])
+
+            let outcome = await controller.open(
+                site: site(), targetHost: "c4-15", persistedPort: 8718)
+
+            let message = "the forward on 127.0.0.1:8718 is the Mac app's, and it points "
+                + "at c4-15:8080, where this site's server is now. The server behind it "
+                + "does not answer yet (no answer). A repeat adopts the forward once the "
+                + "server answers."
+            #expect(outcome.appForward == .awaitsItsServer)
+            #expect(outcome.message == message)
+            #expect(outcome.observation == .conflicted(localPort: 8718, reason: message))
+            #expect(!outcome.changed)
+            #expect(outcome.commandExitCode == nil)
+            // Nothing tells anyone to close anything.
+            #expect(!outcome.message.contains("close"))
+            #expect(!outcome.message.contains("Disconnect"))
+            // The app's forward is left alone.
+            #expect(await runner.calls(containing: "-O forward").isEmpty)
+            #expect(await runner.calls(containing: "-O cancel").isEmpty)
+        }
+    }
+
+    /// The app's record names this port and another target: another node on
+    /// the same host, or another site's host. The port is the app's, and
+    /// waiting changes nothing. The message says where the forward points.
+    @Test func theAppsForwardToAnotherTargetIsSaidAndIsLeftAlone() async {
+        let cases: [(ClusterTunnel.ForwardRecord, String)] = [
+            (
+                appForward(targetHost: "c4-11"),
+                "127.0.0.1:8718 is held by the Mac app's forward, which points at "
+                    + "c4-11:8080. That is not where this site's server is now "
+                    + "(c4-15:8080), and nothing answers as a SteerLab server through it "
+                    + "(no answer)."
+            ),
+            (
+                appForward(targetHost: "c4-15", remotePort: 9090),
+                "127.0.0.1:8718 is held by the Mac app's forward, which points at "
+                    + "c4-15:9090. That is not where this site's server is now "
+                    + "(c4-15:8080), and nothing answers as a SteerLab server through it "
+                    + "(no answer)."
+            ),
+            (
+                appForward(host: "someone@other.example.edu", targetHost: "localhost"),
+                "127.0.0.1:8718 is held by the Mac app's forward, which points at "
+                    + "localhost:8080 through other.example.edu. That is not where this "
+                    + "site's server is now (c4-15:8080 through login.test), and nothing "
+                    + "answers as a SteerLab server through it (no answer)."
+            ),
+        ]
+        for (held, message) in cases {
+            let runner = ControllerStubRunner()
+            await runner.setBusyPorts([8718])
+            let controller = makeController(
+                runner: runner, probe: Self.silent, store: MemoryForwardStore(),
+                appForwards: [held])
+
+            let outcome = await controller.open(
+                site: site(), targetHost: "c4-15", persistedPort: 8718)
+
+            #expect(outcome.appForward == .pointsElsewhere)
+            #expect(outcome.message == message)
+            #expect(outcome.observation == .conflicted(localPort: 8718, reason: message))
+            // An account name is not part of where the forward points.
+            #expect(!outcome.message.contains("someone"))
+            #expect(await runner.calls(containing: "-O forward").isEmpty)
+            #expect(await runner.calls(containing: "-O cancel").isEmpty)
+        }
+        // What closes the forward is an act in the app. It names no SSH
+        // session and no process.
+        let repair = ClusterTunnelOpenOutcome.closeTheAppForward
+        #expect(repair.hasPrefix("In the Mac app, choose Disconnect in the connection menu"))
+        for word in ["ssh", "SSH session", "process", "kill", "-O"] {
+            #expect(!repair.contains(word), "the repair names \(word)")
+        }
+    }
+
+    /// The app's record names another port, or there is none: as it was.
+    @Test func aListenerNoRecordNamesAnswersAsItDid() async {
+        for held in [[], [appForward(localPort: 8719, targetHost: "c4-15")]] {
+            let runner = ControllerStubRunner()
+            await runner.setBusyPorts([8718])
+            let controller = makeController(
+                runner: runner, probe: Self.silent, store: MemoryForwardStore(),
+                appForwards: held)
+
+            let outcome = await controller.open(
+                site: site(), targetHost: "c4-15", persistedPort: 8718)
+
+            #expect(outcome.appForward == nil)
+            #expect(
+                outcome.message
+                    == "the listener on 127.0.0.1:8718 failed the server identity probe "
+                    + "(no answer) and no SteerLab forward record names it — close "
+                    + "whatever holds the port")
+            #expect(await runner.calls(containing: "-O forward").isEmpty)
+            #expect(await runner.calls(containing: "-O cancel").isEmpty)
+        }
+    }
+
+    /// The app's record is not asked for where it has nothing to settle: a
+    /// forward that answers is adopted, and a forward a command-line record
+    /// names is the command line's own to repair.
+    @Test func theAppsRecordSettlesOnlyAListenerNothingElseAccountsFor() async {
+        let elsewhere = [appForward(targetHost: "c4-11")]
+
+        let answering = ControllerStubRunner()
+        await answering.setBusyPorts([8718])
+        let adopted = await makeController(
+            runner: answering, store: MemoryForwardStore(), appForwards: elsewhere
+        ).open(site: site(), targetHost: "c4-15", persistedPort: 8718)
+        #expect(adopted.observation == .up(localPort: 8718))
+        #expect(adopted.appForward == nil)
+
+        let ours = ControllerStubRunner()
+        await ours.setBusyPorts([8718])
+        await ours.setCancel(exit: 0, freesPorts: true)
+        let store = MemoryForwardStore()
+        store.records[Self.identity] = ClusterTunnel.ForwardRecord(
+            host: "login.test", proxyJump: nil, localPort: 8718, targetHost: "c4-15",
+            remotePort: 8080)
+        let repaired = await makeController(
+            runner: ours, probe: Self.silent, store: store, appForwards: elsewhere
+        ).open(site: site(), targetHost: "c4-15", persistedPort: 8718)
+        #expect(repaired.observation == .up(localPort: 8718))
+        #expect(repaired.appForward == nil)
+        #expect(await ours.calls(containing: "cancel").count == 1)
+    }
+
+    // MARK: Reading the app's record
+
+    /// The domains a SteerLab app writes its forward record to: the bundle
+    /// identifier of the app this command line is in, the identifier a
+    /// packaged app has by default, and the name a development build runs
+    /// under. Each once, and a name that is no bundle identifier is not
+    /// opened.
+    @Test func theAppsPreferenceDomainsAreItsBundleIdentifierAndTheDevelopmentName() {
+        typealias Reader = PreferencesClusterAppForwardReader
+        #expect(
+            Reader.appDomains(bundledAppIdentifier: nil)
+                == ["org.steerlab.SteerLab", "SteerLabApp"])
+        #expect(
+            Reader.appDomains(bundledAppIdentifier: "org.steerlab.SteerLab")
+                == ["org.steerlab.SteerLab", "SteerLabApp"])
+        #expect(
+            Reader.appDomains(bundledAppIdentifier: "org.example.Lab-Build")
+                == ["org.example.Lab-Build", "org.steerlab.SteerLab", "SteerLabApp"])
+        #expect(
+            Reader.appDomains(bundledAppIdentifier: "../../Library/Preferences/x")
+                == ["org.steerlab.SteerLab", "SteerLabApp"])
+        #expect(CommandLineUpdate.packagedBundleIdentifier == "org.steerlab.SteerLab")
+        #expect(ClusterConnectionStore.legacyAppDefaultsDomain == "SteerLabApp")
+    }
+
+    /// The reader decodes what each domain holds under the app's key, and
+    /// passes over a domain that holds nothing or holds something else. The
+    /// bytes are given by the test: no preferences are read.
+    @Test func theReaderDecodesEachDomainsRecordAndPassesOverTheRest() throws {
+        let held = appForward(targetHost: "c4-15")
+        let bytes = try JSONEncoder().encode(held)
+        let reader = PreferencesClusterAppForwardReader(
+            domains: { ["org.steerlab.SteerLab", "SteerLabApp", "org.example.Empty"] },
+            data: { domain in
+                switch domain {
+                case "org.steerlab.SteerLab": bytes
+                case "SteerLabApp": Data("not a record".utf8)
+                default: nil
+                }
+            })
+        #expect(reader.appForwards() == [held])
+        #expect(
+            PreferencesClusterAppForwardReader(domains: { [] }, data: { _ in bytes })
+                .appForwards().isEmpty)
     }
 
     // MARK: A forward that was not installed says why, and with which exit code

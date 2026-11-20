@@ -2038,6 +2038,82 @@ struct ClusterCLIRunnerTests {
                 + "authentication step.")
     }
 
+    /// The port is held by a forward the Mac app records as its own. Under
+    /// `connect` it is a wait where the forward points at this site's server,
+    /// and a failure where it points somewhere else, with the act in the app
+    /// that closes it. `cluster tunnel open` keeps its state and exit code
+    /// for both, and its message says which it is.
+    @Test func aPortTheMacAppsForwardHoldsWaitsOrFailsByWhereItPoints() async throws {
+        let awaits = "the forward on 127.0.0.1:8712 is the Mac app's, and it points at "
+            + "c4-12:8080, where this site's server is now. The server behind it does "
+            + "not answer yet (no answer). A repeat adopts the forward once the server "
+            + "answers."
+        let elsewhere = "127.0.0.1:8712 is held by the Mac app's forward, which points at "
+            + "c4-11:8080. That is not where this site's server is now (c4-12:8080), and "
+            + "nothing answers as a SteerLab server through it (no answer)."
+        let inTheApp = "In the Mac app, choose Disconnect in the connection menu (the "
+            + "toolbar menu that shows the connection's state), which closes the app's "
+            + "forward. Where that menu has no Disconnect, an earlier run of the app left "
+            + "the forward open: select the SSH site the forward was for, choose Connect, "
+            + "which cancels the forward that was left before it opens one, and then "
+            + "choose Disconnect"
+
+        let waiting = try makeHarness("connect-app-forward-waits", storedToken: Self.secretToken)
+        await scriptHealthySite(waiting)
+        try seedControllerJob(waiting)
+        waiting.tunnel.cannotOpen = ClusterTunnelOpenOutcome(
+            observation: .conflicted(localPort: 8712, reason: awaits), message: awaits,
+            appForward: .awaitsItsServer)
+        let wait = await waiting.runner.run(invocation(waiting, .connect))
+        #expect(wait.exitCode == 13)
+        #expect(wait.envelope.state == ClusterLifecycleState.degraded.rawValue)
+        #expect(wait.envelope.step == "tunnelOpen")
+        #expect(wait.envelope.error == nil)
+        #expect(wait.envelope.retryAfterSeconds == 15)
+        #expect(wait.envelope.message == awaits)
+        #expect(wait.envelope.nextAction?.verb == "cluster connect")
+        #expect(wait.envelope.nextAction?.requiresHuman == false)
+        #expect(!(try wait.envelope.jsonText()).contains("Disconnect"))
+        // The single-step verb: its state and exit code, and the same words.
+        let waitAlone = await waiting.runner.run(invocation(waiting, .tunnelOpen))
+        #expect(waitAlone.exitCode == 13)
+        #expect(waitAlone.envelope.state == ClusterLifecycleState.degraded.rawValue)
+        #expect(waitAlone.envelope.error == nil)
+        #expect(waitAlone.envelope.retryAfterSeconds == 15)
+        #expect(waitAlone.envelope.message == awaits)
+        #expect(waitAlone.envelope.nextAction == nil)
+
+        let held = try makeHarness("connect-app-forward-elsewhere", storedToken: Self.secretToken)
+        await scriptHealthySite(held)
+        try seedControllerJob(held)
+        held.tunnel.cannotOpen = ClusterTunnelOpenOutcome(
+            observation: .conflicted(localPort: 8712, reason: elsewhere), message: elsewhere,
+            appForward: .pointsElsewhere)
+        let failed = await held.runner.run(invocation(held, .connect))
+        try expectFailedStep(
+            failed, held, step: "tunnelOpen", code: "tunnelOpenFailed", message: elsewhere,
+            repair: inTheApp + ". Then run `steerlab-cli cluster connect --site "
+                + "test-cluster` again, with any other option this invocation was given, "
+                + "which opens the forward again. A repeat before the cause is corrected "
+                + "fails the same way.")
+        let failedAlone = await held.runner.run(invocation(held, .tunnelOpen))
+        #expect(failedAlone.exitCode == 13)
+        #expect(failedAlone.envelope.state == ClusterLifecycleState.degraded.rawValue)
+        #expect(failedAlone.envelope.error == nil)
+        #expect(failedAlone.envelope.retryAfterSeconds == 15)
+        #expect(failedAlone.envelope.message == elsewhere)
+        #expect(
+            failedAlone.envelope.nextAction
+                == .init(
+                    verb: "cluster tunnel open", requiresHuman: true,
+                    detail: inTheApp + ". Then run `steerlab-cli cluster tunnel open "
+                        + "--site test-cluster` again."))
+        // The act is not the SSH login, and the text does not call it one.
+        let text = ClusterCLIRenderer.humanText(failedAlone.envelope)
+        #expect(text.contains("  next: cluster tunnel open  (a person must act)\n"))
+        #expect(!text.contains("a human must authenticate"))
+    }
+
     /// The registration. A token that was read and not kept, and a server
     /// that refused a stored token, are failures. A token that cannot be
     /// read from the site yet is not: it answers as it did.
@@ -2201,6 +2277,9 @@ struct ClusterCLIRunnerTests {
 
             let text = ClusterCLIRenderer.humanText(outcome.envelope)
             #expect(text.contains(message))
+            // The act is not the SSH login, and the text does not call it one.
+            #expect(text.contains("  next: \(verb.displayName)  (a person must act)\n"))
+            #expect(!text.contains("a human must authenticate"))
             #expect(text.contains("    \(detail)"))
             #expect(!text.contains("retry in"))
             #expect(!text.contains("error ["))

@@ -1316,6 +1316,76 @@ struct ClusterLifecycleCoordinatorTests {
                 + "step.")
     }
 
+    /// The port is held by a forward the Mac app records as its own.
+    ///
+    /// Where that forward points at this site's server, the server is most
+    /// likely still starting: a wait, with nothing said about closing
+    /// anything. Where it points somewhere else, the step has failed, and
+    /// the repair is the act in the app that closes the forward, then the
+    /// command to repeat. Both used to be one failure that said "close
+    /// whatever holds the port".
+    @Test func aPortTheMacAppsForwardHoldsIsAWaitOrAFailureByWhereItPoints() async throws {
+        let waiting = try makeHarness("tunnel-app-waits", storedToken: Self.secretToken)
+        await scriptHealthySite(waiting)
+        try seedControllerJob(waiting)
+        let awaits = "the forward on 127.0.0.1:8712 is the Mac app's, and it points at "
+            + "c4-12:8080, where this site's server is now. The server behind it does "
+            + "not answer yet (no answer). A repeat adopts the forward once the server "
+            + "answers."
+        waiting.tunnel.cannotOpen = ClusterTunnelOpenOutcome(
+            observation: .conflicted(localPort: 8712, reason: awaits), message: awaits,
+            appForward: .awaitsItsServer)
+        let wait = try await waiting.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: [],
+            entry: .connect)
+        expectNoFailure(wait, state: .degraded, exit: 13, step: .tunnelOpen)
+        #expect(wait.message == awaits)
+        #expect(wait.retryAfterSeconds == 15)
+        #expect(
+            wait.nextAction
+                == .init(
+                    verb: "cluster connect",
+                    detail: "Run `steerlab-cli cluster connect --site test-cluster` "
+                        + "again, which adopts the Mac app's forward once the server "
+                        + "answers through it. Where a repeat keeps answering this, look "
+                        + "at \(Self.lookAtAControllerSite)."))
+        for text in [wait.message, wait.nextAction?.detail ?? ""] {
+            #expect(!text.contains("Disconnect"))
+            #expect(!text.contains("close"))
+        }
+        let waitRecord = try #require(
+            waiting.operationStore.records(forSite: "test-cluster")
+                .first { $0.operationID == wait.operationID })
+        #expect(waitRecord.state == .degraded)
+        #expect(waitRecord.failureCode == nil)
+        #expect(waiting.tunnel.openCount == 1)
+
+        let held = try makeHarness("tunnel-app-elsewhere", storedToken: Self.secretToken)
+        await scriptHealthySite(held)
+        try seedControllerJob(held)
+        let elsewhere = "127.0.0.1:8712 is held by the Mac app's forward, which points at "
+            + "c4-11:8080. That is not where this site's server is now (c4-12:8080), and "
+            + "nothing answers as a SteerLab server through it (no answer)."
+        held.tunnel.cannotOpen = ClusterTunnelOpenOutcome(
+            observation: .conflicted(localPort: 8712, reason: elsewhere), message: elsewhere,
+            appForward: .pointsElsewhere)
+        let failed = try await held.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: [],
+            entry: .connect)
+        try expectFailed(
+            failed, held, step: .tunnelOpen, code: "tunnelOpenFailed", message: elsewhere,
+            repair: "In the Mac app, choose Disconnect in the connection menu (the toolbar "
+                + "menu that shows the connection's state), which closes the app's "
+                + "forward. Where that menu has no Disconnect, an earlier run of the app "
+                + "left the forward open: select the SSH site the forward was for, choose "
+                + "Connect, which cancels the forward that was left before it opens one, "
+                + "and then choose Disconnect. Then run `steerlab-cli cluster connect "
+                + "--site test-cluster` again, with any other option this invocation was "
+                + "given, which opens the forward again. A repeat before the cause is "
+                + "corrected fails the same way.")
+        #expect(try held.repository.site(id: "test-cluster")?.lastEndpoint == nil)
+    }
+
     /// The registration step has two failures: a token that was read and
     /// that this Mac did not keep, and a server that answered and refused a
     /// token that is stored. Neither is a token that is not there yet.

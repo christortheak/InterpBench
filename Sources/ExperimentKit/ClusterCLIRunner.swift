@@ -1711,6 +1711,17 @@ public struct ClusterCLIRunner: Sendable {
                 .absoluteString
         }
         if !isUp { envelope.retryAfterSeconds = 15 }
+        if outcome.appForward == .pointsElsewhere {
+            // The port is the Mac app's, and its forward points somewhere
+            // else. The state and the exit code are the ones this verb gives
+            // any forward it could not open. What closes the forward is an
+            // act in the app, and the next action says which.
+            envelope.nextAction = .init(
+                verb: invocation.verb.displayName, requiresHuman: true,
+                detail: ClusterTunnelOpenOutcome.closeTheAppForward
+                    + ". Then run `steerlab-cli cluster tunnel open --site \(site.id)` "
+                    + "again.")
+        }
         return envelope
     }
 
