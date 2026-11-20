@@ -954,9 +954,10 @@ say: `workspace`, `advisories[]`, `error` (with `code`, `gate`, `gates[]`,
 straight answer, not a null.
 
 `state` is authoritative and the exit code is a convenience: `0` ok, `10` a
-person must sign in, `11` a permission flag is missing, `12` pending, `13`
-degraded (retry later), `64` malformed invocation, `65` refused by a gate, `66`
-not found, `70` failed.
+person must act, which is the SSH sign-in, or supplying a credential that the
+answer names, `11` a permission flag is missing, `12` pending, `13` degraded
+(retry later), `64` malformed invocation, `65` refused by a gate, `66` not
+found, `70` failed.
 Without `--json` most failures still exit `1` — one more reason to always pass
 it. (`data check` is the one verb whose human-mode exit has migrated; an
 undeclared flag is `64` in both modes, refused before the verb does any work, so
