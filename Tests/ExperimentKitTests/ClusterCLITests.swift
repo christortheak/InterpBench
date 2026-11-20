@@ -2355,8 +2355,12 @@ struct ClusterCLIRunnerTests {
             let detail = "Save the server's token for this site in the Mac app, which keeps "
                 + "it in the Keychain where this command reads it: in the Compute menu "
                 + "select “Test Cluster”, choose Edit “Test Cluster”… in the same menu, "
-                + "enter the token in the “bearer token” field, and press Connect. Then "
-                + "run `\(typed)` again. This command line has no verb that stores a token."
+                + "enter the token in the “bearer token” field, and press Connect. "
+                + "Pressing Connect also makes this server the app's active machine. Then "
+                + "run `\(typed)` again from a terminal a person is at: macOS asks before "
+                + "a program other than the one that saved a token may read it, with the "
+                + "Keychain's own prompt, and a person has to allow it. This command line "
+                + "has no verb that stores a token."
             #expect(
                 outcome.envelope.nextAction
                     == .init(verb: verb.displayName, requiresHuman: true, detail: detail))

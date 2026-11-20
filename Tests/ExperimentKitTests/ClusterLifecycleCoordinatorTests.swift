@@ -2498,6 +2498,11 @@ struct ClusterLifecycleCoordinatorTests {
         transport: .direct(baseURL: URL(string: "http://127.0.0.1:8080")!),
         topology: .externalServer)
 
+    /// What the answer says of the Keychain's own prompt.
+    private static let theKeychainAsks =
+        "macOS asks before a program other than the one that saved a token may read it, "
+        + "with the Keychain's own prompt, and a person has to allow it"
+
     /// Where the Mac app takes a token for the site, as its menu labels it.
     private static let inTheApp =
         "in the Compute menu select “Test Cluster”, choose Edit “Test Cluster”… in the "
@@ -2538,8 +2543,11 @@ struct ClusterLifecycleCoordinatorTests {
                         requiresHuman: true,
                         detail: "Save the server's token for this site in the Mac app, "
                             + "which keeps it in the Keychain where this command reads "
-                            + "it: \(Self.inTheApp). Then run `\(again)` again. This "
-                            + "command line has no verb that stores a token."))
+                            + "it: \(Self.inTheApp). Pressing Connect also makes this "
+                            + "server the app's active machine. Then run `\(again)` "
+                            + "again from a terminal a person is at: "
+                            + "\(Self.theKeychainAsks). This command line has no verb "
+                            + "that stores a token."))
             #expect(!result.tokenAvailable)
             let record = try #require(
                 harness.operationStore.records(forSite: "test-cluster")
@@ -2580,11 +2588,35 @@ struct ClusterLifecycleCoordinatorTests {
             result.nextAction
                 == .init(
                     verb: "cluster ensure", requiresHuman: true,
-                    detail: "Allow the read when the Keychain asks, then run "
-                        + "`steerlab-cli cluster ensure --site test-cluster --target "
-                        + "connected` again. Where it does not ask, save the server's "
-                        + "token again in the Mac app: \(Self.inTheApp). This command "
-                        + "line has no verb that stores a token."))
+                    detail: "Run `steerlab-cli cluster ensure --site test-cluster "
+                        + "--target connected` again from a terminal a person is at, and "
+                        + "allow the read when the Keychain asks: "
+                        + "\(Self.theKeychainAsks). This command line has no verb that "
+                        + "stores a token."))
+        // Saving the token again in the app would not help: the new item
+        // would be the app's again. The answer does not say to.
+        let detail = result.nextAction?.detail ?? ""
+        #expect(!detail.contains("Mac app"))
+        #expect(!detail.contains("Compute menu"))
+    }
+
+    /// The name the answer tells a person to look for is the one the app's
+    /// menu shows, which is the app entry's. For every record the registry
+    /// loads the two are the same, because a record's name is its profile's.
+    /// A record whose own name is its address (as an older store kept them)
+    /// shows in the app under the profile's name, and that is the name the
+    /// answer gives.
+    @Test func theNameInTheAnswerIsTheOneTheAppsMenuShows() {
+        let record = ClusterSiteRecord(
+            id: "test-cluster", displayName: "127.0.0.1:8080",
+            profile: Self.directProfile, createdAt: Date(timeIntervalSince1970: 900),
+            updatedAt: Date(timeIntervalSince1970: 900))
+        #expect(ClusterConnectionStore.entry(for: record).name == "Test Cluster")
+        let stop = ClusterLifecycleCoordinator.tokenNeeded(
+            site: record, endpoint: "http://127.0.0.1:8080", storedButUnread: false)
+        let detail = stop.detail("steerlab-cli cluster connect --site test-cluster")
+        #expect(detail.contains("select “Test Cluster”, choose Edit “Test Cluster”…"))
+        #expect(!detail.contains("“127.0.0.1:8080”"))
     }
 
     /// The act the answer names is saving the token in the Mac app, and it

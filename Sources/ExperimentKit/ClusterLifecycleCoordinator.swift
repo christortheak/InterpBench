@@ -365,7 +365,7 @@ public actor ClusterLifecycleCoordinator {
     /// Where a step stopped without failing, in the step's own words, where
     /// the plan's words would not be true of it. The plan was made before
     /// the step ran, and would answer `planned`, exit 0, "repeat this".
-    private struct StepStop {
+    struct StepStop {
         /// `needsHumanAuthentication` for an act only a person can take, or
         /// `degraded` for a wait.
         var state: ClusterLifecycleState
@@ -380,7 +380,7 @@ public actor ClusterLifecycleCoordinator {
 
         /// The answer as `result` carries it. The next action is always
         /// "repeat the command that was typed".
-        func answer(verb: String, again: String) -> StopAnswer {
+        fileprivate func answer(verb: String, again: String) -> StopAnswer {
             StopAnswer(
                 state: state, message: message, retryAfterSeconds: retryAfterSeconds,
                 nextAction: .init(
@@ -389,7 +389,7 @@ public actor ClusterLifecycleCoordinator {
     }
 
     /// A `StepStop` with its command filled in.
-    private struct StopAnswer {
+    fileprivate struct StopAnswer {
         var state: ClusterLifecycleState
         var message: String
         var retryAfterSeconds: Int?
@@ -1204,18 +1204,24 @@ public actor ClusterLifecycleCoordinator {
     /// `ClusterSiteRecord.tokenKey` are the same key for one site, which a
     /// test pins), and this command line has no verb that stores a token.
     ///
+    /// Two things the detail says because the act has them. Pressing Connect
+    /// in the app's editor saves the token and also makes that server the
+    /// app's active machine (`ServerEditorView.saveAndConnect`). And a token
+    /// the app saved is read here by another program, so the first read may
+    /// bring up the Keychain's own prompt (`ClusterTokenStore.presence` says
+    /// why), which only a person at the Mac can allow.
+    ///
     /// `storedButUnread`: the Keychain holds an item for the site and the
     /// read of it gave nothing (a read that was not allowed). "None is
-    /// stored" would not be true of that, so it is said as it is.
-    private static func tokenNeeded(
+    /// stored" would not be true of that, so it is said as it is. Saving the
+    /// token again in the app would not help: the new item would be the
+    /// app's again. What helps is a person allowing the read.
+    static func tokenNeeded(
         site: ClusterSiteRecord, endpoint: String, storedButUnread: Bool
     ) -> StepStop {
-        // The name as the app's menu shows it, which is not always the
-        // record's own (the app gives a nameless entry the profile's name).
-        let name = ClusterConnectionStore.entry(for: site).name
-        let inTheApp =
-            "in the Compute menu select “\(name)”, choose Edit “\(name)”… in the "
-            + "same menu, enter the token in the “bearer token” field, and press Connect"
+        let theKeychainAsks = "macOS asks before a program other than the one that "
+            + "saved a token may read it, with the Keychain's own prompt, and a person "
+            + "has to allow it"
         if storedButUnread {
             return StepStop(
                 state: .needsHumanAuthentication,
@@ -1223,12 +1229,17 @@ public actor ClusterLifecycleCoordinator {
                     + "stored for this site on this Mac could not be read from the Keychain",
                 retryAfterSeconds: nil, requiresHuman: true,
                 detail: { again in
-                    "Allow the read when the Keychain asks, then run `\(again)` again. "
-                        + "Where it does not ask, save the server's token again in the "
-                        + "Mac app: \(inTheApp). This command line has no verb that "
-                        + "stores a token."
+                    "Run `\(again)` again from a terminal a person is at, and allow the "
+                        + "read when the Keychain asks: \(theKeychainAsks). This command "
+                        + "line has no verb that stores a token."
                 })
         }
+        // The name as the app's menu shows it, which is not always the
+        // record's own (the app gives a nameless entry the profile's name).
+        let name = ClusterConnectionStore.entry(for: site).name
+        let inTheApp =
+            "in the Compute menu select “\(name)”, choose Edit “\(name)”… in the "
+            + "same menu, enter the token in the “bearer token” field, and press Connect"
         return StepStop(
             state: .needsHumanAuthentication,
             message: "the server at \(endpoint) asks for a bearer token, and none is "
@@ -1236,8 +1247,11 @@ public actor ClusterLifecycleCoordinator {
             retryAfterSeconds: nil, requiresHuman: true,
             detail: { again in
                 "Save the server's token for this site in the Mac app, which keeps it "
-                    + "in the Keychain where this command reads it: \(inTheApp). Then run "
-                    + "`\(again)` again. This command line has no verb that stores a token."
+                    + "in the Keychain where this command reads it: \(inTheApp). "
+                    + "Pressing Connect also makes this server the app's active "
+                    + "machine. Then run `\(again)` again from a terminal a person is "
+                    + "at: \(theKeychainAsks). This command line has no verb that "
+                    + "stores a token."
             })
     }
 
