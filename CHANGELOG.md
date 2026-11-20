@@ -599,7 +599,10 @@ migration that rewrites frozen bytes.
     `bootstrapApplyFailed`, or the code of a refusal the run reported, as
     the entry for issue #18 describes; `validateFailed` (a check failed, or
     the validation did not report); `controllerStartFailed` (the submission
-    failed, or printed no job id); `tunnelOpenFailed` (the forward could not
+    failed, or printed no job id); `bootstrapApplyFailed` and
+    `controllerStartFailed` again, where the step reported success and the
+    site does not show its result (see the item on a bootstrap or a
+    controller submission, below); `tunnelOpenFailed` (the forward could not
     be opened: a port something else holds, a port held by a forward of the
     Mac app that points somewhere else, a stale forward that could not be
     cancelled, or an `ssh -O forward` that failed); and
@@ -680,9 +683,30 @@ migration that rewrites frozen bytes.
       was opened onto a server that does not answer yet. The message names
       the step, the plan's reason, and the step's layer with what it reads
       now. The detail says that a repeat runs the step again, and what that
-      does. The step is still not run twice in one invocation.
+      does. The step is still not run twice in one invocation. This is the
+      answer for the push, the bootstrap plan, the validation, the forward,
+      and the registration, whose repeat costs nothing on the site. The
+      bootstrap apply and the controller submission do not wait: see the
+      next item.
     - *The Mac app's forward, pointing at this site's server.* See the item
       on the Mac app's forward, below.
+  - **A bootstrap or a controller submission that reported success and is
+    asked for again is a failure.** Every run of these two steps submits a
+    scheduler job (or, for a bootstrap on the SSH host, runs the whole
+    bootstrap again). A wait with an interval would tell an unattended
+    caller to repeat, and each repeat that still found the site as it was
+    would spend another job. So the same sequence answers `failed` (exit 70)
+    with `bootstrapApplyFailed` or `controllerStartFailed`, no
+    `retryAfterSeconds`, and no `nextAction`, where it answered `planned`,
+    exit 0. For the bootstrap it is a job that ended with an ok verdict on a
+    site whose environment file still does not source. For the controller it
+    is a job that had left the queue when the site was observed again. The
+    message names the step, the job, the plan's reason, and the layer with
+    what it reads. The repair says to read the layer with `cluster status`
+    first; that a repeat goes on without running the step where the layer now
+    shows the step's result; and, where it does not, to find out why before
+    a repeat, from the bootstrap job's log and status file or from `cluster
+    controller logs`, because a repeat submits another job.
   - **An endpoint that answers as something else is a failure.** At the
     registration, an HTTP answer that is neither the engine's description of
     itself nor a refusal of the token (a server error, or a page from
@@ -749,8 +773,9 @@ migration that rewrites frozen bytes.
     commands exit 10 or 13 where they exited 0 with `planned`. Exit 10 at the
     `registerConnection` step has no `retryAfterSeconds`, and a repeat
     answers the same until a person has saved the token: a loop must stop
-    there too. Exit 13 is repeated after `retryAfterSeconds`. A registration
-    that could not be saved exits 70 where the command exited 0 with `ready`.
+    there too. Exit 13 is repeated after `retryAfterSeconds`, and is never
+    given where a repeat would submit a job. A registration that could not be
+    saved exits 70 where the command exited 0 with `ready`.
     In the text output, a next action that needs a person is marked "(a
     person must act)" where the act is not the SSH login; every such action
     used to be marked "(a human must authenticate)".

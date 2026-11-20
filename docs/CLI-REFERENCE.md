@@ -3270,9 +3270,9 @@ deployed at this site". Such a step now ends the command as `failed` (exit
 |---|---|---|---|
 | `pushCode` | `pushCodeFailed` | The payload path is blank, the payload does not verify against its manifest, or `rsync` failed. | `push`: the same code, `failed`, 70. |
 | `bootstrapPlan` | `bootstrapPlanFailed`, or the code of the plan's refusal (`environmentRenderInvalid`, `environmentFileIsLink`, `environmentFileIsDirectory`, `environmentFileChanged`, `bootstrapPlanDisagrees`, `bootstrapScriptOutdated`) | The dry run failed, or the plan was refused. | `bootstrap plan`: the same code; `blocked`, 64 for the refusals the table above lists so, and `failed`, 70 otherwise. |
-| `bootstrapApply` | `bootstrapApplyFailed`, or the code of a refusal the run reported (`environmentFileChanged` and the other environment-file codes) | The bootstrap ran and failed, or the run reported a refusal. | `bootstrap apply`: the same code, `failed`, 70. |
+| `bootstrapApply` | `bootstrapApplyFailed`, or the code of a refusal the run reported (`environmentFileChanged` and the other environment-file codes) | The bootstrap ran and failed, the run reported a refusal, or the bootstrap reported success and the site still shows no environment ("A step that reported success and is asked for again", below). | `bootstrap apply`: the same code, `failed`, 70, for the first two. It reports the step's own result and makes no plan afterwards, so it has no answer for the third. |
 | `validate` | `validateFailed` | A check failed, or the validation did not report (the client's own findings `profileValidateDidNotReport` and `profileValidateExitedNonzero`, which are in `advisoryDetails`). The repair points at the failures' own repairs there. | `validate`: the same code, `failed`, 70. |
-| `controllerStart` | `controllerStartFailed` | The submission failed, or printed no job id. | `controller start`: the same code, `failed`, 70. |
+| `controllerStart` | `controllerStartFailed` | The submission failed, or printed no job id, or the job was submitted and had left the queue when the site was observed again ("A step that reported success and is asked for again", below). | `controller start`: the same code, `failed`, 70, for the first two. It reports the step's own result and makes no plan afterwards, so it has no answer for the third. |
 | `tunnelOpen` | `tunnelOpenFailed` | The forward could not be opened: a port something else holds, a port held by a forward of the Mac app that points somewhere else, a stale forward that could not be cancelled, no free local port, or an `ssh -O forward` that failed. | `tunnel open`: `degraded`, 13, with no `error`. |
 | `registerConnection` | `registerConnectionFailed` | The token was read from the site and the Keychain did not take it, the server answered and refused the stored token, something answered over HTTP that is not this server in working order, or the registration could not be saved. | There is none: `connect` is this step's verb. |
 
@@ -3304,7 +3304,7 @@ ensure` or `cluster connect`), and `nextAction.detail` says what to do.
 |---|---|---|---|
 | The server asks for a bearer token, and none is stored for the site on this Mac. | `registerConnection` | `needsHumanAuthentication`, 10 | none |
 | Nothing answers over HTTP at the endpoint when the registration asks (refused, timed out, reset): the server may still be starting. | `registerConnection` | `degraded`, 13 | 15 |
-| A step ran in this invocation and reported success, and the plan made after it asks for the same step again. | that step | `degraded`, 13 | 15 |
+| A step ran in this invocation and reported success, and the plan made after it asks for the same step again. The step is `pushCode`, `bootstrapPlan`, `validate`, `tunnelOpen`, or `registerConnection`. For `bootstrapApply` and `controllerStart` the same sequence is a failure. | that step | `degraded`, 13 | 15 |
 | The port is held by the Mac app's forward, which points at this site's server, and the server does not answer yet. | `tunnelOpen` | `degraded`, 13 | 15 |
 
 **A token that is not stored.** This is a site reached directly: an SSH
@@ -3349,17 +3349,51 @@ On an SSH site with a token already stored, a server that does not answer yet
 is usually met one step earlier: the plan asks for the forward to be repaired,
 the forward opens, and the plan asks for it again. That is the next case.
 
-**A step that reported success and is asked for again.** The message names
-the step, the plan's reason for asking again, and the step's layer with what
-it reads now: "the tunnelOpen step ran in this invocation and reported
-success, and the plan made after it asks for the same step again: …
-[tunnel: up (127.0.0.1:8712)]". The detail says that a repeat runs the step
-again and what that does (for `bootstrapApply` on a Slurm site, it submits a
-new bootstrap job), and to read the layer with `cluster status` where a
-repeat keeps answering the same. A step is not run twice in one invocation.
-Only this sequence has this answer: a step that ran earlier in the
+**A step that reported success and is asked for again.** A step is not run
+twice in one invocation. Where a step ran, reported success, and the plan made
+from the site as it reads afterwards asks for the same step again, the answer
+depends on what a repeat of that step costs.
+
+- **Five steps wait:** `pushCode`, `bootstrapPlan`, `validate`, `tunnelOpen`,
+  and `registerConnection`. The answer is `degraded`, 13, with
+  `retryAfterSeconds` 15 and no `error`. The message names the step, the
+  plan's reason for asking again, and the step's layer with what it reads
+  now: "the tunnelOpen step ran in this invocation and reported success, and
+  the plan made after it asks for the same step again: … [tunnel: up
+  (127.0.0.1:8712)]". The detail says that a repeat runs the step again and
+  what that does, and to read the layer with `cluster status` where a repeat
+  keeps answering the same. Repeating one of these steps costs nothing on the
+  site, and the layer is often only slow to show the step's result: the
+  usual case is a forward that opened onto a server that is still starting.
+- **Two steps fail:** `bootstrapApply` and `controllerStart`. The answer is
+  `failed`, 70, with `bootstrapApplyFailed` or `controllerStartFailed`, no
+  `retryAfterSeconds`, and no `nextAction`. Every run of one of these steps
+  submits a scheduler job (or, for a bootstrap on the SSH host, runs the
+  whole bootstrap again). An interval would tell an unattended caller to
+  repeat, and each repeat that still found the layer as it was would spend
+  another job. So a person looks first. The message is the same sentence,
+  with the job where the step ran as one: "the controllerStart step ran in
+  this invocation and reported success (controller job 5151), and the plan
+  made after it asks for the same step again: controller job 5151 is
+  FAILED — check its log, then submit a new one [controller: failed (5151
+  FAILED)]". The repair says, in this order: read the layer with `cluster
+  status --site <id>`; where it now shows the step's result, a repeat goes
+  on from there and does not run the step; where it does not, find out why
+  before a repeat, and where to look (the bootstrap job's log and status
+  file on the site, or `cluster controller logs --site <id>`); then the
+  command to repeat, what a repeat does, and that a repeat before the cause
+  is corrected spends another job.
+
+For the bootstrap this is a job (or a run on the SSH host) that ended with
+an ok verdict, on a site whose environment file still does not source when
+this Mac tests it. For the controller it is a job that had already left the
+queue when the site was observed again: the scheduler shows it ended, or no
+longer shows it.
+
+Only this sequence has these answers: a step that ran earlier in the
 invocation, with another step since, answers as the plan does, and a
-controller that was just submitted is the wait for its job (`pending`, 12).
+controller job that is still queued or running after its submission is the
+wait for that job (`pending`, 12).
 
 **The Mac app's forward.** The app and the command line each open a forward
 for an SSH site, and each adopts the other's when a SteerLab server answers
@@ -3638,6 +3672,8 @@ where it is another act, which the line under it names.
   still means that work remains and that no step reported a failure. It is no
   longer the answer for four outcomes that a plain repeat does not move on
   from, or moves on from only after a wait (§3.9.1): those exit 10 or 13.
+  Nor is it the answer for a bootstrap or a controller submission that
+  reported success and is asked for again, which exits 70.
 - **Exit 10 from `ensure` or `connect` is not always the SSH login** (0.9.25).
   At the `registerConnection` step it means that the server asks for a bearer
   token and that none is stored for the site on this Mac. It has no
@@ -3648,7 +3684,10 @@ where it is another act, which the line under it names.
   opened onto a server that does not answer yet, or the Mac app's forward to
   the right node with the same server behind it. Repeat after
   `retryAfterSeconds`. Where a repeat keeps answering the same,
-  `nextAction.detail` says where to look.
+  `nextAction.detail` says where to look. Exit 13 is never the answer where
+  a repeat would submit a job: a bootstrap, or a controller submission, that
+  reported success and is asked for again by the next plan is `failed` (70),
+  and its repair says to read the layer before a repeat.
 - **The command line never closes the Mac app's forward.** Where the app's
   forward holds the port and points somewhere else, the repair is Disconnect
   in the app's connection menu. No command here cancels a forward it did not
