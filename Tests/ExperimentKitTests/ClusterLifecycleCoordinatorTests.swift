@@ -1683,6 +1683,54 @@ struct ClusterLifecycleCoordinatorTests {
                 == "nothing to name")
     }
 
+    /// The same for a real file, whose path the system spells two ways: as
+    /// it is written (on this Mac a temporary folder is under `/var`) and as
+    /// the system resolves it (under `/private/var`). An error may give
+    /// either, and the list may hold either. The file is named by its last
+    /// component in every pairing, and so is its folder.
+    @Test func aPathIsNamedByItsLastComponentHoweverTheSystemSpellsIt() throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appending(component: "steerlab-naming-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(component: "site-runtime.json")
+        try Data("{}".utf8).write(to: file)
+
+        func spellings(_ url: URL) throws -> [String] {
+            let resolved = try #require(
+                try url.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath)
+            return url.path == resolved ? [url.path] : [url.path, resolved]
+        }
+        let files = try spellings(file)
+        let folders = try spellings(folder)
+        // Where the two spellings are one, the test would show nothing.
+        #expect(files.count == 2, "this system spells \(file.path) one way")
+
+        for inTheText in files {
+            for inTheList in files {
+                #expect(
+                    ClusterLifecycleCoordinator.namingByLastComponent(
+                        "could not write \(inTheText): no room",
+                        files: [URL(filePath: inTheList)])
+                        == "could not write site-runtime.json: no room",
+                    "text \(inTheText), list \(inTheList)")
+            }
+        }
+        // The folder, which an error names where the file's own name is
+        // not in it (a write that goes through a file beside it).
+        for inTheText in folders {
+            for inTheList in folders {
+                #expect(
+                    ClusterLifecycleCoordinator.namingByLastComponent(
+                        "the folder \(inTheText) is full, and so is \(inTheText)/a.tmp",
+                        files: [URL(filePath: inTheList)])
+                        == "the folder \(folder.lastPathComponent) is full, and so is "
+                        + "\(folder.lastPathComponent)/a.tmp",
+                    "text \(inTheText), list \(inTheList)")
+            }
+        }
+    }
+
     /// A registration for which nothing was written is not a success. The
     /// write answers "nothing" where the site's own file is gone, which here
     /// happens while the step runs: the file is removed as the token is

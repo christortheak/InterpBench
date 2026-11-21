@@ -1339,9 +1339,10 @@ public actor ClusterLifecycleCoordinator {
     /// `text` with each of `files` named by its last path component where
     /// the text gives its whole path, and with the home folder, wherever
     /// else it stands, written `~`. A path is looked for as it is written
-    /// and as the system resolves it (`/private/var/…` for `/var/…`), and
-    /// the longest is replaced first, so that a file is not left as its
-    /// folder's name and its own.
+    /// and as the system resolves it, in both of the spellings macOS has
+    /// for a path under `/var`, `/tmp`, or `/etc` (`otherSpelling`). The
+    /// longest is replaced first, so that a file is not left as its folder's
+    /// name and its own, or as `/private` and its name.
     static func namingByLastComponent(_ text: String, files: [URL]) -> String {
         var names: [String: String] = [:]
         for file in files {
@@ -1350,6 +1351,7 @@ public actor ClusterLifecycleCoordinator {
                 file.path, file.standardizedFileURL.path, file.resolvingSymlinksInPath().path,
             ] where path.count > 1 {
                 names[path] = name
+                if let other = otherSpelling(of: path) { names[other] = name }
             }
         }
         var out = text
@@ -1359,6 +1361,24 @@ public actor ClusterLifecycleCoordinator {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         if home.count > 1 { out = out.replacingOccurrences(of: home, with: "~") }
         return out
+    }
+
+    /// The other spelling macOS has for a path under `/var`, `/tmp`, or
+    /// `/etc`, which are links into `/private`: `/private/var/…` for
+    /// `/var/…`, and the reverse. Nil for any other path.
+    ///
+    /// Foundation resolves the long spelling to the short one and never the
+    /// short one to the long, so resolving a path does not give both. An
+    /// error from the system may give either. Without the long one, a short
+    /// path in the list left `/private` in front of the file's name.
+    private static func otherSpelling(of path: String) -> String? {
+        let linked = ["/var/", "/tmp/", "/etc/"]
+        if linked.contains(where: { path.hasPrefix($0) }) { return "/private" + path }
+        let short = String(path.dropFirst("/private".count))
+        if path.hasPrefix("/private"), linked.contains(where: { short.hasPrefix($0) }) {
+            return short
+        }
+        return nil
     }
 
     /// What to look at where a site's server does not answer as itself: the
