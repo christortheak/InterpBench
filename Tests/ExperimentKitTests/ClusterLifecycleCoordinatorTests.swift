@@ -1716,6 +1716,21 @@ struct ClusterLifecycleCoordinatorTests {
                     "text \(inTheText), list \(inTheList)")
             }
         }
+        // A file the list names through a link to its folder, and an error
+        // names in its folder: the path is looked for as the system
+        // resolves it, and not only as it is written.
+        let link = folder.deletingLastPathComponent()
+            .appending(component: "steerlab-naming-link-\(UUID().uuidString)")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: folder)
+        defer { try? FileManager.default.removeItem(at: link) }
+        for inTheText in files {
+            #expect(
+                ClusterLifecycleCoordinator.namingByLastComponent(
+                    "could not write \(inTheText): no room",
+                    files: [link.appending(component: "site-runtime.json")])
+                    == "could not write site-runtime.json: no room",
+                "text \(inTheText), list through \(link.lastPathComponent)")
+        }
         // The folder, which an error names where the file's own name is
         // not in it (a write that goes through a file beside it).
         for inTheText in folders {
