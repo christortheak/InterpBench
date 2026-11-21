@@ -385,11 +385,15 @@ public struct HTTPClusterEndpointProbe: ClusterEndpointProbe {
     /// looks like a secret. The detail goes into a message, and a message
     /// goes into an envelope, a record, and a log.
     ///
-    /// The engine's own detail (`enginesOwnDetail`) is not given the third
-    /// test. The engine names its own settings there to say what to set:
-    /// its 403 for a peer that is not on loopback names
-    /// `STEERLAB_AUTH_MODE=none`, and that sentence is what says what the
-    /// refusal is. The first two tests still apply to it.
+    /// In the engine's own detail (`enginesOwnDetail`) the third test passes
+    /// over one kind of name: a setting of the engine's own that is not a
+    /// secret's (`isAnEngineSettingThatIsNotASecret`). The engine names its
+    /// settings there to say what to set: its 403 for a peer that is not on
+    /// loopback names `STEERLAB_AUTH_MODE=none`, and that sentence is what
+    /// says what the refusal is. Every other name keeps the test there.
+    /// The shape of that detail is also every FastAPI application's, and a
+    /// `DB_PASSWORD=` in another application's detail is not to be quoted.
+    /// The first two tests apply to every body.
     static func said(
         inBody body: String, token: String? = nil, isTheEnginesOwnDetail: Bool = false
     ) -> String? {
@@ -397,11 +401,30 @@ public struct HTTPClusterEndpointProbe: ClusterEndpointProbe {
         let line = body.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         guard !line.isEmpty, !ClusterEnvironmentRenderer.looksLikeCredential(line)
         else { return nil }
-        if !isTheEnginesOwnDetail, ClusterEnvironmentRenderer.holdsSecretLikeAssignment(line) {
-            return nil
+        var remaining = line.startIndex..<line.endIndex
+        while let match = line.range(
+            of: #"[A-Za-z_][A-Za-z0-9_]*="#, options: .regularExpression, range: remaining)
+        {
+            let name = String(line[match].dropLast())
+            if ClusterEnvironmentRenderer.isSecretLikeName(name),
+                !(isTheEnginesOwnDetail && isAnEngineSettingThatIsNotASecret(name))
+            {
+                return nil
+            }
+            remaining = match.upperBound..<line.endIndex
         }
         return line.count > quotedBodyLimit
             ? String(line.prefix(quotedBodyLimit)) + "…" : line
+    }
+
+    /// Whether `name` is one of the engine's own settings, all of which begin
+    /// `STEERLAB_`, and is not a secret's name by the precise rule a site
+    /// profile's exports are refused by (`secretWord(inDeclaredName:)`).
+    /// `STEERLAB_AUTH_MODE` is one. `STEERLAB_AUTH_TOKEN` is not, and neither
+    /// is a name that only holds the prefix (`MY_STEERLAB_AUTH_MODE`).
+    static func isAnEngineSettingThatIsNotASecret(_ name: String) -> Bool {
+        name.hasPrefix("STEERLAB_")
+            && ClusterEnvironmentRenderer.secretWord(inDeclaredName: name) == nil
     }
 }
 

@@ -748,8 +748,10 @@ migration that rewrites frozen bytes.
     what is not configured, and for the 403 of a peer that is not on
     loopback says that the server has no authentication configured. A body
     that holds the token the probe sent, or has the shape of a credential,
-    is not quoted, and a body that is not the engine's own kind is also not
-    quoted where it holds a `NAME=` whose name looks like a secret. The
+    or holds a `NAME=` whose name looks like a secret, is not quoted. In a
+    `{"detail": …}` body, one kind of name does not count for that last
+    test: a setting of the engine's own (`STEERLAB_…`) that is not a
+    secret's name, as `STEERLAB_AUTH_MODE` is. The
     repair says where to look: for
     a site whose controller is a job, `cluster status` and `cluster
     controller logs`; for another SSH site, `cluster status` and the server
@@ -768,7 +770,10 @@ migration that rewrites frozen bytes.
     the `bearerToken` layer stays `present` or `absent` and reads `rejected`
     only for a 401, the plan's reason does not say that the token was
     rejected, and on an SSH site the stored token is not replaced from the
-    site. The forward step adopts a forward behind a 401 or a 403 as before.
+    site. Where no token is stored, the site's token is still read, stored,
+    and shown to the endpoint, behind a 403 as behind a 401: a refusal is a
+    server that answered. The forward step adopts a forward behind a 401 or
+    a 403 as before.
     Its sentence now says that a server answers through the forward and
     refuses a request made without a token, and "server identity verified"
     is kept for the engine's description of itself.

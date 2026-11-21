@@ -3362,7 +3362,11 @@ the same rule. `serverHTTP` reads `authFailed` for a 403, because a server
 answered, and `bearerToken` stays `present` for a stored token and `absent`
 for none: it reads `rejected` only for a 401. The plan's reason for the
 registration does not say that the token was rejected, and on an SSH site the
-registration does not read the site's token again because of a 403.
+registration does not read the site's token again because of a 403. Where no
+token is stored, it still reads the site's token, stores it, and shows it to
+the endpoint, behind a 403 as behind a 401: a refusal is a server that
+answered, and only an endpoint sorted as not this site's server (below) is
+given the failure with no token read.
 
 The message of the failure says what answered: the status, and the body on
 one line, cut to 200 characters. Where the body is a `{"detail": …}` object
@@ -3370,8 +3374,10 @@ and nothing else, as the engine's own refusals are, the detail is what is
 quoted. For a 503 it says what is not configured, and for the 403 of a peer
 that is not on loopback it says that the server has no authentication
 configured (`STEERLAB_AUTH_MODE=none`). A body is not quoted where it holds
-the token the probe sent, or has the shape of a credential. Any other body is
-also not quoted where it holds a `NAME=` whose name looks like a secret. For
+the token the probe sent, or has the shape of a credential, or holds a `NAME=`
+whose name looks like a secret. In a `{"detail": …}` body, one kind of name
+does not count for that last test: a setting of the engine's own
+(`STEERLAB_…`) that is not a secret's name, as `STEERLAB_AUTH_MODE` is. For
 an answer that is not HTTP, a redirect, and a request for a sign-in, the
 message says which it is. The repair says where to look, and ends with
 the command to repeat. The wait says the same places in its next action, for

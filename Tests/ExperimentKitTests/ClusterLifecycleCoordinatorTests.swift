@@ -3011,6 +3011,30 @@ struct ClusterLifecycleCoordinatorTests {
             refused(403, try own("STEERLAB_AUTH_TOKEN=\(Self.secretToken)")) == "HTTP 403")
         #expect(refused(403, try own("send Authorization: Bearer abcdefgh")) == "HTTP 403")
 
+        // The detail's shape is every FastAPI application's too, so the
+        // third test passes over one kind of name alone: a setting of the
+        // engine's own that is not a secret's. Any other name that looks
+        // like a secret keeps the detail from being quoted, whatever its
+        // value: another application's, one of the engine's that is a
+        // secret's, and one that only holds the engine's prefix.
+        for code in [403, 500, 503] {
+            for held in [
+                "could not connect: DB_PASSWORD=hunter2", "API_KEY=abc", "TOKEN=abc",
+                "STEERLAB_AUTH_TOKEN=hunter2", "MY_STEERLAB_AUTH_MODE=none",
+                "\(short), and DB_PASSWORD=hunter2",
+            ] {
+                #expect(refused(code, try own(held)) == "HTTP \(code)", "\(held)")
+            }
+        }
+        // A setting of the engine's that says where a secret is kept is not
+        // a secret's name, and is quoted.
+        let kept = "set STEERLAB_AUTH_TOKEN_FILE=/etc/steerlab/token"
+        #expect(refused(403, try own(kept)) == "HTTP 403: \(kept)")
+        #expect(Probe.isAnEngineSettingThatIsNotASecret("STEERLAB_AUTH_MODE"))
+        #expect(Probe.isAnEngineSettingThatIsNotASecret("STEERLAB_DOWNLOAD_CONCURRENCY"))
+        #expect(!Probe.isAnEngineSettingThatIsNotASecret("STEERLAB_AUTH_TOKEN"))
+        #expect(!Probe.isAnEngineSettingThatIsNotASecret("AUTH_MODE"))
+
         // A body that is not the engine's own keeps all three: the same
         // words as plain text, and as JSON with another key beside them.
         #expect(refused(403, short) == "HTTP 403")
