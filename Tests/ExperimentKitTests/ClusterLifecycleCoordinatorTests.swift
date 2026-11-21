@@ -111,6 +111,9 @@ private struct FakeEndpointProbe: ClusterEndpointProbe {
     /// Shown a token, something answers over HTTP that is not this server in
     /// working order, and this is what it said.
     var answersAsSomethingElse: String?
+    /// Shown a token, this is the whole answer: one the live probe's own
+    /// sorting made. With no token the server asks for one.
+    var withAToken: ClusterEndpointProbeResult?
     /// The whole answer, whatever is shown: one the live probe's own sorting
     /// made (`HTTPClusterEndpointProbe.result(forFailure:)`).
     var always: ClusterEndpointProbeResult?
@@ -123,6 +126,7 @@ private struct FakeEndpointProbe: ClusterEndpointProbe {
         guard token != nil, !rejectsEveryToken else {
             return ClusterEndpointProbeResult(reachable: false, authFailed: true)
         }
+        if let withAToken { return withAToken }
         if let answersAsSomethingElse {
             return ClusterEndpointProbeResult(
                 reachable: false, detail: answersAsSomethingElse,
@@ -317,7 +321,8 @@ struct ClusterLifecycleCoordinatorTests {
         tunnel: ClusterTunnelObservation = .absent,
         endpoint: FakeEndpointProbe = FakeEndpointProbe(),
         bootstrapTarget: BootstrapExecutionTarget = .slurmBatch,
-        tunnelController: (any ClusterTunnelControlling)? = nil
+        tunnelController: (any ClusterTunnelControlling)? = nil,
+        runtimeFolder: String? = nil
     ) throws -> Harness {
         let root = try temporaryDirectory(name)
         let payloadRoot = root.appending(component: "payload")
@@ -328,8 +333,13 @@ struct ClusterLifecycleCoordinatorTests {
             to: payloadRoot.appending(
                 component: ClusterProvisioner.deploymentManifestFileName))
 
+        // The per-machine file is beside the registry's folder, unless a test
+        // puts it in a folder of its own under the root.
         let repository = ClusterSiteRepository(
             directory: root.appending(component: "cluster-sites"),
+            runtimeStateURL: runtimeFolder.map {
+                root.appending(components: $0, "site-runtime.json")
+            },
             legacyRegistryData: { nil })
         _ = try repository.upsert(profile: profile ?? slurmProfile())
 
@@ -1613,6 +1623,43 @@ struct ClusterLifecycleCoordinatorTests {
                 == "http://127.0.0.1:8712")
     }
 
+    /// The same failure where the error names the folder and not the file:
+    /// the folder the per-machine file goes in cannot be made, because a
+    /// file stands where it goes. The folder is named by its last component
+    /// too. The folders are in the list the registration gives for that.
+    @Test func aRegistrationWhoseFolderCannotBeMadeNamesTheFolderAndNotItsPath() async throws {
+        let harness = try makeHarness(
+            "registration-no-folder", storedToken: Self.secretToken,
+            tunnel: .up(localPort: 8712), runtimeFolder: "this Mac")
+        await scriptHealthySite(harness)
+        try seedControllerJob(harness)
+        let folder = harness.repository.runtime.fileURL.deletingLastPathComponent()
+        #expect(folder.lastPathComponent == "this Mac")
+        try? FileManager.default.removeItem(at: folder)
+        #expect(
+            FileManager.default.createFile(
+                atPath: folder.path, contents: Data("in the way".utf8)))
+
+        let result = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: .allMutations)
+        #expect(result.state == .failed)
+        #expect(result.step == .registerConnection)
+        #expect(result.failure?.code == "registerConnectionFailed")
+        #expect(
+            result.message.hasPrefix(
+                "the registration of http://127.0.0.1:8712 could not be saved: the cluster "
+                    + "operation store is not writable: this Mac: "),
+            "\(result.message)")
+        for path in [
+            folder.path, harness.root.path, harness.root.resolvingSymlinksInPath().path,
+            "/private" + harness.root.path,
+        ] {
+            #expect(!result.message.contains(path), "\(result.message)")
+            #expect(result.failure?.repairAction.contains(path) == false)
+        }
+        #expect(try harness.repository.site(id: "test-cluster")?.lastEndpoint == nil)
+    }
+
     /// The paths an error names are replaced by last components, the longest
     /// first, as written and as the system resolves them, and the home
     /// folder is written `~` wherever else it stands.
@@ -2610,6 +2657,48 @@ struct ClusterLifecycleCoordinatorTests {
                         : "verifies the endpoint again")
                     + ". A repeat before the cause is corrected fails the same way.")
             #expect(try harness.repository.site(id: "test-cluster")?.lastEndpoint == nil)
+        }
+    }
+
+    /// The URL cannot be used, at the registration, on each kind of site. A
+    /// site reached directly has its URL in the site profile, and the repair
+    /// says to look there. An SSH site's endpoint is the local end of its
+    /// forward, which no profile holds: its repair names the usual places to
+    /// look, and never "the URL in the site profile".
+    @Test func whereTheURLCannotBeUsedAnSSHSitesRepairDoesNotNameTheProfilesURL()
+        async throws
+    {
+        let untrusted = URLError(.serverCertificateUntrusted)
+        let sites = try await sitesAtTheRegistration(
+            "identity-url",
+            endpoint: FakeEndpointProbe(
+                withAToken: HTTPClusterEndpointProbe.result(forFailure: untrusted)))
+        for (harness, endpoint, lookAt) in sites {
+            let ssh = endpoint.hasSuffix(":8712")
+            let result = try await harness.coordinator.ensure(
+                siteReference: "test-cluster", target: .connected, permissions: [],
+                entry: .connect)
+            let again = " Then run `steerlab-cli cluster connect --site test-cluster` again, "
+                + "with any other option this invocation was given, which "
+                + (ssh
+                    ? "reads the token from the site again and verifies the endpoint with it"
+                    : "verifies the endpoint again")
+                + ". A repeat before the cause is corrected fails the same way."
+            try expectFailed(
+                result, harness, step: .registerConnection,
+                code: "registerConnectionFailed",
+                message: "the endpoint at \(endpoint) cannot be reached as it is written "
+                    + "(\(untrusted.localizedDescription)), and waiting does not change that",
+                repair: ssh
+                    ? "Look at \(lookAt)." + again
+                    : "Look at the URL in the site profile, which `steerlab-cli cluster "
+                        + "sites show --site test-cluster` prints. The message says what "
+                        + "is wrong with it: a host name that cannot be found, or a secure "
+                        + "connection or a certificate that was not accepted. Correct the "
+                        + "URL in the profile, or the certificate of the server at it."
+                        + again)
+            let repair = result.failure?.repairAction ?? ""
+            #expect(repair.contains("the URL in the site profile") == !ssh)
         }
     }
 
