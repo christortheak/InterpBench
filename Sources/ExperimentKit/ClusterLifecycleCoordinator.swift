@@ -226,9 +226,10 @@ public actor ClusterLifecycleCoordinator {
                     // The forward step reported the forward good, and is
                     // asked for again because what answers behind the forward
                     // is not this site's server. Opening the forward again
-                    // cannot change that. The registration asks the endpoint
-                    // itself, with the token, and its answer is the one that
-                    // is true of this: a failure that says what answered.
+                    // cannot change that. The registration's answer is the
+                    // one that is true of this: a failure that says what
+                    // answered. It is made from what the observation kept,
+                    // and the endpoint is not asked again or shown a token.
                     step = onward
                     executed.insert(step)
                 } else {
@@ -1040,6 +1041,20 @@ public actor ClusterLifecycleCoordinator {
 
         case .registerConnection:
             record.note(step: step, status: .running, now: now())
+            // 0. The observation made before this step has already asked the
+            //    endpoint, and sorted what answered as not this site's server.
+            //    The step fails at once, with what the observation kept. A
+            //    token is for this site's server: none is read from the site
+            //    for such an endpoint, none is stored, none is shown to it,
+            //    and it is not asked again in this invocation. The same holds
+            //    for a site reached directly.
+            if case .identityMismatch(let reason) = observed.serverHTTP {
+                let endpoint = ClusterLifecycleInspector.baseURL(
+                    for: site, tunnel: observed.tunnel)?.absoluteString
+                return somethingElseAnswers(
+                    at: endpoint ?? "the endpoint", said: reason, site: site,
+                    record: &record)
+            }
             // 1. Import the token (straight into the secret store — the value
             //    never touches this method).
             var importNote = ""
@@ -1118,16 +1133,9 @@ public actor ClusterLifecycleCoordinator {
                     // page from something else that holds the port. That
                     // does not change by waiting, so it is a failure, with
                     // what answered, and its repair says where to look.
-                    let message = "the endpoint did not prove its identity "
-                        + "(\(verification.detail ?? "no answer")) — an open port "
-                        + "is not a connection"
-                    record.note(step: step, status: .failed, message: message, now: now())
-                    return ExecutionOutcome(
-                        succeeded: false, changed: false, site: nil,
-                        failure: StepFailure(
-                            step: step, code: Self.failedCode(for: step), message: message,
-                            repair: "Find out what answers at \(endpoint): look at "
-                                + Self.whereTheServerIsLookedAt(site: site)))
+                    return somethingElseAnswers(
+                        at: endpoint, said: verification.detail, site: site,
+                        record: &record)
                 case .urlCannotBeUsed:
                     // The host name cannot be found, or the secure
                     // connection or its certificate was not accepted. Waiting
@@ -1204,6 +1212,26 @@ public actor ClusterLifecycleCoordinator {
                 now: now())
             return ExecutionOutcome(succeeded: true, changed: true, site: updated)
         }
+    }
+
+    /// The registration's failure where something answered at the endpoint
+    /// and it is not this site's server in working order. It has one
+    /// message, one code, and one repair, whether the registration's own
+    /// probe got the answer or the observation made before the step did.
+    private func somethingElseAnswers(
+        at endpoint: String, said: String?, site: ClusterSiteRecord,
+        record: inout ClusterOperationRecord
+    ) -> ExecutionOutcome {
+        let step = ClusterLifecycleStep.registerConnection
+        let message = "the endpoint did not prove its identity "
+            + "(\(said ?? "no answer")) — an open port is not a connection"
+        record.note(step: step, status: .failed, message: message, now: now())
+        return ExecutionOutcome(
+            succeeded: false, changed: false, site: nil,
+            failure: StepFailure(
+                step: step, code: Self.failedCode(for: step), message: message,
+                repair: "Find out what answers at \(endpoint): look at "
+                    + Self.whereTheServerIsLookedAt(site: site)))
     }
 
     /// The server asks for a bearer token and this Mac has none to show it.

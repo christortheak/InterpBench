@@ -87,6 +87,22 @@ private final class FakeSecretStore: ClusterSecretStore, @unchecked Sendable {
     var storedKeys: [String] { storage.keys.sorted() }
 }
 
+/// What a fake endpoint was shown, probe by probe, and, where a test scripts
+/// it, what the endpoint answers in turn.
+private final class ProbeLog: @unchecked Sendable {
+    // @unchecked Sendable: same rationale as FakeSecretStore.
+    /// The token of each probe, in order. Nil: the probe showed none.
+    private(set) var tokens: [String?] = []
+    /// What the endpoint answers to a probe, where a test decides it from
+    /// what has happened so far. Nil, or a nil answer: the fake's own.
+    var answer: (() -> ClusterEndpointProbeResult?)?
+
+    func next(token: String?) -> ClusterEndpointProbeResult? {
+        tokens.append(token)
+        return answer?()
+    }
+}
+
 private struct FakeEndpointProbe: ClusterEndpointProbe {
     var reachableWithToken: Bool = true
     /// The server answers, and accepts no token it is shown.
@@ -98,8 +114,11 @@ private struct FakeEndpointProbe: ClusterEndpointProbe {
     /// The whole answer, whatever is shown: one the live probe's own sorting
     /// made (`HTTPClusterEndpointProbe.result(forFailure:)`).
     var always: ClusterEndpointProbeResult?
+    /// Where set, every probe is written down, and its script answers first.
+    var log: ProbeLog?
 
     func probe(baseURL: URL, token: String?) async -> ClusterEndpointProbeResult {
+        if let scripted = log?.next(token: token) { return scripted }
         if let always { return always }
         guard token != nil, !rejectsEveryToken else {
             return ClusterEndpointProbeResult(reachable: false, authFailed: true)
@@ -126,6 +145,9 @@ private final class FakeTunnelController: ClusterTunnelControlling, @unchecked S
     private(set) var lastTargetHost: String?
     /// What `open` answers when the forward cannot be opened. Nil: it opens.
     var cannotOpen: ClusterTunnelOpenOutcome?
+    /// Asked at each observation: whether the forward has gone away since it
+    /// was last read. Nil: it stays as it is.
+    var goesAway: (() -> Bool)?
 
     init(observation: ClusterTunnelObservation = .absent) {
         self.observation = observation
@@ -134,7 +156,8 @@ private final class FakeTunnelController: ClusterTunnelControlling, @unchecked S
     func observe(
         site: ClusterSiteProfile, persistedPort: Int?, targetHost: String?
     ) async -> ClusterTunnelObservation {
-        observation
+        if let goesAway, goesAway() { observation = .absent }
+        return observation
     }
 
     func open(
@@ -1902,6 +1925,171 @@ struct ClusterLifecycleCoordinatorTests {
             // The forward is still this command line's own, where it was.
             #expect(forwards.records["ssh://login.test:8080"]?.localPort == port)
         }
+    }
+
+    // MARK: An endpoint already sorted as not this site's server gets no token
+    //
+    // The registration used to begin with the token: on an SSH site with none
+    // stored it read the site's token, stored it, and showed it to the
+    // endpoint, and only then said that the endpoint is not this site's
+    // server. Where the token could not be read it gave no failure at all.
+    // The observation has already asked the endpoint, so the step fails at
+    // once with what the observation kept.
+
+    /// The repair of the registration's failure on the controller site, for
+    /// `connect`.
+    private static let findOutWhatAnswersBehindTheForward =
+        "Find out what answers at http://127.0.0.1:8712: look at "
+        + "\(lookAtAControllerSite). Then run `steerlab-cli cluster connect --site "
+        + "test-cluster` again, with any other option this invocation was given, which "
+        + "reads the token from the site again and verifies the endpoint with it. A "
+        + "repeat before the cause is corrected fails the same way."
+
+    /// An SSH site with no token stored, whose token the site would give if
+    /// asked. Nothing is read from the site, nothing is stored, and nothing
+    /// is shown to the endpoint. The endpoint is asked where the site is
+    /// observed, which is before the first step and after each step that
+    /// reported success (the validation, in the first invocation only, and
+    /// the forward step). The registration does not ask it again.
+    @Test func anEndpointThatIsNotThisSitesServerIsNeverShownTheSitesToken() async throws {
+        let log = ProbeLog()
+        let harness = try makeHarness(
+            "mismatch-no-token", tunnel: .up(localPort: 8712),
+            endpoint: FakeEndpointProbe(always: Self.somethingElseAnswered, log: log))
+        await scriptHealthySite(harness)
+        try seedControllerJob(harness)
+        #expect(harness.secrets.storedKeys.isEmpty)
+
+        for asked in [3, 5, 7] {
+            let result = try await harness.coordinator.ensure(
+                siteReference: "test-cluster", target: .connected, permissions: [],
+                entry: .connect)
+            try expectFailed(
+                result, harness, step: .registerConnection,
+                code: "registerConnectionFailed",
+                message: "the endpoint did not prove its identity (HTTP 404: Not Found) — "
+                    + "an open port is not a connection",
+                repair: Self.findOutWhatAnswersBehindTheForward)
+            #expect(await harness.shell.callCount(containing: ".steerlab-token") == 0)
+            #expect(harness.secrets.storedKeys.isEmpty)
+            #expect(log.tokens.count == asked)
+            #expect(log.tokens.allSatisfy { $0 == nil })
+            // The validation ran in the first invocation, and not again.
+            #expect(await harness.shell.callCount(containing: "profile validate") == 1)
+            #expect(!result.tokenAvailable)
+            #expect(try harness.repository.site(id: "test-cluster")?.lastEndpoint == nil)
+        }
+    }
+
+    /// The same site, where the token file on the site cannot be read. The
+    /// answer is the same failure, three times over. It used to be `planned`,
+    /// exit 0, with the forward's reason, and the next action `cluster
+    /// connect`.
+    @Test func anEndpointThatIsNotThisSitesServerFailsWhereTheTokenCannotBeRead()
+        async throws
+    {
+        let harness = try makeHarness(
+            "mismatch-unreadable-token", tunnel: .up(localPort: 8712),
+            endpoint: FakeEndpointProbe(always: Self.somethingElseAnswered))
+        await scriptHealthySite(harness)
+        try seedControllerJob(harness)
+        await harness.shell.on(".steerlab-token", exit: 1)
+
+        for _ in 0..<3 {
+            let result = try await harness.coordinator.ensure(
+                siteReference: "test-cluster", target: .connected, permissions: [],
+                entry: .connect)
+            try expectFailed(
+                result, harness, step: .registerConnection,
+                code: "registerConnectionFailed",
+                message: "the endpoint did not prove its identity (HTTP 404: Not Found) — "
+                    + "an open port is not a connection",
+                repair: Self.findOutWhatAnswersBehindTheForward)
+        }
+        #expect(await harness.shell.callCount(containing: ".steerlab-token") == 0)
+        #expect(harness.tunnel.openCount == 3)
+    }
+
+    /// A site reached directly: the observation asks the endpoint once, and
+    /// the registration gives the failure from that answer and does not ask
+    /// again.
+    @Test func aDirectEndpointThatIsNotThisSitesServerIsAskedOnce() async throws {
+        let log = ProbeLog()
+        let harness = try makeHarness(
+            "mismatch-direct-once", profile: Self.directProfile,
+            endpoint: FakeEndpointProbe(always: Self.somethingElseAnswered, log: log))
+
+        let result = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: [],
+            entry: .connect)
+        try expectFailed(
+            result, harness, step: .registerConnection,
+            code: "registerConnectionFailed",
+            message: "the endpoint did not prove its identity (HTTP 404: Not Found) — an "
+                + "open port is not a connection",
+            repair: "Find out what answers at http://127.0.0.1:8080: look at "
+                + "\(Self.lookAtADirectSite). Then run `steerlab-cli cluster connect "
+                + "--site test-cluster` again, with any other option this invocation was "
+                + "given, which verifies the endpoint again. A repeat before the cause is "
+                + "corrected fails the same way.")
+        #expect(log.tokens.count == 1)
+    }
+
+    /// The hand-over runs the registration once in an invocation. Here the
+    /// registration ran first and saved the endpoint, the forward then went
+    /// away and was opened again, and something else now answers behind it.
+    /// The registration is not run a second time: the forward step's own
+    /// answer stands, and the next invocation gives the failure.
+    @Test func theHandOverDoesNotRunARegistrationThatAlreadyRan() async throws {
+        let log = ProbeLog()
+        let harness = try makeHarness(
+            "handover-once", storedToken: Self.secretToken, tunnel: .up(localPort: 8712),
+            endpoint: FakeEndpointProbe(log: log))
+        await scriptHealthySite(harness)
+        try seedControllerJob(harness)
+        let tunnel = harness.tunnel
+        let repository = harness.repository
+        // The forward is up until the registration has saved the endpoint,
+        // and is gone when the site is read after that. The forward step then
+        // opens it again.
+        tunnel.goesAway = {
+            tunnel.openCount == 0
+                && (try? repository.site(id: "test-cluster"))??.lastEndpoint != nil
+        }
+        // This site's server answers until the forward has been opened again,
+        // and something else answers from then on.
+        log.answer = { tunnel.openCount == 0 ? nil : Self.somethingElseAnswered }
+
+        let result = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: [],
+            entry: .connect)
+        expectNoFailure(result, state: .degraded, exit: 13, step: .tunnelOpen)
+        #expect(
+            result.message
+                == "the tunnelOpen step ran in this invocation and reported success, and "
+                + "the plan made after it asks for the same step again: the forward on "
+                + "127.0.0.1:8712 is up, and what answers behind it is not this site's "
+                + "server (HTTP 404: Not Found): the forward is checked first [tunnel: up "
+                + "(127.0.0.1:8712)]")
+        // The registration ran once, and what it saved is still saved.
+        let record = try #require(
+            harness.operationStore.records(forSite: "test-cluster")
+                .first { $0.operationID == result.operationID })
+        #expect(record.steps.first { $0.step == .registerConnection }?.status == .succeeded)
+        #expect(
+            try harness.repository.site(id: "test-cluster")?.lastEndpoint
+                == "http://127.0.0.1:8712")
+        #expect(harness.tunnel.openCount == 1)
+
+        // The next invocation: the forward step, and then the registration
+        // by the hand-over, which gives the failure.
+        let next = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: [],
+            entry: .connect)
+        #expect(next.state == .failed)
+        #expect(next.step == .registerConnection)
+        #expect(next.failure?.code == "registerConnectionFailed")
+        #expect(harness.tunnel.openCount == 2)
     }
 
     /// Only that sequence. A step that ran earlier in the invocation, with
