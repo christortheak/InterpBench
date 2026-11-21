@@ -2638,6 +2638,72 @@ struct ClusterLifecycleCoordinatorTests {
         #expect(ClusterEndpointProbeResult(reachable: true).failureClass == nil)
     }
 
+    /// A 2xx answer is the engine's description of itself only where it
+    /// carries a `serverVersion` that is a string, which the engine has sent
+    /// since its first tagged release. Every key of the description is
+    /// optional to the decoder, so `{}` and any other application's JSON
+    /// object used to prove the identity, and the site then read `ready`.
+    /// Each is something else that answered. No socket is opened: the body
+    /// goes through the decoder the client uses and the probe's own sorting.
+    @Test func aTwoHundredIsTheEnginesDescriptionOnlyWhereItCarriesItsVersion() {
+        typealias Probe = HTTPClusterEndpointProbe
+        func answered(_ body: String) -> ClusterEndpointProbeResult {
+            do {
+                return Probe.result(
+                    forDescription: try JSONDecoder().decode(
+                        ClusterCapabilities.self, from: Data(body.utf8)))
+            } catch {
+                return Probe.result(forFailure: error)
+            }
+        }
+        let others = [
+            "{}",
+            #"{"status": "ok"}"#,
+            #"{"detail": "Not Found"}"#,
+            // The engine's other keys, without the one it always sends.
+            #"{"engine": "python-hf-transformers", "root": "/scratch/me/ws"}"#,
+            #"{"runningEngineVersion": "steerlab-server 0.9.24+46bb4f9a"}"#,
+            // The key with a value that is not a string.
+            #"{"serverVersion": null}"#,
+            #"{"serverVersion": 3}"#,
+            #"{"serverVersion": {"major": 0}}"#,
+            // JSON that is not an object, and a page.
+            "[]",
+            "<html><body>It works!</body></html>",
+        ]
+        for body in others {
+            let other = answered(body)
+            #expect(!other.reachable, "\(body)")
+            #expect(other.failureClass == .answeredAsSomethingElse, "\(body)")
+            #expect(!other.authFailed, "\(body)")
+            #expect(other.serverBuild == nil, "\(body)")
+            #expect(
+                other.detail
+                    == "an HTTP answer that is not a SteerLab server's description of "
+                    + "itself",
+                "\(body)")
+        }
+
+        // The engine's description, with the keys the probe reads.
+        let engine = answered(
+            #"""
+            {"serverVersion": "0.9.24", "engine": "python-hf-transformers",
+             "runningEngineVersion": "steerlab-server 0.9.24+46bb4f9a",
+             "deployedBuildCommit": "46bb4f9a", "serverRole": "controller",
+             "root": "/scratch/me/ws", "apiSchemaVersion": "2026-07-01"}
+            """#)
+        #expect(engine.reachable)
+        #expect(engine.failureClass == nil)
+        #expect(engine.serverBuild == "steerlab-server 0.9.24+46bb4f9a")
+        #expect(engine.serverRole == "controller")
+        #expect(engine.root == "/scratch/me/ws")
+        #expect(engine.deployedBuild == "46bb4f9a")
+        // The oldest shape that counts: the version, and nothing else.
+        let oldest = answered(#"{"serverVersion": "0.9.0"}"#)
+        #expect(oldest.reachable)
+        #expect(oldest.serverBuild == "0.9.0")
+    }
+
     /// The registration's answer for each class, on a site reached directly,
     /// with the live probe's own sorting of each error. A 502, a 504, and a
     /// gateway's 503 are the wait. The engine's own 503, a 403 with or

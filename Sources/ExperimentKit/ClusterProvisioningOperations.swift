@@ -189,19 +189,44 @@ public struct HTTPClusterEndpointProbe: ClusterEndpointProbe {
         let client = ClusterClient(
             profile: ClusterConnectionProfile(baseURL: baseURL), token: token)
         do {
-            let capabilities = try await client.capabilities()
-            return ClusterEndpointProbeResult(
-                reachable: true,
-                serverBuild: capabilities.runningEngineVersion ?? [capabilities.engine, capabilities.serverVersion]
-                    .compactMap { $0 }
-                    .joined(separator: " ")
-                    .trimmingCharacters(in: .whitespaces),
-                serverRole: capabilities.serverRole,
-                root: capabilities.root, deployedBuild: capabilities.deployedBuildCommit)
+            return Self.result(forDescription: try await client.capabilities())
         } catch {
             return Self.result(forFailure: error, token: token)
         }
     }
+
+    /// What a 2xx answer that decoded amounts to. Pure, as `result(forFailure:)`
+    /// is.
+    ///
+    /// Every key of the engine's description is optional to the decoder, so
+    /// `{}` decodes, and so does the JSON object of any other application
+    /// that answers 2xx at the path. Such an answer used to prove the
+    /// identity, and the site was then registered and read `ready`. The
+    /// engine has sent `serverVersion`, a string, in its description since
+    /// its first tagged release (`capability_snapshot` in the engine's
+    /// `api/profile.py`), so an answer is the engine's description only
+    /// where it carries that key. Any other is something else that answered.
+    /// (A `serverVersion` that is not a string does not decode, and is the
+    /// same answer by `result(forFailure:)`.)
+    static func result(
+        forDescription capabilities: ClusterCapabilities
+    ) -> ClusterEndpointProbeResult {
+        guard capabilities.serverVersion != nil else { return notADescription }
+        return ClusterEndpointProbeResult(
+            reachable: true,
+            serverBuild: capabilities.runningEngineVersion ?? [capabilities.engine, capabilities.serverVersion]
+                .compactMap { $0 }
+                .joined(separator: " ")
+                .trimmingCharacters(in: .whitespaces),
+            serverRole: capabilities.serverRole,
+            root: capabilities.root, deployedBuild: capabilities.deployedBuildCommit)
+    }
+
+    /// A 2xx answer that is not the engine's description of itself.
+    static let notADescription = ClusterEndpointProbeResult(
+        reachable: false,
+        detail: "an HTTP answer that is not a SteerLab server's description of itself",
+        failure: .answeredAsSomethingElse)
 
     /// What a probe that did not return the engine's description amounts to,
     /// with its class (`ClusterEndpointProbeFailure`). Pure, so that each
@@ -254,13 +279,7 @@ public struct HTTPClusterEndpointProbe: ClusterEndpointProbe {
                     failure: .answeredAsSomethingElse)
             }
         }
-        if error is DecodingError {
-            return ClusterEndpointProbeResult(
-                reachable: false,
-                detail: "an HTTP answer that is not a SteerLab server's description of "
-                    + "itself",
-                failure: .answeredAsSomethingElse)
-        }
+        if error is DecodingError { return notADescription }
         if case ClusterClient.ClientError.badURL = error {
             return ClusterEndpointProbeResult(
                 reachable: false, detail: "the URL cannot be used as a server's address",
