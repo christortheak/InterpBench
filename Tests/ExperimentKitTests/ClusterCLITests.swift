@@ -3864,6 +3864,75 @@ struct ClusterCLIRunnerTests {
         #expect(failed.envelope.error?.code == "controllerAdoptionUnverified")
     }
 
+    /// A forward is up, and what answers through it is not this site's
+    /// server. Adopting would attach this site to it, so the adoption is
+    /// refused and nothing is recorded. The verb kept a sorting of its own
+    /// that never made this answer, so the refusal was never reached and the
+    /// job was recorded. It now reads the layer by the one sorting.
+    @Test func controllerAdoptRefusesWhereSomethingElseAnswersAtTheEndpoint() async throws {
+        func adopt(
+            _ name: String, _ answer: ClusterEndpointProbeResult
+        ) async throws -> (outcome: ClusterCLIOutcome, recorded: String?) {
+            let harness = try makeHarness(
+                name, storedToken: Self.secretToken, tunnel: .up(localPort: 8712),
+                probe: FakeCLIProbe(always: answer))
+            await scriptHealthySite(harness)
+            let outcome = await harness.runner.run(
+                invocation(harness, .controllerAdopt, jobID: "4242"))
+            return (outcome, harness.operationStore.lastControllerJobID(forSite: "test-cluster"))
+        }
+        func sorted(_ error: any Error) -> ClusterEndpointProbeResult {
+            HTTPClusterEndpointProbe.result(forFailure: error, token: Self.secretToken)
+        }
+
+        let other = try await adopt(
+            "adopt-something-else",
+            sorted(ClusterClient.ClientError.badResponse(404, #"{"detail":"Not Found"}"#)))
+        #expect(other.outcome.exitCode == 70)
+        #expect(other.outcome.envelope.error?.code == "controllerAdoptionUnverified")
+        #expect(
+            other.outcome.envelope.error?.reason
+                == "controller job 4242 could not be verified as this site's live "
+                + "controller (the endpoint answered with a different identity (HTTP 404: "
+                + "Not Found)) — it was NOT recorded")
+        #expect(other.recorded == nil)
+        // A 2xx that is not the engine's description is the same answer.
+        let page = try await adopt(
+            "adopt-a-page",
+            HTTPClusterEndpointProbe.result(
+                forDescription: try JSONDecoder().decode(
+                    ClusterCapabilities.self, from: Data(#"{"status": "ok"}"#.utf8))))
+        #expect(page.outcome.envelope.error?.code == "controllerAdoptionUnverified")
+        #expect(page.recorded == nil)
+
+        // What is not that answer is adopted as it was: a refusal is a
+        // server that answered, and a server that does not answer yet says
+        // nothing of whose the port is. The layer says which it was.
+        let adopted: [(String, ClusterEndpointProbeResult, String)] = [
+            (
+                "adopt-forbidden",
+                sorted(
+                    ClusterClient.ClientError.badResponse(
+                        403, #"{"detail": "non-loopback Host header refused"}"#)),
+                "authFailed"
+            ),
+            ("adopt-unauthorized", sorted(ClusterClient.ClientError.badResponse(401, "")),
+                "authFailed"),
+            ("adopt-gateway", sorted(ClusterClient.ClientError.badResponse(502, "Bad Gateway")),
+                "unreachable"),
+            ("adopt-silent", ClusterEndpointProbeResult(reachable: false), "unreachable"),
+        ]
+        for (name, answer, layer) in adopted {
+            let result = try await adopt(name, answer)
+            #expect(result.outcome.exitCode == 0, "\(name)")
+            #expect(result.recorded == "4242", "\(name)")
+            #expect(
+                result.outcome.envelope.layers?.first { $0.layer == "serverHTTP" }?.state
+                    == layer,
+                "\(name)")
+        }
+    }
+
     @Test func controllerAdoptRecordsAVerifiedJobSoLaterCallsReconcileIt() async throws {
         let harness = try makeHarness(
             "adopt-ok", storedToken: Self.secretToken, tunnel: .up(localPort: 8712))

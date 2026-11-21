@@ -947,31 +947,18 @@ public struct ClusterLifecycleInspector: Sendable {
         state.bearerToken = token == nil ? .absent : .present
         if let baseURL = Self.baseURL(for: site, tunnel: state.tunnel) {
             let probe = await endpoint.probe(baseURL: baseURL, token: token)
+            // The layer, by the one sorting of a probe.
+            state.serverHTTP = probe.serverHTTP(noAnswer: "the endpoint did not answer")
             if probe.reachable {
                 state.deployedControllerBuild = probe.deployedBuild
-                state.serverHTTP = .reachable(
-                    build: probe.serverBuild.flatMap { $0.isEmpty ? nil : $0 },
-                    role: probe.serverRole, root: probe.root)
                 if token != nil { state.bearerToken = .accepted }
-            } else if probe.authFailed {
-                // A refusal, HTTP 401 or 403: a server answered. Only a 401
-                // is about the token (`ClusterEndpointProbeFailure`), so only
-                // a 401 makes a token that was shown a rejected one. Behind
-                // a 403 a stored token stays `present`, and none stays
-                // `absent`: nothing has said anything about the token.
-                state.serverHTTP = .authFailed
-                if token != nil, probe.failureClass == .tokenRefused {
-                    state.bearerToken = .rejected
-                }
-            } else if probe.failureClass == .answeredAsSomethingElse {
-                // Something answered, and it is not this site's server in
-                // working order. What answered is kept: the registration
-                // gives it as a failure, and a wait would never end.
-                state.serverHTTP = .identityMismatch(
-                    reason: probe.detail ?? "an answer that is not this site's server")
-            } else {
-                state.serverHTTP = .unreachable(
-                    reason: probe.detail ?? "the endpoint did not answer")
+            } else if probe.authFailed, token != nil, probe.failureClass == .tokenRefused {
+                // A refusal, HTTP 401 or 403, is a server that answered. Only
+                // a 401 is about the token (`ClusterEndpointProbeFailure`),
+                // so only a 401 makes a token that was shown a rejected one.
+                // Behind a 403 a stored token stays `present`, and none
+                // stays `absent`: nothing has said anything about the token.
+                state.bearerToken = .rejected
             }
         } else {
             state.serverHTTP = .unreachable(reason: "no endpoint to probe yet")

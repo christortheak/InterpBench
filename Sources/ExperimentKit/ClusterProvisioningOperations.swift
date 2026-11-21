@@ -175,6 +175,30 @@ public struct ClusterEndpointProbeResult: Sendable, Equatable {
         if reachable { return nil }
         return failure ?? (authFailed ? .tokenRefused : .mayChangeByWaiting)
     }
+
+    /// What the `serverHTTP` layer reads for this probe, by that one
+    /// sorting: the engine's description, a refusal (HTTP 401 or 403, a
+    /// server that answered), something else that answered, with what it
+    /// said, or nothing that answered. The observation and `cluster
+    /// controller adopt` both read the layer here, so that neither keeps a
+    /// sorting of its own. `noAnswer` is the reason given where nothing
+    /// answered and the probe has no words for it.
+    func serverHTTP(noAnswer: String) -> ClusterServerHTTPObservation {
+        if reachable {
+            return .reachable(
+                build: serverBuild.flatMap { $0.isEmpty ? nil : $0 },
+                role: serverRole, root: root)
+        }
+        if authFailed { return .authFailed }
+        if failureClass == .answeredAsSomethingElse {
+            // Something answered, and it is not this site's server in
+            // working order. What answered is kept: the registration gives
+            // it as a failure, and an adoption is refused with it.
+            return .identityMismatch(
+                reason: detail ?? "an answer that is not this site's server")
+        }
+        return .unreachable(reason: detail ?? noAnswer)
+    }
 }
 
 public protocol ClusterEndpointProbe: Sendable {
@@ -3200,15 +3224,12 @@ public struct ClusterProvisioningOperations: Sendable {
             : .notApplicable
         var serverHTTP: ClusterServerHTTPObservation?
         if let endpointProbe, let baseURL {
-            let probe = await endpointProbe.probe(baseURL: baseURL, token: token)
-            if probe.reachable {
-                serverHTTP = .reachable(
-                    build: probe.serverBuild, role: probe.serverRole, root: probe.root)
-            } else if probe.authFailed {
-                serverHTTP = .authFailed
-            } else {
-                serverHTTP = .unreachable(reason: probe.detail ?? "no answer")
-            }
+            // The one sorting of a probe. This used to be a sorting of its
+            // own that never made `identityMismatch`, so the refusal for an
+            // endpoint that answers as something else was never reached, and
+            // a controller was recorded while something else answered.
+            serverHTTP = await endpointProbe.probe(baseURL: baseURL, token: token)
+                .serverHTTP(noAnswer: "no answer")
         }
         let refusal = Self.controllerAdoptionRefusal(
             controller: controller, daemonHost: daemonHost, serverHTTP: serverHTTP)
