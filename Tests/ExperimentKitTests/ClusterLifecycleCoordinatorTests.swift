@@ -350,7 +350,10 @@ struct ClusterLifecycleCoordinatorTests {
         configuration.bootstrapExecutionTarget = bootstrapTarget
         configuration.bootstrapJobPartition = "batch"
 
-        let operations = ClusterProvisioningOperations(shell: shell, secrets: secrets)
+        // No pause between two readings: the cadence a bootstrap job is
+        // followed at is also the pause before a site is read a second time.
+        let operations = ClusterProvisioningOperations(
+            shell: shell, secrets: secrets, bootstrapPollDelay: .zero)
         let inspector = ClusterLifecycleInspector(
             operations: operations, tunnel: tunnelController, endpoint: endpoint,
             secrets: secrets, now: { Date(timeIntervalSince1970: 1_000) })
@@ -2328,7 +2331,12 @@ struct ClusterLifecycleCoordinatorTests {
         #expect(ended.tunnel.openCount == 0)
         #expect(failed.schedulerJobID == "5151")
 
-        // The scheduler no longer shows the job at all.
+        // The site was read once more before the failure, and read the same.
+        #expect(await Self.queueReadsAfterTheSubmission(ended) == 2)
+
+        // The scheduler does not show the job at all, at either reading. A
+        // queue shows an ended job for some minutes, so the likelier reading
+        // is a queue that does not show the job yet, and the message says so.
         let gone = try makeHarness("again-controller-gone")
         await scriptHealthySite(gone)
         await gone.shell.on("squeue", exit: 0, lines: [])
@@ -2341,9 +2349,13 @@ struct ClusterLifecycleCoordinatorTests {
             message: "the controllerStart step ran in this invocation and reported success "
                 + "(controller job 5151), and the plan made after it asks for the same "
                 + "step again: no controller job is running for this site [controller: "
-                + "absent]",
+                + "absent]; the queue may not show job 5151 yet",
             repair: repair)
         #expect(await gone.shell.callCount(containing: "&& sbatch ") == 1)
+        #expect(await Self.queueReadsAfterTheSubmission(gone) == 2)
+        // The words are for a job the queue does not show. One it shows as
+        // ended has left, and that is what its answer says.
+        #expect(!failed.message.contains("may not show"))
 
         // Earlier in the same invocation the bootstrap step followed a job
         // this invocation did not submit, and the ladder went on. That
@@ -2379,6 +2391,103 @@ struct ClusterLifecycleCoordinatorTests {
         #expect(afterFollowed.failure?.code == "controllerStartFailed")
         #expect(afterFollowed.message.hasSuffix("[controller: failed (5151 FAILED)]"))
         #expect(!afterFollowed.message.contains("the bootstrap step followed a job"))
+    }
+
+    // MARK: A late view of the site
+    //
+    // Before the failure of such a step, the site is read once more, after a
+    // short pause (none in a test). A queue may not show yet the job it has
+    // just taken, and a login node may not show yet a file a compute node
+    // wrote. Where the second reading shows what the step did, the
+    // invocation goes on as the plan says.
+
+    /// How many times the queue was read after the controller job was
+    /// submitted.
+    private static func queueReadsAfterTheSubmission(_ harness: Harness) async -> Int {
+        let calls = await harness.shell.joinedCalls()
+        guard let submitted = calls.lastIndex(where: { $0.contains("&& sbatch ") })
+        else { return 0 }
+        return calls[(submitted + 1)...].filter { $0.contains("squeue") }.count
+    }
+
+    /// The queue shows no job at the first reading after the submission, and
+    /// shows the job, queued, at the second. That is not a failure: the
+    /// answer is the wait for the job, and one job was submitted.
+    @Test func aQueueThatShowsTheJobAtTheSecondReadingIsNotAFailure() async throws {
+        let harness = try makeHarness("late-controller")
+        await scriptHealthySite(harness)
+        await harness.shell.on("serverd.host", exit: 1)
+        await harness.shell.on("squeue") { earlier in
+            guard let submitted = earlier.lastIndex(where: { $0.contains("&& sbatch ") }),
+                earlier[(submitted + 1)...].contains(where: { $0.contains("squeue") })
+            else { return ClusterShellResult(exitCode: 0, lines: []) }
+            return ClusterShellResult(exitCode: 0, lines: ["PENDING|Resources"])
+        }
+        await harness.shell.on("&& sbatch ", exit: 0, lines: ["Submitted batch job 5151"])
+
+        let result = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: .allMutations)
+        expectNoFailure(result, state: .pending, exit: 12, step: .controllerWait)
+        #expect(result.retryAfterSeconds == 30)
+        #expect(result.schedulerJobID == "5151")
+        #expect(!result.message.contains("reported success"))
+        #expect(await harness.shell.callCount(containing: "&& sbatch ") == 1)
+        #expect(await Self.queueReadsAfterTheSubmission(harness) == 2)
+        let record = try #require(
+            harness.operationStore.records(forSite: "test-cluster")
+                .first { $0.operationID == result.operationID })
+        #expect(record.failureCode == nil)
+        #expect(record.state == .pending)
+
+        // The next invocation finds the job in the queue, and submits nothing.
+        let next = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: .allMutations)
+        expectNoFailure(next, state: .pending, exit: 12, step: .controllerWait)
+        #expect(await harness.shell.callCount(containing: "&& sbatch ") == 1)
+    }
+
+    /// The bootstrap job ended with an ok verdict, and the environment it
+    /// installed does not source at the first reading after it, and does at
+    /// the second. That is not a failure: the rung is reached, and one job
+    /// was submitted.
+    @Test func anEnvironmentThatSourcesAtTheSecondReadingIsNotAFailure() async throws {
+        let harness = try makeHarness("late-bootstrap")
+        await scriptUnbootstrappedSite(harness)
+        await harness.shell.on("STEERLAB_PREFIX") { earlier in
+            guard let ended = earlier.lastIndex(where: { $0.contains("--status") }),
+                earlier[(ended + 1)...].contains(where: { $0.contains("STEERLAB_PREFIX") })
+            else { return ClusterShellResult(exitCode: 1) }
+            return ClusterShellResult(exitCode: 0, lines: ["/home/me/envs/steerlab"])
+        }
+        await harness.shell.on(
+            "submit-bootstrap-job.sh --bootstrap-script", exit: 0,
+            lines: [
+                "STEERLAB_BOOTSTRAP_JOB_ID=4242",
+                "STEERLAB_BOOTSTRAP_STATUS_FILE=/scratch/me/ws/b.status",
+            ])
+        await harness.shell.on(
+            "--status", exit: 0,
+            lines: [
+                "STEERLAB_BOOTSTRAP_STATUS=completed-ok job=4242 exit=0",
+                #"{"ok":true,"steps":{"envFile":"ok"},"envFile":"/e","prefix":"/p","#
+                    + #""envFileOutcome":"installed"}"#,
+            ])
+        await harness.shell.on(
+            "--dry-run", exit: 0,
+            lines: [#"{"ok":true,"steps":{"condaDetect":"planned"},"envFile":"/e","prefix":"/p"}"#])
+
+        let result = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .bootstrapped, permissions: [.bootstrap])
+        #expect(result.failure == nil)
+        #expect(result.state == .ready)
+        #expect(result.exitCode == 0)
+        #expect(result.message.hasPrefix("Test Cluster is bootstrapped"))
+        #expect(await submitCount(harness) == 1)
+        let record = try #require(
+            harness.operationStore.records(forSite: "test-cluster")
+                .first { $0.operationID == result.operationID })
+        #expect(record.failureCode == nil)
+        #expect(record.steps.first { $0.step == .bootstrapApply }?.status == .succeeded)
     }
 
     // MARK: An endpoint that did not prove its identity
