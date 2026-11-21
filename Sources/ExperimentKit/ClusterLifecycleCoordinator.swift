@@ -1086,9 +1086,9 @@ public actor ClusterLifecycleCoordinator {
             //    endpoint, and sorted what answered as not this site's server.
             //    The step fails at once, with what the observation kept. A
             //    token is for this site's server: none is read from the site
-            //    for such an endpoint, none is stored, none is shown to it,
-            //    and it is not asked again in this invocation. The same holds
-            //    for a site reached directly.
+            //    for such an endpoint, none is stored, and the step does not
+            //    ask the endpoint again, with a token or without one. The
+            //    same holds for a site reached directly.
             if case .identityMismatch(let reason) = observed.serverHTTP {
                 let endpoint = ClusterLifecycleInspector.baseURL(
                     for: site, tunnel: observed.tunnel)?.absoluteString

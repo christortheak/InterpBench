@@ -1927,11 +1927,11 @@ struct ClusterLifecycleCoordinatorTests {
     //
     // The observation used to turn every answer that is neither the identity
     // nor a refusal into `unreachable`, and to drop what answered. The plan
-    // then asked for the forward, the forward opened, the plan asked again,
-    // and the answer was a wait for ever, with words about the `tunnel`
-    // layer, which read `up`. The observation now keeps what answered. The
+    // then asked for the forward, the forward step cancelled the forward and
+    // installed it again, the plan asked again, and the answer was `planned`,
+    // exit 0, on every repeat. The observation now keeps what answered. The
     // forward step still settles whose listener it is, and where the forward
-    // is not at fault the registration runs and gives its own failure.
+    // is not at fault the registration step gives its own failure.
 
     private static let somethingElseAnswered = HTTPClusterEndpointProbe.result(
         forFailure: ClusterClient.ClientError.badResponse(404, #"{"detail":"Not Found"}"#))

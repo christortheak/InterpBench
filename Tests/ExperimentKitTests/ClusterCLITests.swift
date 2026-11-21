@@ -2226,9 +2226,9 @@ struct ClusterCLIRunnerTests {
     }
 
     /// An SSH site with a token stored, behind whose forward something else
-    /// answers over HTTP. It used to be a wait for ever at the forward step.
-    /// It is the registration's failure, with what answered, under `ensure`
-    /// and under `connect`.
+    /// answers over HTTP. What shipped before 0.9.25 answered `planned`, exit
+    /// 0, at the forward step, on every repeat. It is the registration's
+    /// failure, with what answered, under `ensure` and under `connect`.
     @Test func anSSHSiteWithATokenStoredWhoseServerAnswersAsSomethingElseFails()
         async throws
     {
