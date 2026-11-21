@@ -2638,6 +2638,81 @@ struct ClusterLifecycleCoordinatorTests {
         #expect(ClusterEndpointProbeResult(reachable: true).failureClass == nil)
     }
 
+    /// The engine's sentence for a request from a peer that is not on
+    /// loopback, where the server authenticates nothing. It is read from the
+    /// engine's source, so that the test follows the engine's words.
+    private static func enginesRefusalOfAPeerThatIsNotOnLoopback() throws -> String {
+        let source = try String(
+            contentsOf: URL(filePath: #filePath)
+                .deletingLastPathComponent().deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .appending(path: "Server/steerlab_server/api/app.py"),
+            encoding: .utf8)
+        let start = try #require(source.range(of: "_OPEN_INSTRUMENT_REFUSAL = (\n"))
+        let rest = source[start.upperBound...]
+        let end = try #require(rest.range(of: "\n)\n"))
+        // Each line is one piece of the sentence, inside double quotes.
+        return rest[..<end.lowerBound].split(separator: "\n")
+            .map { String($0.trimmingCharacters(in: .whitespaces).dropFirst().dropLast()) }
+            .joined()
+    }
+
+    /// The engine's own detail is tested for the token the probe sent and for
+    /// the shape of a credential, and not for a `NAME=` whose name looks like
+    /// a secret: the engine names its own settings there to say what to set.
+    /// Its 403 for a peer that is not on loopback names
+    /// `STEERLAB_AUTH_MODE=none`, and used to be answered as a bare "HTTP
+    /// 403". A body that is not the engine's own keeps all three tests.
+    @Test func theEnginesOwnDetailIsQuotedWhereItNamesASetting() throws {
+        typealias Probe = HTTPClusterEndpointProbe
+        func refused(_ code: Int, _ body: String, token: String? = nil) -> String? {
+            Probe.result(
+                forFailure: ClusterClient.ClientError.badResponse(code, body), token: token
+            ).detail
+        }
+        func own(_ detail: String) throws -> String {
+            String(
+                decoding: try JSONSerialization.data(withJSONObject: ["detail": detail]),
+                as: UTF8.self)
+        }
+
+        let refusal = try Self.enginesRefusalOfAPeerThatIsNotOnLoopback()
+        #expect(refusal.hasPrefix("refusing a non-loopback request: "))
+        // What the third test catches in it.
+        #expect(refusal.contains("STEERLAB_AUTH_MODE=none"))
+        #expect(ClusterEnvironmentRenderer.holdsSecretLikeAssignment(refusal))
+        #expect(!ClusterEnvironmentRenderer.looksLikeCredential(refusal))
+
+        let answer = Probe.result(
+            forFailure: ClusterClient.ClientError.badResponse(403, try own(refusal)),
+            token: "opensesame")
+        #expect(answer.failureClass == .answeredAsSomethingElse)
+        #expect(answer.authFailed)
+        // Quoted, and cut where every quote is cut.
+        #expect(
+            answer.detail
+                == "HTTP 403: " + String(refusal.prefix(Probe.quotedBodyLimit)) + "…")
+        #expect(answer.detail?.contains("(STEERLAB_AUTH_MODE=none)") == true)
+
+        // The same words in a short detail, whatever the status.
+        let short = "set STEERLAB_AUTH_MODE=token with STEERLAB_AUTH_TOKEN"
+        for code in [403, 500, 503] {
+            #expect(refused(code, try own(short)) == "HTTP \(code): \(short)")
+        }
+        // The engine's own detail still has the first two tests: the token
+        // the probe sent, and the shape of a credential.
+        #expect(refused(403, try own("\(short) (opensesame)"), token: "opensesame") == "HTTP 403")
+        #expect(
+            refused(403, try own("STEERLAB_AUTH_TOKEN=\(Self.secretToken)")) == "HTTP 403")
+        #expect(refused(403, try own("send Authorization: Bearer abcdefgh")) == "HTTP 403")
+
+        // A body that is not the engine's own keeps all three: the same
+        // words as plain text, and as JSON with another key beside them.
+        #expect(refused(403, short) == "HTTP 403")
+        #expect(refused(403, #"{"detail": "\#(short)", "status": 403}"#) == "HTTP 403")
+        #expect(refused(403, #"{"message": "\#(short)"}"#) == "HTTP 403")
+    }
+
     /// A 2xx answer is the engine's description of itself only where it
     /// carries a `serverVersion` that is a string, which the engine has sent
     /// since its first tagged release. Every key of the description is

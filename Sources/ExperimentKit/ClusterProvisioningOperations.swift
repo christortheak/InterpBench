@@ -254,7 +254,9 @@ public struct HTTPClusterEndpointProbe: ClusterEndpointProbe {
     ) -> ClusterEndpointProbeResult {
         if case ClusterClient.ClientError.badResponse(let code, let body) = error {
             let enginesOwn = enginesOwnDetail(inBody: body)
-            let quoted = said(inBody: enginesOwn ?? body, token: token)
+            let quoted = said(
+                inBody: enginesOwn ?? body, token: token,
+                isTheEnginesOwnDetail: enginesOwn != nil)
             let detail = "HTTP \(code)" + (quoted.map { ": \($0)" } ?? "")
             switch code {
             case 401:
@@ -324,16 +326,26 @@ public struct HTTPClusterEndpointProbe: ClusterEndpointProbe {
     /// What the body of an HTTP answer adds to its status, on one line: the
     /// body with each run of white space made one space, cut to a length a
     /// person can read. Nil for an empty body. Nil too for a body that is
-    /// not to be quoted: one that holds the token the probe sent, and one
-    /// with the shape of a credential. The detail goes into a message, and a
-    /// message goes into an envelope, a record, and a log.
-    static func said(inBody body: String, token: String? = nil) -> String? {
+    /// not to be quoted: one that holds the token the probe sent, one with
+    /// the shape of a credential, and one that holds a `NAME=` whose name
+    /// looks like a secret. The detail goes into a message, and a message
+    /// goes into an envelope, a record, and a log.
+    ///
+    /// The engine's own detail (`enginesOwnDetail`) is not given the third
+    /// test. The engine names its own settings there to say what to set:
+    /// its 403 for a peer that is not on loopback names
+    /// `STEERLAB_AUTH_MODE=none`, and that sentence is what says what the
+    /// refusal is. The first two tests still apply to it.
+    static func said(
+        inBody body: String, token: String? = nil, isTheEnginesOwnDetail: Bool = false
+    ) -> String? {
         if let token, !token.isEmpty, body.contains(token) { return nil }
         let line = body.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        guard !line.isEmpty,
-            !ClusterEnvironmentRenderer.looksLikeCredential(line),
-            !ClusterEnvironmentRenderer.holdsSecretLikeAssignment(line)
+        guard !line.isEmpty, !ClusterEnvironmentRenderer.looksLikeCredential(line)
         else { return nil }
+        if !isTheEnginesOwnDetail, ClusterEnvironmentRenderer.holdsSecretLikeAssignment(line) {
+            return nil
+        }
         return line.count > quotedBodyLimit
             ? String(line.prefix(quotedBodyLimit)) + "…" : line
     }
