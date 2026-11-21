@@ -386,40 +386,65 @@ public struct SSHClusterTunnelController: ClusterTunnelControlling {
     /// the control socket on this Mac and makes no connection. The app's
     /// tunnel asks the same question the same way.
     private func masterIsAlive(host: String) async -> Bool {
+        let host = host.trimmingCharacters(in: .whitespacesAndNewlines)
         let result = await runner.run(
             ClusterTunnel.sshExecutablePath,
             arguments: ClusterTunnel.controlOptions + ["-O", "check", host])
         return result.exitCode == 0
     }
 
+    /// The same question, asked once for each host in one `open`, however
+    /// many records name the host. `known` is what has been answered so far.
+    private func masterIsAlive(host: String, known: inout [String: Bool]) async -> Bool {
+        let host = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let answered = known[host] { return answered }
+        let alive = await masterIsAlive(host: host)
+        known[host] = alive
+        return alive
+    }
+
+    /// Another site's command-line record that names `port`, and whether the
+    /// SSH master for its host is alive. Nil where no other site's record
+    /// names the port.
+    ///
+    /// Nothing clears a command-line record when its master dies, so such a
+    /// record can outlive its forward. One whose master is alive is the
+    /// likelier holder of the port. One whose master is not alive cannot be
+    /// what listens. Of several, one whose master is alive is given first.
+    private func anotherSitesForward(
+        site: ClusterSiteProfile, port: Int, known: inout [String: Bool]
+    ) async -> (record: ClusterTunnel.ForwardRecord, masterIsAlive: Bool)? {
+        let identity = site.registryIdentity
+        let others = forwards.allRecords()
+            .filter { $0.key != identity && $0.value.localPort == port }
+            .sorted { $0.key < $1.key }
+            .map(\.value)
+        guard let first = others.first else { return nil }
+        for record in others {
+            if await masterIsAlive(host: record.host, known: &known) {
+                return (record, true)
+            }
+        }
+        return (first, false)
+    }
+
     /// The records of the Mac app that name `port` and can be believed.
     ///
     /// The app keeps its record until it closes the forward itself, so a
-    /// record can outlive the forward. It is believed only where the forward
-    /// can still be there, and where nothing accounts for the listener
-    /// better:
-    /// - no other site's command-line record names the port (that site's
-    ///   forward is then the likelier holder, and the app's record an old
-    ///   one);
-    /// - the SSH master for the record's host is alive (a master that is not
-    ///   alive cannot hold the app's forward).
-    /// The second is the only command this runs, once for each host.
+    /// record can outlive the forward. It is believed only where the SSH
+    /// master for the record's host is alive: a master that is not alive
+    /// cannot hold the app's forward. (The caller does not ask at all where
+    /// another site's forward, with its master alive, accounts for the
+    /// listener better.) The check is the only command this runs, once for
+    /// each host.
     private func believedAppForwards(
-        site: ClusterSiteProfile, port: Int
+        port: Int, known: inout [String: Bool]
     ) async -> [ClusterTunnel.ForwardRecord] {
-        let named = appForwards.appForwards().filter { $0.localPort == port }
-        guard !named.isEmpty else { return [] }
-        let identity = site.registryIdentity
-        let anotherSitesForward = forwards.allRecords().contains {
-            $0.key != identity && $0.value.localPort == port
-        }
-        guard !anotherSitesForward else { return [] }
-        var alive: [String: Bool] = [:]
         var believed: [ClusterTunnel.ForwardRecord] = []
-        for record in named {
-            let host = record.host.trimmingCharacters(in: .whitespacesAndNewlines)
-            if alive[host] == nil { alive[host] = await masterIsAlive(host: host) }
-            if alive[host] == true { believed.append(record) }
+        for record in appForwards.appForwards() where record.localPort == port {
+            if await masterIsAlive(host: record.host, known: &known) {
+                believed.append(record)
+            }
         }
         return believed
     }
@@ -439,10 +464,10 @@ public struct SSHClusterTunnelController: ClusterTunnelControlling {
     /// no case is the forward cancelled or another opened over it.
     private func appForwardOutcome(
         site: ClusterSiteProfile, targetHost: String, port: Int,
-        probe: ClusterEndpointProbeResult
+        probe: ClusterEndpointProbeResult, known: inout [String: Bool]
     ) async -> ClusterTunnelOpenOutcome? {
         guard case .ssh(let host, _, let remotePort, _) = site.transport else { return nil }
-        let held = await believedAppForwards(site: site, port: port)
+        let held = await believedAppForwards(port: port, known: &known)
         guard let first = held.first else { return nil }
         let siteHost = Self.named(host).lowercased()
         func isThisSitesServer(_ forward: ClusterTunnel.ForwardRecord) -> Bool {
@@ -530,33 +555,67 @@ public struct SSHClusterTunnelController: ClusterTunnelControlling {
                     let record = forwards.record(forSite: identity),
                     record.localPort == persistedPort
                 else {
-                    // No command-line record names the listener. The Mac app
-                    // keeps its own record of the forward it opened, and the
-                    // answer follows what that record says. It is read, and
-                    // the forward is left alone either way.
-                    if let held = await appForwardOutcome(
-                        site: site, targetHost: targetHost, port: persistedPort,
-                        probe: answer)
+                    // This site's command-line record does not name the
+                    // listener. Two other records may: another site's
+                    // command-line record, and the Mac app's own record of
+                    // the forward it opened. Each is read, and the forward
+                    // is left alone whatever they say.
+                    var masters: [String: Bool] = [:]
+                    let other = await anotherSitesForward(
+                        site: site, port: persistedPort, known: &masters)
+                    // Another site's forward whose master is alive is the
+                    // likelier holder of the port, and the app's record is
+                    // then an old one. One whose master is not alive holds
+                    // nothing, and does not stand in the app's record's way.
+                    if other?.masterIsAlive != true,
+                        let held = await appForwardOutcome(
+                            site: site, targetHost: targetHost, port: persistedPort,
+                            probe: answer, known: &masters)
                     {
                         return held
                     }
-                    // Nobody's record names the listener. What holds such a
-                    // port is usually an SSH session's forward, so the words
-                    // never steer anyone to end a session: find what listens
+                    // What holds a port that no forward accounts for is
+                    // usually an SSH session's forward, so the words never
+                    // steer anyone to end a session: find what listens
                     // first, and cancel a forward, not the session it is in.
-                    let reason = "the listener on 127.0.0.1:\(persistedPort) failed "
-                        + "the server identity probe "
-                        + "(\(answer.detail ?? "no answer")) and no SteerLab forward "
-                        + "record names it. Find what listens on the port first "
+                    let failed = "the listener on 127.0.0.1:\(persistedPort) failed "
+                        + "the server identity probe (\(answer.detail ?? "no answer"))"
+                    let findWhatListens = "Find what listens on the port first "
                         + "(`lsof -nP -iTCP:\(persistedPort) -sTCP:LISTEN`). Where it is "
                         + "an SSH session's forward, cancel that forward and leave the "
                         + "session open."
+                    let reason: String
+                    if let other {
+                        // A record does name the port, and it is another
+                        // site's: the message says so, and what it says.
+                        let anothers = ", and the SteerLab forward record that names the "
+                            + "port is another site's: this command line's forward to "
+                            + "\(other.record.targetHost):\(other.record.remotePort) "
+                            + "through \(Self.named(other.record.host)), whose SSH "
+                        reason = failed + anothers
+                            + (other.masterIsAlive
+                                ? "session is alive. That forward is the likely holder of "
+                                    + "the port, and it was left as it is."
+                                : "session is not alive, so that forward is not what "
+                                    + "listens. " + findWhatListens)
+                    } else {
+                        reason = failed + " and no SteerLab forward record names it. "
+                            + findWhatListens
+                    }
                     return ClusterTunnelOpenOutcome(
                         observation: .conflicted(
                             localPort: persistedPort, reason: reason),
                         message: reason)
                 }
-                if answer.failureClass == .answeredAsSomethingElse {
+                // This command line's own record is believed only where the
+                // SSH master for its host is alive. Nothing clears a record
+                // when its master dies, so a record can outlive its forward,
+                // and something else may listen on the port since. Where the
+                // master is not alive, the path is the repair below, whose
+                // cancel fails and says so.
+                if answer.failureClass == .answeredAsSomethingElse,
+                    await masterIsAlive(host: record.host)
+                {
                     // This command line's own forward, to where the
                     // controller is now (a record with another target reads
                     // stale, above), carries HTTP, and what answers there is
