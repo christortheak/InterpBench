@@ -113,14 +113,16 @@ public enum ClusterEndpointProbeFailure: String, Sendable, Equatable {
     /// a proxy's refusal.
     case tokenRefused
     /// Waiting may change it. Nothing answered at the connection (refused,
-    /// timed out, reset, lost), or a gateway said that the server behind it
-    /// is not there yet: HTTP 502, HTTP 504, and an HTTP 503 that is not the
-    /// engine's own.
+    /// timed out, reset, lost), or what answered said to come back later:
+    /// HTTP 502 and 504 (a gateway whose server is not there yet), HTTP 408
+    /// and 429 (too slow, or too many requests), and an HTTP 503 that is not
+    /// the engine's own.
     case mayChangeByWaiting
     /// Waiting does not change it, and something answered: any other HTTP
-    /// status (a 403 among them), the engine's own 503, whose detail says
-    /// what is not configured, and a 2xx that is not the engine's
-    /// description of itself.
+    /// status (a 403 among them), the engine's own 503, whose detail names
+    /// the setting that is not configured, a 2xx that is not the engine's
+    /// description of itself, an answer that is not HTTP, a redirect that
+    /// does not end or leads nowhere, and an answer that asks for a sign-in.
     case answeredAsSomethingElse
     /// Waiting does not change it, and the matter is the URL: a host name
     /// that cannot be found or resolved, a TLS or certificate failure, or a
@@ -240,11 +242,19 @@ public struct HTTPClusterEndpointProbe: ClusterEndpointProbe {
     /// - HTTP 403: a refusal that is not about the token. `authFailed` as
     ///   before, so that it still counts as a server that answered, and
     ///   sorted as something else that answered, with its body.
-    /// - HTTP 502 and 504, and a 503 whose body is not the engine's own
-    ///   `{"detail": …}`: a gateway whose server is not there yet. Waiting
-    ///   may change it.
-    /// - Any other HTTP status, the engine's own 503, and a 2xx whose body is
-    ///   not the engine's description: something else answered.
+    /// - HTTP 502 and 504: a gateway whose server is not there yet. HTTP 408
+    ///   and 429: what answered was too slow, or has had too many requests.
+    ///   A 503 that is not the engine's own: a gateway's, or another
+    ///   application's. Waiting may change each of them.
+    /// - The engine's own 503: its `{"detail": …}` names the setting that is
+    ///   not configured, and every setting of the engine's begins
+    ///   `STEERLAB_`. The shape alone does not make a 503 the engine's:
+    ///   every FastAPI or Starlette application answers `{"detail": …}`.
+    /// - Any other HTTP status, and a 2xx whose body is not the engine's
+    ///   description: something else answered.
+    /// - An answer that is not HTTP, a redirect that does not end or leads
+    ///   nowhere, and an answer that asks for a sign-in (`answeredCodes`):
+    ///   something else answered, too.
     /// - A host name that cannot be found, a TLS or certificate failure, and
     ///   a URL that cannot be used: the URL.
     /// - Anything else (refused, timed out, reset, connection lost): nothing
@@ -267,14 +277,15 @@ public struct HTTPClusterEndpointProbe: ClusterEndpointProbe {
                 return ClusterEndpointProbeResult(
                     reachable: false, authFailed: true, detail: detail, httpStatus: code,
                     failure: .answeredAsSomethingElse)
-            case 502, 504:
+            case 408, 429, 502, 504:
                 return ClusterEndpointProbeResult(
                     reachable: false, detail: detail, httpStatus: code,
                     failure: .mayChangeByWaiting)
             case 503:
+                let namesASetting = enginesOwn?.contains("STEERLAB_") == true
                 return ClusterEndpointProbeResult(
                     reachable: false, detail: detail, httpStatus: code,
-                    failure: enginesOwn == nil ? .mayChangeByWaiting : .answeredAsSomethingElse)
+                    failure: namesASetting ? .answeredAsSomethingElse : .mayChangeByWaiting)
             default:
                 return ClusterEndpointProbeResult(
                     reachable: false, detail: detail, httpStatus: code,
@@ -292,10 +303,29 @@ public struct HTTPClusterEndpointProbe: ClusterEndpointProbe {
                 reachable: false, detail: error.localizedDescription,
                 failure: .urlCannotBeUsed)
         }
+        if let urlError = error as? URLError, let what = answeredCodes[urlError.code] {
+            return ClusterEndpointProbeResult(
+                reachable: false, detail: "\(what): \(error.localizedDescription)",
+                failure: .answeredAsSomethingElse)
+        }
         return ClusterEndpointProbeResult(
             reachable: false, detail: error.localizedDescription,
             failure: .mayChangeByWaiting)
     }
+
+    /// The transport's errors for something that did answer, and that is not
+    /// an HTTP server in working order at this path, each with what it is.
+    /// Waiting changes none of them, and none is about the URL as it is
+    /// written: the host was found and the connection was made. They are
+    /// sorted as something else that answered, so the repair is to find out
+    /// what answers at the endpoint.
+    static let answeredCodes: [URLError.Code: String] = [
+        .cannotParseResponse: "an answer that is not HTTP",
+        .badServerResponse: "an answer that is not HTTP",
+        .httpTooManyRedirects: "a redirect that does not end",
+        .redirectToNonExistentLocation: "a redirect that leads nowhere",
+        .userAuthenticationRequired: "an answer that asks for a sign-in",
+    ]
 
     /// The transport's errors that are about the URL, and that waiting does
     /// not change: the host name, the secure connection and its certificates,

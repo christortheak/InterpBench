@@ -2548,16 +2548,38 @@ struct ClusterLifecycleCoordinatorTests {
             // Even with the engine's kind of body: these two are a gateway's.
             #expect(refused(code, enginesOwn).failureClass == .mayChangeByWaiting)
         }
-        // A 503 is a gateway's too, unless its body is the engine's own.
+        // Too slow, and too many requests: waiting may change both.
+        for code in [408, 429] {
+            #expect(refused(code, "").failureClass == .mayChangeByWaiting)
+            #expect(refused(code, enginesOwn).failureClass == .mayChangeByWaiting)
+            #expect(refused(code, "slow down").detail == "HTTP \(code): slow down")
+            #expect(!refused(code, "").authFailed)
+        }
+        // A 503 is a wait too, unless it is the engine's own: a
+        // `{"detail": …}` that names one of the engine's settings.
         #expect(refused(503, gatewaysPage).failureClass == .mayChangeByWaiting)
         #expect(refused(503, "").failureClass == .mayChangeByWaiting)
         #expect(refused(503, #"{"error": "upstream"}"#).failureClass == .mayChangeByWaiting)
         #expect(
             refused(503, #"{"detail": "x", "other": 1}"#).failureClass == .mayChangeByWaiting)
+        // The shape alone is every FastAPI or Starlette application's.
+        let anothers = refused(503, #"{"detail": "Service Unavailable"}"#)
+        #expect(anothers.failureClass == .mayChangeByWaiting)
+        #expect(anothers.detail == "HTTP 503: Service Unavailable")
+        // The engine's words in a body that is not its shape.
+        #expect(
+            refused(503, "STEERLAB_AUTH_TOKEN is not configured").failureClass
+                == .mayChangeByWaiting)
         let notConfigured = refused(503, enginesOwn)
         #expect(notConfigured.failureClass == .answeredAsSomethingElse)
         // The engine's detail is quoted: it says what is not configured.
         #expect(notConfigured.detail == "HTTP 503: STEERLAB_AUTH_TOKEN is not configured")
+        // The engine's other 503.
+        #expect(
+            refused(
+                503,
+                #"{"detail": "this endpoint requires STEERLAB_AUTH_TOKEN on non-local deployments"}"#
+            ).failureClass == .answeredAsSomethingElse)
 
         // Any other status does not change by waiting.
         for code in [400, 404, 405, 500, 501] {
@@ -2613,10 +2635,32 @@ struct ClusterLifecycleCoordinatorTests {
             Probe.result(forFailure: ClusterClient.ClientError.badURL).failureClass
                 == .urlCannotBeUsed)
 
+        // Something answered, and it is not an HTTP server in working order
+        // at the path: an answer that is not HTTP, a redirect that does not
+        // end or leads nowhere, and an answer that asks for a sign-in.
+        // Waiting changes none of them.
+        let answers: [(URLError.Code, String)] = [
+            (.cannotParseResponse, "an answer that is not HTTP"),
+            (.badServerResponse, "an answer that is not HTTP"),
+            (.httpTooManyRedirects, "a redirect that does not end"),
+            (.redirectToNonExistentLocation, "a redirect that leads nowhere"),
+            (.userAuthenticationRequired, "an answer that asks for a sign-in"),
+        ]
+        for (code, what) in answers {
+            let answered = Probe.result(forFailure: URLError(code))
+            #expect(answered.failureClass == .answeredAsSomethingElse, "\(code)")
+            #expect(!answered.reachable)
+            #expect(!answered.authFailed)
+            #expect(answered.httpStatus == nil)
+            #expect(
+                answered.detail == "\(what): \(URLError(code).localizedDescription)",
+                "\(code)")
+        }
+
         // Nothing answered at the connection: waiting may change it.
         for code in [
             URLError.Code.cannotConnectToHost, .timedOut, .networkConnectionLost,
-            .notConnectedToInternet, .badServerResponse,
+            .notConnectedToInternet,
         ] {
             let none = Probe.result(forFailure: URLError(code))
             #expect(none.failureClass == .mayChangeByWaiting, "\(code)")
@@ -2819,6 +2863,15 @@ struct ClusterLifecycleCoordinatorTests {
                 "HTTP 504: Gateway Timeout"),
             ("class-503-gateway", ClusterClient.ClientError.badResponse(503, page),
                 "HTTP 503: \(page)"),
+            // Another application's 503, in the shape the engine's has.
+            ("class-503-other",
+                ClusterClient.ClientError.badResponse(
+                    503, #"{"detail": "Service Unavailable"}"#),
+                "HTTP 503: Service Unavailable"),
+            ("class-408", ClusterClient.ClientError.badResponse(408, "Request Timeout"),
+                "HTTP 408: Request Timeout"),
+            ("class-429", ClusterClient.ClientError.badResponse(429, "Too Many Requests"),
+                "HTTP 429: Too Many Requests"),
         ]
         for (name, error, said) in waits {
             let harness = try site(name, error)
@@ -2842,6 +2895,19 @@ struct ClusterLifecycleCoordinatorTests {
             code: "registerConnectionFailed",
             message: "the endpoint did not prove its identity (HTTP 503: "
                 + "STEERLAB_AUTH_TOKEN is not configured) — an open port is not a "
+                + "connection",
+            repair: "Find out what answers at http://127.0.0.1:8080: look at "
+                + "\(Self.lookAtADirectSite). " + again)
+
+        // An answer that is not HTTP: something else answered, and a repeat
+        // does not change it.
+        let notHTTP = URLError(.cannotParseResponse)
+        let other = try site("class-not-http", notHTTP)
+        try expectFailed(
+            try await connect(other), other, step: .registerConnection,
+            code: "registerConnectionFailed",
+            message: "the endpoint did not prove its identity (an answer that is not "
+                + "HTTP: \(notHTTP.localizedDescription)) — an open port is not a "
                 + "connection",
             repair: "Find out what answers at http://127.0.0.1:8080: look at "
                 + "\(Self.lookAtADirectSite). " + again)
