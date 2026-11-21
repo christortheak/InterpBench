@@ -403,6 +403,63 @@ struct ClusterControllerLogsTests {
                 == "exec tail -n 200 -f /scratch/me/ws/runs/x.out")
     }
 
+    /// Through the live runner, which is what splits a command's output into
+    /// lines. It used to look for the Character `"\n"`, and Swift reads a
+    /// carriage return and a newline together as one Character. A log whose
+    /// lines end CR LF came back as one line, with the prefix's text inside
+    /// it. A log whose last byte is a carriage return (a progress line with
+    /// no newline yet) took the end marker into its last line, and the
+    /// answer was "could not read the controller log (exit 0)". A line now
+    /// ends at the newline itself, and one carriage return before it is
+    /// dropped.
+    @Test func aLogWithCarriageReturnsIsReadLineByLineThroughTheLiveRunner() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(component: "steerlab-controller-log-cr-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        func run(_ command: String) async throws -> (exit: Int32, lines: [String]) {
+            let buffer = ProvisionLineBuffer()
+            let code = try await SystemProvisionRunner().run(["/bin/sh", "-c", command]) {
+                buffer.append($0)
+            }
+            return (code, buffer.snapshot())
+        }
+        func read(_ text: String) async throws -> [String]? {
+            let file = directory.appending(component: "log \(UUID().uuidString).out")
+            try Data(text.utf8).write(to: file)
+            let answer = try await run(
+                ClusterCLIRunner.markedTailCommand(path: file.path, lines: 201))
+            #expect(answer.exit == 0)
+            return ClusterCLIRunner.logLines(betweenMarkersIn: answer.lines)
+        }
+
+        // Lines that end CR LF: each is a line, without its carriage return.
+        #expect(
+            try await read("first\r\nsecond\r\n\r\nfourth\r\n")
+                == ["first", "second", "", "fourth"])
+        // A last byte that is a carriage return: the end marker is still a
+        // line of its own, and the log is read.
+        #expect(try await read("first\nloading 50%\r") == ["first", "loading 50%"])
+        #expect(try await read("loading 50%\r") == ["loading 50%"])
+        // A carriage return inside a line is the line's own, and only one is
+        // dropped before a newline.
+        #expect(try await read("10%\r20%\r30%\ndone\n") == ["10%\r20%\r30%", "done"])
+        #expect(try await read("twice\r\r\n") == ["twice\r"])
+        // A log with plain newlines is read as it was.
+        #expect(try await read("first\n\nthird\n") == ["first", "", "third"])
+
+        // The runner itself, on both streams, and across what a command
+        // prints in pieces: a carriage return in one piece and its newline
+        // in the next are still one line's end.
+        let both = try await run(
+            #"printf 'out one\r\nout two\r\n'; printf 'err one\r\n' >&2; "#
+                + #"printf 'split\r'; sleep 0.2; printf '\nlast'"#)
+        #expect(both.exit == 0)
+        #expect(both.lines.sorted() == ["err one", "last", "out one", "out two", "split"])
+        #expect(both.lines.allSatisfy { !$0.contains("\r") && !$0.contains("\n") })
+    }
+
     @Test func withNoRecordedJobThereIsNothingToRead() async throws {
         let harness = try ClusterJSONHarness.make("logs-no-job")
         let outcome = await harness.runner.run(harness.invocation(.controllerLogs, json: true))
