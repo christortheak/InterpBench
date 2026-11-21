@@ -227,6 +227,56 @@ struct ClusterTunnelControllerTests {
         #expect(await runner.calls(containing: "-O cancel").isEmpty)
     }
 
+    /// A refusal is a server answering through the forward, so the forward
+    /// is adopted behind an HTTP 401 and behind a 403 alike, with the live
+    /// probe's own sorting of each, whether a record names the forward or
+    /// not. The sentence says what happened: a refusal is not the engine's
+    /// description of itself, and "server identity verified" is kept for the
+    /// description.
+    @Test func aForwardIsAdoptedBehindARefusalAndTheSentenceSaysARefusal() async {
+        let refusals: [(Int, String)] = [
+            (401, #"{"detail": "missing or invalid bearer token"}"#),
+            (403, #"{"detail": "non-loopback Host header refused"}"#),
+        ]
+        for (code, body) in refusals {
+            for recorded in [true, false] {
+                let runner = ControllerStubRunner(busy: [8718])
+                let store = MemoryForwardStore()
+                if recorded {
+                    store.records[Self.identity] = ClusterTunnel.ForwardRecord(
+                        host: "login.test", proxyJump: nil, localPort: 8718,
+                        targetHost: "c4-15", remotePort: 8080)
+                }
+                let controller = makeController(
+                    runner: runner,
+                    probe: HTTPClusterEndpointProbe.result(
+                        forFailure: ClusterClient.ClientError.badResponse(code, body)),
+                    store: store)
+
+                let outcome = await controller.open(
+                    site: site(), targetHost: "c4-15", persistedPort: 8718)
+                #expect(outcome.observation == .up(localPort: 8718), "\(code) \(recorded)")
+                #expect(!outcome.changed)
+                #expect(
+                    outcome.message
+                        == "adopted the existing forward on 127.0.0.1:8718 (a server "
+                        + "answers through it, and refuses a request made without a "
+                        + "token: HTTP \(code))")
+                #expect(await runner.calls(containing: "-O forward").isEmpty)
+                #expect(await runner.calls(containing: "-O cancel").isEmpty)
+            }
+        }
+
+        // The engine's description of itself is what verifies the identity.
+        let runner = ControllerStubRunner(busy: [8718])
+        let described = await makeController(runner: runner, store: MemoryForwardStore())
+            .open(site: site(), targetHost: "c4-15", persistedPort: 8718)
+        #expect(
+            described.message
+                == "adopted the existing forward on 127.0.0.1:8718 (server identity "
+                + "verified)")
+    }
+
     @Test func staleTargetRepairCancelsTheExactRecordedSpecThenReinstalls() async {
         let runner = ControllerStubRunner()
         await runner.setBusyPorts([8718])

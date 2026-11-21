@@ -488,17 +488,24 @@ public struct SSHClusterTunnelController: ClusterTunnelControlling {
                 // not our server is a conflict, not an existing forward — the
                 // live failure mode is a half-cancelled mux forward that
                 // keeps the listener while the claim "tunnel open" is false.
-                // An HTTP 401 or 403 is a server ANSWERING: identity is
-                // proven, and a token is the registration step's matter, not
-                // the tunnel's.
+                // An HTTP 401 or 403 is a server ANSWERING through the
+                // forward, so the forward is adopted behind either, and a
+                // token is the registration step's matter, not the tunnel's.
+                // A refusal is not the engine's description of itself, so
+                // the sentence says what happened, and "server identity
+                // verified" is kept for the description.
                 let answer = await endpoint.probe(
                     baseURL: ClusterSiteProfile.localhostBaseURL(port: persistedPort),
                     token: nil)
                 if answer.reachable || answer.authFailed {
+                    let how = answer.reachable
+                        ? "server identity verified"
+                        : "a server answers through it, and refuses a request made "
+                            + "without a token" + (answer.httpStatus.map { ": HTTP \($0)" } ?? "")
                     return ClusterTunnelOpenOutcome(
                         observation: .up(localPort: persistedPort),
                         message: "adopted the existing forward on "
-                            + "127.0.0.1:\(persistedPort) (server identity verified)",
+                            + "127.0.0.1:\(persistedPort) (\(how))",
                         forwardIdentity: Self.forwardIdentity(
                             site: site, targetHost: targetHost, localPort: persistedPort),
                         changed: false)
@@ -871,8 +878,15 @@ public struct ClusterLifecycleInspector: Sendable {
                     role: probe.serverRole, root: probe.root)
                 if token != nil { state.bearerToken = .accepted }
             } else if probe.authFailed {
+                // A refusal, HTTP 401 or 403: a server answered. Only a 401
+                // is about the token (`ClusterEndpointProbeFailure`), so only
+                // a 401 makes a token that was shown a rejected one. Behind
+                // a 403 a stored token stays `present`, and none stays
+                // `absent`: nothing has said anything about the token.
                 state.serverHTTP = .authFailed
-                state.bearerToken = token == nil ? .absent : .rejected
+                if token != nil, probe.failureClass == .tokenRefused {
+                    state.bearerToken = .rejected
+                }
             } else if probe.failureClass == .answeredAsSomethingElse {
                 // Something answered, and it is not this site's server in
                 // working order. What answered is kept: the registration

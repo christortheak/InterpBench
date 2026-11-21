@@ -2756,6 +2756,129 @@ struct ClusterLifecycleCoordinatorTests {
                 == "the endpoint rejected the stored bearer token")
     }
 
+    // MARK: A 403 is not a token matter in the observation or the plan either
+    //
+    // The registration already answered a 403 as something else that
+    // answered. The observation still read it as a token that was rejected,
+    // the plan's reason said so, and on an SSH site the registration then
+    // read the token from the site again and replaced the stored one, before
+    // it said that the endpoint had not proved its identity.
+
+    /// The live probe's sorting of the engine's 403 for a Host header that is
+    /// not on loopback, and of its 401.
+    private static let forbidden = HTTPClusterEndpointProbe.result(
+        forFailure: ClusterClient.ClientError.badResponse(
+            403, #"{"detail": "non-loopback Host header refused"}"#))
+    private static let unauthorized = HTTPClusterEndpointProbe.result(
+        forFailure: ClusterClient.ClientError.badResponse(
+            401, #"{"detail": "missing or invalid bearer token"}"#))
+
+    /// The observation and the plan. A 403 is a server that answered
+    /// (`serverHTTP` reads `authFailed`, and the forward is not asked for).
+    /// The token layer stays as it was: `present` for a stored token, and
+    /// `absent` for none. Only a 401 makes a stored token `rejected`.
+    @Test func aRefusalThatIsNotAboutTheTokenLeavesTheTokenLayerAsItWas() async throws {
+        func read(
+            _ name: String, _ answer: ClusterEndpointProbeResult, storedToken: String?
+        ) async throws -> ClusterLifecycleResult {
+            let harness = try makeHarness(
+                name, storedToken: storedToken, tunnel: .up(localPort: 8712),
+                endpoint: FakeEndpointProbe(always: answer))
+            await scriptHealthySite(harness)
+            try seedControllerJob(harness)
+            return try await harness.coordinator.plan(siteReference: "test-cluster")
+        }
+        func reason(
+            _ result: ClusterLifecycleResult, _ step: ClusterLifecycleStep
+        ) -> String {
+            result.plan.transitions.first { $0.step == step }?.reason ?? ""
+        }
+        let notVerified = "the endpoint's identity is not verified; "
+        let noRegistration = "; the site has no current saved registration"
+
+        let stored = try await read("forbidden-stored", Self.forbidden, storedToken: "t")
+        #expect(stored.observed.serverHTTP == .authFailed)
+        #expect(stored.observed.bearerToken == .present)
+        #expect(
+            reason(stored, .registerConnection)
+                == notVerified + "no bearer token has been accepted for this site"
+                + noRegistration)
+        #expect(
+            reason(stored, .tunnelOpen)
+                == "the forward on 127.0.0.1:8712 is up and the server answers behind it")
+
+        let none = try await read("forbidden-none", Self.forbidden, storedToken: nil)
+        #expect(none.observed.serverHTTP == .authFailed)
+        #expect(none.observed.bearerToken == .absent)
+        #expect(
+            reason(none, .registerConnection)
+                == notVerified + "no bearer token has been accepted for this site"
+                + noRegistration)
+
+        // A 401 for a token that was shown is the token that was rejected.
+        let refused = try await read("unauthorized-stored", Self.unauthorized, storedToken: "t")
+        #expect(refused.observed.serverHTTP == .authFailed)
+        #expect(refused.observed.bearerToken == .rejected)
+        #expect(
+            reason(refused, .registerConnection)
+                == notVerified + "the stored bearer token was rejected" + noRegistration)
+        let asked = try await read("unauthorized-none", Self.unauthorized, storedToken: nil)
+        #expect(asked.observed.bearerToken == .absent)
+
+        // A site reached directly, with a token stored: the plan's reason
+        // names the identity, and says nothing of the token.
+        let direct = try makeHarness(
+            "forbidden-direct", profile: Self.directProfile,
+            endpoint: FakeEndpointProbe(always: Self.forbidden))
+        try direct.secrets.store(Self.secretToken, forKey: "127.0.0.1:8080")
+        let directPlan = try await direct.coordinator.plan(siteReference: "test-cluster")
+        #expect(directPlan.observed.bearerToken == .present)
+        #expect(
+            reason(directPlan, .registerConnection)
+                == "the endpoint's identity is not verified; the site has no current "
+                + "saved registration")
+    }
+
+    /// The registration on an SSH site with a token stored. A 403 gives the
+    /// failure with what answered, and the token is not read from the site
+    /// again: the stored one is the one that was there. A 401 for the stored
+    /// token is still what makes the step read the site's token again.
+    @Test func aRefusalThatIsNotAboutTheTokenDoesNotReplaceTheStoredToken() async throws {
+        let older = "sk-AN-OLDER-TOKEN-17"
+        let harness = try makeHarness(
+            "forbidden-registration", storedToken: older, tunnel: .up(localPort: 8712),
+            endpoint: FakeEndpointProbe(always: Self.forbidden))
+        await scriptHealthySite(harness)
+        try seedControllerJob(harness)
+
+        let result = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: [],
+            entry: .connect)
+        try expectFailed(
+            result, harness, step: .registerConnection,
+            code: "registerConnectionFailed",
+            message: "the endpoint did not prove its identity (HTTP 403: non-loopback "
+                + "Host header refused) — an open port is not a connection",
+            repair: Self.findOutWhatAnswersBehindTheForward)
+        #expect(await harness.shell.callCount(containing: ".steerlab-token") == 0)
+        #expect(harness.secrets.token(forKey: "login.test:8080") == older)
+        // The forward was up and a server answered behind it: it was not
+        // opened again.
+        #expect(harness.tunnel.openCount == 0)
+
+        let refused = try makeHarness(
+            "unauthorized-registration", storedToken: older, tunnel: .up(localPort: 8712),
+            endpoint: FakeEndpointProbe(always: Self.unauthorized))
+        await scriptHealthySite(refused)
+        try seedControllerJob(refused)
+        let again = try await refused.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: [],
+            entry: .connect)
+        #expect(again.message == "the endpoint rejected the stored bearer token")
+        #expect(await refused.shell.callCount(containing: ".steerlab-token") == 1)
+        #expect(refused.secrets.token(forKey: "login.test:8080") == Self.secretToken)
+    }
+
     /// A site reached directly, whose server asks for a token.
     private static let directProfile = ClusterSiteProfile(
         name: "Test Cluster",
