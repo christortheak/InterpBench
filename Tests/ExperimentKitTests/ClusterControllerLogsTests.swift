@@ -362,6 +362,58 @@ struct ClusterControllerLogsTests {
         #expect(ClusterCLIRunner.logLines(betweenMarkersIn: lines) == ["one", "two"])
     }
 
+    /// The command ends with `tail`'s own status, which the shell that runs
+    /// `tail` writes down. Where that shell ended before it wrote one, the
+    /// status is not known, and the command does not end as a success: it
+    /// ends with 1, and an empty log is not taken for the log. Here a `tail`
+    /// that ends the shell that ran it stands in the path before the real
+    /// one.
+    @Test(arguments: ["/bin/sh", "/bin/bash", "/bin/dash", "/bin/ksh", "/bin/zsh"])
+    func aStatusThatWasNeverWrittenIsNotASuccess(shell: String) throws {
+        guard FileManager.default.isExecutableFile(atPath: shell) else { return }
+        let directory = FileManager.default.temporaryDirectory
+            .appending(component: "steerlab-controller-log-status-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let log = directory.appending(component: "serverd.out")
+        try Data("one\ntwo\n".utf8).write(to: log)
+        let ending = directory.appending(component: "tail")
+        try Data("#!/bin/sh\nkill -KILL $PPID\n".utf8).write(to: ending)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o755], ofItemAtPath: ending.path)
+
+        func run(path: String) throws -> (exit: Int32, lines: [String]) {
+            let process = Process()
+            process.executableURL = URL(filePath: shell)
+            process.arguments = [
+                "-c", ClusterCLIRunner.markedTailCommand(path: log.path, lines: 201),
+            ]
+            process.environment = ["PATH": path]
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            process.standardError = pipe
+            try process.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return (
+                process.terminationStatus,
+                String(decoding: data, as: UTF8.self)
+                    .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            )
+        }
+
+        let unknown = try run(path: "\(directory.path):/usr/bin:/bin")
+        #expect(unknown.exit == 1)
+        // Both markers are there, and nothing between them is the log's.
+        #expect(unknown.lines.contains(ClusterCLIRunner.logBeginMarker))
+        #expect(unknown.lines.contains(ClusterCLIRunner.logEndMarker))
+        #expect(ClusterCLIRunner.logLines(betweenMarkersIn: unknown.lines) == [])
+        // The real `tail`, from the same folder and with the same command.
+        let known = try run(path: "/usr/bin:/bin")
+        #expect(known.exit == 0)
+        #expect(ClusterCLIRunner.logLines(betweenMarkersIn: known.lines) == ["one", "two"])
+    }
+
     /// The log's path is one word for the shell on the site, made by the
     /// path helper: a workspace root that begins `~/` and holds a space is
     /// found, read once or followed. It used to be quoted whole, tilde and
@@ -401,6 +453,63 @@ struct ClusterControllerLogsTests {
         #expect(
             ClusterCLIRunner.followCommand(path: "/scratch/me/ws/runs/x.out", lines: 200)
                 == "exec tail -n 200 -f /scratch/me/ws/runs/x.out")
+    }
+
+    /// Through the live runner, which is what splits a command's output into
+    /// lines. It used to look for the Character `"\n"`, and Swift reads a
+    /// carriage return and a newline together as one Character. A log whose
+    /// lines end CR LF came back as one line, with the prefix's text inside
+    /// it. A log whose last byte is a carriage return (a progress line with
+    /// no newline yet) took the end marker into its last line, and the
+    /// answer was "could not read the controller log (exit 0)". A line now
+    /// ends at the newline itself, and one carriage return before it is
+    /// dropped.
+    @Test func aLogWithCarriageReturnsIsReadLineByLineThroughTheLiveRunner() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(component: "steerlab-controller-log-cr-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        func run(_ command: String) async throws -> (exit: Int32, lines: [String]) {
+            let buffer = ProvisionLineBuffer()
+            let code = try await SystemProvisionRunner().run(["/bin/sh", "-c", command]) {
+                buffer.append($0)
+            }
+            return (code, buffer.snapshot())
+        }
+        func read(_ text: String) async throws -> [String]? {
+            let file = directory.appending(component: "log \(UUID().uuidString).out")
+            try Data(text.utf8).write(to: file)
+            let answer = try await run(
+                ClusterCLIRunner.markedTailCommand(path: file.path, lines: 201))
+            #expect(answer.exit == 0)
+            return ClusterCLIRunner.logLines(betweenMarkersIn: answer.lines)
+        }
+
+        // Lines that end CR LF: each is a line, without its carriage return.
+        #expect(
+            try await read("first\r\nsecond\r\n\r\nfourth\r\n")
+                == ["first", "second", "", "fourth"])
+        // A last byte that is a carriage return: the end marker is still a
+        // line of its own, and the log is read.
+        #expect(try await read("first\nloading 50%\r") == ["first", "loading 50%"])
+        #expect(try await read("loading 50%\r") == ["loading 50%"])
+        // A carriage return inside a line is the line's own, and only one is
+        // dropped before a newline.
+        #expect(try await read("10%\r20%\r30%\ndone\n") == ["10%\r20%\r30%", "done"])
+        #expect(try await read("twice\r\r\n") == ["twice\r"])
+        // A log with plain newlines is read as it was.
+        #expect(try await read("first\n\nthird\n") == ["first", "", "third"])
+
+        // The runner itself, on both streams, and across what a command
+        // prints in pieces: a carriage return in one piece and its newline
+        // in the next are still one line's end.
+        let both = try await run(
+            #"printf 'out one\r\nout two\r\n'; printf 'err one\r\n' >&2; "#
+                + #"printf 'split\r'; sleep 0.2; printf '\nlast'"#)
+        #expect(both.exit == 0)
+        #expect(both.lines.sorted() == ["err one", "last", "out one", "out two", "split"])
+        #expect(both.lines.allSatisfy { !$0.contains("\r") && !$0.contains("\n") })
     }
 
     @Test func withNoRecordedJobThereIsNothingToRead() async throws {

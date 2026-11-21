@@ -87,6 +87,22 @@ private final class FakeSecretStore: ClusterSecretStore, @unchecked Sendable {
     var storedKeys: [String] { storage.keys.sorted() }
 }
 
+/// What a fake endpoint was shown, probe by probe, and, where a test scripts
+/// it, what the endpoint answers in turn.
+private final class ProbeLog: @unchecked Sendable {
+    // @unchecked Sendable: same rationale as FakeSecretStore.
+    /// The token of each probe, in order. Nil: the probe showed none.
+    private(set) var tokens: [String?] = []
+    /// What the endpoint answers to a probe, where a test decides it from
+    /// what has happened so far. Nil, or a nil answer: the fake's own.
+    var answer: (() -> ClusterEndpointProbeResult?)?
+
+    func next(token: String?) -> ClusterEndpointProbeResult? {
+        tokens.append(token)
+        return answer?()
+    }
+}
+
 private struct FakeEndpointProbe: ClusterEndpointProbe {
     var reachableWithToken: Bool = true
     /// The server answers, and accepts no token it is shown.
@@ -95,15 +111,22 @@ private struct FakeEndpointProbe: ClusterEndpointProbe {
     /// Shown a token, something answers over HTTP that is not this server in
     /// working order, and this is what it said.
     var answersAsSomethingElse: String?
+    /// Shown a token, this is the whole answer: one the live probe's own
+    /// sorting made. With no token the server asks for one.
+    var withAToken: ClusterEndpointProbeResult?
     /// The whole answer, whatever is shown: one the live probe's own sorting
     /// made (`HTTPClusterEndpointProbe.result(forFailure:)`).
     var always: ClusterEndpointProbeResult?
+    /// Where set, every probe is written down, and its script answers first.
+    var log: ProbeLog?
 
     func probe(baseURL: URL, token: String?) async -> ClusterEndpointProbeResult {
+        if let scripted = log?.next(token: token) { return scripted }
         if let always { return always }
         guard token != nil, !rejectsEveryToken else {
             return ClusterEndpointProbeResult(reachable: false, authFailed: true)
         }
+        if let withAToken { return withAToken }
         if let answersAsSomethingElse {
             return ClusterEndpointProbeResult(
                 reachable: false, detail: answersAsSomethingElse,
@@ -126,6 +149,9 @@ private final class FakeTunnelController: ClusterTunnelControlling, @unchecked S
     private(set) var lastTargetHost: String?
     /// What `open` answers when the forward cannot be opened. Nil: it opens.
     var cannotOpen: ClusterTunnelOpenOutcome?
+    /// Asked at each observation: whether the forward has gone away since it
+    /// was last read. Nil: it stays as it is.
+    var goesAway: (() -> Bool)?
 
     init(observation: ClusterTunnelObservation = .absent) {
         self.observation = observation
@@ -134,7 +160,8 @@ private final class FakeTunnelController: ClusterTunnelControlling, @unchecked S
     func observe(
         site: ClusterSiteProfile, persistedPort: Int?, targetHost: String?
     ) async -> ClusterTunnelObservation {
-        observation
+        if let goesAway, goesAway() { observation = .absent }
+        return observation
     }
 
     func open(
@@ -294,7 +321,8 @@ struct ClusterLifecycleCoordinatorTests {
         tunnel: ClusterTunnelObservation = .absent,
         endpoint: FakeEndpointProbe = FakeEndpointProbe(),
         bootstrapTarget: BootstrapExecutionTarget = .slurmBatch,
-        tunnelController: (any ClusterTunnelControlling)? = nil
+        tunnelController: (any ClusterTunnelControlling)? = nil,
+        runtimeFolder: String? = nil
     ) throws -> Harness {
         let root = try temporaryDirectory(name)
         let payloadRoot = root.appending(component: "payload")
@@ -305,8 +333,13 @@ struct ClusterLifecycleCoordinatorTests {
             to: payloadRoot.appending(
                 component: ClusterProvisioner.deploymentManifestFileName))
 
+        // The per-machine file is beside the registry's folder, unless a test
+        // puts it in a folder of its own under the root.
         let repository = ClusterSiteRepository(
             directory: root.appending(component: "cluster-sites"),
+            runtimeStateURL: runtimeFolder.map {
+                root.appending(components: $0, "site-runtime.json")
+            },
             legacyRegistryData: { nil })
         _ = try repository.upsert(profile: profile ?? slurmProfile())
 
@@ -327,7 +360,10 @@ struct ClusterLifecycleCoordinatorTests {
         configuration.bootstrapExecutionTarget = bootstrapTarget
         configuration.bootstrapJobPartition = "batch"
 
-        let operations = ClusterProvisioningOperations(shell: shell, secrets: secrets)
+        // No pause between two readings: the cadence a bootstrap job is
+        // followed at is also the pause before a site is read a second time.
+        let operations = ClusterProvisioningOperations(
+            shell: shell, secrets: secrets, bootstrapPollDelay: .zero)
         let inspector = ClusterLifecycleInspector(
             operations: operations, tunnel: tunnelController, endpoint: endpoint,
             secrets: secrets, now: { Date(timeIntervalSince1970: 1_000) })
@@ -1587,6 +1623,43 @@ struct ClusterLifecycleCoordinatorTests {
                 == "http://127.0.0.1:8712")
     }
 
+    /// The same failure where the error names the folder and not the file:
+    /// the folder the per-machine file goes in cannot be made, because a
+    /// file stands where it goes. The folder is named by its last component
+    /// too. The folders are in the list the registration gives for that.
+    @Test func aRegistrationWhoseFolderCannotBeMadeNamesTheFolderAndNotItsPath() async throws {
+        let harness = try makeHarness(
+            "registration-no-folder", storedToken: Self.secretToken,
+            tunnel: .up(localPort: 8712), runtimeFolder: "this Mac")
+        await scriptHealthySite(harness)
+        try seedControllerJob(harness)
+        let folder = harness.repository.runtime.fileURL.deletingLastPathComponent()
+        #expect(folder.lastPathComponent == "this Mac")
+        try? FileManager.default.removeItem(at: folder)
+        #expect(
+            FileManager.default.createFile(
+                atPath: folder.path, contents: Data("in the way".utf8)))
+
+        let result = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: .allMutations)
+        #expect(result.state == .failed)
+        #expect(result.step == .registerConnection)
+        #expect(result.failure?.code == "registerConnectionFailed")
+        #expect(
+            result.message.hasPrefix(
+                "the registration of http://127.0.0.1:8712 could not be saved: the cluster "
+                    + "operation store is not writable: this Mac: "),
+            "\(result.message)")
+        for path in [
+            folder.path, harness.root.path, harness.root.resolvingSymlinksInPath().path,
+            "/private" + harness.root.path,
+        ] {
+            #expect(!result.message.contains(path), "\(result.message)")
+            #expect(result.failure?.repairAction.contains(path) == false)
+        }
+        #expect(try harness.repository.site(id: "test-cluster")?.lastEndpoint == nil)
+    }
+
     /// The paths an error names are replaced by last components, the longest
     /// first, as written and as the system resolves them, and the home
     /// folder is written `~` wherever else it stands.
@@ -1608,6 +1681,69 @@ struct ClusterLifecycleCoordinatorTests {
         #expect(
             ClusterLifecycleCoordinator.namingByLastComponent("nothing to name", files: [])
                 == "nothing to name")
+    }
+
+    /// The same for a real file, whose path the system spells two ways: as
+    /// it is written (on this Mac a temporary folder is under `/var`) and as
+    /// the system resolves it (under `/private/var`). An error may give
+    /// either, and the list may hold either. The file is named by its last
+    /// component in every pairing, and so is its folder.
+    @Test func aPathIsNamedByItsLastComponentHoweverTheSystemSpellsIt() throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appending(component: "steerlab-naming-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(component: "site-runtime.json")
+        try Data("{}".utf8).write(to: file)
+
+        func spellings(_ url: URL) throws -> [String] {
+            let resolved = try #require(
+                try url.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath)
+            return url.path == resolved ? [url.path] : [url.path, resolved]
+        }
+        let files = try spellings(file)
+        let folders = try spellings(folder)
+        // Where the two spellings are one, the test would show nothing.
+        #expect(files.count == 2, "this system spells \(file.path) one way")
+
+        for inTheText in files {
+            for inTheList in files {
+                #expect(
+                    ClusterLifecycleCoordinator.namingByLastComponent(
+                        "could not write \(inTheText): no room",
+                        files: [URL(filePath: inTheList)])
+                        == "could not write site-runtime.json: no room",
+                    "text \(inTheText), list \(inTheList)")
+            }
+        }
+        // A file the list names through a link to its folder, and an error
+        // names in its folder: the path is looked for as the system
+        // resolves it, and not only as it is written.
+        let link = folder.deletingLastPathComponent()
+            .appending(component: "steerlab-naming-link-\(UUID().uuidString)")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: folder)
+        defer { try? FileManager.default.removeItem(at: link) }
+        for inTheText in files {
+            #expect(
+                ClusterLifecycleCoordinator.namingByLastComponent(
+                    "could not write \(inTheText): no room",
+                    files: [link.appending(component: "site-runtime.json")])
+                    == "could not write site-runtime.json: no room",
+                "text \(inTheText), list through \(link.lastPathComponent)")
+        }
+        // The folder, which an error names where the file's own name is
+        // not in it (a write that goes through a file beside it).
+        for inTheText in folders {
+            for inTheList in folders {
+                #expect(
+                    ClusterLifecycleCoordinator.namingByLastComponent(
+                        "the folder \(inTheText) is full, and so is \(inTheText)/a.tmp",
+                        files: [URL(filePath: inTheList)])
+                        == "the folder \(folder.lastPathComponent) is full, and so is "
+                        + "\(folder.lastPathComponent)/a.tmp",
+                    "text \(inTheText), list \(inTheList)")
+            }
+        }
     }
 
     /// A registration for which nothing was written is not a success. The
@@ -1806,11 +1942,11 @@ struct ClusterLifecycleCoordinatorTests {
     //
     // The observation used to turn every answer that is neither the identity
     // nor a refusal into `unreachable`, and to drop what answered. The plan
-    // then asked for the forward, the forward opened, the plan asked again,
-    // and the answer was a wait for ever, with words about the `tunnel`
-    // layer, which read `up`. The observation now keeps what answered. The
+    // then asked for the forward, the forward step cancelled the forward and
+    // installed it again, the plan asked again, and the answer was `planned`,
+    // exit 0, on every repeat. The observation now keeps what answered. The
     // forward step still settles whose listener it is, and where the forward
-    // is not at fault the registration runs and gives its own failure.
+    // is not at fault the registration step gives its own failure.
 
     private static let somethingElseAnswered = HTTPClusterEndpointProbe.result(
         forFailure: ClusterClient.ClientError.badResponse(404, #"{"detail":"Not Found"}"#))
@@ -1902,6 +2038,171 @@ struct ClusterLifecycleCoordinatorTests {
             // The forward is still this command line's own, where it was.
             #expect(forwards.records["ssh://login.test:8080"]?.localPort == port)
         }
+    }
+
+    // MARK: An endpoint already sorted as not this site's server gets no token
+    //
+    // The registration used to begin with the token: on an SSH site with none
+    // stored it read the site's token, stored it, and showed it to the
+    // endpoint, and only then said that the endpoint is not this site's
+    // server. Where the token could not be read it gave no failure at all.
+    // The observation has already asked the endpoint, so the step fails at
+    // once with what the observation kept.
+
+    /// The repair of the registration's failure on the controller site, for
+    /// `connect`.
+    private static let findOutWhatAnswersBehindTheForward =
+        "Find out what answers at http://127.0.0.1:8712: look at "
+        + "\(lookAtAControllerSite). Then run `steerlab-cli cluster connect --site "
+        + "test-cluster` again, with any other option this invocation was given, which "
+        + "reads the token from the site again and verifies the endpoint with it. A "
+        + "repeat before the cause is corrected fails the same way."
+
+    /// An SSH site with no token stored, whose token the site would give if
+    /// asked. Nothing is read from the site, nothing is stored, and nothing
+    /// is shown to the endpoint. The endpoint is asked where the site is
+    /// observed, which is before the first step and after each step that
+    /// reported success (the validation, in the first invocation only, and
+    /// the forward step). The registration does not ask it again.
+    @Test func anEndpointThatIsNotThisSitesServerIsNeverShownTheSitesToken() async throws {
+        let log = ProbeLog()
+        let harness = try makeHarness(
+            "mismatch-no-token", tunnel: .up(localPort: 8712),
+            endpoint: FakeEndpointProbe(always: Self.somethingElseAnswered, log: log))
+        await scriptHealthySite(harness)
+        try seedControllerJob(harness)
+        #expect(harness.secrets.storedKeys.isEmpty)
+
+        for asked in [3, 5, 7] {
+            let result = try await harness.coordinator.ensure(
+                siteReference: "test-cluster", target: .connected, permissions: [],
+                entry: .connect)
+            try expectFailed(
+                result, harness, step: .registerConnection,
+                code: "registerConnectionFailed",
+                message: "the endpoint did not prove its identity (HTTP 404: Not Found) — "
+                    + "an open port is not a connection",
+                repair: Self.findOutWhatAnswersBehindTheForward)
+            #expect(await harness.shell.callCount(containing: ".steerlab-token") == 0)
+            #expect(harness.secrets.storedKeys.isEmpty)
+            #expect(log.tokens.count == asked)
+            #expect(log.tokens.allSatisfy { $0 == nil })
+            // The validation ran in the first invocation, and not again.
+            #expect(await harness.shell.callCount(containing: "profile validate") == 1)
+            #expect(!result.tokenAvailable)
+            #expect(try harness.repository.site(id: "test-cluster")?.lastEndpoint == nil)
+        }
+    }
+
+    /// The same site, where the token file on the site cannot be read. The
+    /// answer is the same failure, three times over. It used to be `planned`,
+    /// exit 0, with the forward's reason, and the next action `cluster
+    /// connect`.
+    @Test func anEndpointThatIsNotThisSitesServerFailsWhereTheTokenCannotBeRead()
+        async throws
+    {
+        let harness = try makeHarness(
+            "mismatch-unreadable-token", tunnel: .up(localPort: 8712),
+            endpoint: FakeEndpointProbe(always: Self.somethingElseAnswered))
+        await scriptHealthySite(harness)
+        try seedControllerJob(harness)
+        await harness.shell.on(".steerlab-token", exit: 1)
+
+        for _ in 0..<3 {
+            let result = try await harness.coordinator.ensure(
+                siteReference: "test-cluster", target: .connected, permissions: [],
+                entry: .connect)
+            try expectFailed(
+                result, harness, step: .registerConnection,
+                code: "registerConnectionFailed",
+                message: "the endpoint did not prove its identity (HTTP 404: Not Found) — "
+                    + "an open port is not a connection",
+                repair: Self.findOutWhatAnswersBehindTheForward)
+        }
+        #expect(await harness.shell.callCount(containing: ".steerlab-token") == 0)
+        #expect(harness.tunnel.openCount == 3)
+    }
+
+    /// A site reached directly: the observation asks the endpoint once, and
+    /// the registration gives the failure from that answer and does not ask
+    /// again.
+    @Test func aDirectEndpointThatIsNotThisSitesServerIsAskedOnce() async throws {
+        let log = ProbeLog()
+        let harness = try makeHarness(
+            "mismatch-direct-once", profile: Self.directProfile,
+            endpoint: FakeEndpointProbe(always: Self.somethingElseAnswered, log: log))
+
+        let result = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: [],
+            entry: .connect)
+        try expectFailed(
+            result, harness, step: .registerConnection,
+            code: "registerConnectionFailed",
+            message: "the endpoint did not prove its identity (HTTP 404: Not Found) — an "
+                + "open port is not a connection",
+            repair: "Find out what answers at http://127.0.0.1:8080: look at "
+                + "\(Self.lookAtADirectSite). Then run `steerlab-cli cluster connect "
+                + "--site test-cluster` again, with any other option this invocation was "
+                + "given, which verifies the endpoint again. A repeat before the cause is "
+                + "corrected fails the same way.")
+        #expect(log.tokens.count == 1)
+    }
+
+    /// The hand-over runs the registration once in an invocation. Here the
+    /// registration ran first and saved the endpoint, the forward then went
+    /// away and was opened again, and something else now answers behind it.
+    /// The registration is not run a second time: the forward step's own
+    /// answer stands, and the next invocation gives the failure.
+    @Test func theHandOverDoesNotRunARegistrationThatAlreadyRan() async throws {
+        let log = ProbeLog()
+        let harness = try makeHarness(
+            "handover-once", storedToken: Self.secretToken, tunnel: .up(localPort: 8712),
+            endpoint: FakeEndpointProbe(log: log))
+        await scriptHealthySite(harness)
+        try seedControllerJob(harness)
+        let tunnel = harness.tunnel
+        let repository = harness.repository
+        // The forward is up until the registration has saved the endpoint,
+        // and is gone when the site is read after that. The forward step then
+        // opens it again.
+        tunnel.goesAway = {
+            tunnel.openCount == 0
+                && (try? repository.site(id: "test-cluster"))??.lastEndpoint != nil
+        }
+        // This site's server answers until the forward has been opened again,
+        // and something else answers from then on.
+        log.answer = { tunnel.openCount == 0 ? nil : Self.somethingElseAnswered }
+
+        let result = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: [],
+            entry: .connect)
+        expectNoFailure(result, state: .degraded, exit: 13, step: .tunnelOpen)
+        #expect(
+            result.message
+                == "the tunnelOpen step ran in this invocation and reported success, and "
+                + "the plan made after it asks for the same step again: the forward on "
+                + "127.0.0.1:8712 is up, and what answers behind it is not this site's "
+                + "server (HTTP 404: Not Found): the forward is checked first [tunnel: up "
+                + "(127.0.0.1:8712)]")
+        // The registration ran once, and what it saved is still saved.
+        let record = try #require(
+            harness.operationStore.records(forSite: "test-cluster")
+                .first { $0.operationID == result.operationID })
+        #expect(record.steps.first { $0.step == .registerConnection }?.status == .succeeded)
+        #expect(
+            try harness.repository.site(id: "test-cluster")?.lastEndpoint
+                == "http://127.0.0.1:8712")
+        #expect(harness.tunnel.openCount == 1)
+
+        // The next invocation: the forward step, and then the registration
+        // by the hand-over, which gives the failure.
+        let next = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: [],
+            entry: .connect)
+        #expect(next.state == .failed)
+        #expect(next.step == .registerConnection)
+        #expect(next.failure?.code == "registerConnectionFailed")
+        #expect(harness.tunnel.openCount == 2)
     }
 
     /// Only that sequence. A step that ran earlier in the invocation, with
@@ -2140,7 +2441,12 @@ struct ClusterLifecycleCoordinatorTests {
         #expect(ended.tunnel.openCount == 0)
         #expect(failed.schedulerJobID == "5151")
 
-        // The scheduler no longer shows the job at all.
+        // The site was read once more before the failure, and read the same.
+        #expect(await Self.queueReadsAfterTheSubmission(ended) == 2)
+
+        // The scheduler does not show the job at all, at either reading. A
+        // queue shows an ended job for some minutes, so the likelier reading
+        // is a queue that does not show the job yet, and the message says so.
         let gone = try makeHarness("again-controller-gone")
         await scriptHealthySite(gone)
         await gone.shell.on("squeue", exit: 0, lines: [])
@@ -2153,9 +2459,13 @@ struct ClusterLifecycleCoordinatorTests {
             message: "the controllerStart step ran in this invocation and reported success "
                 + "(controller job 5151), and the plan made after it asks for the same "
                 + "step again: no controller job is running for this site [controller: "
-                + "absent]",
+                + "absent]; the queue may not show job 5151 yet",
             repair: repair)
         #expect(await gone.shell.callCount(containing: "&& sbatch ") == 1)
+        #expect(await Self.queueReadsAfterTheSubmission(gone) == 2)
+        // The words are for a job the queue does not show. One it shows as
+        // ended has left, and that is what its answer says.
+        #expect(!failed.message.contains("may not show"))
 
         // Earlier in the same invocation the bootstrap step followed a job
         // this invocation did not submit, and the ladder went on. That
@@ -2191,6 +2501,103 @@ struct ClusterLifecycleCoordinatorTests {
         #expect(afterFollowed.failure?.code == "controllerStartFailed")
         #expect(afterFollowed.message.hasSuffix("[controller: failed (5151 FAILED)]"))
         #expect(!afterFollowed.message.contains("the bootstrap step followed a job"))
+    }
+
+    // MARK: A late view of the site
+    //
+    // Before the failure of such a step, the site is read once more, after a
+    // short pause (none in a test). A queue may not show yet the job it has
+    // just taken, and a login node may not show yet a file a compute node
+    // wrote. Where the second reading shows what the step did, the
+    // invocation goes on as the plan says.
+
+    /// How many times the queue was read after the controller job was
+    /// submitted.
+    private static func queueReadsAfterTheSubmission(_ harness: Harness) async -> Int {
+        let calls = await harness.shell.joinedCalls()
+        guard let submitted = calls.lastIndex(where: { $0.contains("&& sbatch ") })
+        else { return 0 }
+        return calls[(submitted + 1)...].filter { $0.contains("squeue") }.count
+    }
+
+    /// The queue shows no job at the first reading after the submission, and
+    /// shows the job, queued, at the second. That is not a failure: the
+    /// answer is the wait for the job, and one job was submitted.
+    @Test func aQueueThatShowsTheJobAtTheSecondReadingIsNotAFailure() async throws {
+        let harness = try makeHarness("late-controller")
+        await scriptHealthySite(harness)
+        await harness.shell.on("serverd.host", exit: 1)
+        await harness.shell.on("squeue") { earlier in
+            guard let submitted = earlier.lastIndex(where: { $0.contains("&& sbatch ") }),
+                earlier[(submitted + 1)...].contains(where: { $0.contains("squeue") })
+            else { return ClusterShellResult(exitCode: 0, lines: []) }
+            return ClusterShellResult(exitCode: 0, lines: ["PENDING|Resources"])
+        }
+        await harness.shell.on("&& sbatch ", exit: 0, lines: ["Submitted batch job 5151"])
+
+        let result = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: .allMutations)
+        expectNoFailure(result, state: .pending, exit: 12, step: .controllerWait)
+        #expect(result.retryAfterSeconds == 30)
+        #expect(result.schedulerJobID == "5151")
+        #expect(!result.message.contains("reported success"))
+        #expect(await harness.shell.callCount(containing: "&& sbatch ") == 1)
+        #expect(await Self.queueReadsAfterTheSubmission(harness) == 2)
+        let record = try #require(
+            harness.operationStore.records(forSite: "test-cluster")
+                .first { $0.operationID == result.operationID })
+        #expect(record.failureCode == nil)
+        #expect(record.state == .pending)
+
+        // The next invocation finds the job in the queue, and submits nothing.
+        let next = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: .allMutations)
+        expectNoFailure(next, state: .pending, exit: 12, step: .controllerWait)
+        #expect(await harness.shell.callCount(containing: "&& sbatch ") == 1)
+    }
+
+    /// The bootstrap job ended with an ok verdict, and the environment it
+    /// installed does not source at the first reading after it, and does at
+    /// the second. That is not a failure: the rung is reached, and one job
+    /// was submitted.
+    @Test func anEnvironmentThatSourcesAtTheSecondReadingIsNotAFailure() async throws {
+        let harness = try makeHarness("late-bootstrap")
+        await scriptUnbootstrappedSite(harness)
+        await harness.shell.on("STEERLAB_PREFIX") { earlier in
+            guard let ended = earlier.lastIndex(where: { $0.contains("--status") }),
+                earlier[(ended + 1)...].contains(where: { $0.contains("STEERLAB_PREFIX") })
+            else { return ClusterShellResult(exitCode: 1) }
+            return ClusterShellResult(exitCode: 0, lines: ["/home/me/envs/steerlab"])
+        }
+        await harness.shell.on(
+            "submit-bootstrap-job.sh --bootstrap-script", exit: 0,
+            lines: [
+                "STEERLAB_BOOTSTRAP_JOB_ID=4242",
+                "STEERLAB_BOOTSTRAP_STATUS_FILE=/scratch/me/ws/b.status",
+            ])
+        await harness.shell.on(
+            "--status", exit: 0,
+            lines: [
+                "STEERLAB_BOOTSTRAP_STATUS=completed-ok job=4242 exit=0",
+                #"{"ok":true,"steps":{"envFile":"ok"},"envFile":"/e","prefix":"/p","#
+                    + #""envFileOutcome":"installed"}"#,
+            ])
+        await harness.shell.on(
+            "--dry-run", exit: 0,
+            lines: [#"{"ok":true,"steps":{"condaDetect":"planned"},"envFile":"/e","prefix":"/p"}"#])
+
+        let result = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .bootstrapped, permissions: [.bootstrap])
+        #expect(result.failure == nil)
+        #expect(result.state == .ready)
+        #expect(result.exitCode == 0)
+        #expect(result.message.hasPrefix("Test Cluster is bootstrapped"))
+        #expect(await submitCount(harness) == 1)
+        let record = try #require(
+            harness.operationStore.records(forSite: "test-cluster")
+                .first { $0.operationID == result.operationID })
+        #expect(record.failureCode == nil)
+        #expect(record.steps.first { $0.step == .bootstrapApply }?.status == .succeeded)
     }
 
     // MARK: An endpoint that did not prove its identity
@@ -2316,6 +2723,48 @@ struct ClusterLifecycleCoordinatorTests {
         }
     }
 
+    /// The URL cannot be used, at the registration, on each kind of site. A
+    /// site reached directly has its URL in the site profile, and the repair
+    /// says to look there. An SSH site's endpoint is the local end of its
+    /// forward, which no profile holds: its repair names the usual places to
+    /// look, and never "the URL in the site profile".
+    @Test func whereTheURLCannotBeUsedAnSSHSitesRepairDoesNotNameTheProfilesURL()
+        async throws
+    {
+        let untrusted = URLError(.serverCertificateUntrusted)
+        let sites = try await sitesAtTheRegistration(
+            "identity-url",
+            endpoint: FakeEndpointProbe(
+                withAToken: HTTPClusterEndpointProbe.result(forFailure: untrusted)))
+        for (harness, endpoint, lookAt) in sites {
+            let ssh = endpoint.hasSuffix(":8712")
+            let result = try await harness.coordinator.ensure(
+                siteReference: "test-cluster", target: .connected, permissions: [],
+                entry: .connect)
+            let again = " Then run `steerlab-cli cluster connect --site test-cluster` again, "
+                + "with any other option this invocation was given, which "
+                + (ssh
+                    ? "reads the token from the site again and verifies the endpoint with it"
+                    : "verifies the endpoint again")
+                + ". A repeat before the cause is corrected fails the same way."
+            try expectFailed(
+                result, harness, step: .registerConnection,
+                code: "registerConnectionFailed",
+                message: "the endpoint at \(endpoint) cannot be reached as it is written "
+                    + "(\(untrusted.localizedDescription)), and waiting does not change that",
+                repair: ssh
+                    ? "Look at \(lookAt)." + again
+                    : "Look at the URL in the site profile, which `steerlab-cli cluster "
+                        + "sites show --site test-cluster` prints. The message says what "
+                        + "is wrong with it: a host name that cannot be found, or a secure "
+                        + "connection or a certificate that was not accepted. Correct the "
+                        + "URL in the profile, or the certificate of the server at it."
+                        + again)
+            let repair = result.failure?.repairAction ?? ""
+            #expect(repair.contains("the URL in the site profile") == !ssh)
+        }
+    }
+
     /// The one sorting of a probe that did not get the engine's description
     /// of itself: a token matter, something waiting may change, something
     /// else that answered, and the URL. No socket is opened.
@@ -2360,16 +2809,38 @@ struct ClusterLifecycleCoordinatorTests {
             // Even with the engine's kind of body: these two are a gateway's.
             #expect(refused(code, enginesOwn).failureClass == .mayChangeByWaiting)
         }
-        // A 503 is a gateway's too, unless its body is the engine's own.
+        // Too slow, and too many requests: waiting may change both.
+        for code in [408, 429] {
+            #expect(refused(code, "").failureClass == .mayChangeByWaiting)
+            #expect(refused(code, enginesOwn).failureClass == .mayChangeByWaiting)
+            #expect(refused(code, "slow down").detail == "HTTP \(code): slow down")
+            #expect(!refused(code, "").authFailed)
+        }
+        // A 503 is a wait too, unless it is the engine's own: a
+        // `{"detail": …}` that names one of the engine's settings.
         #expect(refused(503, gatewaysPage).failureClass == .mayChangeByWaiting)
         #expect(refused(503, "").failureClass == .mayChangeByWaiting)
         #expect(refused(503, #"{"error": "upstream"}"#).failureClass == .mayChangeByWaiting)
         #expect(
             refused(503, #"{"detail": "x", "other": 1}"#).failureClass == .mayChangeByWaiting)
+        // The shape alone is every FastAPI or Starlette application's.
+        let anothers = refused(503, #"{"detail": "Service Unavailable"}"#)
+        #expect(anothers.failureClass == .mayChangeByWaiting)
+        #expect(anothers.detail == "HTTP 503: Service Unavailable")
+        // The engine's words in a body that is not its shape.
+        #expect(
+            refused(503, "STEERLAB_AUTH_TOKEN is not configured").failureClass
+                == .mayChangeByWaiting)
         let notConfigured = refused(503, enginesOwn)
         #expect(notConfigured.failureClass == .answeredAsSomethingElse)
         // The engine's detail is quoted: it says what is not configured.
         #expect(notConfigured.detail == "HTTP 503: STEERLAB_AUTH_TOKEN is not configured")
+        // The engine's other 503.
+        #expect(
+            refused(
+                503,
+                #"{"detail": "this endpoint requires STEERLAB_AUTH_TOKEN on non-local deployments"}"#
+            ).failureClass == .answeredAsSomethingElse)
 
         // Any other status does not change by waiting.
         for code in [400, 404, 405, 500, 501] {
@@ -2425,10 +2896,32 @@ struct ClusterLifecycleCoordinatorTests {
             Probe.result(forFailure: ClusterClient.ClientError.badURL).failureClass
                 == .urlCannotBeUsed)
 
+        // Something answered, and it is not an HTTP server in working order
+        // at the path: an answer that is not HTTP, a redirect that does not
+        // end or leads nowhere, and an answer that asks for a sign-in.
+        // Waiting changes none of them.
+        let answers: [(URLError.Code, String)] = [
+            (.cannotParseResponse, "an answer that is not HTTP"),
+            (.badServerResponse, "an answer that is not HTTP"),
+            (.httpTooManyRedirects, "a redirect that does not end"),
+            (.redirectToNonExistentLocation, "a redirect that leads nowhere"),
+            (.userAuthenticationRequired, "an answer that asks for a sign-in"),
+        ]
+        for (code, what) in answers {
+            let answered = Probe.result(forFailure: URLError(code))
+            #expect(answered.failureClass == .answeredAsSomethingElse, "\(code)")
+            #expect(!answered.reachable)
+            #expect(!answered.authFailed)
+            #expect(answered.httpStatus == nil)
+            #expect(
+                answered.detail == "\(what): \(URLError(code).localizedDescription)",
+                "\(code)")
+        }
+
         // Nothing answered at the connection: waiting may change it.
         for code in [
             URLError.Code.cannotConnectToHost, .timedOut, .networkConnectionLost,
-            .notConnectedToInternet, .badServerResponse,
+            .notConnectedToInternet,
         ] {
             let none = Probe.result(forFailure: URLError(code))
             #expect(none.failureClass == .mayChangeByWaiting, "\(code)")
@@ -2448,6 +2941,147 @@ struct ClusterLifecycleCoordinatorTests {
             ClusterEndpointProbeResult(reachable: false, detail: "x").failureClass
                 == .mayChangeByWaiting)
         #expect(ClusterEndpointProbeResult(reachable: true).failureClass == nil)
+    }
+
+    /// The engine's sentence for a request from a peer that is not on
+    /// loopback, where the server authenticates nothing. It is read from the
+    /// engine's source, so that the test follows the engine's words.
+    private static func enginesRefusalOfAPeerThatIsNotOnLoopback() throws -> String {
+        let source = try String(
+            contentsOf: URL(filePath: #filePath)
+                .deletingLastPathComponent().deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .appending(path: "Server/steerlab_server/api/app.py"),
+            encoding: .utf8)
+        let start = try #require(source.range(of: "_OPEN_INSTRUMENT_REFUSAL = (\n"))
+        let rest = source[start.upperBound...]
+        let end = try #require(rest.range(of: "\n)\n"))
+        // Each line is one piece of the sentence, inside double quotes.
+        return rest[..<end.lowerBound].split(separator: "\n")
+            .map { String($0.trimmingCharacters(in: .whitespaces).dropFirst().dropLast()) }
+            .joined()
+    }
+
+    /// The engine's own detail is tested for the token the probe sent and for
+    /// the shape of a credential, and not for a `NAME=` whose name looks like
+    /// a secret: the engine names its own settings there to say what to set.
+    /// Its 403 for a peer that is not on loopback names
+    /// `STEERLAB_AUTH_MODE=none`, and used to be answered as a bare "HTTP
+    /// 403". A body that is not the engine's own keeps all three tests.
+    @Test func theEnginesOwnDetailIsQuotedWhereItNamesASetting() throws {
+        typealias Probe = HTTPClusterEndpointProbe
+        func refused(_ code: Int, _ body: String, token: String? = nil) -> String? {
+            Probe.result(
+                forFailure: ClusterClient.ClientError.badResponse(code, body), token: token
+            ).detail
+        }
+        func own(_ detail: String) throws -> String {
+            String(
+                decoding: try JSONSerialization.data(withJSONObject: ["detail": detail]),
+                as: UTF8.self)
+        }
+
+        let refusal = try Self.enginesRefusalOfAPeerThatIsNotOnLoopback()
+        #expect(refusal.hasPrefix("refusing a non-loopback request: "))
+        // What the third test catches in it.
+        #expect(refusal.contains("STEERLAB_AUTH_MODE=none"))
+        #expect(ClusterEnvironmentRenderer.holdsSecretLikeAssignment(refusal))
+        #expect(!ClusterEnvironmentRenderer.looksLikeCredential(refusal))
+
+        let answer = Probe.result(
+            forFailure: ClusterClient.ClientError.badResponse(403, try own(refusal)),
+            token: "opensesame")
+        #expect(answer.failureClass == .answeredAsSomethingElse)
+        #expect(answer.authFailed)
+        // Quoted, and cut where every quote is cut.
+        #expect(
+            answer.detail
+                == "HTTP 403: " + String(refusal.prefix(Probe.quotedBodyLimit)) + "…")
+        #expect(answer.detail?.contains("(STEERLAB_AUTH_MODE=none)") == true)
+
+        // The same words in a short detail, whatever the status.
+        let short = "set STEERLAB_AUTH_MODE=token with STEERLAB_AUTH_TOKEN"
+        for code in [403, 500, 503] {
+            #expect(refused(code, try own(short)) == "HTTP \(code): \(short)")
+        }
+        // The engine's own detail still has the first two tests: the token
+        // the probe sent, and the shape of a credential.
+        #expect(refused(403, try own("\(short) (opensesame)"), token: "opensesame") == "HTTP 403")
+        #expect(
+            refused(403, try own("STEERLAB_AUTH_TOKEN=\(Self.secretToken)")) == "HTTP 403")
+        #expect(refused(403, try own("send Authorization: Bearer abcdefgh")) == "HTTP 403")
+
+        // A body that is not the engine's own keeps all three: the same
+        // words as plain text, and as JSON with another key beside them.
+        #expect(refused(403, short) == "HTTP 403")
+        #expect(refused(403, #"{"detail": "\#(short)", "status": 403}"#) == "HTTP 403")
+        #expect(refused(403, #"{"message": "\#(short)"}"#) == "HTTP 403")
+    }
+
+    /// A 2xx answer is the engine's description of itself only where it
+    /// carries a `serverVersion` that is a string, which the engine has sent
+    /// since its first tagged release. Every key of the description is
+    /// optional to the decoder, so `{}` and any other application's JSON
+    /// object used to prove the identity, and the site then read `ready`.
+    /// Each is something else that answered. No socket is opened: the body
+    /// goes through the decoder the client uses and the probe's own sorting.
+    @Test func aTwoHundredIsTheEnginesDescriptionOnlyWhereItCarriesItsVersion() {
+        typealias Probe = HTTPClusterEndpointProbe
+        func answered(_ body: String) -> ClusterEndpointProbeResult {
+            do {
+                return Probe.result(
+                    forDescription: try JSONDecoder().decode(
+                        ClusterCapabilities.self, from: Data(body.utf8)))
+            } catch {
+                return Probe.result(forFailure: error)
+            }
+        }
+        let others = [
+            "{}",
+            #"{"status": "ok"}"#,
+            #"{"detail": "Not Found"}"#,
+            // The engine's other keys, without the one it always sends.
+            #"{"engine": "python-hf-transformers", "root": "/scratch/me/ws"}"#,
+            #"{"runningEngineVersion": "steerlab-server 0.9.24+46bb4f9a"}"#,
+            // The key with a value that is not a string.
+            #"{"serverVersion": null}"#,
+            #"{"serverVersion": 3}"#,
+            #"{"serverVersion": {"major": 0}}"#,
+            // JSON that is not an object, and a page.
+            "[]",
+            "<html><body>It works!</body></html>",
+        ]
+        for body in others {
+            let other = answered(body)
+            #expect(!other.reachable, "\(body)")
+            #expect(other.failureClass == .answeredAsSomethingElse, "\(body)")
+            #expect(!other.authFailed, "\(body)")
+            #expect(other.serverBuild == nil, "\(body)")
+            #expect(
+                other.detail
+                    == "an HTTP answer that is not a SteerLab server's description of "
+                    + "itself",
+                "\(body)")
+        }
+
+        // The engine's description, with the keys the probe reads.
+        let engine = answered(
+            #"""
+            {"serverVersion": "0.9.24", "engine": "python-hf-transformers",
+             "runningEngineVersion": "steerlab-server 0.9.24+46bb4f9a",
+             "deployedBuildCommit": "46bb4f9a", "serverRole": "controller",
+             "root": "/scratch/me/ws", "apiSchemaVersion": "2026-07-01"}
+            """#)
+        #expect(engine.reachable)
+        #expect(engine.failureClass == nil)
+        #expect(engine.serverBuild == "steerlab-server 0.9.24+46bb4f9a")
+        #expect(engine.serverRole == "controller")
+        #expect(engine.root == "/scratch/me/ws")
+        #expect(engine.deployedBuild == "46bb4f9a")
+        // The oldest shape that counts: the version, and nothing else.
+        let oldest = answered(#"{"serverVersion": "0.9.0"}"#)
+        #expect(oldest.reachable)
+        #expect(oldest.serverBuild == "0.9.0")
     }
 
     /// The registration's answer for each class, on a site reached directly,
@@ -2490,6 +3124,15 @@ struct ClusterLifecycleCoordinatorTests {
                 "HTTP 504: Gateway Timeout"),
             ("class-503-gateway", ClusterClient.ClientError.badResponse(503, page),
                 "HTTP 503: \(page)"),
+            // Another application's 503, in the shape the engine's has.
+            ("class-503-other",
+                ClusterClient.ClientError.badResponse(
+                    503, #"{"detail": "Service Unavailable"}"#),
+                "HTTP 503: Service Unavailable"),
+            ("class-408", ClusterClient.ClientError.badResponse(408, "Request Timeout"),
+                "HTTP 408: Request Timeout"),
+            ("class-429", ClusterClient.ClientError.badResponse(429, "Too Many Requests"),
+                "HTTP 429: Too Many Requests"),
         ]
         for (name, error, said) in waits {
             let harness = try site(name, error)
@@ -2513,6 +3156,19 @@ struct ClusterLifecycleCoordinatorTests {
             code: "registerConnectionFailed",
             message: "the endpoint did not prove its identity (HTTP 503: "
                 + "STEERLAB_AUTH_TOKEN is not configured) — an open port is not a "
+                + "connection",
+            repair: "Find out what answers at http://127.0.0.1:8080: look at "
+                + "\(Self.lookAtADirectSite). " + again)
+
+        // An answer that is not HTTP: something else answered, and a repeat
+        // does not change it.
+        let notHTTP = URLError(.cannotParseResponse)
+        let other = try site("class-not-http", notHTTP)
+        try expectFailed(
+            try await connect(other), other, step: .registerConnection,
+            code: "registerConnectionFailed",
+            message: "the endpoint did not prove its identity (an answer that is not "
+                + "HTTP: \(notHTTP.localizedDescription)) — an open port is not a "
                 + "connection",
             repair: "Find out what answers at http://127.0.0.1:8080: look at "
                 + "\(Self.lookAtADirectSite). " + again)
@@ -2566,6 +3222,129 @@ struct ClusterLifecycleCoordinatorTests {
         #expect(
             try await connect(wrong).message
                 == "the endpoint rejected the stored bearer token")
+    }
+
+    // MARK: A 403 is not a token matter in the observation or the plan either
+    //
+    // The registration already answered a 403 as something else that
+    // answered. The observation still read it as a token that was rejected,
+    // the plan's reason said so, and on an SSH site the registration then
+    // read the token from the site again and replaced the stored one, before
+    // it said that the endpoint had not proved its identity.
+
+    /// The live probe's sorting of the engine's 403 for a Host header that is
+    /// not on loopback, and of its 401.
+    private static let forbidden = HTTPClusterEndpointProbe.result(
+        forFailure: ClusterClient.ClientError.badResponse(
+            403, #"{"detail": "non-loopback Host header refused"}"#))
+    private static let unauthorized = HTTPClusterEndpointProbe.result(
+        forFailure: ClusterClient.ClientError.badResponse(
+            401, #"{"detail": "missing or invalid bearer token"}"#))
+
+    /// The observation and the plan. A 403 is a server that answered
+    /// (`serverHTTP` reads `authFailed`, and the forward is not asked for).
+    /// The token layer stays as it was: `present` for a stored token, and
+    /// `absent` for none. Only a 401 makes a stored token `rejected`.
+    @Test func aRefusalThatIsNotAboutTheTokenLeavesTheTokenLayerAsItWas() async throws {
+        func read(
+            _ name: String, _ answer: ClusterEndpointProbeResult, storedToken: String?
+        ) async throws -> ClusterLifecycleResult {
+            let harness = try makeHarness(
+                name, storedToken: storedToken, tunnel: .up(localPort: 8712),
+                endpoint: FakeEndpointProbe(always: answer))
+            await scriptHealthySite(harness)
+            try seedControllerJob(harness)
+            return try await harness.coordinator.plan(siteReference: "test-cluster")
+        }
+        func reason(
+            _ result: ClusterLifecycleResult, _ step: ClusterLifecycleStep
+        ) -> String {
+            result.plan.transitions.first { $0.step == step }?.reason ?? ""
+        }
+        let notVerified = "the endpoint's identity is not verified; "
+        let noRegistration = "; the site has no current saved registration"
+
+        let stored = try await read("forbidden-stored", Self.forbidden, storedToken: "t")
+        #expect(stored.observed.serverHTTP == .authFailed)
+        #expect(stored.observed.bearerToken == .present)
+        #expect(
+            reason(stored, .registerConnection)
+                == notVerified + "no bearer token has been accepted for this site"
+                + noRegistration)
+        #expect(
+            reason(stored, .tunnelOpen)
+                == "the forward on 127.0.0.1:8712 is up and the server answers behind it")
+
+        let none = try await read("forbidden-none", Self.forbidden, storedToken: nil)
+        #expect(none.observed.serverHTTP == .authFailed)
+        #expect(none.observed.bearerToken == .absent)
+        #expect(
+            reason(none, .registerConnection)
+                == notVerified + "no bearer token has been accepted for this site"
+                + noRegistration)
+
+        // A 401 for a token that was shown is the token that was rejected.
+        let refused = try await read("unauthorized-stored", Self.unauthorized, storedToken: "t")
+        #expect(refused.observed.serverHTTP == .authFailed)
+        #expect(refused.observed.bearerToken == .rejected)
+        #expect(
+            reason(refused, .registerConnection)
+                == notVerified + "the stored bearer token was rejected" + noRegistration)
+        let asked = try await read("unauthorized-none", Self.unauthorized, storedToken: nil)
+        #expect(asked.observed.bearerToken == .absent)
+
+        // A site reached directly, with a token stored: the plan's reason
+        // names the identity, and says nothing of the token.
+        let direct = try makeHarness(
+            "forbidden-direct", profile: Self.directProfile,
+            endpoint: FakeEndpointProbe(always: Self.forbidden))
+        try direct.secrets.store(Self.secretToken, forKey: "127.0.0.1:8080")
+        let directPlan = try await direct.coordinator.plan(siteReference: "test-cluster")
+        #expect(directPlan.observed.bearerToken == .present)
+        #expect(
+            reason(directPlan, .registerConnection)
+                == "the endpoint's identity is not verified; the site has no current "
+                + "saved registration")
+    }
+
+    /// The registration on an SSH site with a token stored. A 403 gives the
+    /// failure with what answered, and the token is not read from the site
+    /// again: the stored one is the one that was there. A 401 for the stored
+    /// token is still what makes the step read the site's token again.
+    @Test func aRefusalThatIsNotAboutTheTokenDoesNotReplaceTheStoredToken() async throws {
+        let older = "sk-AN-OLDER-TOKEN-17"
+        let harness = try makeHarness(
+            "forbidden-registration", storedToken: older, tunnel: .up(localPort: 8712),
+            endpoint: FakeEndpointProbe(always: Self.forbidden))
+        await scriptHealthySite(harness)
+        try seedControllerJob(harness)
+
+        let result = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: [],
+            entry: .connect)
+        try expectFailed(
+            result, harness, step: .registerConnection,
+            code: "registerConnectionFailed",
+            message: "the endpoint did not prove its identity (HTTP 403: non-loopback "
+                + "Host header refused) — an open port is not a connection",
+            repair: Self.findOutWhatAnswersBehindTheForward)
+        #expect(await harness.shell.callCount(containing: ".steerlab-token") == 0)
+        #expect(harness.secrets.token(forKey: "login.test:8080") == older)
+        // The forward was up and a server answered behind it: it was not
+        // opened again.
+        #expect(harness.tunnel.openCount == 0)
+
+        let refused = try makeHarness(
+            "unauthorized-registration", storedToken: older, tunnel: .up(localPort: 8712),
+            endpoint: FakeEndpointProbe(always: Self.unauthorized))
+        await scriptHealthySite(refused)
+        try seedControllerJob(refused)
+        let again = try await refused.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: [],
+            entry: .connect)
+        #expect(again.message == "the endpoint rejected the stored bearer token")
+        #expect(await refused.shell.callCount(containing: ".steerlab-token") == 1)
+        #expect(refused.secrets.token(forKey: "login.test:8080") == Self.secretToken)
     }
 
     /// A site reached directly, whose server asks for a token.

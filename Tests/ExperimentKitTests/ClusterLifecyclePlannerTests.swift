@@ -377,6 +377,47 @@ struct ClusterLifecyclePlannerTests {
         #expect(result.next?.reason.contains("does not answer behind it") == true)
     }
 
+    /// The forward step's reason, where the forward is up, by what answers
+    /// behind it. Something else that answers is not a server that does not
+    /// answer: the reason says what answered, and says nothing of repairing
+    /// the forward, which is not at fault. A refusal (HTTP 401 or 403) is a
+    /// server that answered, and the forward is not asked for at all.
+    @Test func theForwardStepsReasonSaysWhatAnswersBehindAForwardThatIsUp() {
+        let site = sshSite()
+        func forward(_ serverHTTP: ClusterServerHTTPObservation) -> ClusterLifecycleTransition? {
+            var observed = connectedState(site: site)
+            observed.serverHTTP = serverHTTP
+            return plan(observed).transitions.first { $0.step == .tunnelOpen }
+        }
+
+        let other = forward(.identityMismatch(reason: "HTTP 404: Not Found"))
+        #expect(
+            other?.reason
+                == "the forward on 127.0.0.1:8712 is up, and what answers behind it is not "
+                + "this site's server (HTTP 404: Not Found): the forward is checked first")
+        #expect(other?.isSatisfied == false)
+        #expect(other?.reason.contains("repair the forward") == false)
+        #expect(other?.reason.contains("does not answer") == false)
+
+        let silent = forward(.unreachable(reason: "no answer"))
+        #expect(
+            silent?.reason
+                == "the forward on 127.0.0.1:8712 is up but the server does not answer "
+                + "behind it — repair the forward")
+        #expect(silent?.isSatisfied == false)
+
+        for answered in [
+            ClusterServerHTTPObservation.authFailed,
+            .reachable(build: "steerlab-server 0.1.0", role: "controller", root: "/scratch"),
+        ] {
+            let up = forward(answered)
+            #expect(
+                up?.reason
+                    == "the forward on 127.0.0.1:8712 is up and the server answers behind it")
+            #expect(up?.isSatisfied == true)
+        }
+    }
+
     @Test func aRejectedTokenBlocksRegistrationAndSaysSo() {
         let site = sshSite()
         var observed = connectedState(site: site)

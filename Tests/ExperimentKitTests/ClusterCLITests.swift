@@ -2169,10 +2169,66 @@ struct ClusterCLIRunnerTests {
                         + "test-cluster` again."))
     }
 
+    /// `cluster tunnel open` for a forward it left as it is, because what
+    /// answers behind it is not this site's server. The forward is up, so
+    /// the state stays `ready`, exit 0, with the endpoint. It used to say
+    /// what answers only in its message. The envelope now carries an
+    /// advisory, as a sentence and as fields: the `serverHTTP` layer, a
+    /// warning, what answered, and the repair, which is `cluster connect`.
+    /// The text output prints it as it prints every advisory.
+    @Test func tunnelOpenAdvisesWhereSomethingElseAnswersBehindAForwardItLeft() async throws {
+        let left = "the forward on 127.0.0.1:8712 is this command line's own, and it points "
+            + "at c4-12:8080, where this site's server is now. What answers there is not "
+            + "this site's server (HTTP 404: Not Found). The forward was left as it is."
+        let harness = try makeHarness(
+            "tunnel-open-advisory", storedToken: Self.secretToken, tunnel: .up(localPort: 8712))
+        await scriptHealthySite(harness)
+        try seedControllerJob(harness)
+        harness.tunnel.cannotOpen = ClusterTunnelOpenOutcome(
+            observation: .up(localPort: 8712), message: left, changed: false,
+            notThisSitesServer: "HTTP 404: Not Found")
+
+        let outcome = await harness.runner.run(invocation(harness, .tunnelOpen))
+        #expect(outcome.exitCode == 0)
+        #expect(outcome.envelope.state == ClusterLifecycleState.ready.rawValue)
+        #expect(outcome.envelope.message == left)
+        #expect(outcome.envelope.endpoint == "http://127.0.0.1:8712")
+        #expect(!outcome.envelope.changed)
+        #expect(outcome.envelope.error == nil)
+        #expect(outcome.envelope.nextAction == nil)
+        #expect(outcome.envelope.retryAfterSeconds == nil)
+        let found = "what answers through the forward on 127.0.0.1:8712 is not this site's "
+            + "server (HTTP 404: Not Found)"
+        let repair = "Run `steerlab-cli cluster connect --site test-cluster`, which says "
+            + "what answered and where to look."
+        #expect(outcome.envelope.advisories == ["identityMismatch: \(found). \(repair)"])
+        #expect(
+            outcome.envelope.advisoryDetails
+                == [
+                    .init(
+                        layer: "serverHTTP", code: "identityMismatch", severity: "warning",
+                        message: found, repairAction: repair)
+                ])
+        let text = ClusterCLIRenderer.humanText(outcome.envelope)
+        #expect(text.contains("  ADVISORY: identityMismatch: \(found). \(repair)\n"))
+        let json = try outcome.envelope.jsonText()
+        #expect(json.contains(#""layer":"serverHTTP""#) || json.contains(#""layer" : "serverHTTP""#))
+
+        // A forward that was opened, with nothing said of what answers
+        // behind it, carries no advisory.
+        let opened = try makeHarness("tunnel-open-no-advisory", storedToken: Self.secretToken)
+        await scriptHealthySite(opened)
+        try seedControllerJob(opened)
+        let plain = await opened.runner.run(invocation(opened, .tunnelOpen))
+        #expect(plain.exitCode == 0)
+        #expect(plain.envelope.advisories == nil)
+        #expect(plain.envelope.advisoryDetails == nil)
+    }
+
     /// An SSH site with a token stored, behind whose forward something else
-    /// answers over HTTP. It used to be a wait for ever at the forward step.
-    /// It is the registration's failure, with what answered, under `ensure`
-    /// and under `connect`.
+    /// answers over HTTP. What shipped before 0.9.25 answered `planned`, exit
+    /// 0, at the forward step, on every repeat. It is the registration's
+    /// failure, with what answered, under `ensure` and under `connect`.
     @Test func anSSHSiteWithATokenStoredWhoseServerAnswersAsSomethingElseFails()
         async throws
     {
@@ -3806,6 +3862,75 @@ struct ClusterCLIRunnerTests {
         let failed = await dead.runner.run(
             invocation(dead, .controllerAdopt, jobID: "4242"))
         #expect(failed.envelope.error?.code == "controllerAdoptionUnverified")
+    }
+
+    /// A forward is up, and what answers through it is not this site's
+    /// server. Adopting would attach this site to it, so the adoption is
+    /// refused and nothing is recorded. The verb kept a sorting of its own
+    /// that never made this answer, so the refusal was never reached and the
+    /// job was recorded. It now reads the layer by the one sorting.
+    @Test func controllerAdoptRefusesWhereSomethingElseAnswersAtTheEndpoint() async throws {
+        func adopt(
+            _ name: String, _ answer: ClusterEndpointProbeResult
+        ) async throws -> (outcome: ClusterCLIOutcome, recorded: String?) {
+            let harness = try makeHarness(
+                name, storedToken: Self.secretToken, tunnel: .up(localPort: 8712),
+                probe: FakeCLIProbe(always: answer))
+            await scriptHealthySite(harness)
+            let outcome = await harness.runner.run(
+                invocation(harness, .controllerAdopt, jobID: "4242"))
+            return (outcome, harness.operationStore.lastControllerJobID(forSite: "test-cluster"))
+        }
+        func sorted(_ error: any Error) -> ClusterEndpointProbeResult {
+            HTTPClusterEndpointProbe.result(forFailure: error, token: Self.secretToken)
+        }
+
+        let other = try await adopt(
+            "adopt-something-else",
+            sorted(ClusterClient.ClientError.badResponse(404, #"{"detail":"Not Found"}"#)))
+        #expect(other.outcome.exitCode == 70)
+        #expect(other.outcome.envelope.error?.code == "controllerAdoptionUnverified")
+        #expect(
+            other.outcome.envelope.error?.reason
+                == "controller job 4242 could not be verified as this site's live "
+                + "controller (the endpoint answered with a different identity (HTTP 404: "
+                + "Not Found)) — it was NOT recorded")
+        #expect(other.recorded == nil)
+        // A 2xx that is not the engine's description is the same answer.
+        let page = try await adopt(
+            "adopt-a-page",
+            HTTPClusterEndpointProbe.result(
+                forDescription: try JSONDecoder().decode(
+                    ClusterCapabilities.self, from: Data(#"{"status": "ok"}"#.utf8))))
+        #expect(page.outcome.envelope.error?.code == "controllerAdoptionUnverified")
+        #expect(page.recorded == nil)
+
+        // What is not that answer is adopted as it was: a refusal is a
+        // server that answered, and a server that does not answer yet says
+        // nothing of whose the port is. The layer says which it was.
+        let adopted: [(String, ClusterEndpointProbeResult, String)] = [
+            (
+                "adopt-forbidden",
+                sorted(
+                    ClusterClient.ClientError.badResponse(
+                        403, #"{"detail": "non-loopback Host header refused"}"#)),
+                "authFailed"
+            ),
+            ("adopt-unauthorized", sorted(ClusterClient.ClientError.badResponse(401, "")),
+                "authFailed"),
+            ("adopt-gateway", sorted(ClusterClient.ClientError.badResponse(502, "Bad Gateway")),
+                "unreachable"),
+            ("adopt-silent", ClusterEndpointProbeResult(reachable: false), "unreachable"),
+        ]
+        for (name, answer, layer) in adopted {
+            let result = try await adopt(name, answer)
+            #expect(result.outcome.exitCode == 0, "\(name)")
+            #expect(result.recorded == "4242", "\(name)")
+            #expect(
+                result.outcome.envelope.layers?.first { $0.layer == "serverHTTP" }?.state
+                    == layer,
+                "\(name)")
+        }
     }
 
     @Test func controllerAdoptRecordsAVerifiedJobSoLaterCallsReconcileIt() async throws {

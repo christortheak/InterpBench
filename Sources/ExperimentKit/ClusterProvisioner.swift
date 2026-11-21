@@ -1313,13 +1313,23 @@ private final class ProvisionLineAccumulator: Sendable {
 
     /// Feed a chunk; returns the newly completed lines. `flushRemainder`
     /// additionally emits a trailing unterminated line (EOF).
+    ///
+    /// A line ends at the newline itself, the scalar, and one carriage
+    /// return that stands before it is dropped. The search used to be for
+    /// the Character `"\n"`, and Swift reads a carriage return and a newline
+    /// together as one Character that is not that one: output whose lines
+    /// end CR LF came back as a single line, and a carriage return at the
+    /// end of what a command printed took the next line into its own.
     func consume(_ chunk: String, flushRemainder: Bool = false) -> [String] {
         partial.withLock { text in
             text += chunk
             var lines: [String] = []
-            while let newline = text.firstIndex(of: "\n") {
-                lines.append(String(text[..<newline]))
-                text = String(text[text.index(after: newline)...])
+            while let newline = text.unicodeScalars.firstIndex(of: "\n") {
+                var line = String.UnicodeScalarView(text.unicodeScalars[..<newline])
+                if line.last == "\r" { line.removeLast() }
+                lines.append(String(line))
+                text = String(
+                    text.unicodeScalars[text.unicodeScalars.index(after: newline)...])
             }
             if flushRemainder, !text.isEmpty {
                 lines.append(text)

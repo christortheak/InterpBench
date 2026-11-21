@@ -227,6 +227,58 @@ struct ClusterTunnelControllerTests {
         #expect(await runner.calls(containing: "-O cancel").isEmpty)
     }
 
+    /// A refusal is a server answering through the forward, so the forward
+    /// is adopted behind an HTTP 401 and behind a 403 alike, with the live
+    /// probe's own sorting of each, whether a record names the forward or
+    /// not. The sentence says what happened: a refusal is not the engine's
+    /// description of itself, and "server identity verified" is kept for the
+    /// description.
+    @Test func aForwardIsAdoptedBehindARefusalAndTheSentenceSaysARefusal() async {
+        let refusals: [(Int, String)] = [
+            (401, #"{"detail": "missing or invalid bearer token"}"#),
+            (403, #"{"detail": "non-loopback Host header refused"}"#),
+        ]
+        for (code, body) in refusals {
+            for recorded in [true, false] {
+                let runner = ControllerStubRunner(busy: [8718])
+                let store = MemoryForwardStore()
+                if recorded {
+                    store.records[Self.identity] = ClusterTunnel.ForwardRecord(
+                        host: "login.test", proxyJump: nil, localPort: 8718,
+                        targetHost: "c4-15", remotePort: 8080)
+                }
+                let controller = makeController(
+                    runner: runner,
+                    probe: HTTPClusterEndpointProbe.result(
+                        forFailure: ClusterClient.ClientError.badResponse(code, body)),
+                    store: store)
+
+                let outcome = await controller.open(
+                    site: site(), targetHost: "c4-15", persistedPort: 8718)
+                #expect(outcome.observation == .up(localPort: 8718), "\(code) \(recorded)")
+                #expect(!outcome.changed)
+                // A refusal is a server that answered: nothing to advise.
+                #expect(outcome.notThisSitesServer == nil)
+                #expect(
+                    outcome.message
+                        == "adopted the existing forward on 127.0.0.1:8718 (a server "
+                        + "answers through it, and refuses a request made without a "
+                        + "token: HTTP \(code))")
+                #expect(await runner.calls(containing: "-O forward").isEmpty)
+                #expect(await runner.calls(containing: "-O cancel").isEmpty)
+            }
+        }
+
+        // The engine's description of itself is what verifies the identity.
+        let runner = ControllerStubRunner(busy: [8718])
+        let described = await makeController(runner: runner, store: MemoryForwardStore())
+            .open(site: site(), targetHost: "c4-15", persistedPort: 8718)
+        #expect(
+            described.message
+                == "adopted the existing forward on 127.0.0.1:8718 (server identity "
+                + "verified)")
+    }
+
     @Test func staleTargetRepairCancelsTheExactRecordedSpecThenReinstalls() async {
         let runner = ControllerStubRunner()
         await runner.setBusyPorts([8718])
@@ -467,14 +519,21 @@ struct ClusterTunnelControllerTests {
     // The app keeps its record until it closes the forward itself, so the
     // record can outlive the forward. It is believed only where the SSH
     // master for its host is alive, and where no other site's command-line
-    // record names the port. Otherwise the answer is the one for a listener
-    // no record names.
+    // record, with its own master alive, names the port. Otherwise the
+    // answer is the one for a listener no forward accounts for.
 
+    private static let findWhatListens =
+        "Find what listens on the port first (`lsof -nP -iTCP:8718 -sTCP:LISTEN`). Where "
+        + "it is an SSH session's forward, cancel that forward and leave the session open."
     private static let noRecordNames =
         "the listener on 127.0.0.1:8718 failed the server identity probe (no answer) and "
-        + "no SteerLab forward record names it. Find what listens on the port first "
-        + "(`lsof -nP -iTCP:8718 -sTCP:LISTEN`). Where it is an SSH session's forward, "
-        + "cancel that forward and leave the session open."
+        + "no SteerLab forward record names it. " + findWhatListens
+    /// The whole `ssh -O check` for a host: the control path the app and the
+    /// command line share, and the host. A check without the control path
+    /// asks another socket, and would call every master dead.
+    private static func masterCheck(_ host: String) -> [String] {
+        ["/usr/bin/ssh", "-o", "ControlPath=~/.ssh/steerlab-cm-%C", "-O", "check", host]
+    }
 
     /// A master that is not alive cannot hold the app's forward. The check is
     /// `ssh -O check` on the record's host, which asks the control socket on
@@ -496,12 +555,9 @@ struct ClusterTunnelControllerTests {
 
             #expect(outcome.appForward == nil)
             #expect(outcome.message == Self.noRecordNames)
-            // Nothing but the check was run, and it named the record's host.
-            let calls = await runner.recordedRunCalls()
-            #expect(calls.count == 1)
-            #expect(calls.first?.contains("-O") == true)
-            #expect(calls.first?.contains("check") == true)
-            #expect(calls.first?.last == held.host)
+            // Nothing but the check was run: the whole command, with the
+            // control path, for the record's host.
+            #expect(await runner.recordedRunCalls() == [Self.masterCheck(held.host)])
         }
 
         // The same record with its master alive is believed, after the same
@@ -513,20 +569,56 @@ struct ClusterTunnelControllerTests {
             appForwards: [appForward(targetHost: "c4-15")]
         ).open(site: site(), targetHost: "c4-15", persistedPort: 8718)
         #expect(believed.appForward == .awaitsItsServer)
-        let calls = await runner.recordedRunCalls()
-        #expect(calls.count == 1)
-        #expect(calls.first.map { Array($0.suffix(3)) } == ["-O", "check", "login.test"])
+        #expect(await runner.recordedRunCalls() == [Self.masterCheck("login.test")])
+        // The command is the one the app's own tunnel asks its master with.
+        #expect(
+            Self.masterCheck("login.test")
+                == [ClusterTunnel.sshExecutablePath] + ClusterTunnel.controlOptions
+                + ["-O", "check", "login.test"])
     }
 
-    /// Another site's command-line record names the port: that site's
-    /// forward is the likelier holder, and the app's record an old one. It
-    /// is passed over, and nothing is run at all.
-    @Test func anAppRecordOnAPortAnotherSitesRecordNamesIsPassedOver() async {
+    /// A host is asked once in one open, however many records name it: three
+    /// records of the app's on one host, and another site's command-line
+    /// record on the host an app record names.
+    @Test func aHostIsCheckedOnceHoweverManyRecordsNameIt() async {
+        let once = ControllerStubRunner(busy: [8718])
+        let three = await makeController(
+            runner: once, probe: Self.silent, store: MemoryForwardStore(),
+            appForwards: [
+                appForward(targetHost: "c4-11"), appForward(targetHost: "c4-15"),
+                appForward(targetHost: "c4-12"),
+            ]
+        ).open(site: site(), targetHost: "c4-15", persistedPort: 8718)
+        #expect(three.appForward == .awaitsItsServer)
+        #expect(await once.recordedRunCalls() == [Self.masterCheck("login.test")])
+
+        // The other site's record and the app's record name one host, whose
+        // master is not alive: one check answers for both.
+        let shared = ControllerStubRunner(busy: [8718])
+        await shared.setDeadMasters(["other.example.edu"])
+        let store = MemoryForwardStore()
+        store.records["ssh://other.example.edu:8080"] = ClusterTunnel.ForwardRecord(
+            host: "other.example.edu", proxyJump: nil, localPort: 8718,
+            targetHost: "localhost", remotePort: 8080)
+        let neither = await makeController(
+            runner: shared, probe: Self.silent, store: store,
+            appForwards: [appForward(host: "other.example.edu", targetHost: "localhost")]
+        ).open(site: site(), targetHost: "c4-15", persistedPort: 8718)
+        #expect(neither.appForward == nil)
+        #expect(await shared.recordedRunCalls() == [Self.masterCheck("other.example.edu")])
+    }
+
+    /// Another site's command-line record names the port, and its own SSH
+    /// master is alive: that site's forward is the likelier holder, and the
+    /// app's record an old one. The app's record is passed over without a
+    /// check of its own, and the message says whose record names the port.
+    /// It used to say that no record names it.
+    @Test func anAppRecordOnAPortAnotherSitesLiveRecordNamesIsPassedOver() async {
         let runner = ControllerStubRunner()
         await runner.setBusyPorts([8718])
         let store = MemoryForwardStore()
         store.records["ssh://other.example.edu:8080"] = ClusterTunnel.ForwardRecord(
-            host: "other.example.edu", proxyJump: nil, localPort: 8718,
+            host: "someone@other.example.edu", proxyJump: nil, localPort: 8718,
             targetHost: "localhost", remotePort: 8080)
         let controller = makeController(
             runner: runner, probe: Self.silent, store: store,
@@ -536,8 +628,19 @@ struct ClusterTunnelControllerTests {
             site: site(), targetHost: "c4-15", persistedPort: 8718)
 
         #expect(outcome.appForward == nil)
-        #expect(outcome.message == Self.noRecordNames)
-        #expect(await runner.recordedRunCalls().isEmpty)
+        let message = "the listener on 127.0.0.1:8718 failed the server identity probe (no "
+            + "answer), and the SteerLab forward record that names the port is another "
+            + "site's: this command line's forward to localhost:8080 through "
+            + "other.example.edu, whose SSH session is alive. That forward is the likely "
+            + "holder of the port, and it was left as it is."
+        #expect(outcome.message == message)
+        #expect(outcome.observation == .conflicted(localPort: 8718, reason: message))
+        // An account name is not part of where the forward points.
+        #expect(!outcome.message.contains("someone"))
+        // One check, of the other site's master. The app's host is not asked.
+        #expect(
+            await runner.recordedRunCalls()
+                == [Self.masterCheck("someone@other.example.edu")])
         // The other site's record is left as it is.
         #expect(store.records["ssh://other.example.edu:8080"]?.localPort == 8718)
 
@@ -551,6 +654,53 @@ struct ClusterTunnelControllerTests {
             appForwards: [appForward(targetHost: "c4-15")]
         ).open(site: site(), targetHost: "c4-15", persistedPort: 8718)
         #expect(believed.appForward == .awaitsItsServer)
+    }
+
+    /// The same record where its own master is not alive. Nothing clears a
+    /// command-line record when its master dies, so it can be an old one,
+    /// and it used to hide a true record of the app's for good. It does not
+    /// stand in the way: the app's record is believed. Where there is no
+    /// app record to believe, the message still says whose record names the
+    /// port, and that its forward is not what listens.
+    @Test func anotherSitesRecordWhoseMasterIsNotAliveDoesNotHideTheAppsRecord() async {
+        func stale() -> MemoryForwardStore {
+            let store = MemoryForwardStore()
+            store.records["ssh://other.example.edu:8080"] = ClusterTunnel.ForwardRecord(
+                host: "other.example.edu", proxyJump: nil, localPort: 8718,
+                targetHost: "localhost", remotePort: 8080)
+            return store
+        }
+
+        let runner = ControllerStubRunner(busy: [8718])
+        await runner.setDeadMasters(["other.example.edu"])
+        let believed = await makeController(
+            runner: runner, probe: Self.silent, store: stale(),
+            appForwards: [appForward(targetHost: "c4-15")]
+        ).open(site: site(), targetHost: "c4-15", persistedPort: 8718)
+        #expect(believed.appForward == .awaitsItsServer)
+        #expect(
+            await runner.recordedRunCalls()
+                == [Self.masterCheck("other.example.edu"), Self.masterCheck("login.test")])
+
+        // No app record: the listener is one no forward accounts for.
+        let alone = ControllerStubRunner(busy: [8718])
+        await alone.setDeadMasters(["other.example.edu"])
+        let store = stale()
+        let outcome = await makeController(
+            runner: alone, probe: Self.silent, store: store
+        ).open(site: site(), targetHost: "c4-15", persistedPort: 8718)
+        #expect(outcome.appForward == nil)
+        #expect(
+            outcome.message
+                == "the listener on 127.0.0.1:8718 failed the server identity probe (no "
+                + "answer), and the SteerLab forward record that names the port is another "
+                + "site's: this command line's forward to localhost:8080 through "
+                + "other.example.edu, whose SSH session is not alive, so that forward is "
+                + "not what listens. " + Self.findWhatListens)
+        #expect(await alone.calls(containing: "-O forward").isEmpty)
+        #expect(await alone.calls(containing: "-O cancel").isEmpty)
+        // The record is another site's, and is left as it is.
+        #expect(store.records["ssh://other.example.edu:8080"]?.localPort == 8718)
     }
 
     /// Of several records of the app's on the port, one that points at this
@@ -581,7 +731,8 @@ struct ClusterTunnelControllerTests {
     /// This command line's own forward, to where the controller is now, and
     /// what answers through it is not this site's server. Cancelling it and
     /// installing it again changes nothing, and every repeat used to do it
-    /// again. It is left as it is: three opens run no command at all.
+    /// again. It is left as it is: three opens run nothing but the check of
+    /// its master, which is alive.
     @Test func ourOwnForwardBehindWhichSomethingElseAnswersIsLeftAsItIs() async {
         let runner = ControllerStubRunner()
         await runner.setBusyPorts([8718])
@@ -604,8 +755,12 @@ struct ClusterTunnelControllerTests {
                     + "points at c4-15:8080, where this site's server is now. What "
                     + "answers there is not this site's server (HTTP 404: Not Found). The "
                     + "forward was left as it is.")
+            // What answered, for a caller that reports the forward alone.
+            #expect(outcome.notThisSitesServer == "HTTP 404: Not Found")
         }
-        #expect(await runner.recordedRunCalls().isEmpty)
+        #expect(
+            await runner.recordedRunCalls()
+                == Array(repeating: Self.masterCheck("login.test"), count: 3))
         #expect(store.records[Self.identity]?.targetHost == "c4-15")
 
         // Nothing answering at all is still repaired: cancel, then install.
@@ -615,8 +770,61 @@ struct ClusterTunnelControllerTests {
         let repaired = await makeController(runner: silent, probe: Self.silent, store: store)
             .open(site: site(), targetHost: "c4-15", persistedPort: 8718)
         #expect(repaired.changed)
+        #expect(repaired.notThisSitesServer == nil)
         #expect(await silent.calls(containing: "cancel").count == 1)
         #expect(await silent.calls(containing: "forward").count == 1)
+    }
+
+    /// This command line's own record is believed for that only where the
+    /// SSH master for its host is alive. Nothing clears a record when its
+    /// master dies, so the record can be an old one, with another listener
+    /// on the port since. Then the path is the repair: the cancel is tried,
+    /// fails, and says so. The answer used to be "this command line's own,
+    /// left as it is", and then a registration failure that pointed at the
+    /// site.
+    @Test func ourOwnRecordIsBelievedOnlyWhereItsMasterIsAlive() async {
+        func recorded() -> MemoryForwardStore {
+            let store = MemoryForwardStore()
+            store.records[Self.identity] = ClusterTunnel.ForwardRecord(
+                host: "login.test", proxyJump: nil, localPort: 8718, targetHost: "c4-15",
+                remotePort: 8080)
+            return store
+        }
+
+        // The cancel fails, as it does with no master to ask.
+        let runner = ControllerStubRunner(busy: [8718])
+        await runner.setDeadMasters(["login.test"])
+        await runner.setCancel(
+            exit: 255, stderr: "Control socket connect: No such file or directory",
+            freesPorts: false)
+        let store = recorded()
+        let outcome = await makeController(
+            runner: runner, probe: Self.somethingElse, store: store
+        ).open(site: site(), targetHost: "c4-15", persistedPort: 8718)
+        let reason = "could not cancel the stale forward on 127.0.0.1:8718: Control socket "
+            + "connect: No such file or directory"
+        #expect(outcome.observation == .conflicted(localPort: 8718, reason: reason))
+        #expect(outcome.message == reason)
+        #expect(outcome.notThisSitesServer == nil)
+        #expect(!outcome.message.contains("left as it is"))
+        let calls = await runner.recordedRunCalls()
+        #expect(calls.first == Self.masterCheck("login.test"))
+        #expect(await runner.calls(containing: "-O cancel").count == 1)
+        #expect(await runner.calls(containing: "-O forward").isEmpty)
+        // The record is kept: the forward was not cancelled.
+        #expect(store.records[Self.identity]?.localPort == 8718)
+
+        // Where the cancel goes through, the forward is installed again.
+        let repairing = ControllerStubRunner(busy: [8718])
+        await repairing.setDeadMasters(["login.test"])
+        await repairing.setCancel(exit: 0, freesPorts: true)
+        let repaired = await makeController(
+            runner: repairing, probe: Self.somethingElse, store: recorded()
+        ).open(site: site(), targetHost: "c4-15", persistedPort: 8718)
+        #expect(repaired.observation == .up(localPort: 8718))
+        #expect(repaired.changed)
+        #expect(await repairing.calls(containing: "-O cancel").count == 1)
+        #expect(await repairing.calls(containing: "-O forward").count == 1)
     }
 
     /// The same for the Mac app's forward that points at this site's server:
@@ -638,6 +846,7 @@ struct ClusterTunnelControllerTests {
                 == "the forward on 127.0.0.1:8718 is the Mac app's, and it points at "
                 + "c4-15:8080, where this site's server is now. What answers there is not "
                 + "this site's server (HTTP 404: Not Found). The forward was left as it is.")
+        #expect(outcome.notThisSitesServer == "HTTP 404: Not Found")
         #expect(await runner.calls(containing: "-O forward").isEmpty)
         #expect(await runner.calls(containing: "-O cancel").isEmpty)
     }

@@ -226,9 +226,10 @@ public actor ClusterLifecycleCoordinator {
                     // The forward step reported the forward good, and is
                     // asked for again because what answers behind the forward
                     // is not this site's server. Opening the forward again
-                    // cannot change that. The registration asks the endpoint
-                    // itself, with the token, and its answer is the one that
-                    // is true of this: a failure that says what answered.
+                    // cannot change that. The registration's answer is the
+                    // one that is true of this: a failure that says what
+                    // answered. It is made from what the observation kept,
+                    // and the endpoint is not asked again or shown a token.
                     step = onward
                     executed.insert(step)
                 } else {
@@ -238,8 +239,26 @@ public actor ClusterLifecycleCoordinator {
                     // repeat, and each repeat would spend another job for as
                     // long as the layer stays as it is. A person looks first.
                     if Self.spendsAJobOnEveryRun(step) {
+                        // The view of the site can be late: a queue that does
+                        // not show yet the job it has just taken, or a file a
+                        // compute node wrote that the login node does not
+                        // show yet. A read costs nothing, and a failure that
+                        // is not one costs a person's look, so the site is
+                        // read once more, after a short pause, before the
+                        // failure is given.
+                        let pause = lateViewPause
+                        if pause > .zero { try? await Task.sleep(for: pause) }
+                        observed = await observe(site: currentSite)
+                        plan = ClusterLifecyclePlanner.plan(
+                            site: currentSite.profile, observed: observed, target: target,
+                            permissions: permissions)
+                        guard let asked = plan.next, asked.step == step else {
+                            // The site now shows what the step did: the
+                            // invocation goes on as the plan says.
+                            continue
+                        }
                         stepFailure = askedForAgainAfterAJob(
-                            next, site: currentSite, observed: observed, record: record,
+                            asked, site: currentSite, observed: observed, record: record,
                             followedJobNote: followedJobNote)
                     } else {
                         stepStop = askedForAgain(next, site: currentSite, observed: observed)
@@ -537,10 +556,23 @@ public actor ClusterLifecycleCoordinator {
         step == .bootstrapApply || step == .controllerStart
     }
 
+    /// The most the site's second reading waits, where a step that spends a
+    /// job reported success and the site does not show its result.
+    static let longestLateViewPause = Duration.seconds(3)
+
+    /// How long to wait before that second reading: the cadence the
+    /// operations already poll a job at, and three seconds at most. The
+    /// cadence is the one pause this lifecycle has, and tests set it to zero.
+    private var lateViewPause: Duration {
+        min(operations.bootstrapPollDelay, Self.longestLateViewPause)
+    }
+
     /// The same sequence, for a step whose every run spends a job: a failure,
     /// not a wait.
     ///
-    /// The step reported success, and the site does not show its result. A
+    /// The step reported success, and the site does not show its result,
+    /// read twice: once after the step, and once more after a short pause
+    /// (`lateViewPause`), because the view of a site can be late. A
     /// repeat would run the step again, which is one more bootstrap job (or
     /// one more bootstrap on the SSH host), or one more controller job, for
     /// every repeat, for as long as the layer stays as it is. An interval
@@ -599,6 +631,16 @@ public actor ClusterLifecycleCoordinator {
         }
 
         var message = askedForAgainSentence(next, observed: observed, job: job)
+        if step == .controllerStart, case .absent = observed.controller {
+            // The queue was read twice after the submission and showed no
+            // job either time. A queue goes on showing a job that has ended
+            // for some minutes, so a job it does not show at all is more
+            // likely one it does not show yet than one that came and went.
+            // The message says so, and the repair's first sentence, to read
+            // the layer, is then the plain next thing to do.
+            message += "; the queue may not show "
+                + (record.controllerJobID.map { "job \($0)" } ?? "the job") + " yet"
+        }
         // The job the bootstrap step followed to success was not this
         // invocation's plan's: the answer still says whose result it is.
         // (The note is about the bootstrap, and is not said of a controller
@@ -1040,6 +1082,20 @@ public actor ClusterLifecycleCoordinator {
 
         case .registerConnection:
             record.note(step: step, status: .running, now: now())
+            // 0. The observation made before this step has already asked the
+            //    endpoint, and sorted what answered as not this site's server.
+            //    The step fails at once, with what the observation kept. A
+            //    token is for this site's server: none is read from the site
+            //    for such an endpoint, none is stored, and the step does not
+            //    ask the endpoint again, with a token or without one. The
+            //    same holds for a site reached directly.
+            if case .identityMismatch(let reason) = observed.serverHTTP {
+                let endpoint = ClusterLifecycleInspector.baseURL(
+                    for: site, tunnel: observed.tunnel)?.absoluteString
+                return somethingElseAnswers(
+                    at: endpoint ?? "the endpoint", said: reason, site: site,
+                    record: &record)
+            }
             // 1. Import the token (straight into the secret store — the value
             //    never touches this method).
             var importNote = ""
@@ -1118,16 +1174,9 @@ public actor ClusterLifecycleCoordinator {
                     // page from something else that holds the port. That
                     // does not change by waiting, so it is a failure, with
                     // what answered, and its repair says where to look.
-                    let message = "the endpoint did not prove its identity "
-                        + "(\(verification.detail ?? "no answer")) — an open port "
-                        + "is not a connection"
-                    record.note(step: step, status: .failed, message: message, now: now())
-                    return ExecutionOutcome(
-                        succeeded: false, changed: false, site: nil,
-                        failure: StepFailure(
-                            step: step, code: Self.failedCode(for: step), message: message,
-                            repair: "Find out what answers at \(endpoint): look at "
-                                + Self.whereTheServerIsLookedAt(site: site)))
+                    return somethingElseAnswers(
+                        at: endpoint, said: verification.detail, site: site,
+                        record: &record)
                 case .urlCannotBeUsed:
                     // The host name cannot be found, or the secure
                     // connection or its certificate was not accepted. Waiting
@@ -1206,6 +1255,26 @@ public actor ClusterLifecycleCoordinator {
         }
     }
 
+    /// The registration's failure where something answered at the endpoint
+    /// and it is not this site's server in working order. It has one
+    /// message, one code, and one repair, whether the registration's own
+    /// probe got the answer or the observation made before the step did.
+    private func somethingElseAnswers(
+        at endpoint: String, said: String?, site: ClusterSiteRecord,
+        record: inout ClusterOperationRecord
+    ) -> ExecutionOutcome {
+        let step = ClusterLifecycleStep.registerConnection
+        let message = "the endpoint did not prove its identity "
+            + "(\(said ?? "no answer")) — an open port is not a connection"
+        record.note(step: step, status: .failed, message: message, now: now())
+        return ExecutionOutcome(
+            succeeded: false, changed: false, site: nil,
+            failure: StepFailure(
+                step: step, code: Self.failedCode(for: step), message: message,
+                repair: "Find out what answers at \(endpoint): look at "
+                    + Self.whereTheServerIsLookedAt(site: site)))
+    }
+
     /// The server asks for a bearer token and this Mac has none to show it.
     ///
     /// A person has to act, so the state is the one for that
@@ -1270,9 +1339,10 @@ public actor ClusterLifecycleCoordinator {
     /// `text` with each of `files` named by its last path component where
     /// the text gives its whole path, and with the home folder, wherever
     /// else it stands, written `~`. A path is looked for as it is written
-    /// and as the system resolves it (`/private/var/…` for `/var/…`), and
-    /// the longest is replaced first, so that a file is not left as its
-    /// folder's name and its own.
+    /// and as the system resolves it, in both of the spellings macOS has
+    /// for a path under `/var`, `/tmp`, or `/etc` (`otherSpelling`). The
+    /// longest is replaced first, so that a file is not left as its folder's
+    /// name and its own, or as `/private` and its name.
     static func namingByLastComponent(_ text: String, files: [URL]) -> String {
         var names: [String: String] = [:]
         for file in files {
@@ -1281,6 +1351,7 @@ public actor ClusterLifecycleCoordinator {
                 file.path, file.standardizedFileURL.path, file.resolvingSymlinksInPath().path,
             ] where path.count > 1 {
                 names[path] = name
+                if let other = otherSpelling(of: path) { names[other] = name }
             }
         }
         var out = text
@@ -1290,6 +1361,24 @@ public actor ClusterLifecycleCoordinator {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         if home.count > 1 { out = out.replacingOccurrences(of: home, with: "~") }
         return out
+    }
+
+    /// The other spelling macOS has for a path under `/var`, `/tmp`, or
+    /// `/etc`, which are links into `/private`: `/private/var/…` for
+    /// `/var/…`, and the reverse. Nil for any other path.
+    ///
+    /// Foundation resolves the long spelling to the short one and never the
+    /// short one to the long, so resolving a path does not give both. An
+    /// error from the system may give either. Without the long one, a short
+    /// path in the list left `/private` in front of the file's name.
+    private static func otherSpelling(of path: String) -> String? {
+        let linked = ["/var/", "/tmp/", "/etc/"]
+        if linked.contains(where: { path.hasPrefix($0) }) { return "/private" + path }
+        let short = String(path.dropFirst("/private".count))
+        if path.hasPrefix("/private"), linked.contains(where: { short.hasPrefix($0) }) {
+            return short
+        }
+        return nil
     }
 
     /// What to look at where a site's server does not answer as itself: the

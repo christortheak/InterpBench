@@ -376,7 +376,12 @@ migration that rewrites frozen bytes.
     would otherwise make `logLineCount` one too many, and `logTruncated`
     true for a log of exactly 200 lines. The log's path is written for the
     site's shell as an environment file's is, so a workspace root that
-    begins `~/` and holds a space is found.
+    begins `~/` and holds a space is found. A line ends at its newline, and
+    one carriage return before the newline is not part of it. A log whose
+    lines end CR LF came back as one line, and a log whose last byte is a
+    carriage return, as a progress line with no newline yet leaves it, could
+    not be read. The same holds for every command this Mac runs for a
+    `cluster` verb, whose output is split into lines the same way.
   - **`--follow --json` is refused.** Following prints lines until it is
     interrupted, so it cannot be one document: the pair held a caller until
     the session ended and then gave it nothing to parse. It is now refused
@@ -684,8 +689,8 @@ migration that rewrites frozen bytes.
       command line has no verb that stores a token.
     - *An endpoint that does not answer.* At the registration, an endpoint at
       which nothing answers at the connection (refused, timed out, reset), or
-      whose gateway answers that the server behind it is not there yet (HTTP
-      502, HTTP 504, and a 503 that is not the engine's own), answers
+      at which what answers says to come back later (HTTP 408, 429, 502, and
+      504, and a 503 that is not the engine's own), answers
       `degraded` (exit 13) with `retryAfterSeconds` 15. The message says that
       the server did not answer and may still be starting, and the detail
       says where to look if a repeat keeps answering the same.
@@ -713,11 +718,17 @@ migration that rewrites frozen bytes.
     would spend another job. So the same sequence answers `failed` (exit 70)
     with `bootstrapApplyFailed` or `controllerStartFailed`, no
     `retryAfterSeconds`, and no `nextAction`, where it answered `planned`,
-    exit 0. For the bootstrap it is a job that ended with an ok verdict on a
-    site whose environment file still does not source. For the controller it
-    is a job that had left the queue when the site was observed again. The
-    message names the step, the job, the plan's reason, and the layer with
-    what it reads. The repair says to read the layer with `cluster status`
+    exit 0. Before the failure the site is read a second time, after a pause
+    of at most three seconds, because the view of a site can be late: a
+    queue may not show yet the job it has just taken, and a login node may
+    not show yet a file that a compute node wrote. Where the second reading
+    no longer asks for the step, the command goes on as the plan says. For
+    the bootstrap the failure is a job that ended with an ok verdict on a
+    site whose environment file does not source at either reading. For the
+    controller it is a job that the queue shows as ended, or does not show
+    at all, at both readings. Where the queue does not show it at all, the
+    message ends "the queue may not show job N yet". The message names the
+    step, the job, the plan's reason, and the layer with what it reads. The repair says to read the layer with `cluster status`
     first; that a repeat goes on without running the step where the layer now
     shows the step's result; and, where it does not, to find out why before
     a repeat, from the bootstrap job's log and status file or from `cluster
@@ -726,13 +737,20 @@ migration that rewrites frozen bytes.
     registration, an answer that is not the engine's description of itself,
     and that waiting does not change, answers `failed` (exit 70) with
     `registerConnectionFailed`, where it answered `planned`, exit 0. That is
-    any HTTP status other than 401, 502, and 504 (a 403 among them, with or
-    without a token stored), a 503 whose body is the engine's own
-    `{"detail": …}`, and a 2xx that is not the engine's description. The
-    message is the sentence it had, with what answered: the status and the
-    body on one line, or the engine's detail, which for a 503 says what is
-    not configured. A body that holds the token the probe sent, or has the
-    shape of a credential, is not quoted. The repair says where to look: for
+    any HTTP status other than 401, 408, 429, 502, and 504 (a 403 among
+    them, with or without a token stored), the engine's own 503, a 2xx that
+    is not the engine's description, an answer that is not HTTP, a redirect
+    that does not end or leads nowhere, and an answer that asks for a
+    sign-in. The engine's own 503 is a `{"detail": …}` body whose detail
+    names one of the engine's settings (`STEERLAB_…`). Any other 503 is the
+    wait. The message is the sentence it had, with what answered: the status
+    and the body on one line, or the engine's detail, which for a 503 says
+    what is not configured, and for the 403 of a peer that is not on
+    loopback says that the server has no authentication configured. A body
+    that holds the token the probe sent, or has the shape of a credential,
+    is not quoted, and a body that is not the engine's own kind is also not
+    quoted where it holds a `NAME=` whose name looks like a secret. The
+    repair says where to look: for
     a site whose controller is a job, `cluster status` and `cluster
     controller logs`; for another SSH site, `cluster status` and the server
     on the site; for a site reached directly, the URL in the site profile
@@ -746,19 +764,36 @@ migration that rewrites frozen bytes.
     a refusal for another reason (a peer that is not on loopback where the
     server authenticates nothing, a host header, a cross-site request), and
     a proxy's 403 is the proxy's. A 403 is now the failure above, with its
-    body.
-  - **On an SSH site with a token stored, something else answering behind
-    the forward is that failure, not a wait.** The observation turned every
-    answer that is neither the identity nor a refusal into `unreachable`
-    and dropped what answered. The plan then asked for the forward to be
-    repaired, the forward opened, the plan asked again, and the command
-    waited for ever, cancelling its forward and installing it again on every
-    repeat. The observation now keeps what answered (the `serverHTTP` layer
-    reads `identityMismatch (HTTP 404: Not Found)`). The forward step still
-    settles whose listener it is, and leaves a forward that is not at fault
-    as it is. The registration then runs and answers
-    `registerConnectionFailed` at `registerConnection`, as on a site reached
-    directly.
+    body. The observation and the plan follow the same rule: behind a 403
+    the `bearerToken` layer stays `present` or `absent` and reads `rejected`
+    only for a 401, the plan's reason does not say that the token was
+    rejected, and on an SSH site the stored token is not replaced from the
+    site. The forward step adopts a forward behind a 401 or a 403 as before.
+    Its sentence now says that a server answers through the forward and
+    refuses a request made without a token, and "server identity verified"
+    is kept for the engine's description of itself.
+  - **A 2xx proves the identity only where it is the engine's description.**
+    The probe took any JSON object in a 2xx answer for the engine's
+    description, so `{}` from something else at the endpoint proved the
+    identity, the endpoint was registered, and the site read `ready`. A 2xx
+    is now the description only where it carries `serverVersion` as a
+    string, which every released engine sends. Any other 2xx is something
+    else that answered: the failure above at the registration, and
+    `identityMismatch` in the `serverHTTP` layer.
+  - **On an SSH site, something else answering behind the forward is that
+    failure.** The observation turned every answer that is neither the
+    identity nor a refusal into `unreachable` and dropped what answered. The
+    plan then asked for the forward to be repaired, the forward step
+    cancelled the forward and installed it again, and the command answered
+    `planned`, exit 0, on every repeat. The observation now keeps what
+    answered (the `serverHTTP` layer reads `identityMismatch (HTTP 404: Not
+    Found)`). The forward step still settles whose listener it is, and
+    leaves a forward that is not at fault as it is. The registration step
+    then answers `registerConnectionFailed` at `registerConnection`, as on a
+    site reached directly, from what the observation got. It does not ask
+    such an endpoint again, reads no token from the site for it, and stores
+    none, so the answer is the same with a token stored or without one, and
+    whether or not the site's token can be read.
   - **A registration that could not be saved is a failure.** The last step
     saves the endpoint it verified. A save that failed was not noticed: the
     command said that the endpoint was registered and answered `ready`, and
@@ -777,7 +812,9 @@ migration that rewrites frozen bytes.
       closes the forward itself, so a record can outlive its forward. It is
       believed only where the SSH master for its host is alive (`ssh -O
       check`, which asks the control socket on this Mac) and no other site's
-      command-line record names the port.
+      command-line record whose own SSH master is alive names the port. This
+      command line's own record is believed, for a forward that is left as
+      it is, only where its master is alive too.
     - *The forward points at this site's server.* Where nothing answers
       through it, the server is most likely still starting: `ensure` and
       `connect` answer `degraded` (exit 13) with `retryAfterSeconds` 15, say
@@ -796,11 +833,18 @@ migration that rewrites frozen bytes.
       message no longer says "close whatever holds the port", because what
       holds such a port is usually an SSH session's forward. It says to find
       what listens on the port first, and, where it is an SSH session's
-      forward, to cancel that forward and leave the session open.
-    - *`cluster tunnel open`* keeps its state and exit code (`degraded`, 13)
-      with the same messages, and names the act in the app as its next
-      action where the forward points somewhere else. That answer has no
-      `retryAfterSeconds`: a person has to act, and waiting changes nothing.
+      forward, to cancel that forward and leave the session open. Where
+      another site's command-line record names the port, the message says
+      that, and where that forward points.
+    - *`cluster tunnel open`* answers a forward it could not open as before
+      (`degraded`, 13), with the same messages, and names the act in the app
+      as its next action where the forward points somewhere else. That
+      answer has no `retryAfterSeconds`: a person has to act, and waiting
+      changes nothing. A forward that is up and was left as it is, because
+      what answers behind it is not this site's server, is `ready` (exit 0),
+      and the envelope carries an advisory, in `advisories` and in
+      `advisoryDetails` (layer `serverHTTP`, code `identityMismatch`,
+      severity `warning`), whose repair is to run `cluster connect`.
     `ensure`, `connect`, and `tunnel open` never cancel the app's forward,
     and no answer of theirs tells anyone to close an SSH session or to end a
     process. `cluster tunnel close` and `cluster disconnect` do close the
@@ -818,11 +862,18 @@ migration that rewrites frozen bytes.
     verb changed: `cluster push`, `cluster bootstrap plan`, `cluster
     bootstrap apply`, `cluster validate`, `cluster controller start`,
     `cluster controller stop`, and `cluster tunnel open` answer as before,
-    apart from what their messages now add. `cluster tunnel open` still
+    apart from what their messages now add, and the advisory `cluster tunnel
+    open` carries for a forward it left as it is. `cluster tunnel open` still
     answers a forward it could not open as `degraded` (13) with no `error`,
     and `cluster bootstrap plan` still answers some refusals as `blocked`
     (64); under `ensure` and `connect` both are `failed` (70). `cluster
-    status`, `cluster plan`, and `cluster diagnose` are unchanged.
+    status`, `cluster plan`, and `cluster diagnose` keep their states and
+    exit codes. What their `serverHTTP` and `bearerToken` layers read for a
+    403, and for something else that answers, is in the items above.
+    `cluster controller adopt` refuses, with `controllerAdoptionUnverified`
+    as before, where a forward is up and what answers through it is not this
+    site's server. It kept a sorting of its own that never made that answer,
+    so the refusal was never reached and the job was recorded.
   - **If a script reads these.** `cluster ensure` and `cluster connect` exit
     70 with `state` `failed` where they exited 0 with `planned`, whenever a
     step ran and failed. A loop that repeats `ensure` until it answers
@@ -846,9 +897,12 @@ migration that rewrites frozen bytes.
     token": match `error.code`, which is the same. `cluster tunnel open` has
     no `retryAfterSeconds` where the Mac app's forward points somewhere
     else, and its message for a listener that no record names has new words
-    after "no SteerLab forward record names it". In the `layers` of every
+    after "no SteerLab forward record names it", and other words where
+    another site's command-line record names the port. In the `layers` of every
     verb that reports them, `serverHTTP` can now read `identityMismatch
-    (<what answered>)`, where it read `unreachable`.
+    (<what answered>)`, where it read `unreachable`, or `reachable` for a 2xx
+    that is not the engine's description. `bearerToken` reads `present`
+    behind a 403, where it read `rejected`.
 
 
 ## [0.9.24] — 2026-11-11

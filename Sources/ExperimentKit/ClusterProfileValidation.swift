@@ -679,7 +679,9 @@ extension ClusterCLIEnvelope {
         public var layer: String
         /// Stable id. For a profile-validation finding it is the engine's
         /// check name; for an environment-file finding it is the advisory's
-        /// own code, `environmentFileDrift` or `environmentFileKept`.
+        /// own code, `environmentFileDrift` or `environmentFileKept`; for a
+        /// forward behind which what answers is not this site's server it
+        /// is `identityMismatch`.
         public var code: String
         /// `warning` or `failure`.
         public var severity: String
