@@ -26,6 +26,12 @@ public struct ClusterTunnelOpenOutcome: Sendable, Equatable {
     /// The port is held by a forward the Mac app records as its own, and
     /// this is what that record says of it. Nil for every other outcome.
     public var appForward: AppForward?
+    /// The forward is up and was left as it is, and what answers behind it
+    /// is not this site's server: this is what answered. Nil for every
+    /// other outcome. The forward is not at fault, so the outcome is a
+    /// forward that is up, and a caller that reports the forward alone says
+    /// this beside it.
+    public var notThisSitesServer: String?
 
     /// What the Mac app's own forward record says of a listener that did not
     /// answer as a SteerLab server, and that no command-line record names.
@@ -80,7 +86,8 @@ public struct ClusterTunnelOpenOutcome: Sendable, Equatable {
     public init(
         observation: ClusterTunnelObservation, message: String,
         forwardIdentity: String? = nil, changed: Bool = false,
-        commandExitCode: Int32? = nil, appForward: AppForward? = nil
+        commandExitCode: Int32? = nil, appForward: AppForward? = nil,
+        notThisSitesServer: String? = nil
     ) {
         self.observation = observation
         self.message = message
@@ -88,6 +95,7 @@ public struct ClusterTunnelOpenOutcome: Sendable, Equatable {
         self.changed = changed
         self.commandExitCode = commandExitCode
         self.appForward = appForward
+        self.notThisSitesServer = notThisSitesServer
     }
 }
 
@@ -367,6 +375,13 @@ public struct SSHClusterTunnelController: ClusterTunnelControlling {
         return trimmed.split(separator: "@").last.map(String.init) ?? trimmed
     }
 
+    /// What a probe says answered, where it is not this site's server: the
+    /// words the observation keeps for the same answer.
+    private static func whatAnswered(_ probe: ClusterEndpointProbeResult) -> String {
+        probe.detail.flatMap { $0.isEmpty ? nil : $0 }
+            ?? "an answer that is not this site's server"
+    }
+
     /// Whether the SSH master for `host` is alive: `ssh -O check`, which asks
     /// the control socket on this Mac and makes no connection. The app's
     /// tunnel asks the same question the same way.
@@ -446,7 +461,8 @@ public struct SSHClusterTunnelController: ClusterTunnelControlling {
                         + "server\(said). The forward was left as it is.",
                     forwardIdentity: Self.forwardIdentity(
                         site: site, targetHost: targetHost, localPort: port),
-                    changed: false)
+                    changed: false,
+                    notThisSitesServer: Self.whatAnswered(probe))
             }
             let message = pointsHere + "The server behind it does not answer yet\(said). "
                 + "A repeat adopts the forward once the server answers."
@@ -558,7 +574,8 @@ public struct SSHClusterTunnelController: ClusterTunnelControlling {
                             + ". The forward was left as it is.",
                         forwardIdentity: Self.forwardIdentity(
                             site: site, targetHost: targetHost, localPort: persistedPort),
-                        changed: false)
+                        changed: false,
+                        notThisSitesServer: Self.whatAnswered(answer))
                 }
                 // Repair: cancel OUR forward by its exact recorded spec, then
                 // reinstall. A failed cancel with the listener still there is

@@ -2169,6 +2169,62 @@ struct ClusterCLIRunnerTests {
                         + "test-cluster` again."))
     }
 
+    /// `cluster tunnel open` for a forward it left as it is, because what
+    /// answers behind it is not this site's server. The forward is up, so
+    /// the state stays `ready`, exit 0, with the endpoint. It used to say
+    /// what answers only in its message. The envelope now carries an
+    /// advisory, as a sentence and as fields: the `serverHTTP` layer, a
+    /// warning, what answered, and the repair, which is `cluster connect`.
+    /// The text output prints it as it prints every advisory.
+    @Test func tunnelOpenAdvisesWhereSomethingElseAnswersBehindAForwardItLeft() async throws {
+        let left = "the forward on 127.0.0.1:8712 is this command line's own, and it points "
+            + "at c4-12:8080, where this site's server is now. What answers there is not "
+            + "this site's server (HTTP 404: Not Found). The forward was left as it is."
+        let harness = try makeHarness(
+            "tunnel-open-advisory", storedToken: Self.secretToken, tunnel: .up(localPort: 8712))
+        await scriptHealthySite(harness)
+        try seedControllerJob(harness)
+        harness.tunnel.cannotOpen = ClusterTunnelOpenOutcome(
+            observation: .up(localPort: 8712), message: left, changed: false,
+            notThisSitesServer: "HTTP 404: Not Found")
+
+        let outcome = await harness.runner.run(invocation(harness, .tunnelOpen))
+        #expect(outcome.exitCode == 0)
+        #expect(outcome.envelope.state == ClusterLifecycleState.ready.rawValue)
+        #expect(outcome.envelope.message == left)
+        #expect(outcome.envelope.endpoint == "http://127.0.0.1:8712")
+        #expect(!outcome.envelope.changed)
+        #expect(outcome.envelope.error == nil)
+        #expect(outcome.envelope.nextAction == nil)
+        #expect(outcome.envelope.retryAfterSeconds == nil)
+        let found = "what answers through the forward on 127.0.0.1:8712 is not this site's "
+            + "server (HTTP 404: Not Found)"
+        let repair = "Run `steerlab-cli cluster connect --site test-cluster`, which says "
+            + "what answered and where to look."
+        #expect(outcome.envelope.advisories == ["identityMismatch: \(found). \(repair)"])
+        #expect(
+            outcome.envelope.advisoryDetails
+                == [
+                    .init(
+                        layer: "serverHTTP", code: "identityMismatch", severity: "warning",
+                        message: found, repairAction: repair)
+                ])
+        let text = ClusterCLIRenderer.humanText(outcome.envelope)
+        #expect(text.contains("  ADVISORY: identityMismatch: \(found). \(repair)\n"))
+        let json = try outcome.envelope.jsonText()
+        #expect(json.contains(#""layer":"serverHTTP""#) || json.contains(#""layer" : "serverHTTP""#))
+
+        // A forward that was opened, with nothing said of what answers
+        // behind it, carries no advisory.
+        let opened = try makeHarness("tunnel-open-no-advisory", storedToken: Self.secretToken)
+        await scriptHealthySite(opened)
+        try seedControllerJob(opened)
+        let plain = await opened.runner.run(invocation(opened, .tunnelOpen))
+        #expect(plain.exitCode == 0)
+        #expect(plain.envelope.advisories == nil)
+        #expect(plain.envelope.advisoryDetails == nil)
+    }
+
     /// An SSH site with a token stored, behind whose forward something else
     /// answers over HTTP. It used to be a wait for ever at the forward step.
     /// It is the registration's failure, with what answered, under `ensure`

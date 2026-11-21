@@ -257,6 +257,8 @@ struct ClusterTunnelControllerTests {
                     site: site(), targetHost: "c4-15", persistedPort: 8718)
                 #expect(outcome.observation == .up(localPort: 8718), "\(code) \(recorded)")
                 #expect(!outcome.changed)
+                // A refusal is a server that answered: nothing to advise.
+                #expect(outcome.notThisSitesServer == nil)
                 #expect(
                     outcome.message
                         == "adopted the existing forward on 127.0.0.1:8718 (a server "
@@ -654,6 +656,8 @@ struct ClusterTunnelControllerTests {
                     + "points at c4-15:8080, where this site's server is now. What "
                     + "answers there is not this site's server (HTTP 404: Not Found). The "
                     + "forward was left as it is.")
+            // What answered, for a caller that reports the forward alone.
+            #expect(outcome.notThisSitesServer == "HTTP 404: Not Found")
         }
         #expect(await runner.recordedRunCalls().isEmpty)
         #expect(store.records[Self.identity]?.targetHost == "c4-15")
@@ -665,6 +669,7 @@ struct ClusterTunnelControllerTests {
         let repaired = await makeController(runner: silent, probe: Self.silent, store: store)
             .open(site: site(), targetHost: "c4-15", persistedPort: 8718)
         #expect(repaired.changed)
+        #expect(repaired.notThisSitesServer == nil)
         #expect(await silent.calls(containing: "cancel").count == 1)
         #expect(await silent.calls(containing: "forward").count == 1)
     }
@@ -688,6 +693,7 @@ struct ClusterTunnelControllerTests {
                 == "the forward on 127.0.0.1:8718 is the Mac app's, and it points at "
                 + "c4-15:8080, where this site's server is now. What answers there is not "
                 + "this site's server (HTTP 404: Not Found). The forward was left as it is.")
+        #expect(outcome.notThisSitesServer == "HTTP 404: Not Found")
         #expect(await runner.calls(containing: "-O forward").isEmpty)
         #expect(await runner.calls(containing: "-O cancel").isEmpty)
     }

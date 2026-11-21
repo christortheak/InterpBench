@@ -355,6 +355,43 @@ public struct ClusterCLIEnvelope: Encodable, Sendable, Equatable {
             ]
     }
 
+    /// The layer name a finding about what answers at the endpoint is
+    /// reported under.
+    static let serverHTTPLayer = "serverHTTP"
+
+    /// The code of the advisory for a forward that is up, behind which what
+    /// answers is not this site's server. It is the word the `serverHTTP`
+    /// layer reads for the same answer.
+    static let identityMismatchAdvisoryCode = "identityMismatch"
+
+    /// Raise the advisory for a forward that is up and was left as it is,
+    /// because what answers behind it is not this site's server. A verb that
+    /// reports the forward alone (`cluster tunnel open`) answers `ready`:
+    /// the forward is up. Without this the only word of what answers behind
+    /// it was in the message. The advisory is the sentence in `advisories`,
+    /// which the text output prints, and the same finding as fields in
+    /// `advisoryDetails`: the layer, the code, what answered, and the
+    /// repair, which is the verb that says what answered and where to look.
+    mutating func attach(
+        notThisSitesServer answered: String, behindTheForwardOn port: Int?, siteID: String
+    ) {
+        let message = "what answers through the forward"
+            + (port.map { " on 127.0.0.1:\($0)" } ?? "")
+            + " is not this site's server (\(answered))"
+        let repair = "Run `steerlab-cli cluster connect --site \(siteID)`, which says what "
+            + "answered and where to look."
+        advisories =
+            (advisories ?? []) + ["\(Self.identityMismatchAdvisoryCode): \(message). \(repair)"]
+        advisoryDetails =
+            (advisoryDetails ?? [])
+            + [
+                Advisory(
+                    layer: Self.serverHTTPLayer, code: Self.identityMismatchAdvisoryCode,
+                    severity: ClusterProfileValidationFinding.Severity.warning.rawValue,
+                    message: message, repairAction: repair)
+            ]
+    }
+
     /// Attach `bootstrap.sh`'s own step ledger, in the script's order.
     public mutating func attach(bootstrapReport report: BootstrapReport?) {
         guard let report, !report.steps.isEmpty else { return }

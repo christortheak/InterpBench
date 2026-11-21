@@ -1743,6 +1743,15 @@ public struct ClusterCLIRunner: Sendable {
                 .absoluteString
         }
         if !isUp { envelope.retryAfterSeconds = 15 }
+        if isUp, let answered = outcome.notThisSitesServer {
+            // The forward is up, so the state stays `ready`. What answers
+            // behind it is not this site's server, and the forward was left
+            // as it is: an advisory says so, with the verb that says what
+            // answered and where to look.
+            envelope.attach(
+                notThisSitesServer: answered,
+                behindTheForwardOn: outcome.observation.localPort, siteID: site.id)
+        }
         if let act = outcome.appForward?.actInTheApp {
             // The port is the Mac app's, and its forward points somewhere
             // else. The state and the exit code are the ones this verb gives
