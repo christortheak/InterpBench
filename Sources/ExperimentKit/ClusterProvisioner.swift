@@ -3276,13 +3276,18 @@ public final class ClusterProvisioner {
     /// 255, scheduler down) means the probe itself failed (say nothing about
     /// the job rather than guessing).
     ///
-    /// The first line of a clean answer is the queue's only where it begins
-    /// with a state word: letters and underscores, as every scheduler state
-    /// is written. A line that is not (a login banner, a notice that `ssh`
-    /// or a wrapper printed before the queue's answer) says nothing about
-    /// the job, and is a probe that failed. Since a word this build does
-    /// not know is read as a job that is still there, such a line was read
-    /// as a job to wait for, and `controller stop` recorded a stop over it.
+    /// A line of a clean answer is the queue's only where it has the shape
+    /// the format asks for: a state word (letters and underscores, as every
+    /// scheduler state is written), then the separator. The first such line
+    /// is the answer. A line that is not (a login banner, a notice that
+    /// `ssh` or a wrapper printed, on either stream) says nothing about the
+    /// job, and is passed over. The first line was taken as the state,
+    /// whatever it held, and since a word this build does not know is read
+    /// as a job that is still there, a banner was a job to wait for, and
+    /// `controller stop` recorded a stop over it. An answer with lines and
+    /// no such line is not a queue that does not show the job, which would
+    /// license a submission: it is one that could not be read
+    /// (`unreadable`, with the first of those lines to show).
     nonisolated static func parseControllerJobProbe(
         exitCode: Int32, lines: [String]
     ) -> ControllerJobProbe {
@@ -3290,17 +3295,22 @@ public final class ClusterProvisioner {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if exitCode == 0 {
             guard !text.isEmpty else { return .absent }
-            let first = text.split(separator: "\n").first.map(String.init) ?? text
-            let parts = first.split(
-                separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
-            let state = parts.first
-                .map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
-            let reason = parts.count > 1
-                ? String(parts[1]).trimmingCharacters(in: .whitespaces) : ""
-            let word = state.uppercased()
-            guard word.range(of: #"^[A-Z][A-Z_]*$"#, options: .regularExpression) != nil
-            else { return .unavailable }
-            return .state(word, reason: reason)
+            var firstOther: String?
+            for line in text.split(separator: "\n") {
+                let parts = line.split(
+                    separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
+                if parts.count == 2 {
+                    let word = String(parts[0]).trimmingCharacters(in: .whitespaces)
+                        .uppercased()
+                    if word.range(of: #"^[A-Z][A-Z_]*$"#, options: .regularExpression) != nil {
+                        return .state(
+                            word, reason: String(parts[1]).trimmingCharacters(in: .whitespaces))
+                    }
+                }
+                let other = String(line).trimmingCharacters(in: .whitespaces)
+                if firstOther == nil, !other.isEmpty { firstOther = other }
+            }
+            return .unreadable(line: String((firstOther ?? "").prefix(120)))
         }
         if text.localizedCaseInsensitiveContains("invalid job id") {
             return .absent
@@ -3393,6 +3403,10 @@ public final class ClusterProvisioner {
             return "the controller job \(jobID)'s queue state could not be checked "
                 + "(the squeue probe failed) — inspect it yourself with: "
                 + "squeue -j \(jobID)."
+        case .unreadable(let line):
+            return "the controller job \(jobID)'s queue state could not be read "
+                + "(squeue's answer holds no line that gives a job's state; it "
+                + "begins: \(line)) — inspect it yourself with: squeue -j \(jobID)."
         }
     }
 }
@@ -3408,4 +3422,8 @@ public enum ControllerJobProbe: Equatable, Sendable {
     case absent
     /// The probe itself failed — nothing can honestly be said about the job.
     case unavailable
+    /// squeue ended with zero, and what came back holds no line that gives a
+    /// job's state: `line` is the first line it does hold, cut to 120
+    /// characters. Nothing can be said about the job from it either.
+    case unreadable(line: String)
 }

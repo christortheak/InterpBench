@@ -3210,7 +3210,7 @@ public struct ClusterProvisioningOperations: Sendable {
             if endingStates.contains(state) { return .ending(state: state) }
             return endStates.contains(state) ? .ended(state: state) : .live(state: state)
         case .absent: return .absent
-        case .unavailable: return .unread
+        case .unavailable, .unreadable: return .unread
         }
     }
 
@@ -3406,6 +3406,14 @@ public struct ClusterProvisioningOperations: Sendable {
             return .unknown(
                 reason: "the scheduler probe failed, so the job's state is unknown — "
                     + "an unproven death never licenses a resubmit")
+        case .unreadable(let line):
+            // What came back is shown: a site whose login script prints a
+            // line on every command gets this answer on every repeat, and
+            // the line is what says why.
+            return .unknown(
+                reason: "the queue's answer holds no line that gives the job's state "
+                    + "(it begins: \(line)), so the job's state is unknown — an "
+                    + "unproven death never licenses a resubmit")
         }
     }
 
@@ -3429,11 +3437,15 @@ public struct ClusterProvisioningOperations: Sendable {
     /// `-`, with `/` between the names of a path. The engine accepts a path
     /// for its own cancel command (`STEERLAB_SLURM_SCANCEL`), so a profile
     /// that declares one is a profile the engine works with. A word with a
-    /// space, a quote, or anything a shell reads is not run.
+    /// space, a quote, a line end, or anything a shell reads is not run,
+    /// and neither is one that begins with `-`: the command is handed to
+    /// `ssh` after the host, and `ssh` on this Mac reads a word that begins
+    /// that way as an option of its own, so nothing would run on the site
+    /// and the stop could still be answered as a cancellation.
     static func isOneExecutable(_ command: String) -> Bool {
         command.range(
-            of: #"^/?[A-Za-z0-9_.+-]+(/[A-Za-z0-9_.+-]+)*$"#, options: .regularExpression)
-            != nil
+            of: #"\A/?[A-Za-z0-9_.+][A-Za-z0-9_.+-]*(/[A-Za-z0-9_.+-]+)*\z"#,
+            options: .regularExpression) != nil
     }
 
     /// Stop a controller job. Narrowly typed, like every other remote step —

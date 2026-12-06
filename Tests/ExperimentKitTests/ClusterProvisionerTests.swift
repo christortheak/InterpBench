@@ -1470,18 +1470,38 @@ struct ClusterProvisionerTests {
         #expect(
             ClusterProvisioner.parseControllerJobProbe(exitCode: 0, lines: ["running|None"])
                 == .state("RUNNING", reason: "None"))
-        // A first line that is not a state word is not the queue's answer
-        // about the job: a banner or a notice printed before it, or an
-        // empty state. The probe failed, and nothing is said of the job.
-        for lines in [
-            ["Last login: Mon from 10.0.0.1", "RUNNING|None"],
-            ["** maintenance on the 3rd **|see the site's page"],
-            ["squeue 23.02|None"], ["|Resources"], ["4242 RUNNING"],
+        // A line that is not a state word and the separator is not the
+        // queue's: a banner or a notice printed in front of the answer, on
+        // either stream. It is passed over, and the first line of the
+        // queue's shape is the answer.
+        for (lines, state, reason) in [
+            (["Last login: Mon from 10.0.0.1", "RUNNING|None"], "RUNNING", "None"),
+            (["Welcome", "", "PENDING|Priority", "RUNNING|None"], "PENDING", "Priority"),
+            (["bash: warning: setlocale: LC_ALL", "FAILED|NonZeroExitCode"], "FAILED",
+                "NonZeroExitCode"),
         ] {
             #expect(
                 ClusterProvisioner.parseControllerJobProbe(exitCode: 0, lines: lines)
-                    == .unavailable, "\(lines)")
+                    == .state(state, reason: reason), "\(lines)")
         }
+        // An answer with lines and none of the queue's shape says nothing
+        // of the job: it is not a queue that does not show the job. That
+        // is so for one word with no separator too, which the pattern for
+        // a state alone would take for a state.
+        for lines in [
+            ["** maintenance on the 3rd **|see the site's page"],
+            ["squeue 23.02|None"], ["|Resources"], ["4242 RUNNING"], ["Welcome"],
+            ["NOTICE"], ["RUNNING"], ["Authorized_use_only"],
+        ] {
+            #expect(
+                ClusterProvisioner.parseControllerJobProbe(exitCode: 0, lines: lines)
+                    == .unreadable(line: lines[0]), "\(lines)")
+        }
+        // The line that is shown is the first one, cut to 120 characters.
+        let long = String(repeating: "x", count: 300)
+        #expect(
+            ClusterProvisioner.parseControllerJobProbe(exitCode: 0, lines: ["", long, "more"])
+                == .unreadable(line: String(repeating: "x", count: 120)))
         // Aged-out job id is an ANSWER (absent), not a failed probe.
         #expect(
             ClusterProvisioner.parseControllerJobProbe(

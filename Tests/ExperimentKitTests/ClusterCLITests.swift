@@ -3715,7 +3715,7 @@ struct ClusterCLIRunnerTests {
         // One executable, never a shell string: nothing is run.
         for (index, words) in [
             "scancel; touch /tmp/x", "scancel --signal=KILL", "$(touch /tmp/x)",
-            "/opt/site/bin/", "bin//scancel", "'scancel'",
+            "/opt/site/bin/", "bin//scancel", "'scancel'", "-oProxyCommand",
         ].enumerated() {
             let unsafe = try makeHarness(
                 "stop-unsafe-cancel-\(index)", profile: profile(cancel: words))
@@ -3741,6 +3741,11 @@ struct ClusterCLIRunnerTests {
             ("/usr/bin/scancel", true), ("bin/scancel", true), ("g++", true),
             ("", false), ("/", false), ("scancel ", false), ("a b", false),
             ("scancel\nrm", false), ("~/bin/scancel", false), ("$HOME/scancel", false),
+            // A line end after the word, which `$` in a pattern lets by.
+            ("scancel\n", false),
+            // A word `ssh` on this Mac would read as its own option.
+            ("-oProxyCommand", false), ("-E/tmp/x", false), ("-v", false),
+            ("/-x/scancel", false), ("site-cancel", true), ("/opt/x-y/scancel", true),
         ] {
             #expect(ClusterProvisioningOperations.isOneExecutable(words) == isOne, "\(words)")
         }
@@ -5965,17 +5970,30 @@ struct ClusterCLIRunnerTests {
     /// `controller stop` takes the lock before it reads which job to stop,
     /// so with nothing recorded it is refused too, where it answered
     /// "nothing to stop" beside an operation that was about to record one.
-    /// A line in front of the queue's answer that is not a state word (a
-    /// login banner) is not the queue's answer. Read as a word this build
-    /// does not know, it was a job to wait for, and a stop over it was
-    /// recorded as having ended a job that was there. It is a queue that
-    /// could not be read: no job is submitted, and no stop is recorded.
+    /// A line in the queue's answer that is not a state word and the
+    /// separator (a login banner) is not the queue's. Read as a word this
+    /// build does not know, it was a job to wait for, and a stop over it
+    /// was recorded as having ended a job that was there. In front of the
+    /// queue's own line it is passed over. Alone, it is a queue that could
+    /// not be read: no job is submitted, no stop is recorded, and the
+    /// answer shows the line.
     @Test func aLineThatIsNotAStateWordIsAQueueThatWasNotRead() async throws {
+        // In front of the answer: the answer is read.
+        let noisy = try makeHarness("queue-banner-and-answer")
+        await scriptHealthySite(noisy)
+        await noisy.shell.on(
+            "squeue", exit: 0, lines: ["Last login: Mon from 10.0.0.1", "PENDING|Priority"])
+        try seedControllerJob(noisy)
+        let read = await noisy.runner.run(invocation(noisy, .controllerStatus))
+        #expect(read.exitCode == 12)
+        #expect(read.envelope.schedulerState == "PENDING")
+        #expect(read.envelope.schedulerReason == "Priority")
+
+        // Alone, and one word, which the pattern for a state would take.
         let harness = try makeHarness("queue-banner")
         await scriptHealthySite(harness)
         await harness.shell.on("serverd.host", exit: 1)
-        await harness.shell.on(
-            "squeue", exit: 0, lines: ["Last login: Mon from 10.0.0.1", "RUNNING|None"])
+        await harness.shell.on("squeue", exit: 0, lines: ["Welcome"])
         await harness.shell.on("scancel", exit: 0, lines: [])
         await harness.shell.on("&& sbatch ", exit: 0, lines: ["Submitted batch job 5151"])
         try seedControllerJob(harness)
@@ -5984,6 +6002,10 @@ struct ClusterCLIRunnerTests {
         #expect(status.exitCode == 13)
         #expect(status.envelope.schedulerState == nil)
         #expect(status.envelope.schedulerReason == nil)
+        #expect(
+            ClusterCLIRenderer.humanText(status.envelope).contains(
+                "the queue's answer holds no line that gives the job's state (it begins: "
+                    + "Welcome)"))
         let ensured = await harness.runner.run(
             invocation(harness, .ensure, permissions: .allMutations))
         #expect(ensured.exitCode == 13)
