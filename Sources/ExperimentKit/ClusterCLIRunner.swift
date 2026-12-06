@@ -1797,18 +1797,6 @@ public struct ClusterCLIRunner: Sendable {
                 outcome.message = "controller job \(jobID) had already ended (\(state)) "
                     + "before the stop; nothing was cancelled"
             }
-        case .absent:
-            // Almost always a job that ended some time ago. A queue that is
-            // late in showing a job just submitted reads the same, and the
-            // stop did end such a job, so the sentence says only what was
-            // read, and not that nothing was cancelled.
-            if outcome.succeeded {
-                foundNothingToEnd = true
-                outcome.message = "the queue did not show controller job \(jobID) "
-                    + "before the stop, which is a job that has ended or one the "
-                    + "queue does not show yet; these records do not say that the "
-                    + "stop ended it"
-            }
         case .ending(let word):
             // The job's run was over before the stop, which is also how a
             // job that ended on its own looks for a moment: the stop
@@ -1828,12 +1816,20 @@ public struct ClusterCLIRunner: Sendable {
                 outcome.message += "The queue does not show how the job ended after "
                     + "the stop. " + ensureJudges
             }
-        case .unread:
+        case .unread, .absent:
             // The reading before the stop does not say whether the job was
-            // there to end. The queue is read once more, after the stop, and
-            // what it shows then is what is recorded.
+            // there to end: the queue could not be read, or did not show the
+            // job. A queue that does not show the job is almost always one
+            // that has forgotten a job that ended some time ago, and a queue
+            // that is late in showing a job just submitted reads the same,
+            // and the stop did end such a job. So the queue is read once
+            // more, after the stop, and what it shows then is what is
+            // recorded.
             guard outcome.succeeded else { break }
-            let why = "the queue could not be read before the stop"
+            let wasNotShown = before == .absent
+            let why = wasNotShown
+                ? "the queue did not show the job before the stop"
+                : "the queue could not be read before the stop"
             let after = await operations.controllerQueueReading(
                 site: site.profile, configuration: configuration, jobID: jobID)
             switch after {
@@ -1845,12 +1841,25 @@ public struct ClusterCLIRunner: Sendable {
                 // some other way, so the stop did not end it.
                 endState = state
                 foundNothingToEnd = true
-                outcome.message = "\(why), and it shows controller job \(jobID) as "
-                    + "\(state) after it; a job that a stop ends reads "
-                    + "\(Self.cancelledState), so nothing was cancelled"
+                outcome.message = (wasNotShown
+                    ? "the queue did not show controller job \(jobID) before the "
+                        + "stop, and it shows the job as \(state) after it"
+                    : "\(why), and it shows controller job \(jobID) as \(state) "
+                        + "after it")
+                    + "; a job that a stop ends reads \(Self.cancelledState), so "
+                    + "nothing was cancelled"
             case .live:
                 // Still there after the stop was sent: it was there to end.
                 wasThereToEnd = true
+            case .absent where wasNotShown, .unread where wasNotShown:
+                // Neither reading shows the job. The sentence says only what
+                // was read, and not that nothing was cancelled.
+                foundNothingToEnd = true
+                outcome.message = "the queue did not show controller job \(jobID) "
+                    + "before the stop"
+                    + (after == .absent ? " or after it" : ", and could not be read after it")
+                    + ", which is a job that has ended or one the queue does not "
+                    + "show yet; these records do not say that the stop ended it"
             case .ending, .absent, .unread, .notApplicable:
                 outcome.message += "; \(why), and it does not show how the job ended "
                     + "after it, so these records do not say that the stop ended the "

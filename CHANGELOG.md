@@ -816,13 +816,16 @@ migration that rewrites frozen bytes.
       "controller job <job> had already ended (<state>) before the stop;
       nothing was cancelled", records how it ended, and does not make
       `ensure` start another after a job that ended on its own. A stop over
-      a job the queue does not show says that, and records no stop. A stop
+      a job the queue does not show reads the queue once more after the
+      stop, and where it does not show the job then either, says that, and
+      records no stop. A stop
       over a job the queue shows as `COMPLETING` or `STAGE_OUT` (a burst
       buffer's stage-out, which starts when the job completes) answers
       "controller job <job> was already ending (<word>) before the stop;
       nothing was cancelled", and the queue is read once more after the
       stop for how the job ended. Where the queue could not be read before
-      the stop, it is read once more after it: a job it shows as
+      the stop, or did not show the job, it is read once more after it: a
+      job it shows as
       `CANCELLED` is "cancelled controller job <job>; …", and one it shows
       under another end word is "…; a job that a stop ends reads CANCELLED,
       so nothing was cancelled". Every answer that says nothing was

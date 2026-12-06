@@ -3013,9 +3013,9 @@ struct ClusterCLIRunnerTests {
         let late = await harness.runner.run(invocation(harness, .controllerStop))
         #expect(
             late.envelope.message
-                == "the queue did not show controller job 4242 before the stop, which is "
-                + "a job that has ended or one the queue does not show yet; these "
-                + "records do not say that the stop ended it")
+                == "the queue did not show controller job 4242 before the stop or after "
+                + "it, which is a job that has ended or one the queue does not show yet; "
+                + "these records do not say that the stop ended it")
         #expect(!late.envelope.changed)
         #expect(late.envelope.schedulerState == nil)
         #expect(
@@ -3074,6 +3074,7 @@ struct ClusterCLIRunnerTests {
                 + "was cancelled. "
         }
         let wasUnread = "; the queue could not be read before the stop"
+        let wasNotShown = "; the queue did not show the job before the stop"
         // Nothing is promised of `ensure`, which reads the queue itself, and
         // nobody is told to start a controller.
         let ensureJudges = "`cluster ensure` judges the job by what the queue shows of "
@@ -3108,15 +3109,51 @@ struct ClusterCLIRunnerTests {
                     + "stop; nothing was cancelled",
                 changed: false, reads: 1, isFollowed: true),
             // Not in the queue before the stop: a job that has ended, or one
-            // the queue does not show yet. The answer says what was read,
+            // the queue does not show yet. The queue is read once more after
+            // the stop, as for a queue that could not be read. Where it does
+            // not show the job then either, the answer says what was read,
             // and not that nothing was cancelled, and no stop is recorded.
             Case(
                 name: "not shown", before: nothing, after: nothing,
                 stoppedHere: false, endState: nil,
+                message: "the queue did not show controller job 4242 before the stop "
+                    + "or after it, which is a job that has ended or one the queue "
+                    + "does not show yet; these records do not say that the stop "
+                    + "ended it",
+                changed: false, reads: 2, isFollowed: false),
+            Case(
+                name: "not shown, then unread", before: nothing, after: unread,
+                stoppedHere: false, endState: nil,
                 message: "the queue did not show controller job 4242 before the stop, "
-                    + "which is a job that has ended or one the queue does not show "
-                    + "yet; these records do not say that the stop ended it",
-                changed: false, reads: 1, isFollowed: false),
+                    + "and could not be read after it, which is a job that has ended "
+                    + "or one the queue does not show yet; these records do not say "
+                    + "that the stop ended it",
+                changed: false, reads: 2, isFollowed: false),
+            // A queue that was late in showing the job shows, after the
+            // stop, what the stop did.
+            Case(
+                name: "not shown, then cancelled", before: nothing,
+                after: shows("CANCELLED|None"), stoppedHere: false, endState: "CANCELLED",
+                message: cancelled + wasNotShown
+                    + ", and it shows the job as CANCELLED after it",
+                reads: 2, isFollowed: true),
+            Case(
+                name: "not shown, then failed", before: nothing,
+                after: shows("FAILED|NonZeroExitCode"), stoppedHere: false,
+                endState: "FAILED",
+                message: "the queue did not show controller job 4242 before the stop, "
+                    + "and it shows the job as FAILED after it; a job that a stop ends "
+                    + "reads CANCELLED, so nothing was cancelled",
+                changed: false, reads: 2, isFollowed: false),
+            Case(
+                name: "not shown, then running", before: nothing,
+                after: shows("RUNNING|None"), stoppedHere: true, endState: nil,
+                message: cancelled, reads: 2, isFollowed: true),
+            Case(
+                name: "not shown, then ending", before: nothing,
+                after: shows("COMPLETING|None"), stoppedHere: false, endState: nil,
+                message: cancelled + wasNotShown + notRecorded, reads: 2,
+                isFollowed: false),
             // On its way out, which is how a job that ended on its own looks
             // for a moment. What it shows afterwards is what is recorded.
             Case(
