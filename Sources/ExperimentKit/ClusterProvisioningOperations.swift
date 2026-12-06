@@ -3210,7 +3210,7 @@ public struct ClusterProvisioningOperations: Sendable {
             if endingStates.contains(state) { return .ending(state: state) }
             return endStates.contains(state) ? .ended(state: state) : .live(state: state)
         case .absent: return .absent
-        case .unavailable, .unreadable: return .unread
+        case .unavailable, .unreadable, .conflicting: return .unread
         }
     }
 
@@ -3413,6 +3413,12 @@ public struct ClusterProvisioningOperations: Sendable {
             return .unknown(
                 reason: "the queue's answer holds no line that gives the job's state "
                     + "(it begins: \(line)), so the job's state is unknown — an "
+                    + "unproven death never licenses a resubmit")
+        case .conflicting(let first, let second):
+            return .unknown(
+                reason: "the queue's answer holds two lines that give different states "
+                    + "for the job (\(first) and \(second)), and which of them is the "
+                    + "queue's is not known, so the job's state is unknown — an "
                     + "unproven death never licenses a resubmit")
         }
     }

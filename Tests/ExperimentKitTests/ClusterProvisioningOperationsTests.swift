@@ -3162,6 +3162,9 @@ struct ClusterProvisioningOperationsTests {
         #expect(Operations.queueReading(.absent) == .absent)
         #expect(Operations.queueReading(.unavailable) == .unread)
         #expect(Operations.queueReading(.unreadable(line: "Welcome")) == .unread)
+        #expect(
+            Operations.queueReading(
+                .conflicting(first: "COMPLETED|None", second: "RUNNING|None")) == .unread)
         #expect(Operations.endStates.count == 9)
         #expect(Operations.endedOnItsOwnStates.isSubset(of: Operations.endStates))
         #expect(Operations.endStates.isDisjoint(with: Operations.endingStates))

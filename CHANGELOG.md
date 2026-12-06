@@ -838,9 +838,11 @@ migration that rewrites frozen bytes.
       same way, so a new scheduler word never licenses a second controller.
       The queue's line is a state word, of letters and underscores, and
       then the separator: a line that is anything else (a login banner in
-      front of the answer) is passed over, and an answer with no such line
-      is a queue that could not be read, and not a job, so no stop is
-      recorded over it. That answer shows the first line that came back.
+      front of the answer) is passed over. An answer that has lines and no
+      such line, or two such lines that give different states, is a queue
+      that could not be read, and not a job, so no controller is submitted
+      and no stop is recorded over it. That answer shows the first line
+      that came back, or the two lines that differ.
       `REVOKED` is read this way too: it is a federated job's copy that a
       sibling cluster took over, and not an end.
     - *`cluster controller stop` reads the queue before it stops a job*,

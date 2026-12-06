@@ -3583,7 +3583,10 @@ such as a login banner printed in front of the answer, is passed over. An
 answer that has lines and no such line is a queue that could not be read,
 which licenses no submission and records no stop, and the answer shows the
 first of those lines: "the queue's answer holds no line that gives the job's
-state (it begins: …)".) Such a job has
+state (it begins: …)". An answer in which two such lines give different
+states is not read either, as where a login script prints a table of its own
+in that shape: which line is the queue's is not known, and the answer shows
+both.) Such a job has
 not ended, and no controller is submitted beside it:
 `ensure` and `connect` answer `pending`, 12, at the `controllerWait` step,
 with or without `--allow-controller-start`, `retryAfterSeconds` 30, and the

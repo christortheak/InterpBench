@@ -1472,13 +1472,18 @@ struct ClusterProvisionerTests {
                 == .state("RUNNING", reason: "None"))
         // A line that is not a state word and the separator is not the
         // queue's: a banner or a notice printed in front of the answer, on
-        // either stream. It is passed over, and the first line of the
-        // queue's shape is the answer.
+        // either stream. It is passed over, in front of the queue's line or
+        // behind it, and the line of the queue's shape is the answer. Lines
+        // that give the same word are that word, and a reason they give two
+        // ways is not carried.
         for (lines, state, reason) in [
             (["Last login: Mon from 10.0.0.1", "RUNNING|None"], "RUNNING", "None"),
-            (["Welcome", "", "PENDING|Priority", "RUNNING|None"], "PENDING", "Priority"),
+            (["Welcome", "", "PENDING|Priority", "logout"], "PENDING", "Priority"),
             (["bash: warning: setlocale: LC_ALL", "FAILED|NonZeroExitCode"], "FAILED",
                 "NonZeroExitCode"),
+            (["RUNNING|None", "RUNNING|None"], "RUNNING", "None"),
+            (["Pending | 12", "PENDING|Priority"], "PENDING", ""),
+            (["PENDING|Priority", "Pending | 12", "PENDING|Priority"], "PENDING", ""),
         ] {
             #expect(
                 ClusterProvisioner.parseControllerJobProbe(exitCode: 0, lines: lines)
@@ -1497,6 +1502,30 @@ struct ClusterProvisionerTests {
                 ClusterProvisioner.parseControllerJobProbe(exitCode: 0, lines: lines)
                     == .unreadable(line: lines[0]), "\(lines)")
         }
+        // Two lines of the queue's shape that give different words: a table
+        // a login script printed and the queue's line. Which is the queue's
+        // is not known, so neither is read, wherever the other lines are.
+        // The first such line was taken, and an end word from a banner was
+        // then a controller that had ended.
+        for (lines, first, second) in [
+            (["Welcome to the site", "Completed | 12", "RUNNING|None"], "Completed | 12",
+                "RUNNING|None"),
+            (["RUNNING|None", "FAILED|NonZeroExitCode"], "RUNNING|None",
+                "FAILED|NonZeroExitCode"),
+            (["PENDING|Priority", "PENDING|Priority", "", "Queue | Jobs", "bye"],
+                "PENDING|Priority", "Queue | Jobs"),
+        ] {
+            #expect(
+                ClusterProvisioner.parseControllerJobProbe(exitCode: 0, lines: lines)
+                    == .conflicting(first: first, second: second), "\(lines)")
+        }
+        let wide = "RUNNING|" + String(repeating: "y", count: 300)
+        #expect(
+            ClusterProvisioner.parseControllerJobProbe(
+                exitCode: 0, lines: [wide, "FAILED|" + String(repeating: "z", count: 300)])
+                == .conflicting(
+                    first: String(wide.prefix(120)),
+                    second: "FAILED|" + String(repeating: "z", count: 113)))
         // The line that is shown is the first one, cut to 120 characters.
         let long = String(repeating: "x", count: 300)
         #expect(

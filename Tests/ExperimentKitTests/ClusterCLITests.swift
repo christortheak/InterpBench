@@ -5968,7 +5968,10 @@ struct ClusterCLIRunnerTests {
     /// was recorded as having ended a job that was there. In front of the
     /// queue's own line it is passed over. Alone, it is a queue that could
     /// not be read: no job is submitted, no stop is recorded, and the
-    /// answer shows the line.
+    /// answer shows the line. Two lines of the queue's shape that give
+    /// different words are not read either: the first was taken, so an
+    /// end word a login script printed was a controller that had ended,
+    /// and one was submitted beside the one that ran.
     @Test func aLineThatIsNotAStateWordIsAQueueThatWasNotRead() async throws {
         // In front of the answer: the answer is read.
         let noisy = try makeHarness("queue-banner-and-answer")
@@ -6014,6 +6017,44 @@ struct ClusterCLIRunnerTests {
         #expect(stopped.envelope.schedulerState == nil)
         #expect(
             harness.operationStore.lastController(forSite: "test-cluster")?.wasStoppedHere
+                == false)
+
+        // A table a login script printed, in the queue's shape, in front of
+        // the queue's line, for a job that had served: read as COMPLETED,
+        // the job was one to replace.
+        let twice = try makeHarness("queue-two-shaped-lines")
+        await scriptHealthySite(twice)
+        await twice.shell.on("serverd.host", exit: 1)
+        await twice.shell.on(
+            "squeue", exit: 0, lines: ["Welcome to the site", "Completed | 12", "RUNNING|None"])
+        await twice.shell.on("scancel", exit: 0, lines: [])
+        await twice.shell.on("&& sbatch ", exit: 0, lines: ["Submitted batch job 5151"])
+        var served = ClusterOperationRecord(
+            operationID: "op-seed", siteID: "test-cluster", siteProfileHash: "seed",
+            target: .controllerRunning, state: .pending,
+            startedAt: Date(timeIntervalSince1970: 900),
+            updatedAt: Date(timeIntervalSince1970: 900))
+        served.controllerJobID = "4242"
+        served.controllerServingJobID = "4242"
+        served.recordsControllerLife = true
+        try twice.operationStore.save(served)
+        let unsure = await twice.runner.run(invocation(twice, .controllerStatus))
+        #expect(unsure.exitCode == 13)
+        #expect(unsure.envelope.schedulerState == nil)
+        #expect(
+            ClusterCLIRenderer.humanText(unsure.envelope).contains(
+                "the queue's answer holds two lines that give different states for the "
+                    + "job (Completed | 12 and RUNNING|None), and which of them is the "
+                    + "queue's is not known"))
+        let held = await twice.runner.run(
+            invocation(twice, .ensure, permissions: .allMutations))
+        #expect(held.exitCode == 13)
+        #expect(await twice.shell.callCount(containing: "&& sbatch ") == 0)
+        let unrecorded = await twice.runner.run(invocation(twice, .controllerStop))
+        #expect(
+            unrecorded.envelope.message.contains("the queue could not be read before the stop"))
+        #expect(
+            twice.operationStore.lastController(forSite: "test-cluster")?.wasStoppedHere
                 == false)
     }
 
