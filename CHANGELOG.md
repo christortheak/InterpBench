@@ -794,11 +794,14 @@ migration that rewrites frozen bytes.
       `ready` (exit 0) with the log's lines. Where the log is not there,
       the queue is read once: a job that has ended, or that the queue does
       not show, is `ready` (exit 0) with no interval, and the message says
-      that a repeat finds no more; a job that is still in the queue is
-      `pending` (exit 12) with `retryAfterSeconds` 30; and where the queue
-      could not be read, or does not yet show a job recorded seconds ago,
-      the answer is `degraded` (exit 13) with `retryAfterSeconds` 15, as
-      before. These answers carry `schedulerState` and `schedulerReason`
+      that a repeat finds no more; a job that is waiting in the queue is
+      `pending` (exit 12) with `retryAfterSeconds` 30; a job that has begun
+      to run made its output file when it began, so it writes somewhere
+      else, and the answer is `ready` (exit 0) with no interval, where a
+      wait would have been repeated for as long as the job ran; and where
+      the queue could not be read, or does not yet show a job recorded
+      seconds ago, the answer is `degraded` (exit 13) with
+      `retryAfterSeconds` 15, as before. These answers carry `schedulerState` and `schedulerReason`
       where the queue showed the job. A file is said to be not there only
       where the nearest folder above it that is there can be searched: a
       file under a folder the account may not search, at any depth, is
@@ -1115,9 +1118,11 @@ migration that rewrites frozen bytes.
     could not read the error file. For a log that is not there it carries
     no `logLines`, and answers `ready` (exit 0), `pending` (exit 12), or
     `degraded` (exit 13) by what the queue shows of the job: repeat it only
-    where the answer carries `retryAfterSeconds`. For the outcomes above
-    that are not failures, the two
-    commands exit 10 or 13 where they exited 0 with `planned`. Exit 10 at the
+    where the answer carries `retryAfterSeconds`. On a site whose profile
+    declares no workspace storage root it answers `blocked` (exit 64),
+    where it answered `degraded` (exit 13). For the outcomes above that are
+    not failures, the two commands exit 10 or 13 where they exited 0 with
+    `planned`. Exit 10 at the
     `registerConnection` step has no `retryAfterSeconds`, and a repeat
     answers the same until a person has saved the token: a loop must stop
     there too. Exit 13 is repeated after `retryAfterSeconds`, and is never

@@ -391,6 +391,10 @@ struct ClusterControllerLogsTests {
         let noMore = "it has ended, and a repeat of this command finds no more. A job "
             + "that ended before it began to run writes neither file"
         let stillThere = "it is still there, and a file it has yet to write may appear"
+        let writesElsewhere = "a job that has begun to run has already made its output "
+            + "file, so this job writes somewhere else (a job started by hand under "
+            + "another script does), or the site's file system is late in showing the "
+            + "file here. No repeat of this command is asked for"
         let cases = [
             // Ended, or gone from the queue: the whole answer, and no interval.
             Case(
@@ -415,13 +419,19 @@ struct ClusterControllerLogsTests {
                 ending: ". The queue shows the job as PENDING (Resources): it has not "
                     + "begun to run, and it writes these files once it does"),
             Case(
-                name: "running", queue: ["RUNNING|None"], exit: 12, state: "pending",
-                retry: 30, schedulerState: "RUNNING", schedulerReason: nil,
-                ending: ". The queue shows the job as RUNNING: " + stillThere),
+                name: "requeued", queue: ["REQUEUED|None"], exit: 12, state: "pending",
+                retry: 30, schedulerState: "REQUEUED", schedulerReason: nil,
+                ending: ". The queue shows the job as REQUEUED: " + stillThere),
+            // Begun to run, with no output file: it writes elsewhere, and
+            // the answer was a wait for as long as the job ran.
             Case(
-                name: "completing", queue: ["COMPLETING|None"], exit: 12, state: "pending",
-                retry: 30, schedulerState: "COMPLETING", schedulerReason: nil,
-                ending: ". The queue shows the job as COMPLETING: " + stillThere),
+                name: "running", queue: ["RUNNING|None"], exit: 0, state: "ready",
+                retry: nil, schedulerState: "RUNNING", schedulerReason: nil,
+                ending: ". The queue shows the job as RUNNING: " + writesElsewhere),
+            Case(
+                name: "completing", queue: ["COMPLETING|None"], exit: 0, state: "ready",
+                retry: nil, schedulerState: "COMPLETING", schedulerReason: nil,
+                ending: ". The queue shows the job as COMPLETING: " + writesElsewhere),
             // Not known which: asked again.
             Case(
                 name: "unread", queue: nil, exit: 13, state: "degraded", retry: 15,
@@ -479,6 +489,34 @@ struct ClusterControllerLogsTests {
                 calls.contains { $0.contains("steerlab-serverd.4242.err") },
                 "\(testCase.name)")
         }
+    }
+
+    /// `--job-id` can name a job these records did not: one submitted by
+    /// hand. Nothing here says when it was submitted, so a queue that does
+    /// not show it may be late in showing it. The answer says that, and
+    /// does not say that the job never began to run.
+    @Test func aJobTheseRecordsDidNotNameIsNotSaidToHaveNeverRun() async throws {
+        let harness = try ClusterJSONHarness.make("logs-neither-unnamed")
+        try harness.recordControllerJob("4242")
+        await harness.shell.on(
+            controllerLogNeedle, exit: 0, lines: controllerFileAbsentAnswer())
+        await harness.shell.on(
+            controllerErrorFileNeedle, exit: 0, lines: controllerFileAbsentAnswer())
+        await harness.shell.on("squeue", exit: 0, lines: [])
+        var invocation = harness.invocation(.controllerLogs, json: true)
+        invocation.jobID = "9999"
+        let outcome = await harness.runner.run(invocation)
+        #expect(outcome.exitCode == 0)
+        #expect(outcome.envelope.retryAfterSeconds == nil)
+        #expect(
+            outcome.envelope.message
+                == "neither the output file nor the error file of controller job 9999 "
+                + "is there. The queue does not show the job, and it is not the "
+                + "controller job these records last named, so when it was submitted "
+                + "is not known: a queue can be late in showing a job it has just "
+                + "taken, and for any other job a repeat of this command finds no more")
+        let calls = await harness.shell.joinedCalls()
+        #expect(calls.contains { $0.contains("steerlab-serverd.9999.out") })
     }
 
     /// A queue can be late in showing a job it has just taken. For a job
@@ -619,17 +657,25 @@ struct ClusterControllerLogsTests {
                 neitherIsThere: neitherIsThere)
             return (answer.state, answer.retryAfter, answer.queueState)
         }
-        // Waiting, running, suspended, held, or on its way out: a wait.
-        for word in ["PENDING", "CONFIGURING", "RUNNING", "SUSPENDED", "REQUEUE_HOLD"] {
+        // Waiting, held, requeued, or under a word this build does not
+        // know: a wait.
+        for word in ["PENDING", "CONFIGURING", "REQUEUED", "REQUEUE_HOLD", "A_NEW_WORD"] {
             #expect(answer(.live(state: word)) == (.pending, 30, word), "\(word)")
         }
-        #expect(answer(.ending(state: "STAGE_OUT")) == (.pending, 30, "STAGE_OUT"))
+        // Begun to run: the output file was made when the job began, so a
+        // file that is not there is not late. No interval.
+        for word in ["RUNNING", "SUSPENDED", "STOPPED", "RESIZING", "SIGNALING"] {
+            #expect(answer(.live(state: word)) == (.ready, nil, word), "\(word)")
+        }
+        for word in ["COMPLETING", "STAGE_OUT"] {
+            #expect(answer(.ending(state: word)) == (.ready, nil, word), "\(word)")
+        }
         // Ended, gone, or on a site with no queue to ask: no interval.
         #expect(answer(.ended(state: "TIMEOUT")) == (.ready, nil, "TIMEOUT"))
         #expect(answer(.absent) == (.ready, nil, nil))
         #expect(answer(.notApplicable) == (.ready, nil, nil))
         #expect(answer(.unread) == (.degraded, 15, nil))
-        // No answer with an interval says that the job has ended.
+        // No answer for a job that is still there says that it has ended.
         for reading: ClusterProvisioningOperations.ControllerQueueReading in [
             .live(state: "PENDING"), .live(state: "RUNNING"), .ending(state: "COMPLETING"),
             .unread,
@@ -640,6 +686,33 @@ struct ClusterControllerLogsTests {
             #expect(!words.contains("finds no more"))
             #expect(!words.contains("writes neither file"))
         }
+        // A job these records last named, which the queue does not show, is
+        // gone. One they did not name (`--job-id`, for a job submitted by
+        // hand) has no time of submission here, and the answer says so
+        // and does not say that the job never ran.
+        let named = ClusterControllerHistory(
+            jobID: "4242", recordedAt: Date(timeIntervalSince1970: 100),
+            wasSeenServing: false, wasStoppedHere: false, lastSeenEndState: nil,
+            isRecordedInFull: true)
+        let known = ClusterCLIRunner.answerForAnAbsentLog(
+            .absent, reason: nil, history: named, now: Date(timeIntervalSince1970: 1_000),
+            neitherIsThere: true)
+        #expect(
+            known.words
+                == ". The queue does not show the job: it is neither waiting nor running, "
+                + "and a repeat of this command finds no more. A job that ended before "
+                + "it began to run writes neither file")
+        let unnamed = ClusterCLIRunner.answerForAnAbsentLog(
+            .absent, reason: nil, history: nil, now: Date(timeIntervalSince1970: 1_000),
+            neitherIsThere: true)
+        #expect(
+            unnamed.words
+                == ". The queue does not show the job, and it is not the controller job "
+                + "these records last named, so when it was submitted is not known: a "
+                + "queue can be late in showing a job it has just taken, and for any "
+                + "other job a repeat of this command finds no more")
+        #expect(unnamed.state == .ready)
+        #expect(unnamed.retryAfter == nil)
         // That a job did not begin to run is said only where neither file
         // is there.
         let withOne = ClusterCLIRunner.answerForAnAbsentLog(

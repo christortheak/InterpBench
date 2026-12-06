@@ -1777,14 +1777,20 @@ public struct ClusterCLIRunner: Sendable {
     /// log is not there: what the queue shows of the job, what the answer's
     /// state is, and whether a repeat can find more.
     ///
-    /// A job that is waiting or running has yet to write, so the answer is
-    /// a wait (`pending`, with an interval). A job that has ended, or that
-    /// the queue does not show, writes no more: the answer is the whole of
-    /// what there is (`ready`, with no interval), so nothing repeats the
-    /// command for a file that will not come. Where the queue could not be
-    /// read, or does not yet show a job recorded seconds ago
-    /// (`leavingANewJobUnjudged`), which of those it is is not known, and
-    /// the answer is `degraded`, with an interval.
+    /// A job that is waiting has yet to write, so the answer is a wait
+    /// (`pending`, with an interval). A job that has begun to run has made
+    /// its output file already, so a file that is not there is not one that
+    /// is late: the job writes somewhere else, and the answer is the whole
+    /// of what there is (`ready`, with no interval). That answer was a wait
+    /// too, and it was repeated for as long as the job ran. A job that has
+    /// ended, or that the queue does not show, writes no more, and is
+    /// answered the same way, so nothing repeats the command for a file
+    /// that will not come. Where the queue could not be read, or does not
+    /// yet show a job recorded seconds ago (`leavingANewJobUnjudged`), which
+    /// of those it is is not known, and the answer is `degraded`, with an
+    /// interval. `history` is nil for a job that is not the one these
+    /// records last named: when it was submitted is then not known, and
+    /// the answer for a queue that does not show it says so.
     static func answerForAnAbsentLog(
         _ reading: ClusterProvisioningOperations.ControllerQueueReading, reason: String?,
         history: ClusterControllerHistory?, now: Date, neitherIsThere: Bool
@@ -1801,6 +1807,16 @@ public struct ClusterCLIRunner: Sendable {
                 ". The queue shows the job as \(word)\(because): it has not begun to run, "
                     + "and it writes these files once it does",
                 .pending, 30, word
+            )
+        case .live(let word) where begunToRunStates.contains(word),
+            .ending(let word) where begunToRunStates.contains(word):
+            return (
+                ". The queue shows the job as \(word)\(because): a job that has begun to "
+                    + "run has already made its output file, so this job writes "
+                    + "somewhere else (a job started by hand under another script "
+                    + "does), or the site's file system is late in showing the file "
+                    + "here. No repeat of this command is asked for",
+                .ready, nil, word
             )
         case .live(let word), .ending(let word):
             return (
@@ -1819,6 +1835,19 @@ public struct ClusterCLIRunner: Sendable {
                 .absent, history: history, now: now)
             {
                 return ("; \(why)", .degraded, 15, nil)
+            }
+            guard history != nil else {
+                // Not the job these records last named: nothing here says
+                // when it was submitted, so nothing says that the queue is
+                // not merely late in showing it.
+                return (
+                    ". The queue does not show the job, and it is not the controller "
+                        + "job these records last named, so when it was submitted is "
+                        + "not known: a queue can be late in showing a job it has "
+                        + "just taken, and for any other job a repeat of this "
+                        + "command finds no more",
+                    .ready, nil, nil
+                )
             }
             return (
                 ". The queue does not show the job: it is neither waiting nor running, "
@@ -1839,6 +1868,14 @@ public struct ClusterCLIRunner: Sendable {
             )
         }
     }
+
+    /// The queue's words for a job that has begun to run, or has run. The
+    /// scheduler opens a job's output file before the job's first line
+    /// runs, so a job under one of these words has that file.
+    static let begunToRunStates: Set<String> = [
+        "RUNNING", "COMPLETING", "STAGE_OUT", "SUSPENDED", "STOPPED", "RESIZING",
+        "SIGNALING",
+    ]
 
     /// The line the text output prints above the error file's lines.
     static func errorFileHeading(_ path: String) -> String { "==> \(path) <==" }
