@@ -5962,14 +5962,6 @@ struct ClusterCLIRunnerTests {
         #expect(open.operationStore.lastControllerJobID(forSite: "test-cluster") == "5151")
     }
 
-    /// The refusal names an operation only where a record shows it
-    /// running. The verbs that take the lock and record nothing until they
-    /// end (`controller start`, `stop`, `adopt`) leave no such record, and
-    /// the newest unfinished record is then an operation that ended
-    /// waiting, perhaps days ago: it was named as the one running. And
-    /// `controller stop` takes the lock before it reads which job to stop,
-    /// so with nothing recorded it is refused too, where it answered
-    /// "nothing to stop" beside an operation that was about to record one.
     /// A line in the queue's answer that is not a state word and the
     /// separator (a login banner) is not the queue's. Read as a word this
     /// build does not know, it was a job to wait for, and a stop over it
@@ -6089,15 +6081,39 @@ struct ClusterCLIRunnerTests {
                 + "repeat `steerlab-cli cluster controller stop --site test-cluster "
                 + "--job-id 4242` while the queue still shows the job, which records "
                 + "how it ended. Where the queue no longer shows it, `cluster ensure` "
-                + "reads the job as one that ended on its own and submits none to "
-                + "replace it, and `cluster controller start`, which a person types, "
-                + "starts the next controller")
+                + "judges the job without this stop: a job that no invocation saw "
+                + "serving then reads as one that ended on its own, `ensure` submits "
+                + "none to replace it, and `cluster controller start`, which a person "
+                + "types, starts the next controller")
         #expect(await stopping.shell.callCount(containing: "scancel") == 1)
         #expect(
             stopping.operationStore.lastController(forSite: "test-cluster")?.wasStoppedHere
                 == false)
+
+        // A stop whose cancel command failed keeps its own answer: nothing
+        // was done on the site for a record to keep.
+        let failing = try makeHarness("stop-failed-unwritable")
+        await scriptHealthySite(failing)
+        await failing.shell.on(
+            "scancel", exit: 1, lines: ["scancel: error: Unable to contact slurm controller"])
+        try seedControllerJob(failing)
+        let failingDirectory = try closedStore(failing)
+        setWritable(failingDirectory, false)
+        let failed = await failing.runner.run(invocation(failing, .controllerStop))
+        setWritable(failingDirectory, true)
+        #expect(failed.exitCode == 70)
+        #expect(failed.envelope.error?.code != "storeUnwritable")
+        #expect(failed.envelope.message.hasPrefix("scancel exited 1"))
     }
 
+    /// The refusal names an operation only where a record shows it
+    /// running. The verbs that take the lock and record nothing until they
+    /// end (`controller start`, `stop`, `adopt`) leave no such record, and
+    /// the newest unfinished record is then an operation that ended
+    /// waiting, perhaps days ago: it was named as the one running. And
+    /// `controller stop` takes the lock before it reads which job to stop,
+    /// so with nothing recorded it is refused too, where it answered
+    /// "nothing to stop" beside an operation that was about to record one.
     @Test func aRefusalNamesNoOperationThatIsNotTheOneRunning() async throws {
         let harness = try makeHarness("lock-holder-unrecorded")
         await scriptHealthySite(harness)
@@ -6164,6 +6180,14 @@ struct ClusterCLIRunnerTests {
         let outcome = await harness.runner.run(
             invocation(harness, .ensure, permissions: .allMutations))
         #expect(outcome.envelope.error?.code == "operationInProgress")
+        // The operation is named as what these records show, and not as the
+        // holder of the lock: a record an interrupted invocation left as
+        // `running` is named the same way.
+        #expect(
+            outcome.envelope.error?.reason
+                == "another SteerLab process is already running a lifecycle operation "
+                + "for site test-cluster (these records show operation op-other as "
+                + "running) — observe it rather than starting a second one")
         #expect(outcome.envelope.error?.repairAction.contains("cluster status") == true)
         #expect(await harness.shell.callCount(containing: "&& sbatch ") == 0)
         // Inspection is ALWAYS allowed, lock or no lock.

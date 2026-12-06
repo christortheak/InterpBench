@@ -868,8 +868,9 @@ migration that rewrites frozen bytes.
       job as <word> after it, which does not say how the job ended; these
       records do not say that the stop ended it". Every answer that says
       nothing was cancelled, and every answer for a job the queue did not
-      show before the stop and does not show as `CANCELLED`, queued, or
-      running after it, carries `changed: false`, where it carried `true`,
+      show before the stop and does not show after it as `CANCELLED` or as
+      still there (queued, running, or under another word that is not an
+      end), carries `changed: false`, where it carried `true`,
       and does not begin "cancelled controller job". Where neither reading
       says how the job ended, the answer says so, and that `ensure` judges
       the job by what the queue shows next; after a first reading that
@@ -1137,8 +1138,8 @@ migration that rewrites frozen bytes.
     beginning, or match `error.code`. (`cluster controller stop` begins
     "cancelled controller job" only where it carries `changed: true`. Over
     a job that had already ended or was already ending, over one the queue
-    did not show before the stop and does not show as `CANCELLED`, queued,
-    or running after it, and over one the queue shows after the stop under
+    did not show before the stop and does not show after it as `CANCELLED`
+    or as still there, and over one the queue shows after the stop under
     an end word that is not `CANCELLED`, it says what the queue showed, and
     that nothing was cancelled or that the records do not say that the stop
     ended the job. Read `changed`, and `schedulerState` for how the job

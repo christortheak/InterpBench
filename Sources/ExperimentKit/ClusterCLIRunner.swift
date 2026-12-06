@@ -2213,8 +2213,10 @@ public struct ClusterCLIRunner: Sendable {
         // recorded lets it start the next controller, and one that is not
         // reads as a job that ended on its own. A record that was not saved
         // was lost in silence, and the answer said "cancelled", so the
-        // record is read back.
-        guard operationStore.record(siteID: site.id, operationID: written.operationID) != nil
+        // record is read back. A stop whose cancel command failed keeps its
+        // own answer: nothing was done on the site for a record to keep.
+        guard !outcome.succeeded
+            || operationStore.record(siteID: site.id, operationID: written.operationID) != nil
         else {
             throw ClusterLifecycleError.storeUnwritable(
                 "the record of this stop could not be saved. What the stop did: "
@@ -2222,9 +2224,11 @@ public struct ClusterCLIRunner: Sendable {
                     + "is writable, repeat `steerlab-cli cluster controller stop --site "
                     + "\(site.id) --job-id \(jobID)` while the queue still shows the "
                     + "job, which records how it ended. Where the queue no longer shows "
-                    + "it, `cluster ensure` reads the job as one that ended on its own "
-                    + "and submits none to replace it, and `cluster controller start`, "
-                    + "which a person types, starts the next controller")
+                    + "it, `cluster ensure` judges the job without this stop: a job "
+                    + "that no invocation saw serving then reads as one that ended on "
+                    + "its own, `ensure` submits none to replace it, and `cluster "
+                    + "controller start`, which a person types, starts the next "
+                    + "controller")
         }
         var envelope = operationEnvelope(
             invocation, site: site, step: .controllerStart,

@@ -1129,9 +1129,9 @@ public enum ClusterLifecycleError: Error, LocalizedError, Equatable {
             "the site profile cannot be acted on: \(problems.joined(separator: " · "))"
         case .operationInProgress(let siteID, let operationID):
             operationID.map {
-                "another SteerLab process is already running lifecycle operation "
-                    + "\($0) for site \(siteID) — observe it rather than "
-                    + "starting a second one"
+                "another SteerLab process is already running a lifecycle operation "
+                    + "for site \(siteID) (these records show operation \($0) as "
+                    + "running) — observe it rather than starting a second one"
             }
                 ?? "another SteerLab process holds the lifecycle lock for site "
                 + "\(siteID): a `cluster ensure`, `cluster connect`, or `cluster "
