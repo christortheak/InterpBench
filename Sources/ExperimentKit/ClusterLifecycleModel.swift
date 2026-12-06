@@ -365,11 +365,24 @@ public enum ClusterProfileValidationObservation: Sendable, Equatable {
 /// job. The repository doctrine — an unproven death never licenses a resubmit
 /// — lives in the planner, and it depends on this case existing separately
 /// from `absent` (which means squeue ANSWERED that the job left the queue).
+///
+/// `endedBeforeServing` is separate from `failed` and from `absent` for the
+/// same reason. Both of those license a new controller job where the caller
+/// permits one. This case does not: the job this Mac last recorded for the
+/// site ended on its own, or left the queue before its time limit could have
+/// passed, and no invocation ever saw it serving. A new job would most
+/// likely end the same way, and an unattended caller that repeats `cluster
+/// ensure` would spend one job on every repeat. So `ensure` submits nothing
+/// over it, and a person starts the next one with `cluster controller start`
+/// (see `ClusterProvisioningOperations.reconciledController`).
 public enum ClusterControllerObservation: Sendable, Equatable {
     case absent
     case pending(jobID: String, reason: String)
     case running(jobID: String)
     case failed(jobID: String, state: String)
+    /// `state` is the scheduler's word for how the job ended, or nil where
+    /// the queue does not show the job.
+    case endedBeforeServing(jobID: String, state: String?)
     case unknown(reason: String)
     case notApplicable
 
@@ -379,6 +392,8 @@ public enum ClusterControllerObservation: Sendable, Equatable {
         case .pending(let jobID, _): "pending (\(jobID))"
         case .running(let jobID): "running (\(jobID))"
         case .failed(let jobID, let state): "failed (\(jobID) \(state))"
+        case .endedBeforeServing(let jobID, let state):
+            "ended before serving (\(jobID) \(state ?? "not in the queue"))"
         case .unknown(let reason): "unknown (\(reason))"
         case .notApplicable: "notApplicable"
         }
@@ -386,7 +401,9 @@ public enum ClusterControllerObservation: Sendable, Equatable {
 
     public var jobID: String? {
         switch self {
-        case .pending(let id, _), .running(let id), .failed(let id, _): id
+        case .pending(let id, _), .running(let id), .failed(let id, _),
+            .endedBeforeServing(let id, _):
+            id
         case .absent, .unknown, .notApplicable: nil
         }
     }
@@ -396,6 +413,7 @@ public enum ClusterControllerObservation: Sendable, Equatable {
         case .pending: "PENDING"
         case .running: "RUNNING"
         case .failed(_, let state): state
+        case .endedBeforeServing(_, let state): state
         case .absent, .unknown, .notApplicable: nil
         }
     }
@@ -717,6 +735,10 @@ public struct ClusterTransitionGating: Sendable, Equatable {
     public var isResourceConsuming: Bool
     /// Nothing to do: this rung is already reached.
     public var isAlreadySatisfied: Bool
+    /// `cluster ensure` does not take this step, with any permission: a
+    /// person takes it, with the command the reason names. No permission
+    /// flag is asked for, because none would change the answer.
+    public var isWithheld: Bool
 
     public init(
         isReadOnly: Bool = false,
@@ -724,7 +746,8 @@ public struct ClusterTransitionGating: Sendable, Equatable {
         requiredPermission: ClusterLifecyclePermissions? = nil,
         isAsynchronous: Bool = false,
         isResourceConsuming: Bool = false,
-        isAlreadySatisfied: Bool = false
+        isAlreadySatisfied: Bool = false,
+        isWithheld: Bool = false
     ) {
         self.isReadOnly = isReadOnly
         self.requiresHumanAuthentication = requiresHumanAuthentication
@@ -732,6 +755,7 @@ public struct ClusterTransitionGating: Sendable, Equatable {
         self.isAsynchronous = isAsynchronous
         self.isResourceConsuming = isResourceConsuming
         self.isAlreadySatisfied = isAlreadySatisfied
+        self.isWithheld = isWithheld
     }
 
     public static let satisfied = ClusterTransitionGating(
@@ -746,6 +770,7 @@ public struct ClusterTransitionGating: Sendable, Equatable {
         if requiredPermission != nil { out.append("approvalGated") }
         if isAsynchronous { out.append("asynchronous") }
         if isResourceConsuming { out.append("resourceConsuming") }
+        if isWithheld { out.append("withheld") }
         return out
     }
 }
@@ -812,6 +837,9 @@ public struct ClusterLifecyclePlan: Sendable, Equatable {
         if !blockers.isEmpty { return .blocked }
         guard let next else { return .ready }
         if next.gating.requiresHumanAuthentication { return .needsHumanAuthentication }
+        // A step that is withheld is a failure with any permission, so it is
+        // one before a permission is asked for.
+        if next.gating.isWithheld { return .failed }
         if !next.isPermitted(by: permissions) { return .needsApproval }
         if next.step == .controllerWait {
             // A queued job is durably PENDING (poll and it will move). A job

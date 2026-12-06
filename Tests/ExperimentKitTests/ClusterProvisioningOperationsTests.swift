@@ -2924,7 +2924,7 @@ struct ClusterProvisioningOperationsTests {
             secrets: RecordingSecretStore())
         let unknown = await unavailable.observeController(
             site: site(), configuration: configuration(), recordedJobID: "4242",
-            daemonHostPresent: true)
+            history: nil, daemonHostPresent: true, now: Date())
         guard case .unknown = unknown else {
             Issue.record("a failed probe must not claim the job is gone, got \(unknown)")
             return
@@ -2937,7 +2937,183 @@ struct ClusterProvisioningOperationsTests {
         #expect(
             await answered.observeController(
                 site: site(), configuration: configuration(), recordedJobID: "4242",
-                daemonHostPresent: false) == .absent)
+                history: nil, daemonHostPresent: false, now: Date()) == .absent)
+    }
+
+    // MARK: A controller job that ended before serving
+
+    /// The scheduler's answer about the recorded job, read beside what this
+    /// Mac's records say of the job's life. Only a job that was never seen
+    /// serving, that was not stopped here, and that ended on its own (or
+    /// left the queue before its time limit could have passed) is read as
+    /// ended before serving. Every other answer is left as the scheduler
+    /// gave it.
+    @Test func aRecordedJobThatEndedBeforeServingIsReadAsOne() {
+        typealias Operations = ClusterProvisioningOperations
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        let day: TimeInterval = 24 * 60 * 60
+        func history(
+            seenServing: Bool = false, stoppedHere: Bool = false,
+            age: TimeInterval = 60, jobID: String = "77"
+        ) -> ClusterControllerHistory {
+            ClusterControllerHistory(
+                jobID: jobID, recordedAt: now.addingTimeInterval(-age),
+                wasSeenServing: seenServing, wasStoppedHere: stoppedHere)
+        }
+        func read(
+            _ scheduler: ClusterControllerObservation, _ history: ClusterControllerHistory?,
+            limit: TimeInterval? = day
+        ) -> ClusterControllerObservation {
+            Operations.reconciledController(
+                scheduler, recordedJobID: "77", history: history, timeLimit: limit,
+                now: now)
+        }
+        func ended(_ state: String) -> ClusterControllerObservation {
+            .failed(jobID: "77", state: state)
+        }
+
+        // The job ended on its own, and was never seen serving.
+        for state in ["FAILED", "OUT_OF_MEMORY", "COMPLETED"] {
+            #expect(
+                read(ended(state), history())
+                    == .endedBeforeServing(jobID: "77", state: state))
+        }
+        // The scheduler, a node, or a person ended it: nothing about the job
+        // says that a new one would end the same way.
+        for state in ["TIMEOUT", "CANCELLED", "PREEMPTED", "NODE_FAIL", "BOOT_FAIL", "DEADLINE"] {
+            #expect(read(ended(state), history()) == ended(state))
+        }
+        // It was seen serving, or it was stopped from this Mac.
+        #expect(read(ended("FAILED"), history(seenServing: true)) == ended("FAILED"))
+        #expect(read(ended("FAILED"), history(stoppedHere: true)) == ended("FAILED"))
+        #expect(read(.absent, history(seenServing: true)) == .absent)
+        #expect(read(.absent, history(stoppedHere: true)) == .absent)
+        // Nothing is recorded of its life, or what is recorded is another
+        // job's.
+        #expect(read(ended("FAILED"), nil) == ended("FAILED"))
+        #expect(read(.absent, nil) == .absent)
+        #expect(read(ended("FAILED"), history(jobID: "76")) == ended("FAILED"))
+        #expect(read(.absent, history(jobID: "76")) == .absent)
+        #expect(
+            Operations.reconciledController(
+                .absent, recordedJobID: nil, history: history(), timeLimit: day, now: now)
+                == .absent)
+
+        // The queue does not show it. Before its time limit can have passed,
+        // it ended before serving. From the limit on, it may have run to it.
+        #expect(
+            read(.absent, history(age: day - 1))
+                == .endedBeforeServing(jobID: "77", state: nil))
+        #expect(read(.absent, history(age: day)) == .absent)
+        #expect(read(.absent, history(age: 30 * day)) == .absent)
+        // A limit that is not known is not taken to have passed, and neither
+        // is one counted from a record dated after now.
+        #expect(
+            read(.absent, history(age: 30 * day), limit: nil)
+                == .endedBeforeServing(jobID: "77", state: nil))
+        #expect(
+            read(.absent, history(age: -60))
+                == .endedBeforeServing(jobID: "77", state: nil))
+        // A job that ended on its own is not excused by its age: the
+        // scheduler says how it ended.
+        #expect(
+            read(ended("FAILED"), history(age: 30 * day))
+                == .endedBeforeServing(jobID: "77", state: "FAILED"))
+
+        // A job that is queued or running, and an answer that says nothing
+        // of the job, are left as they are.
+        for scheduler in [
+            ClusterControllerObservation.pending(jobID: "77", reason: "Priority"),
+            .running(jobID: "77"), .unknown(reason: "the probe failed"), .notApplicable,
+        ] {
+            #expect(read(scheduler, history()) == scheduler)
+        }
+    }
+
+    /// The operation reads the queue and then the history, with the site's
+    /// own controller time limit (24 hours here, under a 168-hour cap).
+    @Test func theControllerObservationReadsTheHistoryBesideTheQueue() async throws {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        func operations(_ lines: [String]) -> ClusterProvisioningOperations {
+            ClusterProvisioningOperations(
+                shell: RecordingShell([ClusterShellResult(exitCode: 0, lines: lines)]),
+                secrets: RecordingSecretStore())
+        }
+        let young = ClusterControllerHistory(
+            jobID: "4242", recordedAt: now.addingTimeInterval(-3_600))
+        let old = ClusterControllerHistory(
+            jobID: "4242", recordedAt: now.addingTimeInterval(-24 * 3_600))
+
+        #expect(
+            await operations(["FAILED|NonZeroExitCode"]).observeController(
+                site: site(), configuration: configuration(), recordedJobID: "4242",
+                history: young, daemonHostPresent: false, now: now)
+                == .endedBeforeServing(jobID: "4242", state: "FAILED"))
+        #expect(
+            await operations([]).observeController(
+                site: site(), configuration: configuration(), recordedJobID: "4242",
+                history: young, daemonHostPresent: false, now: now)
+                == .endedBeforeServing(jobID: "4242", state: nil))
+        #expect(
+            await operations([]).observeController(
+                site: site(), configuration: configuration(), recordedJobID: "4242",
+                history: old, daemonHostPresent: false, now: now) == .absent)
+        #expect(
+            await operations(["RUNNING|None"]).observeController(
+                site: site(), configuration: configuration(), recordedJobID: "4242",
+                history: young, daemonHostPresent: true, now: now)
+                == .running(jobID: "4242"))
+    }
+
+    @Test func aSlurmTimeIsReadInEachOfItsSixForms() {
+        // minutes; minutes:seconds; hours:minutes:seconds; days-hours;
+        // days-hours:minutes; days-hours:minutes:seconds.
+        let forms: [(String, TimeInterval)] = [
+            ("90", 5_400), ("90:30", 5_430), ("24:00:00", 86_400), ("2-12", 216_000),
+            ("2-12:30", 217_800), ("1-00:00:05", 86_405), (" 01:00:00 ", 3_600),
+        ]
+        for (text, seconds) in forms {
+            #expect(SiteEditorModel.walltimeSeconds(text) == seconds, "\(text)")
+        }
+        for notATime in ["", "soon", "1-", "-12", "1:2:3:4", "1-2:3:4:5", "12h"] {
+            #expect(SiteEditorModel.walltimeSeconds(notATime) == nil)
+        }
+    }
+
+    /// The limit is the `--time` the controller's header is rendered with.
+    @Test func theControllerTimeLimitIsTheOneItsHeaderCarries() {
+        func profile(
+            cap: Int?, declared: String? = nil
+        ) -> ClusterSiteProfile {
+            ClusterSiteProfile(
+                name: "Test Cluster",
+                transport: .ssh(
+                    host: "login.test", proxyJump: nil, remotePort: 8080,
+                    vpnExpected: false),
+                topology: .daemonInJob,
+                scheduler: .slurm(
+                    ClusterSiteProfile.SlurmSiteData(
+                        partitions: [.init(name: "batch", maxWalltimeHours: cap)],
+                        defaultPartition: "batch",
+                        controllerJob: .init(walltime: declared))))
+        }
+        func header(_ profile: ClusterSiteProfile) -> String? {
+            ClusterEnvironmentRenderer.renderSchedulerHeaders(profile, jobClass: .controller)
+                .first { $0.hasPrefix("#SBATCH --time=") }
+        }
+        // Twenty-four hours under a longer cap, the cap where it is shorter,
+        // and the profile's own value where it declares one.
+        #expect(ClusterEnvironmentRenderer.controllerTimeLimit(profile(cap: 168)) == 86_400)
+        #expect(header(profile(cap: 168)) == "#SBATCH --time=24:00:00")
+        #expect(ClusterEnvironmentRenderer.controllerTimeLimit(profile(cap: 12)) == 43_200)
+        #expect(header(profile(cap: 12)) == "#SBATCH --time=12:00:00")
+        let declared = profile(cap: 168, declared: "3-00:00:00")
+        #expect(ClusterEnvironmentRenderer.controllerTimeLimit(declared) == 259_200)
+        #expect(header(declared) == "#SBATCH --time=3-00:00:00")
+        // A value that is not a Slurm time gives no limit.
+        #expect(
+            ClusterEnvironmentRenderer.controllerTimeLimit(
+                profile(cap: 168, declared: "a long while")) == nil)
     }
 
     @Test func hostRecordClassificationNeverTrustsAStaleFile() {

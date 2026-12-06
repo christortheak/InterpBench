@@ -91,10 +91,27 @@ public actor ClusterLifecycleCoordinator {
         let plan = ClusterLifecyclePlanner.plan(
             site: site.profile, observed: observed, target: target,
             permissions: permissions)
+        // A step `cluster ensure` would withhold is said here as `ensure`
+        // would say it: a failure with its repair, and no next action that
+        // points at `cluster ensure`.
+        let withheld = plan.next.flatMap { next in
+            next.gating.isWithheld
+                ? withheldOverAJobThatEndedBeforeServing(
+                    next, site: site, observed: observed, submittedHere: false)
+                : nil
+        }
         return result(
             operationID: ClusterOperationStore.newOperationID(now: now()),
             site: site, target: target, observed: observed, plan: plan,
-            permissions: permissions, changed: false)
+            permissions: permissions, changed: false,
+            failure: withheld.map {
+                $0.asResultFailure(
+                    site: site,
+                    again: Entry.ensure.command(
+                        site: site, target: target, permissions: permissions),
+                    submitsAJob: ClusterProvisioningOperations
+                        .looksForAPendingBootstrapJob(configuration))
+            })
     }
 
     // MARK: Ensure
@@ -199,6 +216,30 @@ public actor ClusterLifecycleCoordinator {
                         now: now())
                     changed = changed || opened
                 }
+                lastStep = next.step
+                break
+            }
+            if next.gating.isWithheld, !(executed.contains(next.step) && lastStep == next.step) {
+                // A controller job that ended before serving, and not one
+                // this invocation has just submitted (that one is read a
+                // second time below, like any step that is asked for again).
+                // `ensure` submits nothing over it, with any permission: a
+                // new job would most likely end the same way, and a caller
+                // that repeats this command would spend one on every repeat.
+                // The answer is a failure that says where the job's output
+                // is, and that a person starts the next one.
+                let withheld = withheldOverAJobThatEndedBeforeServing(
+                    next, site: currentSite, observed: observed,
+                    submittedHere: executed.contains(next.step))
+                if !executed.contains(next.step) {
+                    // The step was not taken, and the record says so, with
+                    // the reason. (One that ran earlier in this invocation
+                    // keeps what it recorded of its own run.)
+                    record.note(
+                        step: next.step, status: .skipped, message: withheld.message,
+                        now: now())
+                }
+                stepFailure = withheld
                 lastStep = next.step
                 break
             }
@@ -329,6 +370,14 @@ public actor ClusterLifecycleCoordinator {
             followedJobNote: followedJobNote)
         record.state = final.state
         record.controllerJobID = observed.controller.jobID ?? record.controllerJobID
+        // A job that runs while this site's server answers has got past its
+        // startup. The record says so, and a later invocation that finds the
+        // job gone does not take it for one that ended before serving.
+        if case .running(let jobID) = observed.controller,
+            case .reachable = observed.serverHTTP
+        {
+            record.controllerServingJobID = jobID
+        }
         record.lastDaemonHost = observed.daemonHost.host
         record.lastServerBuild = observed.serverHTTP.serverBuild
         record.localPort = observed.tunnel.localPort
@@ -450,7 +499,8 @@ public actor ClusterLifecycleCoordinator {
             "runs the validation again"
         case .controllerStart:
             "submits a controller job again where none is recorded as running or "
-                + "queued for the site"
+                + "queued for the site, and the last one recorded did not end before "
+                + "serving"
         case .tunnelOpen:
             "opens the forward again"
         case .registerConnection:
@@ -599,7 +649,21 @@ public actor ClusterLifecycleCoordinator {
         let job: String?
         let whereToLook: String
         let afterARepeat: String
-        if step == .controllerStart {
+        if step == .controllerStart, next.gating.isWithheld {
+            // The job ended before serving, or the queue does not show it. A
+            // repeat submits nothing over such a job, so the repair is not a
+            // repeat alone: a person starts the next controller.
+            let jobID = record.controllerJobID
+            job = jobID.map { "controller job \($0)" }
+            whereToLook = "submits no controller job over one that ended before "
+                + "serving: `steerlab-cli cluster controller logs --site \(site.id)` "
+                + "shows what " + (job ?? "the controller job") + " wrote. Correct the "
+                + "cause on the site or in the site profile, and start a controller "
+                + "with `steerlab-cli cluster controller start --site \(site.id)`, "
+                + "which submits one controller job"
+            afterARepeat = "A repeat before a controller is started that way submits "
+                + "nothing, and answers that the job ended before serving."
+        } else if step == .controllerStart {
             let jobID = record.controllerJobID
             job = jobID.map { "controller job \($0)" }
             whereToLook = "submits another controller job: `steerlab-cli cluster "
@@ -631,7 +695,7 @@ public actor ClusterLifecycleCoordinator {
         }
 
         var message = askedForAgainSentence(next, observed: observed, job: job)
-        if step == .controllerStart, case .absent = observed.controller {
+        if step == .controllerStart, Self.theQueueDoesNotShowTheJob(observed.controller) {
             // The queue was read twice after the submission and showed no
             // job either time. A queue goes on showing a job that has ended
             // for some minutes, so a job it does not show at all is more
@@ -651,6 +715,57 @@ public actor ClusterLifecycleCoordinator {
         return StepFailure(
             step: step, code: Self.failedCode(for: step), message: message,
             repair: readTheLayer + whereToLook, afterARepeat: afterARepeat)
+    }
+
+    /// The queue answered, and does not show the controller job: `absent`,
+    /// or a job that is read as ended before serving for that reason alone.
+    private static func theQueueDoesNotShowTheJob(
+        _ controller: ClusterControllerObservation
+    ) -> Bool {
+        switch controller {
+        case .absent, .endedBeforeServing(_, nil): true
+        case .endedBeforeServing, .pending, .running, .failed, .unknown, .notApplicable:
+            false
+        }
+    }
+
+    /// The code of the answer that withholds a controller submission.
+    static let controllerEndedBeforeServingCode = "controllerEndedBeforeServing"
+
+    /// The controller job this Mac last recorded for the site ended before
+    /// serving, and the plan withholds a new submission over it
+    /// (`ClusterProvisioningOperations.reconciledController`).
+    ///
+    /// The answer is `failed`, with no interval and no next action, under a
+    /// code of its own. Nothing was submitted, and a repeat submits nothing
+    /// either, so a caller that repeats this command spends no job. The
+    /// repair is a person's: read what the job wrote, correct the cause, and
+    /// start the next controller with `cluster controller start`, which
+    /// submits because it was typed. `ensure` then goes on from that job.
+    private func withheldOverAJobThatEndedBeforeServing(
+        _ next: ClusterLifecycleTransition, site: ClusterSiteRecord,
+        observed: ClusterObservedState, submittedHere: Bool
+    ) -> StepFailure {
+        let job = observed.controller.jobID.map { "controller job \($0)" }
+            ?? "the controller job"
+        var message = next.reason + " [controller: \(observed.controller.summary)]"
+        if submittedHere {
+            message += "; this invocation submitted the job"
+        }
+        let siteID = site.id
+        return StepFailure(
+            step: next.step, code: Self.controllerEndedBeforeServingCode,
+            message: message,
+            wholeRepair: { again in
+                "Read what \(job) wrote, with `steerlab-cli cluster controller logs "
+                    + "--site \(siteID)`, and correct the cause on the site or in the "
+                    + "site profile. Then start a controller with `steerlab-cli cluster "
+                    + "controller start --site \(siteID)`, which submits one controller "
+                    + "job, and run `\(again)` again, with any other option this "
+                    + "invocation was given, which goes on from the job that is then "
+                    + "queued or running. A repeat before a controller is started that "
+                    + "way submits nothing, and answers as this one did."
+            })
     }
 
     /// What an answer adds where the bootstrap step followed, to success, a
@@ -677,12 +792,18 @@ public actor ClusterLifecycleCoordinator {
         /// The repair's last sentence, where "A repeat before the cause is
         /// corrected fails the same way" is not what a repeat does.
         var afterARepeat: String?
+        /// The whole repair, given the command to repeat, where the usual
+        /// shape (a first thing to do, then "run this again, which …") is not
+        /// the repair: a step that `ensure` withholds is not taken by a
+        /// repeat.
+        var wholeRepair: (@Sendable (String) -> String)?
 
         init(
             step: ClusterLifecycleStep, code: String, message: String,
             repair: String? = nil, exitCode: Int32 = 0,
             jobID: String? = nil, statusFile: String? = nil,
-            afterARepeat: String? = nil
+            afterARepeat: String? = nil,
+            wholeRepair: (@Sendable (String) -> String)? = nil
         ) {
             self.step = step
             self.code = code
@@ -692,6 +813,7 @@ public actor ClusterLifecycleCoordinator {
             self.jobID = jobID
             self.statusFile = statusFile
             self.afterARepeat = afterARepeat
+            self.wholeRepair = wholeRepair
         }
 
         /// The failure of a step whose operation reports one outcome: the
@@ -761,6 +883,10 @@ public actor ClusterLifecycleCoordinator {
         func asResultFailure(
             site: ClusterSiteRecord, again: String, submitsAJob: Bool
         ) -> ClusterLifecycleResult.Failure {
+            if let wholeRepair {
+                return ClusterLifecycleResult.Failure(
+                    code: code, reason: message, repairAction: wholeRepair(again))
+            }
             let sessionLost = ClusterCommandWords.sessionWasLost(exitCode)
             var first: String
             if sessionLost {
@@ -1482,7 +1608,7 @@ public actor ClusterLifecycleCoordinator {
         return await inspector.observe(
             site: site,
             configuration: configuration,
-            recordedControllerJobID: operationStore.lastControllerJobID(forSite: site.id),
+            recordedController: operationStore.lastController(forSite: site.id),
             recordedValidation: validation,
             recordedBootstrapPlanHash: reviewedBootstrapPlanHash
                 ?? operationStore.lastBootstrapPlanHash(forSite: site.id),

@@ -395,7 +395,7 @@ public struct ClusterCLIRunner: Sendable {
         return await inspector().observe(
             site: site,
             configuration: configuration(invocation, site: site),
-            recordedControllerJobID: operationStore.lastControllerJobID(forSite: site.id),
+            recordedController: operationStore.lastController(forSite: site.id),
             recordedValidation: recordedValidation,
             recordedBootstrapPlanHash: operationStore.lastBootstrapPlanHash(
                 forSite: site.id),
@@ -411,7 +411,8 @@ public struct ClusterCLIRunner: Sendable {
         site: ClusterSiteRecord, target: ClusterLifecycleTarget,
         step: ClusterLifecycleStep, status: ClusterOperationStepRecord.Status,
         message: String, state: ClusterLifecycleState,
-        controllerJobID: String? = nil, bootstrapJobID: String? = nil,
+        controllerJobID: String? = nil, controllerServingJobID: String? = nil,
+        controllerStoppedJobID: String? = nil, bootstrapJobID: String? = nil,
         bootstrapStatusFile: String? = nil,
         bootstrapPlanHash: String? = nil,
         bootstrapReplacesEnvironmentFile: Bool? = nil,
@@ -426,6 +427,8 @@ public struct ClusterCLIRunner: Sendable {
             state: state, startedAt: now(), updatedAt: now())
         record.note(step: step, status: status, message: message, now: now())
         record.controllerJobID = controllerJobID
+        record.controllerServingJobID = controllerServingJobID
+        record.controllerStoppedJobID = controllerStoppedJobID
         record.bootstrapJobID = bootstrapJobID
         record.bootstrapStatusFile = bootstrapStatusFile
         record.bootstrapPlanHash = bootstrapPlanHash
@@ -645,6 +648,12 @@ public struct ClusterCLIRunner: Sendable {
         envelope.serverBuild = observed.serverHTTP.serverBuild
         envelope.schedulerJobID = observed.controller.jobID
         envelope.schedulerState = observed.controller.schedulerState
+        if plan.next?.gating.isWithheld == true {
+            // The message says that `ensure` submits nothing over the job.
+            // The next thing is the read that comes before a person starts
+            // the next controller.
+            envelope.nextAction = Self.readWhatTheControllerWrote
+        }
 
         if invocation.verb == .diagnose {
             envelope.command = authenticationArgv(site.profile)
@@ -1309,11 +1318,12 @@ public struct ClusterCLIRunner: Sendable {
         }
         // Reconcile FIRST: a site that already has a live or queued controller
         // must never get a second one (§7.10).
-        let recorded = operationStore.lastControllerJobID(forSite: site.id)
+        let recorded = operationStore.lastController(forSite: site.id)
         let existing = await operations.observeController(
             site: site.profile, configuration: configuration,
-            recordedJobID: recorded,
-            daemonHostPresent: await operations.readDaemonHost(site: site.profile) != nil)
+            recordedJobID: recorded?.jobID, history: recorded,
+            daemonHostPresent: await operations.readDaemonHost(site: site.profile) != nil,
+            now: now())
         switch existing {
         case .running(let jobID), .pending(let jobID, _):
             var envelope = self.envelope(
@@ -1332,7 +1342,11 @@ public struct ClusterCLIRunner: Sendable {
                     + "— an unproven death never licenses a resubmit")
             envelope.retryAfterSeconds = 15
             return envelope
-        case .absent, .failed, .notApplicable:
+        case .absent, .failed, .endedBeforeServing, .notApplicable:
+            // A job that ended before serving does not hold this verb back.
+            // `cluster ensure` submits nothing over one, and names this verb
+            // as the way to start the next: it submits because a person
+            // typed it, after a look at what the last job wrote.
             break
         }
         let bootstrap = await operations.observeBootstrap(
@@ -1371,12 +1385,15 @@ public struct ClusterCLIRunner: Sendable {
         _ invocation: ClusterCLIInvocation, site: ClusterSiteRecord
     ) async -> (ClusterControllerObservation, ClusterDaemonHostObservation) {
         let configuration = configuration(invocation, site: site)
-        let jobID = invocation.jobID
-            ?? operationStore.lastControllerJobID(forSite: site.id)
+        // What the records say of a job's life is said of the job they
+        // name. A job asked about by `--job-id` may be another one.
+        let recorded = operationStore.lastController(forSite: site.id)
+        let jobID = invocation.jobID ?? recorded?.jobID
         let host = await operations.readDaemonHost(site: site.profile)
         let controller = await operations.observeController(
             site: site.profile, configuration: configuration, recordedJobID: jobID,
-            daemonHostPresent: host != nil)
+            history: recorded?.jobID == jobID ? recorded : nil,
+            daemonHostPresent: host != nil, now: now())
         let daemonHost = site.profile.topology == .daemonInJob
             ? ClusterProvisioningOperations.classifyDaemonHost(
                 host: host, controller: controller)
@@ -1394,7 +1411,7 @@ public struct ClusterCLIRunner: Sendable {
         case .running, .notApplicable: state = .ready
         case .pending: state = .pending
         case .absent: state = .planned
-        case .failed: state = .failed
+        case .failed, .endedBeforeServing: state = .failed
         case .unknown: state = .degraded
         }
         var envelope = self.envelope(
@@ -1417,8 +1434,21 @@ public struct ClusterCLIRunner: Sendable {
             envelope.nextAction = .init(
                 verb: ClusterCLIVerb.controllerStart.displayName)
         }
+        if case .endedBeforeServing = controller {
+            envelope.nextAction = Self.readWhatTheControllerWrote
+        }
         return envelope
     }
+
+    /// The next action for a controller job that ended before serving, on
+    /// the verbs that only report: a read. `cluster ensure` submits no
+    /// controller job over such a job, and `cluster controller start` does,
+    /// once what the job wrote has been read.
+    private static let readWhatTheControllerWrote = ClusterCLIEnvelope.NextAction(
+        verb: ClusterCLIVerb.controllerLogs.displayName,
+        detail: "read what the job wrote before a new controller is started: "
+            + "`cluster ensure` submits none over a job that ended before "
+            + "serving, and `cluster controller start` submits one")
 
     private func controllerLogs(
         _ invocation: ClusterCLIInvocation,
@@ -1629,6 +1659,9 @@ public struct ClusterCLIRunner: Sendable {
             status: outcome.succeeded ? .succeeded : .failed,
             message: outcome.message,
             state: outcome.succeeded ? .ready : .failed,
+            // A job that was stopped here did not fail: `ensure` may start
+            // the next one, where the caller permits it.
+            controllerStoppedJobID: outcome.succeeded ? jobID : nil,
             transcript: outcome.transcript)
         var envelope = operationEnvelope(
             invocation, site: site, step: .controllerStart,
@@ -1672,7 +1705,10 @@ public struct ClusterCLIRunner: Sendable {
                 ? .succeeded : .awaitingScheduler,
             message: "adopted hand-started controller job \(outcome.jobID)",
             state: outcome.controller.schedulerState == "RUNNING" ? .ready : .pending,
-            controllerJobID: outcome.jobID)
+            controllerJobID: outcome.jobID,
+            // Adopted while it runs and this site's server answers: seen
+            // serving, as `ensure` would record it.
+            controllerServingJobID: Self.wasSeenServing(outcome) ? outcome.jobID : nil)
         var envelope = self.envelope(
             invocation, site: site,
             state: outcome.controller.schedulerState == "RUNNING" ? .ready : .pending,
@@ -1692,6 +1728,15 @@ public struct ClusterCLIRunner: Sendable {
             envelope.retryAfterSeconds = 30
         }
         return envelope
+    }
+
+    /// The adopted job runs, and the endpoint that was probed answered as
+    /// this site's server.
+    private static func wasSeenServing(_ outcome: ClusterControllerAdoptionOutcome) -> Bool {
+        guard case .running = outcome.controller,
+            case .reachable = outcome.serverHTTP
+        else { return false }
+        return true
     }
 
     // MARK: tunnel

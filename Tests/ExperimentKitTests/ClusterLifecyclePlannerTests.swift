@@ -343,6 +343,53 @@ struct ClusterLifecyclePlannerTests {
         }
     }
 
+    /// A controller job that ended before serving is not followed by one
+    /// that `ensure` submits. The step is withheld: a failure with every
+    /// permission and with none, and no permission flag is asked for,
+    /// because none is the repair.
+    @Test func aControllerThatEndedBeforeServingIsWithheldWithAnyPermission() {
+        let site = sshSite()
+        let cases: [(String?, String)] = [
+            ("FAILED", "controller job 77 ended (FAILED) without having been seen serving"),
+            (
+                nil,
+                "the queue does not show controller job 77, which was never seen "
+                    + "serving, and which is not known to have run to its time limit"
+            ),
+        ]
+        for (state, ended) in cases {
+            var observed = connectedState(site: site)
+            observed.controller = .endedBeforeServing(jobID: "77", state: state)
+            observed.daemonHost = .absent
+            let result = plan(observed)
+            #expect(result.next?.step == .controllerStart)
+            #expect(
+                result.next?.reason
+                    == ended + "; `cluster ensure` submits no controller job over it")
+            #expect(result.next?.gating.isWithheld == true)
+            #expect(result.next?.gating.requiredPermission == nil)
+            #expect(result.next?.gating.labels == ["resourceConsuming", "withheld"])
+            #expect(result.state(permissions: .allMutations) == .failed)
+            #expect(result.state(permissions: []) == .failed)
+            // Nothing above the controller is planned as satisfied.
+            #expect(!result.isSatisfied)
+        }
+        // The two answers that do license a new job still ask for the
+        // permission, and are not withheld.
+        for controller in [
+            ClusterControllerObservation.absent, .failed(jobID: "77", state: "FAILED"),
+        ] {
+            var observed = connectedState(site: site)
+            observed.controller = controller
+            observed.daemonHost = .absent
+            let result = plan(observed)
+            #expect(result.next?.gating.isWithheld == false)
+            #expect(result.next?.gating.requiredPermission == .controllerStart)
+            #expect(result.state(permissions: []) == .needsApproval)
+            #expect(result.state(permissions: .allMutations) == .planned)
+        }
+    }
+
     @Test func aStaleHostFileNeverSatisfiesTheControllerRung() {
         let site = sshSite()
         var observed = connectedState(site: site)

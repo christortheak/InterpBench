@@ -321,6 +321,90 @@ struct ClusterLifecycleStorageTests {
         #expect(store.lastControllerJobID(forSite: "s") == "999")
     }
 
+    /// The controller job the records name last, with what they say of its
+    /// life: when a record first named it, whether an invocation saw it
+    /// serving, and whether it was stopped from this Mac.
+    @Test func theLastControllerCarriesWhatTheRecordsSayOfItsLife() throws {
+        let directory = try temporaryDirectory("operations-controller-life")
+        let store = ClusterOperationStore(rootDirectory: directory)
+        func save(
+            _ id: String, at: TimeInterval, savedAt: TimeInterval? = nil,
+            job: String? = nil, serving: String? = nil, stopped: String? = nil
+        ) throws {
+            var record = ClusterOperationRecord(
+                operationID: id, siteID: "s", siteProfileHash: "h", target: .connected,
+                startedAt: Date(timeIntervalSince1970: at),
+                updatedAt: Date(timeIntervalSince1970: savedAt ?? at))
+            record.controllerJobID = job
+            record.controllerServingJobID = serving
+            record.controllerStoppedJobID = stopped
+            try store.save(record)
+        }
+        #expect(store.lastController(forSite: "s") == nil)
+        try save("op-0", at: 5)
+        #expect(store.lastController(forSite: "s") == nil)
+
+        // The invocation that submitted the job began at 10 and was last
+        // saved at 12, just after the submission. The job is dated from the
+        // save, so that it is never taken for older than it is.
+        try save("op-1", at: 10, savedAt: 12, job: "999")
+        #expect(
+            store.lastController(forSite: "s")
+                == ClusterControllerHistory(
+                    jobID: "999", recordedAt: Date(timeIntervalSince1970: 12)))
+        // A later invocation that saw the job queued names it too, and the
+        // job keeps its first date.
+        try save("op-2", at: 50, savedAt: 51, job: "999")
+        #expect(
+            store.lastController(forSite: "s")?.recordedAt
+                == Date(timeIntervalSince1970: 12))
+        #expect(store.lastController(forSite: "s")?.wasSeenServing == false)
+        #expect(store.lastController(forSite: "s")?.wasStoppedHere == false)
+
+        // Seen serving, and then stopped here.
+        try save("op-3", at: 60, job: "999", serving: "999")
+        #expect(store.lastController(forSite: "s")?.wasSeenServing == true)
+        #expect(store.lastController(forSite: "s")?.wasStoppedHere == false)
+        try save("op-4", at: 70, stopped: "999")
+        #expect(store.lastController(forSite: "s")?.wasStoppedHere == true)
+        #expect(store.lastController(forSite: "s")?.jobID == "999")
+
+        // A newer job has a life of its own: what was recorded of the last
+        // one is not said of it.
+        try save("op-5", at: 80, savedAt: 81, job: "1000")
+        #expect(
+            store.lastController(forSite: "s")
+                == ClusterControllerHistory(
+                    jobID: "1000", recordedAt: Date(timeIntervalSince1970: 81)))
+        #expect(store.lastControllerJobID(forSite: "s") == "1000")
+    }
+
+    /// The two marks are written only where they are set, and a record
+    /// written before they existed reads with neither.
+    @Test func aRecordWithoutTheControllerMarksStillReads() throws {
+        let directory = try temporaryDirectory("operations-controller-marks")
+        let store = ClusterOperationStore(rootDirectory: directory)
+        var record = ClusterOperationRecord(
+            operationID: "op-old", siteID: "s", siteProfileHash: "h", target: .connected,
+            startedAt: Date(timeIntervalSince1970: 10),
+            updatedAt: Date(timeIntervalSince1970: 10))
+        record.controllerJobID = "999"
+        try store.save(record)
+        let url = store.url(forSite: "s", operationID: "op-old")
+        let written = try String(contentsOf: url, encoding: .utf8)
+        #expect(!written.contains("controllerServingJobID"))
+        #expect(!written.contains("controllerStoppedJobID"))
+        let read = try #require(store.record(siteID: "s", operationID: "op-old"))
+        #expect(read.controllerServingJobID == nil)
+        #expect(read.controllerStoppedJobID == nil)
+        #expect(read == record)
+
+        record.controllerServingJobID = "999"
+        record.controllerStoppedJobID = "999"
+        try store.save(record)
+        #expect(store.record(siteID: "s", operationID: "op-old") == record)
+    }
+
     // MARK: Pending bootstrap jobs (review finding 5)
 
     @Test func aPendingBootstrapJobRoundTripsAndIsResumedUntilItIsClosedOut() throws {

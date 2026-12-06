@@ -142,6 +142,15 @@ private struct FakeEndpointProbe: ClusterEndpointProbe {
     }
 }
 
+/// A clock a test moves forward between two invocations, as time passes
+/// between two processes. Records are ordered by when they began, so two
+/// invocations that name different controller jobs need different times.
+private final class MovableClock: @unchecked Sendable {
+    // @unchecked Sendable: same rationale as FakeSecretStore.
+    private(set) var now = Date(timeIntervalSince1970: 1_000)
+    func advance(by seconds: TimeInterval = 60) { now = now.addingTimeInterval(seconds) }
+}
+
 private final class FakeTunnelController: ClusterTunnelControlling, @unchecked Sendable {
     // @unchecked Sendable: same rationale as FakeSecretStore.
     var observation: ClusterTunnelObservation
@@ -322,7 +331,8 @@ struct ClusterLifecycleCoordinatorTests {
         endpoint: FakeEndpointProbe = FakeEndpointProbe(),
         bootstrapTarget: BootstrapExecutionTarget = .slurmBatch,
         tunnelController: (any ClusterTunnelControlling)? = nil,
-        runtimeFolder: String? = nil
+        runtimeFolder: String? = nil,
+        clock: MovableClock? = nil
     ) throws -> Harness {
         let root = try temporaryDirectory(name)
         let payloadRoot = root.appending(component: "payload")
@@ -364,15 +374,18 @@ struct ClusterLifecycleCoordinatorTests {
         // followed at is also the pause before a site is read a second time.
         let operations = ClusterProvisioningOperations(
             shell: shell, secrets: secrets, bootstrapPollDelay: .zero)
+        // The clock reads 1,000 and stands still, unless the test brings one
+        // that it moves.
+        let now: @Sendable () -> Date = { clock?.now ?? Date(timeIntervalSince1970: 1_000) }
         let inspector = ClusterLifecycleInspector(
             operations: operations, tunnel: tunnelController, endpoint: endpoint,
-            secrets: secrets, now: { Date(timeIntervalSince1970: 1_000) })
+            secrets: secrets, now: now)
         let coordinator = ClusterLifecycleCoordinator(
             repository: repository, operationStore: operationStore,
             operations: operations, inspector: inspector, tunnel: tunnelController,
             endpointProbe: endpoint, authenticationLauncher: launcher,
             secrets: secrets, configuration: configuration,
-            now: { Date(timeIntervalSince1970: 1_000) })
+            now: now)
 
         return Harness(
             repository: repository, operationStore: operationStore, shell: shell,
@@ -406,13 +419,33 @@ struct ClusterLifecycleCoordinatorTests {
 
     /// Pre-seed a durable record so inspection has a controller job to
     /// reconcile — exactly what a previous CLI invocation would have left.
-    private func seedControllerJob(_ harness: Harness, jobID: String = "4242") throws {
+    ///
+    /// `seenServing` is what an invocation that reached the site's server
+    /// would have added, and `stoppedHere` what `cluster controller stop`
+    /// would have. `at` is when the record was made: the harness's clock
+    /// reads 1,000, and the test profile's controller job runs for 24 hours
+    /// at most.
+    private func seedControllerJob(
+        _ harness: Harness, jobID: String = "4242", seenServing: Bool = false,
+        stoppedHere: Bool = false, at: TimeInterval = 900
+    ) throws {
         var record = ClusterOperationRecord(
             operationID: "op-seed", siteID: "test-cluster", siteProfileHash: "seed",
             target: .controllerRunning, state: .pending,
-            startedAt: Date(timeIntervalSince1970: 900))
+            startedAt: Date(timeIntervalSince1970: at),
+            updatedAt: Date(timeIntervalSince1970: at))
         record.controllerJobID = jobID
+        if seenServing { record.controllerServingJobID = jobID }
         try harness.operationStore.save(record)
+        if stoppedHere {
+            var stop = ClusterOperationRecord(
+                operationID: "op-seed-stop", siteID: "test-cluster",
+                siteProfileHash: "seed", target: .controllerRunning, state: .ready,
+                startedAt: Date(timeIntervalSince1970: at + 1),
+                updatedAt: Date(timeIntervalSince1970: at + 1))
+            stop.controllerStoppedJobID = jobID
+            try harness.operationStore.save(stop)
+        }
     }
 
     // MARK: Cold site — the human boundary
@@ -858,9 +891,23 @@ struct ClusterLifecycleCoordinatorTests {
         await scriptHealthySite(absent, controllerState: "")
         await absent.shell.on("squeue", exit: 0, lines: [])
         await absent.shell.on("serverd.host", exit: 1)
-        try seedControllerJob(absent)
+        // The recorded job was seen serving, so a queue that no longer shows
+        // it says no more than that it is gone.
+        try seedControllerJob(absent, seenServing: true)
         var observed = try await absent.coordinator.status(siteReference: "test-cluster")
         #expect(observed.controller == .absent)
+        #expect(observed.daemonHost == .absent)
+
+        // The same queue, and a recorded job that was never seen serving and
+        // cannot have run to its time limit: it ended before serving.
+        let early = try makeHarness("controller-ended-early")
+        await scriptHealthySite(early, controllerState: "")
+        await early.shell.on("squeue", exit: 0, lines: [])
+        await early.shell.on("serverd.host", exit: 1)
+        try seedControllerJob(early)
+        observed = try await early.coordinator.status(siteReference: "test-cluster")
+        #expect(observed.controller == .endedBeforeServing(jobID: "4242", state: nil))
+        #expect(observed.controller.summary == "ended before serving (4242 not in the queue)")
         #expect(observed.daemonHost == .absent)
 
         // pending, before any host file exists.
@@ -1321,7 +1368,8 @@ struct ClusterLifecycleCoordinatorTests {
         let again = "Then run `steerlab-cli cluster ensure --site test-cluster --target "
             + "controller-running --allow-controller-start` again, with any other option "
             + "this invocation was given, which submits a controller job again where "
-            + "none is recorded as running or queued for the site."
+            + "none is recorded as running or queued for the site, and the last one "
+            + "recorded did not end before serving."
 
         let harness = try makeHarness("controller-failed-submit")
         await scriptHealthySite(harness)
@@ -2410,17 +2458,30 @@ struct ClusterLifecycleCoordinatorTests {
     /// submit another job that leaves the same way, so the answer is a
     /// failure and says to read the job's log first.
     @Test func aControllerThatWasSubmittedAndHasLeftTheQueueIsAFailure() async throws {
-        let repair = "Read the `controller` layer first, with `steerlab-cli cluster status "
-            + "--site test-cluster`. Where it now shows the step's result, a repeat goes on "
-            + "from there and does not run the step. Where it does not, find out why "
-            + "before a repeat, because a repeat submits another controller job: "
+        let readFirst = "Read the `controller` layer first, with `steerlab-cli cluster "
+            + "status --site test-cluster`. Where it now shows the step's result, a repeat "
+            + "goes on from there and does not run the step. Where it does not, find out "
+            + "why before a repeat, because a repeat "
+        let again = "Then run `steerlab-cli cluster ensure --site test-cluster --target "
+            + "connected --allow-push --allow-bootstrap --allow-controller-start` again, "
+            + "with any other option this invocation was given, which submits a controller "
+            + "job again where none is recorded as running or queued for the site, and the "
+            + "last one recorded did not end before serving. "
+        // The job ended on its own, or the queue does not show it. A repeat
+        // submits nothing over it: a person starts the next controller.
+        let repair = readFirst + "submits no controller job over one that ended before "
+            + "serving: `steerlab-cli cluster controller logs --site test-cluster` shows "
+            + "what controller job 5151 wrote. Correct the cause on the site or in the "
+            + "site profile, and start a controller with `steerlab-cli cluster controller "
+            + "start --site test-cluster`, which submits one controller job. " + again
+            + "A repeat before a controller is started that way submits nothing, and "
+            + "answers that the job ended before serving."
+        // The scheduler, or a person, ended the job. A repeat submits another.
+        let repairOfAJobThatWasEnded = readFirst + "submits another controller job: "
             + "`steerlab-cli cluster controller logs --site test-cluster` shows what "
-            + "controller job 5151 wrote. Then run `steerlab-cli cluster ensure --site "
-            + "test-cluster --target connected --allow-push --allow-bootstrap "
-            + "--allow-controller-start` again, with any other option this invocation was "
-            + "given, which submits a controller job again where none is recorded as "
-            + "running or queued for the site. A repeat before the cause is corrected "
-            + "submits another controller job, which leaves the queue as this one did."
+            + "controller job 5151 wrote. " + again + "A repeat before the cause is "
+            + "corrected submits another controller job, which leaves the queue as this "
+            + "one did."
 
         // The scheduler still shows the job, as ended.
         let ended = try makeHarness("again-controller-failed")
@@ -2433,13 +2494,31 @@ struct ClusterLifecycleCoordinatorTests {
             failed, ended, step: .controllerStart, code: "controllerStartFailed",
             message: "the controllerStart step ran in this invocation and reported success "
                 + "(controller job 5151), and the plan made after it asks for the same "
-                + "step again: controller job 5151 is FAILED — check its log, then submit "
-                + "a new one [controller: failed (5151 FAILED)]",
+                + "step again: controller job 5151 ended (FAILED) without having been "
+                + "seen serving; `cluster ensure` submits no controller job over it "
+                + "[controller: ended before serving (5151 FAILED)]",
             repair: repair)
         // One job was submitted, and nothing was opened behind it.
         #expect(await ended.shell.callCount(containing: "&& sbatch ") == 1)
         #expect(ended.tunnel.openCount == 0)
         #expect(failed.schedulerJobID == "5151")
+
+        // The scheduler shows the job as cancelled: something outside the job
+        // ended it. A repeat submits another, and the repair says so.
+        let cancelled = try makeHarness("again-controller-cancelled")
+        await scriptHealthySite(cancelled, controllerState: "CANCELLED|None")
+        await cancelled.shell.on("serverd.host", exit: 1)
+        await cancelled.shell.on("&& sbatch ", exit: 0, lines: ["Submitted batch job 5151"])
+        let stopped = try await cancelled.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: .allMutations)
+        try expectFailedAfterAReportedSuccess(
+            stopped, cancelled, step: .controllerStart, code: "controllerStartFailed",
+            message: "the controllerStart step ran in this invocation and reported success "
+                + "(controller job 5151), and the plan made after it asks for the same "
+                + "step again: controller job 5151 is CANCELLED — check its log, then "
+                + "submit a new one [controller: failed (5151 CANCELLED)]",
+            repair: repairOfAJobThatWasEnded)
+        #expect(await cancelled.shell.callCount(containing: "&& sbatch ") == 1)
 
         // The site was read once more before the failure, and read the same.
         #expect(await Self.queueReadsAfterTheSubmission(ended) == 2)
@@ -2458,8 +2537,11 @@ struct ClusterLifecycleCoordinatorTests {
             absent, gone, step: .controllerStart, code: "controllerStartFailed",
             message: "the controllerStart step ran in this invocation and reported success "
                 + "(controller job 5151), and the plan made after it asks for the same "
-                + "step again: no controller job is running for this site [controller: "
-                + "absent]; the queue may not show job 5151 yet",
+                + "step again: the queue does not show controller job 5151, which was "
+                + "never seen serving, and which is not known to have run to its time "
+                + "limit; `cluster ensure` submits no controller job over it [controller: "
+                + "ended before serving (5151 not in the queue)]; the queue may not show "
+                + "job 5151 yet",
             repair: repair)
         #expect(await gone.shell.callCount(containing: "&& sbatch ") == 1)
         #expect(await Self.queueReadsAfterTheSubmission(gone) == 2)
@@ -2499,8 +2581,298 @@ struct ClusterLifecycleCoordinatorTests {
         #expect(afterFollowed.state == .failed)
         #expect(afterFollowed.step == .controllerStart)
         #expect(afterFollowed.failure?.code == "controllerStartFailed")
-        #expect(afterFollowed.message.hasSuffix("[controller: failed (5151 FAILED)]"))
+        #expect(
+            afterFollowed.message.hasSuffix(
+                "[controller: ended before serving (5151 FAILED)]"))
         #expect(!afterFollowed.message.contains("the bootstrap step followed a job"))
+    }
+
+    // MARK: A controller job that ended before serving
+    //
+    // `ensure` under `--allow-controller-start` used to submit a controller
+    // job on every repeat for as long as each one died at startup: one
+    // invocation saw the job queued and answered `pending`, the next found it
+    // ended and submitted another. No invocation said `failed`.
+    //
+    // Now a job that this Mac recorded, that no invocation saw serving, and
+    // that ended on its own (or left the queue before its time limit could
+    // have passed) is not followed by one that `ensure` submits. The answer
+    // is a failure under `controllerEndedBeforeServing`, with no interval and
+    // no next action, and a repeat spends nothing. A person starts the next
+    // controller with `cluster controller start`.
+
+    private static let ensureEverything =
+        "steerlab-cli cluster ensure --site test-cluster --target connected --allow-push "
+        + "--allow-bootstrap --allow-controller-start"
+
+    private static func withheldRepair(job: String, again: String) -> String {
+        "Read what controller job \(job) wrote, with `steerlab-cli cluster controller "
+            + "logs --site test-cluster`, and correct the cause on the site or in the "
+            + "site profile. Then start a controller with `steerlab-cli cluster "
+            + "controller start --site test-cluster`, which submits one controller job, "
+            + "and run `\(again)` again, with any other option this invocation was given, "
+            + "which goes on from the job that is then queued or running. A repeat "
+            + "before a controller is started that way submits nothing, and answers as "
+            + "this one did."
+    }
+
+    private static func endedBeforeServing(_ job: String, _ state: String) -> String {
+        "controller job \(job) ended (\(state)) without having been seen serving; "
+            + "`cluster ensure` submits no controller job over it [controller: ended "
+            + "before serving (\(job) \(state))]"
+    }
+
+    private static func notInTheQueue(_ job: String) -> String {
+        "the queue does not show controller job \(job), which was never seen serving, "
+            + "and which is not known to have run to its time limit; `cluster ensure` "
+            + "submits no controller job over it [controller: ended before serving "
+            + "(\(job) not in the queue)]"
+    }
+
+    /// What an answer that withholds a controller submission has, and what
+    /// its operation record keeps (`cluster plan` writes no record).
+    private func expectWithheld(
+        _ result: ClusterLifecycleResult, _ harness: Harness, job: String,
+        message: String, again: String = ClusterLifecycleCoordinatorTests.ensureEverything,
+        recorded: Bool = true, sourceLocation: SourceLocation = #_sourceLocation
+    ) throws {
+        let repair = Self.withheldRepair(job: job, again: again)
+        #expect(result.state == .failed, sourceLocation: sourceLocation)
+        #expect(result.exitCode == 70, sourceLocation: sourceLocation)
+        #expect(result.step == .controllerStart, sourceLocation: sourceLocation)
+        #expect(result.message == message, sourceLocation: sourceLocation)
+        #expect(result.nextAction == nil, sourceLocation: sourceLocation)
+        #expect(result.retryAfterSeconds == nil, sourceLocation: sourceLocation)
+        #expect(!result.changed, sourceLocation: sourceLocation)
+        #expect(result.schedulerJobID == job, sourceLocation: sourceLocation)
+        let failure = try #require(result.failure, sourceLocation: sourceLocation)
+        #expect(failure.code == "controllerEndedBeforeServing", sourceLocation: sourceLocation)
+        #expect(failure.reason == message, sourceLocation: sourceLocation)
+        #expect(failure.repairAction == repair, sourceLocation: sourceLocation)
+        guard recorded else { return }
+        let record = try #require(
+            harness.operationStore.records(forSite: "test-cluster")
+                .first { $0.operationID == result.operationID },
+            sourceLocation: sourceLocation)
+        #expect(record.state == .failed, sourceLocation: sourceLocation)
+        #expect(
+            record.failureCode == "controllerEndedBeforeServing",
+            sourceLocation: sourceLocation)
+        #expect(record.repairAction == repair, sourceLocation: sourceLocation)
+        #expect(record.controllerJobID == job, sourceLocation: sourceLocation)
+        // The step was not taken, and the record says so.
+        let noted = try #require(
+            record.steps.first { $0.step == .controllerStart },
+            sourceLocation: sourceLocation)
+        #expect(noted.status == .skipped, sourceLocation: sourceLocation)
+        #expect(noted.message == message, sourceLocation: sourceLocation)
+    }
+
+    /// A queue that answers `before` until a controller job is submitted,
+    /// shows the job queued at the first reading after that, and answers
+    /// `later` from then on.
+    private func scriptAQueue(
+        _ harness: Harness, before: [String], later: [String] = ["PENDING|Resources"]
+    ) async {
+        await harness.shell.on("squeue") { earlier in
+            guard let submitted = earlier.lastIndex(where: { $0.contains("&& sbatch ") })
+            else { return ClusterShellResult(exitCode: 0, lines: before) }
+            let reads = earlier[(submitted + 1)...].filter { $0.contains("squeue") }.count
+            return ClusterShellResult(
+                exitCode: 0, lines: reads == 0 ? ["PENDING|Resources"] : later)
+        }
+    }
+
+    /// The loop, as a caller that repeats `ensure` ran it: one submission,
+    /// and then the same failure for as long as nobody starts a controller.
+    @Test func aRepeatedEnsureSubmitsNoControllerOverOneThatEndedBeforeServing() async throws {
+        let harness = try makeHarness("controller-loop")
+        await scriptHealthySite(harness)
+        await harness.shell.on("serverd.host", exit: 1)
+        await scriptAQueue(harness, before: [], later: ["FAILED|NonZeroExitCode"])
+        await harness.shell.on("&& sbatch ", exit: 0, lines: ["Submitted batch job 5151"])
+
+        // The first invocation submits the job and waits for it.
+        let first = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: .allMutations)
+        expectNoFailure(first, state: .pending, exit: 12, step: .controllerWait)
+        #expect(first.schedulerJobID == "5151")
+        #expect(await harness.shell.callCount(containing: "&& sbatch ") == 1)
+
+        // The job started and ended at once. Every later invocation says so,
+        // and submits nothing.
+        for _ in 1...3 {
+            let repeated = try await harness.coordinator.ensure(
+                siteReference: "test-cluster", target: .connected,
+                permissions: .allMutations)
+            try expectWithheld(
+                repeated, harness, job: "5151",
+                message: Self.endedBeforeServing("5151", "FAILED"))
+            #expect(repeated.schedulerState == "FAILED")
+        }
+        #expect(await harness.shell.callCount(containing: "&& sbatch ") == 1)
+        #expect(harness.tunnel.openCount == 0)
+
+        // The queue forgets the job after some minutes. Its time limit
+        // cannot have passed, so it still did not run to it.
+        await harness.shell.on("squeue", exit: 0, lines: [])
+        let forgotten = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: .allMutations)
+        try expectWithheld(
+            forgotten, harness, job: "5151", message: Self.notInTheQueue("5151"))
+        #expect(forgotten.schedulerState == nil)
+
+        // With no permission the answer is the same one. It does not ask for
+        // `--allow-controller-start`, which would not change it.
+        let unpermitted = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: [])
+        try expectWithheld(
+            unpermitted, harness, job: "5151", message: Self.notInTheQueue("5151"),
+            again: "steerlab-cli cluster ensure --site test-cluster --target connected")
+        let connect = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: [],
+            entry: .connect)
+        try expectWithheld(
+            connect, harness, job: "5151", message: Self.notInTheQueue("5151"),
+            again: "steerlab-cli cluster connect --site test-cluster")
+
+        // `cluster plan` says what `ensure` would.
+        let planned = try await harness.coordinator.plan(
+            siteReference: "test-cluster", target: .connected, permissions: .allMutations)
+        try expectWithheld(
+            planned, harness, job: "5151", message: Self.notInTheQueue("5151"),
+            recorded: false)
+        #expect(planned.plan.next?.gating.isWithheld == true)
+
+        // A target below the controller is not held back by it.
+        let validated = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .validated, permissions: [])
+        #expect(validated.state == .ready)
+        #expect(validated.failure == nil)
+        #expect(await harness.shell.callCount(containing: "&& sbatch ") == 1)
+    }
+
+    /// An invocation that sees the job running, with this site's server
+    /// answering, records that. When that job later fails, `ensure` starts
+    /// the next one where the caller permits it, as it did before.
+    @Test func aControllerThatServedAndThenFailedIsStartedAgain() async throws {
+        let clock = MovableClock()
+        let harness = try makeHarness(
+            "controller-served", storedToken: Self.secretToken, tunnel: .up(localPort: 8712),
+            clock: clock)
+        await scriptHealthySite(harness)
+        try seedControllerJob(harness)
+        #expect(
+            harness.operationStore.lastController(forSite: "test-cluster")?.wasSeenServing
+                == false)
+        let ready = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: .allMutations)
+        #expect(ready.state == .ready)
+        let record = try #require(
+            harness.operationStore.records(forSite: "test-cluster")
+                .first { $0.operationID == ready.operationID })
+        #expect(record.controllerServingJobID == "4242")
+        #expect(
+            harness.operationStore.lastController(forSite: "test-cluster")?.wasSeenServing
+                == true)
+
+        // Hours later the job fails.
+        clock.advance(by: 6 * 3_600)
+        await scriptAQueue(harness, before: ["FAILED|NonZeroExitCode"])
+        await harness.shell.on("&& sbatch ", exit: 0, lines: ["Submitted batch job 5151"])
+        let unpermitted = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: [])
+        expectNoFailure(unpermitted, state: .needsApproval, exit: 11, step: .controllerStart)
+        #expect(unpermitted.observed.controller == .failed(jobID: "4242", state: "FAILED"))
+        clock.advance()
+        let restarted = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: .allMutations)
+        expectNoFailure(restarted, state: .pending, exit: 12, step: .controllerWait)
+        #expect(restarted.schedulerJobID == "5151")
+        #expect(await harness.shell.callCount(containing: "&& sbatch ") == 1)
+    }
+
+    /// A job that ran while nothing answered at the endpoint was not seen
+    /// serving: running is not serving. When it fails, nothing is submitted
+    /// over it.
+    @Test func aControllerThatRanWithoutAnsweringWasNotSeenServing() async throws {
+        let harness = try makeHarness(
+            "controller-ran-silent", storedToken: Self.secretToken,
+            tunnel: .up(localPort: 8712),
+            endpoint: FakeEndpointProbe(reachableWithToken: false))
+        await scriptHealthySite(harness)
+        try seedControllerJob(harness)
+        let waiting = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: .allMutations)
+        #expect(waiting.observed.controller == .running(jobID: "4242"))
+        #expect(waiting.state != .ready)
+        let record = try #require(
+            harness.operationStore.records(forSite: "test-cluster")
+                .first { $0.operationID == waiting.operationID })
+        #expect(record.controllerServingJobID == nil)
+
+        await harness.shell.on("squeue", exit: 0, lines: ["OUT_OF_MEMORY|OutOfMemory"])
+        await harness.shell.on("&& sbatch ", exit: 0, lines: ["Submitted batch job 5151"])
+        let ended = try await harness.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: .allMutations)
+        try expectWithheld(
+            ended, harness, job: "4242",
+            message: Self.endedBeforeServing("4242", "OUT_OF_MEMORY"))
+        #expect(await harness.shell.callCount(containing: "&& sbatch ") == 0)
+    }
+
+    /// The jobs a new controller may follow, where the caller permits one: a
+    /// job that was stopped from this Mac, one that may have run to its time
+    /// limit, and one that the scheduler, a node, or a person ended.
+    @Test func aControllerThatWasStoppedOrMayHaveRunToItsLimitIsStartedAgain() async throws {
+        struct Case {
+            var name: String
+            var queue: [String]
+            var stoppedHere = false
+            var at: TimeInterval = 900
+        }
+        // The harness's clock reads 1,000, and the controller's limit is 24
+        // hours: a job recorded 86,400 seconds before that may have run to
+        // it, and one recorded a second later cannot have.
+        let cases = [
+            Case(name: "stopped", queue: [], stoppedHere: true),
+            Case(name: "stopped-shown", queue: ["FAILED|NonZeroExitCode"], stoppedHere: true),
+            Case(name: "limit", queue: [], at: 1_000 - 86_400),
+            Case(name: "timeout", queue: ["TIMEOUT|TimeLimit"]),
+            Case(name: "cancelled", queue: ["CANCELLED|None"]),
+            Case(name: "node", queue: ["NODE_FAIL|None"]),
+            Case(name: "preempted", queue: ["PREEMPTED|None"]),
+        ]
+        for item in cases {
+            let harness = try makeHarness("controller-restart-\(item.name)")
+            await scriptHealthySite(harness)
+            await harness.shell.on("serverd.host", exit: 1)
+            await scriptAQueue(harness, before: item.queue)
+            await harness.shell.on("&& sbatch ", exit: 0, lines: ["Submitted batch job 5151"])
+            try seedControllerJob(harness, stoppedHere: item.stoppedHere, at: item.at)
+            let result = try await harness.coordinator.ensure(
+                siteReference: "test-cluster", target: .connected,
+                permissions: .allMutations)
+            #expect(result.failure == nil, "\(item.name)")
+            #expect(result.state == .pending, "\(item.name)")
+            #expect(result.schedulerJobID == "5151", "\(item.name)")
+            #expect(
+                await harness.shell.callCount(containing: "&& sbatch ") == 1, "\(item.name)")
+        }
+
+        // One second short of the limit, the queue's silence is not a job
+        // that ran to it.
+        let short = try makeHarness("controller-restart-short")
+        await scriptHealthySite(short)
+        await short.shell.on("serverd.host", exit: 1)
+        await short.shell.on("squeue", exit: 0, lines: [])
+        await short.shell.on("&& sbatch ", exit: 0, lines: ["Submitted batch job 5151"])
+        try seedControllerJob(short, at: 1_000 - 86_400 + 1)
+        let withheld = try await short.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: .allMutations)
+        try expectWithheld(
+            withheld, short, job: "4242", message: Self.notInTheQueue("4242"))
+        #expect(await short.shell.callCount(containing: "&& sbatch ") == 0)
     }
 
     // MARK: A late view of the site

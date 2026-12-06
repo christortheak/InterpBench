@@ -825,6 +825,36 @@ public final class SiteEditorModel {
         return parts.allSatisfy { !$0.isEmpty && $0.count <= 4 && $0.allSatisfy(\.isNumber) }
     }
 
+    /// A Slurm `--time` value in seconds, or nil where it is not one of
+    /// Slurm's six forms: `minutes`, `minutes:seconds`,
+    /// `hours:minutes:seconds`, `days-hours`, `days-hours:minutes`, and
+    /// `days-hours:minutes:seconds`.
+    public nonisolated static func walltimeSeconds(_ text: String) -> TimeInterval? {
+        var body = text.trimmingCharacters(in: .whitespaces)
+        guard isPlausibleWalltime(body) else { return nil }
+        var days: Int?
+        if let dash = body.firstIndex(of: "-") {
+            days = Int(body[body.startIndex..<dash])
+            guard days != nil else { return nil }
+            body = String(body[body.index(after: dash)...])
+        }
+        let parts = body.split(separator: ":", omittingEmptySubsequences: false)
+            .compactMap { Int($0) }
+        let hours: Int
+        let minutes: Int
+        let seconds: Int
+        switch (days, parts.count) {
+        case (nil, 1): (hours, minutes, seconds) = (0, parts[0], 0)
+        case (nil, 2): (hours, minutes, seconds) = (0, parts[0], parts[1])
+        case (nil, 3): (hours, minutes, seconds) = (parts[0], parts[1], parts[2])
+        case (.some, 1): (hours, minutes, seconds) = (parts[0], 0, 0)
+        case (.some, 2): (hours, minutes, seconds) = (parts[0], parts[1], 0)
+        case (.some, 3): (hours, minutes, seconds) = (parts[0], parts[1], parts[2])
+        default: return nil
+        }
+        return TimeInterval((((days ?? 0) * 24 + hours) * 60 + minutes) * 60 + seconds)
+    }
+
     /// A Slurm `--mem` value: digits with an optional K/M/G/T (and optional B)
     /// unit, e.g. "80G", "16000M", "512".
     public nonisolated static func isPlausibleMemory(_ text: String) -> Bool {

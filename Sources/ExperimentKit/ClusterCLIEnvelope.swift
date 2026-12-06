@@ -54,7 +54,8 @@ public struct ClusterCLIEnvelope: Encodable, Sendable, Equatable {
         public var step: String
         public var reason: String
         /// `alreadySatisfied` / `readOnly` / `humanGated` / `approvalGated` /
-        /// `asynchronous` / `resourceConsuming`.
+        /// `asynchronous` / `resourceConsuming` / `withheld` (a step that
+        /// `cluster ensure` does not take with any permission).
         public var gating: [String]
         public var satisfied: Bool
         /// The flag that would authorize it, when it is approval-gated.

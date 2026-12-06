@@ -356,6 +356,26 @@ public enum ClusterLifecyclePlanner {
                         + "submit a new one",
                     gating: controllerGating)
             ]
+        case .endedBeforeServing(let jobID, let state):
+            // No permission is asked for, because none is the repair. The
+            // step is withheld: `ensure` submits no controller job over one
+            // that ended before serving, and a person starts the next one
+            // with `cluster controller start`, after a look at what this one
+            // wrote. Without this a caller that repeats `ensure` under
+            // `--allow-controller-start` spends a job on every repeat.
+            let ended = state.map {
+                "controller job \(jobID) ended (\($0)) without having been seen serving"
+            }
+                ?? "the queue does not show controller job \(jobID), which was never "
+                + "seen serving, and which is not known to have run to its time limit"
+            return [
+                ClusterLifecycleTransition(
+                    step: .controllerStart,
+                    reason: ended + "; `cluster ensure` submits no controller job "
+                        + "over it",
+                    gating: ClusterTransitionGating(
+                        isResourceConsuming: true, isWithheld: true))
+            ]
         case .unknown(let reason):
             // THE doctrine: a failed QUERY is not a dead job. Never plan a
             // start here — plan another look.

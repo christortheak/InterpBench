@@ -97,6 +97,15 @@ public struct ClusterOperationRecord: Codable, Sendable, Equatable, Identifiable
     /// forgets a finished job long before we would stop caring about it.
     public var bootstrapStatusFile: String?
     public var controllerJobID: String?
+    /// The controller job this invocation saw running, with this site's
+    /// server answering. Set once a job has got past its startup, and read
+    /// by `ClusterOperationStore.lastController(forSite:)`: a job that was
+    /// never seen serving and is gone is not followed by another one that
+    /// `cluster ensure` submits by itself.
+    public var controllerServingJobID: String?
+    /// The controller job `cluster controller stop` ended from this Mac. A
+    /// job a person stopped did not fail.
+    public var controllerStoppedJobID: String?
     public var lastDaemonHost: String?
     public var lastServerBuild: String?
     public var localPort: Int?
@@ -201,6 +210,10 @@ public struct ClusterOperationRecord: Codable, Sendable, Equatable, Identifiable
         bootstrapStatusFile = try container.decodeIfPresent(
             String.self, forKey: .bootstrapStatusFile)
         controllerJobID = try container.decodeIfPresent(String.self, forKey: .controllerJobID)
+        controllerServingJobID = try container.decodeIfPresent(
+            String.self, forKey: .controllerServingJobID)
+        controllerStoppedJobID = try container.decodeIfPresent(
+            String.self, forKey: .controllerStoppedJobID)
         lastDaemonHost = try container.decodeIfPresent(String.self, forKey: .lastDaemonHost)
         lastServerBuild = try container.decodeIfPresent(String.self, forKey: .lastServerBuild)
         localPort = try container.decodeIfPresent(Int.self, forKey: .localPort)
@@ -241,6 +254,31 @@ public struct ClusterOperationRecord: Codable, Sendable, Equatable, Identifiable
                     message: message))
         }
         updatedAt = now
+    }
+}
+
+// MARK: - A controller job's life, as this Mac recorded it
+
+/// What this Mac's operation records say of the controller job they name
+/// last. `ClusterProvisioningOperations.reconciledController` reads it beside
+/// the scheduler's answer.
+public struct ClusterControllerHistory: Sendable, Equatable {
+    public var jobID: String
+    /// When a record first named the job: its submission, or its adoption.
+    public var recordedAt: Date
+    /// An invocation saw the job running, with this site's server answering.
+    public var wasSeenServing: Bool
+    /// `cluster controller stop` ended the job from this Mac.
+    public var wasStoppedHere: Bool
+
+    public init(
+        jobID: String, recordedAt: Date, wasSeenServing: Bool = false,
+        wasStoppedHere: Bool = false
+    ) {
+        self.jobID = jobID
+        self.recordedAt = recordedAt
+        self.wasSeenServing = wasSeenServing
+        self.wasStoppedHere = wasStoppedHere
     }
 }
 
@@ -520,6 +558,29 @@ public struct ClusterOperationStore: Sendable {
     /// host file, so a stale `serverd.host` can never masquerade as proof.
     public func lastControllerJobID(forSite siteID: String) -> String? {
         records(forSite: siteID).compactMap(\.controllerJobID).first
+    }
+
+    /// The same job, with what this Mac's records say of its life: when a
+    /// record first named it, whether an invocation saw it serving, and
+    /// whether `cluster controller stop` ended it here. Nil where no record
+    /// names a controller job.
+    ///
+    /// Only this Mac's command line writes these records. A job that served
+    /// while no `cluster ensure` or `cluster connect` was run reads as never
+    /// seen serving, and that is what the name says: not seen.
+    public func lastController(forSite siteID: String) -> ClusterControllerHistory? {
+        let records = records(forSite: siteID)
+        guard let jobID = records.compactMap(\.controllerJobID).first else { return nil }
+        // The record that first named the job was saved just after the job
+        // was submitted (or adopted). Its last save is the later of its two
+        // dates, so the job is never taken for older than it is.
+        let firstNamed = records.filter { $0.controllerJobID == jobID }
+            .map(\.updatedAt).min()
+        return ClusterControllerHistory(
+            jobID: jobID,
+            recordedAt: firstNamed ?? .distantFuture,
+            wasSeenServing: records.contains { $0.controllerServingJobID == jobID },
+            wasStoppedHere: records.contains { $0.controllerStoppedJobID == jobID })
     }
 
     // MARK: Locking

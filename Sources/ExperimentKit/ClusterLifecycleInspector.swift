@@ -826,9 +826,11 @@ public struct ClusterLifecycleInspector: Sendable {
 
     /// One inspection pass.
     ///
-    /// `recordedControllerJobID` and `recordedValidation` come from the
+    /// `recordedController` and `recordedValidation` come from the
     /// DURABLE operation store, not from memory: they are what makes a later
-    /// CLI invocation able to reconcile work an earlier one submitted.
+    /// CLI invocation able to reconcile work an earlier one submitted. The
+    /// first is the controller job the records name last, with what they say
+    /// of its life (`ClusterOperationStore.lastController(forSite:)`).
     /// Validation is remembered rather than re-run — it is a remote command
     /// whose answer only changes when the environment or the profile does,
     /// and the caller scopes it by the profile hash it was recorded against.
@@ -841,7 +843,7 @@ public struct ClusterLifecycleInspector: Sendable {
     public func observe(
         site: ClusterSiteRecord,
         configuration: ClusterProvisioningConfiguration,
-        recordedControllerJobID: String? = nil,
+        recordedController: ClusterControllerHistory? = nil,
         recordedValidation: ClusterProfileValidationObservation = .notRun,
         recordedBootstrapPlanHash: String? = nil,
         recordedDeployIntent: ClusterProvisioningOperations.ClusterDeployIntent =
@@ -914,8 +916,8 @@ public struct ClusterLifecycleInspector: Sendable {
             let daemonHost = await operations.readDaemonHost(site: profile)
             state.controller = await operations.observeController(
                 site: profile, configuration: configuration,
-                recordedJobID: recordedControllerJobID,
-                daemonHostPresent: daemonHost != nil)
+                recordedJobID: recordedController?.jobID, history: recordedController,
+                daemonHostPresent: daemonHost != nil, now: state.observedAt)
             state.daemonHost = profile.topology == .daemonInJob
                 ? ClusterProvisioningOperations.classifyDaemonHost(
                     host: daemonHost, controller: state.controller)

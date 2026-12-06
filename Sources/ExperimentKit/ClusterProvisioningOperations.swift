@@ -3104,7 +3104,80 @@ public struct ClusterProvisioningOperations: Sendable {
     /// Reconcile the durable job id with the scheduler. A FAILED QUERY yields
     /// `.unknown`, never `.absent`: the repository's doctrine is that an
     /// unproven death never licenses a resubmit.
+    ///
+    /// `history` is what this Mac's records say of that job's life
+    /// (`ClusterOperationStore.lastController(forSite:)`), or nil where the
+    /// job asked about is not the one they name. It is not defaulted: a
+    /// caller that left it out would read a job that ended before serving
+    /// as one a new job may follow.
     public func observeController(
+        site: ClusterSiteProfile, configuration: ClusterProvisioningConfiguration,
+        recordedJobID: String?, history: ClusterControllerHistory?,
+        daemonHostPresent: Bool, now: Date
+    ) async -> ClusterControllerObservation {
+        let scheduler = await observeControllerInTheQueue(
+            site: site, configuration: configuration, recordedJobID: recordedJobID,
+            daemonHostPresent: daemonHostPresent)
+        return Self.reconciledController(
+            scheduler, recordedJobID: recordedJobID, history: history,
+            timeLimit: ClusterEnvironmentRenderer.controllerTimeLimit(site), now: now)
+    }
+
+    /// The scheduler states of a controller job that ended on its own: the
+    /// script or the server exited (`FAILED`, and `COMPLETED` where it
+    /// exited with zero), or the job ran out of memory. A job the scheduler
+    /// or a person ended (`TIMEOUT`, `CANCELLED`, `PREEMPTED`, `NODE_FAIL`,
+    /// `BOOT_FAIL`, `DEADLINE`) is not among them: nothing about the job
+    /// itself says a new one would end the same way.
+    static let endedOnItsOwnStates: Set<String> = ["FAILED", "OUT_OF_MEMORY", "COMPLETED"]
+
+    /// The scheduler's answer about the recorded controller job, in light of
+    /// what this Mac's records say of that job's life.
+    ///
+    /// Two of the scheduler's answers license a new controller job: the job
+    /// has ended (`failed`), or the queue does not show it (`absent`). For a
+    /// job that never got as far as serving, a new job most likely ends as
+    /// that one did, and `cluster ensure` under `--allow-controller-start`
+    /// would submit one on every repeat. So such a job is read as
+    /// `endedBeforeServing`, which the planner withholds a new submission
+    /// over.
+    ///
+    /// A job is read that way only where all of this holds:
+    /// - the records name it, and no invocation saw it serving;
+    /// - `cluster controller stop` did not end it from this Mac;
+    /// - the scheduler shows that it ended on its own
+    ///   (`endedOnItsOwnStates`), or the queue does not show it and its time
+    ///   limit cannot have passed since it was recorded. A queue forgets an
+    ///   ended job after some minutes, so a job that could have run to its
+    ///   limit is taken to have done so. Where the limit is not known, the
+    ///   job is not taken to have reached it.
+    ///
+    /// Everything else is left as the scheduler said it: a job that served
+    /// and then failed, one that ended at its time limit, one that was
+    /// cancelled, and one about whose life nothing is recorded here.
+    static func reconciledController(
+        _ scheduler: ClusterControllerObservation, recordedJobID: String?,
+        history: ClusterControllerHistory?, timeLimit: TimeInterval?, now: Date
+    ) -> ClusterControllerObservation {
+        guard let recordedJobID, let history, history.jobID == recordedJobID,
+            !history.wasSeenServing, !history.wasStoppedHere
+        else { return scheduler }
+        switch scheduler {
+        case .failed(let jobID, let state)
+        where jobID == recordedJobID && endedOnItsOwnStates.contains(state):
+            return .endedBeforeServing(jobID: jobID, state: state)
+        case .absent:
+            if let timeLimit, now.timeIntervalSince(history.recordedAt) >= timeLimit {
+                return scheduler
+            }
+            return .endedBeforeServing(jobID: recordedJobID, state: nil)
+        case .failed, .pending, .running, .endedBeforeServing, .unknown, .notApplicable:
+            return scheduler
+        }
+    }
+
+    /// What the scheduler alone says of the recorded controller job.
+    private func observeControllerInTheQueue(
         site: ClusterSiteProfile, configuration: ClusterProvisioningConfiguration,
         recordedJobID: String?, daemonHostPresent: Bool
     ) async -> ClusterControllerObservation {
@@ -3195,6 +3268,9 @@ public struct ClusterProvisioningOperations: Sendable {
             return "the scheduler does not know this job — it has left the queue"
         case .failed(_, let state):
             return "the scheduler reports the job as \(state)"
+        case .endedBeforeServing(_, let state):
+            return state.map { "the scheduler reports the job as \($0)" }
+                ?? "the scheduler does not know this job — it has left the queue"
         case .unknown(let reason):
             return "the job's state could not be read (\(reason)), so it cannot be verified"
         case .pending:
@@ -3239,7 +3315,9 @@ public struct ClusterProvisioningOperations: Sendable {
     ) async -> ClusterControllerAdoptionOutcome {
         let trimmed = jobID.trimmingCharacters(in: .whitespacesAndNewlines)
         let host = await readDaemonHost(site: site)
-        let controller = await observeController(
+        // The scheduler's answer alone: the job a person names to adopt is
+        // not one whose life this Mac's records describe.
+        let controller = await observeControllerInTheQueue(
             site: site, configuration: configuration, recordedJobID: trimmed,
             daemonHostPresent: host != nil)
         let daemonHost = site.topology == .daemonInJob
@@ -3318,7 +3396,7 @@ public struct ClusterProvisioningOperations: Sendable {
                 host: host,
                 reason: "written by an earlier controller job — the current job is "
                     + "still queued")
-        case .absent, .failed:
+        case .absent, .failed, .endedBeforeServing:
             return .stale(
                 host: host,
                 reason: "the controller job that wrote it is no longer running")

@@ -609,7 +609,10 @@ migration that rewrites frozen bytes.
     `bootstrapApplyFailed`, or the code of a refusal the run reported, as
     the entry for issue #18 describes; `validateFailed` (a check failed, or
     the validation did not report); `controllerStartFailed` (the submission
-    failed, or printed no job id); `bootstrapApplyFailed` and
+    failed, or printed no job id); `controllerEndedBeforeServing` (the step
+    was not taken, because the controller job this Mac last recorded ended
+    before serving; see the item on such a job, below);
+    `bootstrapApplyFailed` and
     `controllerStartFailed` again, where the step reported success and the
     site does not show its result (see the item on a bootstrap or a
     controller submission, below); `tunnelOpenFailed` (the forward could not
@@ -732,7 +735,47 @@ migration that rewrites frozen bytes.
     first; that a repeat goes on without running the step where the layer now
     shows the step's result; and, where it does not, to find out why before
     a repeat, from the bootstrap job's log and status file or from `cluster
-    controller logs`, because a repeat submits another job.
+    controller logs`, because a repeat submits another job. For a controller
+    job that ended on its own, or that the queue does not show, a repeat
+    submits nothing (the next item), and the repair says to start the next
+    controller with `cluster controller start`.
+  - **`ensure` submits no controller job over one that ended before
+    serving.** A controller job that died at startup was submitted again by
+    every repeat of `cluster ensure --allow-controller-start`. One invocation
+    saw the new job queued and answered `pending`, the next found it ended
+    and submitted another, and no invocation said `failed`. A script that
+    repeats `ensure` until it answers `ready` spent one job on every round.
+    `ensure` and `connect` now answer `failed` (exit 70) with
+    `controllerEndedBeforeServing`, no `retryAfterSeconds`, and no
+    `nextAction`, with any permission flag or with none, and submit nothing.
+    A repeat answers the same and submits nothing. The job in question is the
+    one that the command line's records on this Mac name last, where no
+    `ensure` or `connect` on this Mac saw it running with this site's server
+    answering, `cluster controller stop` did not end it from this Mac, and
+    either the scheduler shows that it ended on its own (`FAILED`,
+    `OUT_OF_MEMORY`, or `COMPLETED`) or the queue no longer shows it and its
+    time limit cannot have passed since it was recorded. The repair is to
+    read what the job wrote with `cluster controller logs`, to correct the
+    cause, and to start the next controller with `cluster controller start`,
+    which submits one job because it was typed. `ensure` then goes on from
+    that job. With `--allow-controller-start`, `ensure` still starts a
+    controller after one that served and then ended, after one that ended at
+    its time limit or may have, after one that was cancelled, was preempted,
+    or lost its node, and after one that `cluster controller stop` ended. The
+    `controller` layer reads "ended before serving (<job> <state>)", or
+    "ended before serving (<job> not in the queue)". In a plan the
+    `controllerStart` step then has the gating label `withheld` and asks for
+    no permission flag. Where that step is the plan's next one, `cluster
+    plan` answers `failed` (exit 70) with the same code and repair, and
+    `cluster status` and `cluster diagnose` answer `failed` (exit 70) with
+    the next action `cluster controller logs`; all three answered `planned`
+    (exit 0). `cluster controller status` answers `failed` (exit 70) for
+    such a job, with the same next action; for one that the queue no longer
+    shows it answered `planned` (exit 0), with the next action `cluster
+    controller start`. Only the command line on this Mac records that a job was seen
+    serving. A job that served while no `ensure` or `connect` ran here, and
+    that ended before its time limit, reads as never seen serving, and the
+    answer is this failure, once.
   - **An endpoint that answers as something else is a failure.** At the
     registration, an answer that is not the engine's description of itself,
     and that waiting does not change, answers `failed` (exit 70) with
@@ -873,7 +916,9 @@ migration that rewrites frozen bytes.
     and `cluster bootstrap plan` still answers some refusals as `blocked`
     (64); under `ensure` and `connect` both are `failed` (70). `cluster
     status`, `cluster plan`, and `cluster diagnose` keep their states and
-    exit codes. What their `serverHTTP` and `bearerToken` layers read for a
+    exit codes, apart from what they and `cluster controller status` answer
+    for a controller job that ended before serving (the item above). What
+    their `serverHTTP` and `bearerToken` layers read for a
     403, and for something else that answers, is in the items above.
     `cluster controller adopt` refuses, with `controllerAdoptionUnverified`
     as before, where a forward is up and what answers through it is not this
@@ -884,7 +929,10 @@ migration that rewrites frozen bytes.
     step ran and failed. A loop that repeats `ensure` until it answers
     `ready` must stop on `failed` and read `error`: a repeat before the
     cause is corrected fails the same way, and after a failed bootstrap, or
-    a controller submission that was cut off, it submits another job. The
+    a controller submission that was cut off, it submits another job. A
+    loop that passes `--allow-controller-start` on every round gets `failed`
+    (70) with `controllerEndedBeforeServing` once the job it submitted has
+    ended before serving, where every round used to submit another job. The
     messages of `cluster push`, `cluster controller start`, `cluster
     controller stop`, `cluster bootstrap plan`, and `cluster bootstrap
     apply` continue after the words they had, so match their beginning, or

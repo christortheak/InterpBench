@@ -1420,6 +1420,17 @@ public enum ClusterEnvironmentRenderer {
         return nonEmpty(slurm.qos).map(sanitized)
     }
 
+    /// The time limit a controller job is submitted with at this site, in
+    /// seconds: the `--time` its rendered header carries. Nil where the
+    /// profile is not a Slurm one, or the value is not a Slurm time.
+    static func controllerTimeLimit(_ profile: ClusterSiteProfile) -> TimeInterval? {
+        guard case .slurm(let slurm) = profile.scheduler,
+            let walltime = resolvedWalltime(
+                profile, slurm, .controller, jobClassResources(slurm, .controller))
+        else { return nil }
+        return SiteEditorModel.walltimeSeconds(walltime)
+    }
+
     private static func resolvedWalltime(
         _ profile: ClusterSiteProfile, _ slurm: ClusterSiteProfile.SlurmSiteData,
         _ jobClass: JobClass,
