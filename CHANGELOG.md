@@ -855,12 +855,20 @@ migration that rewrites frozen bytes.
       job it shows as
       `CANCELLED` is "cancelled controller job <job>; …", and one it shows
       under another end word is "…; a job that a stop ends reads CANCELLED,
-      so nothing was cancelled". Every answer that says nothing was
-      cancelled, and the one for a job the queue did not show, carries
-      `changed: false`, where it carried `true`, and does not begin
-      "cancelled controller job". Where neither reading says how the job
-      ended, the answer says so, and that `ensure` judges the job by what
-      the queue shows next. A job that ends on its own between the reading
+      so nothing was cancelled". A job the queue did not show before the
+      stop and shows as `COMPLETING` or `STAGE_OUT` after it is "the queue
+      did not show controller job <job> before the stop, and it shows the
+      job as <word> after it, which does not say how the job ended; these
+      records do not say that the stop ended it". Every answer that says
+      nothing was cancelled, and every answer for a job the queue did not
+      show before the stop and does not show as `CANCELLED`, queued, or
+      running after it, carries `changed: false`, where it carried `true`,
+      and does not begin "cancelled controller job". Where neither reading
+      says how the job ended, the answer says so, and that `ensure` judges
+      the job by what the queue shows next; after a first reading that
+      could not be read, that answer still begins "cancelled controller
+      job" and carries `changed: true`, because the cancel command ran and
+      nothing that was read says that the job was not there. A job that ends on its own between the reading
       and the stop is recorded as stopped.
     - *`cluster controller stop` runs the cancel command the site profile
       declares* (`scheduler.slurm.commands.cancel`), as the engine does for
@@ -1108,9 +1116,10 @@ migration that rewrites frozen bytes.
     beginning, or match `error.code`. (`cluster controller stop` begins
     "cancelled controller job" only where it carries `changed: true`. Over
     a job that had already ended or was already ending, over one the queue
-    did not show, and over one the queue shows after the stop under an end
-    word that is not `CANCELLED`, it says what the queue showed, and that
-    nothing was cancelled or that the records do not say that the stop
+    did not show before the stop and does not show as `CANCELLED`, queued,
+    or running after it, and over one the queue shows after the stop under
+    an end word that is not `CANCELLED`, it says what the queue showed, and
+    that nothing was cancelled or that the records do not say that the stop
     ended the job. Read `changed`, and `schedulerState` for how the job
     ended.)
     `cluster controller logs` ends its message with what it read of the

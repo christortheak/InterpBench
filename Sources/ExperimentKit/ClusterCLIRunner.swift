@@ -2160,6 +2160,18 @@ public struct ClusterCLIRunner: Sendable {
                     + (after == .absent ? " or after it" : ", and could not be read after it")
                     + ", which is a job that has ended or one the queue does not "
                     + "show yet; these records do not say that the stop ended it"
+            case .ending(let word) where wasNotShown:
+                // Not shown before the stop, and on its way out after it.
+                // The stop may have ended a job the queue was late in
+                // showing, and a job that was ending on its own reads the
+                // same. As for a job that neither reading shows, the
+                // sentence says what was read, and does not begin as
+                // though the stop were known to have cancelled the job.
+                foundNothingToEnd = true
+                outcome.message = "the queue did not show controller job \(jobID) "
+                    + "before the stop, and it shows the job as \(word) after it, "
+                    + "which does not say how the job ended; these records do not "
+                    + "say that the stop ended it. " + ensureJudges
             case .ending, .absent, .unread, .notApplicable:
                 outcome.message += "; \(why), and it does not show how the job ended "
                     + "after it, so these records do not say that the stop ended the "

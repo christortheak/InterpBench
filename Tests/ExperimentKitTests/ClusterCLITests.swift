@@ -3412,11 +3412,19 @@ struct ClusterCLIRunnerTests {
                 name: "not shown, then running", before: nothing,
                 after: shows("RUNNING|None"), stoppedHere: true, endState: nil,
                 message: cancelled, reads: 2, isFollowed: true),
+            // On its way out after a stop over a job the queue did not
+            // show: a job the stop ended, or one that was ending on its
+            // own. The answer is of the same kind as the others for a job
+            // the queue did not show: it does not begin "cancelled", and it
+            // does not say that the stop changed anything.
             Case(
                 name: "not shown, then ending", before: nothing,
                 after: shows("COMPLETING|None"), stoppedHere: false, endState: nil,
-                message: cancelled + wasNotShown + notRecorded, reads: 2,
-                isFollowed: false),
+                message: "the queue did not show controller job 4242 before the stop, "
+                    + "and it shows the job as COMPLETING after it, which does not say "
+                    + "how the job ended; these records do not say that the stop "
+                    + "ended it. " + ensureJudges,
+                changed: false, reads: 2, isFollowed: false),
             // On its way out, which is how a job that ended on its own looks
             // for a moment. What it shows afterwards is what is recorded.
             Case(
