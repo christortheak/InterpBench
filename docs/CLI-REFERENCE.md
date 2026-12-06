@@ -3292,7 +3292,7 @@ A wait and a boundary are not failures. These answer as they always did:
 | A permission flag is missing. | `needsApproval`, 11 |
 | A controller job is queued, or is running and has not published its node. | `pending`, 12 |
 | The scheduler could not be read, so no second controller is submitted. | `degraded`, 13 |
-| Another operation holds the site. | `failed`, 70, `operationInProgress` |
+| Another operation holds the site. (`cluster controller start` and `cluster controller stop` answer the same way since 0.9.25: see below.) | `failed`, 70, `operationInProgress` |
 | A bootstrap job is still pending when the poll ends. | `planned`, 0 |
 | The server asks for a token, and the token cannot be read from the site yet (`connect` and the last step of `ensure`). | `planned`, 0 |
 
@@ -3496,6 +3496,17 @@ Only this sequence has these answers: a step that ran earlier in the
 invocation, with another step since, answers as the plan does, and a
 controller job that is still queued or running after its submission is the
 wait for that job (`pending`, 12).
+
+**One operation at a time for a site** (0.9.25). `cluster controller start`
+(with `--render-only` too) and `cluster controller stop` take the site's
+lifecycle lock, which `ensure` and `connect` hold while they run. While
+another of these holds it they run nothing on the site, and answer `failed`,
+70, with `error.code` `operationInProgress` and the repair `cluster status`.
+Before 0.9.25 they took no lock: a `controller start` beside an `ensure` that
+was submitting a controller, or beside another `controller start`, could find
+no job in the queue and submit a second one. The verbs that only read
+(`status`, `plan`, `diagnose`, `controller status`, `controller logs`) take
+no lock and are always answered. `cluster controller adopt` takes none.
 
 **A controller job that is there under another word** (0.9.25). The queue can
 show a job under a word that is neither queued (`PENDING`, `CONFIGURING`),

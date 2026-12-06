@@ -841,6 +841,13 @@ migration that rewrites frozen bytes.
       command had its wrapper ignored. A profile that declares none runs
       `scancel`, as before. A declared command that is not one executable
       name is not run, and the stop answers `failed` (exit 70).
+    - *`cluster controller start` and `cluster controller stop` take the
+      site's lifecycle lock*, which `ensure` and `connect` hold while they
+      run. While another of these holds it they run nothing on the site and
+      answer `failed` (exit 70) with `operationInProgress`. They took no
+      lock, so a `controller start` beside an `ensure` that was submitting
+      a controller, or beside another `controller start`, could submit a
+      second one.
     - *Where else it shows.* The `controller` layer reads "ended before
       serving (<job> <state>)", or "ended before serving (<job> not in the
       queue)". In a plan the `controllerStart` step has the gating label

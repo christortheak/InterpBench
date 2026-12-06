@@ -5294,6 +5294,78 @@ struct ClusterCLIRunnerTests {
         #expect(harness.launcher.openCount == 1)
     }
 
+    /// `cluster controller start` and `cluster controller stop` take the
+    /// site's lifecycle lock, as `ensure` does. While another operation
+    /// holds it they run nothing on the site: a start beside an `ensure`
+    /// that is submitting a controller would submit a second one.
+    @Test func controllerStartAndStopRunNothingWhileAnotherOperationHoldsTheSite()
+        async throws
+    {
+        let harness = try makeHarness("controller-locked")
+        await scriptHealthySite(harness)
+        await harness.shell.on("serverd.host", exit: 1)
+        await harness.shell.on("squeue") { earlier in
+            let submitted = earlier.contains { $0.contains("&& sbatch ") }
+            return ClusterShellResult(exitCode: 0, lines: submitted ? ["RUNNING|None"] : [])
+        }
+        await harness.shell.on("&& sbatch ", exit: 0, lines: ["Submitted batch job 5151"])
+        await harness.shell.on("scancel", exit: 0, lines: [])
+        let lock = try #require(
+            try harness.operationStore.acquireLock(siteID: "test-cluster"))
+        var running = ClusterOperationRecord(
+            operationID: "op-other", siteID: "test-cluster", siteProfileHash: "h",
+            target: .connected, state: .pending)
+        running.controllerJobID = "4242"
+        try harness.operationStore.save(running)
+
+        let attempts = [
+            invocation(harness, .controllerStart, permissions: .allMutations),
+            invocation(harness, .controllerStart, renderOnly: true),
+            invocation(harness, .controllerStop),
+        ]
+        for attempt in attempts {
+            let refused = await harness.runner.run(attempt)
+            let name = "\(attempt.verb) renderOnly=\(attempt.renderOnly)"
+            #expect(refused.exitCode == 70, "\(name)")
+            #expect(refused.envelope.error?.code == "operationInProgress", "\(name)")
+            #expect(
+                refused.envelope.error?.reason.contains("op-other") == true, "\(name)")
+            #expect(
+                refused.envelope.error?.repairAction.contains("cluster status") == true,
+                "\(name)")
+        }
+        // Nothing was read, rendered, submitted, or cancelled.
+        #expect(await harness.shell.callCount(containing: "squeue") == 0)
+        #expect(await harness.shell.callCount(containing: "controller-job.sbatch") == 0)
+        #expect(await harness.shell.callCount(containing: "&& sbatch ") == 0)
+        #expect(await harness.shell.callCount(containing: "scancel") == 0)
+        // The verbs that only read are answered, lock or no lock.
+        let status = await harness.runner.run(invocation(harness, .controllerStatus))
+        #expect(status.envelope.error == nil)
+
+        // Once the other operation is over, both run, and release the lock
+        // behind them.
+        lock.release()
+        running.state = .ready
+        try harness.operationStore.save(running)
+        await harness.shell.on("squeue", exit: 0, lines: ["RUNNING|None"])
+        let stopped = await harness.runner.run(invocation(harness, .controllerStop))
+        #expect(stopped.exitCode == 0)
+        #expect(stopped.envelope.message == "cancelled controller job 4242")
+        await harness.shell.on("squeue") { earlier in
+            let submitted = earlier.contains { $0.contains("&& sbatch ") }
+            return ClusterShellResult(
+                exitCode: 0, lines: [submitted ? "PENDING|Resources" : "CANCELLED|None"])
+        }
+        let started = await harness.runner.run(
+            invocation(harness, .controllerStart, permissions: .allMutations))
+        #expect(started.exitCode == 12)
+        #expect(started.envelope.schedulerJobID == "5151")
+        let again = try #require(
+            try harness.operationStore.acquireLock(siteID: "test-cluster"))
+        again.release()
+    }
+
     @Test func aSecondProcessObservesRatherThanDuplicating() async throws {
         let harness = try makeHarness("ensure-locked")
         await scriptHealthySite(harness)

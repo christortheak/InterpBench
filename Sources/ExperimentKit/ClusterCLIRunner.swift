@@ -1301,10 +1301,29 @@ public struct ClusterCLIRunner: Sendable {
 
     // MARK: controller
 
+    /// The site's lifecycle lock, which `cluster ensure` and `cluster
+    /// connect` hold while they run. The two verbs that submit or cancel a
+    /// controller job take it too: without it, a `controller start` beside
+    /// an `ensure` (or beside another `controller start`) could find no job
+    /// in the queue while the other was submitting one, and submit a
+    /// second. The verbs that only read take none.
+    private func lifecycleLock(_ site: ClusterSiteRecord) throws -> ClusterSiteLock {
+        guard let lock = try operationStore.acquireLock(siteID: site.id) else {
+            let active = operationStore.activeRecord(forSite: site.id)
+            throw ClusterLifecycleError.operationInProgress(
+                siteID: site.id, operationID: active?.operationID ?? "(unrecorded)")
+        }
+        return lock
+    }
+
     private func controllerStart(
         _ invocation: ClusterCLIInvocation
     ) async throws -> ClusterCLIEnvelope {
         let site = try resolveSite(invocation)
+        // Held for the reconcile and the submission together, and for the
+        // render alone: `ensure` writes the same rendered script.
+        let lock = try lifecycleLock(site)
+        defer { lock.release() }
         let configuration = configuration(invocation, site: site)
         // `--render-only` (open-issues §1 field report, 2026-08-20): refresh
         // the RENDERED script and stop. Deliberately BEFORE the reconcile
@@ -1765,6 +1784,10 @@ public struct ClusterCLIRunner: Sendable {
                 detail: "record a hand-started controller before stopping it")
             return envelope
         }
+        // One lifecycle operation at a time for a site: a stop beside an
+        // `ensure` would end the job that `ensure` is reading or waiting on.
+        let lock = try lifecycleLock(site)
+        defer { lock.release() }
         // What the queue shows of the job before the stop. `scancel` exits
         // with zero for a job that has already ended, so its exit code alone
         // does not say that the stop ended anything. The stop is recorded as
