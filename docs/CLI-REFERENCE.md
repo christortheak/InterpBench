@@ -3595,8 +3595,13 @@ another.
     since it was recorded. A job that could have run to its limit is taken
     to have done so. The limit is read from the site profile as it is saved
     now: 24 hours, or the partition's cap where that is shorter, or the value
-    the profile declares for the controller job. A limit of zero, which Slurm
-    reads as no limit, is never taken to have passed.
+    the profile declares for the controller job. A `--time` or `-t` among the
+    controller job's own extra `sbatch` options (`controllerJob.extraSbatch`)
+    is the limit where there is one (0.9.25): those options are written after
+    the header's `--time`, and `sbatch` takes the last value. Before 0.9.25
+    it was not read, and such a job was judged by the header's limit. A limit
+    of zero, which Slurm reads as no limit, is never taken to have passed,
+    and neither is one that is not a length of time (`UNLIMITED`).
 - **The answer.** `failed`, 70, with `error.code`
   `controllerEndedBeforeServing`, no `retryAfterSeconds`, and no
   `nextAction`, with `--allow-controller-start` or without it. It does not

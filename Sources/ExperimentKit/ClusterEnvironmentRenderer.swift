@@ -1426,12 +1426,47 @@ public enum ClusterEnvironmentRenderer {
     /// changed has the limit it was submitted with, which is not kept.) Nil
     /// where the profile is not a Slurm one, or the value is not a Slurm
     /// time. Zero, which Slurm reads as no limit, is returned as zero.
+    ///
+    /// The class's own extra options (`controllerJob.extraSbatch`) are
+    /// written after the header's `--time`, and `sbatch` takes the last
+    /// value an option is given. So a `--time` or `-t` among them is the
+    /// job's limit, and the header's is not. It was not read, and a site
+    /// that sets the controller's time there had its jobs judged by a limit
+    /// they were not submitted with.
     static func controllerTimeLimit(_ profile: ClusterSiteProfile) -> TimeInterval? {
-        guard case .slurm(let slurm) = profile.scheduler,
-            let walltime = resolvedWalltime(
-                profile, slurm, .controller, jobClassResources(slurm, .controller))
-        else { return nil }
+        guard case .slurm(let slurm) = profile.scheduler else { return nil }
+        let resources = jobClassResources(slurm, .controller)
+        var walltime = resolvedWalltime(profile, slurm, .controller, resources)
+        for extra in resources.extraSbatch.map(sanitized) {
+            if let declared = timeOption(in: extra) { walltime = declared }
+        }
+        guard let walltime else { return nil }
         return SiteEditorModel.walltimeSeconds(walltime)
+    }
+
+    /// The value of the `--time` or `-t` option in one line of `sbatch`
+    /// options (`--time=<value>`, `--time <value>`, `-t <value>`,
+    /// `-t<value>`), or nil where the line has none. The last one in the
+    /// line counts. `--time-min` is another option, and is not read.
+    static func timeOption(in line: String) -> String? {
+        let words = line.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
+        var value: String?
+        var index = 0
+        while index < words.count {
+            let word = words[index]
+            if word.hasPrefix("--time=") {
+                value = String(word.dropFirst("--time=".count))
+            } else if word == "--time" || word == "-t" {
+                if index + 1 < words.count {
+                    value = words[index + 1]
+                    index += 1
+                }
+            } else if word.hasPrefix("-t"), !word.hasPrefix("--"), word.count > 2 {
+                value = String(word.dropFirst(2))
+            }
+            index += 1
+        }
+        return value.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\"'")) }
     }
 
     private static func resolvedWalltime(

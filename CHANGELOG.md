@@ -867,6 +867,13 @@ migration that rewrites frozen bytes.
       `storeUnwritable`, whose reason names the job and says how to record
       it (`cluster controller adopt`) before a repeat. `cluster controller
       start` answers the same way for the record of its own submission.
+    - *A time limit among the controller's extra `sbatch` options is the
+      one a job is judged by.* A job that the queue no longer shows, and
+      that nobody saw end, is taken to have run to its time limit once that
+      limit has passed. The limit was read from the header's `--time`
+      alone. A `--time` or `-t` in `controllerJob.extraSbatch` comes after
+      it in the script, and `sbatch` takes the last value, so that is the
+      limit now.
     - *Where else it shows.* The `controller` layer reads "ended before
       serving (<job> <state>)", or "ended before serving (<job> not in the
       queue)". In a plan the `controllerStart` step has the gating label

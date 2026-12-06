@@ -3614,6 +3614,55 @@ struct ClusterCLIRunnerTests {
         #expect(await ended.shell.callCount(containing: "&& sbatch ") == 1)
     }
 
+    /// A site can set the controller's time limit among the class's own
+    /// extra `sbatch` options, which come after the header's `--time`. A job
+    /// that the queue no longer shows is judged by that limit: once it has
+    /// passed, the job may have run to it, and `ensure` starts the next
+    /// one. It was judged by the header's limit, and withheld.
+    @Test func aTimeLimitAmongTheExtraOptionsIsTheOneAJobIsJudgedBy() async throws {
+        func profile(extras: [String]) -> ClusterSiteProfile {
+            var profile = slurmProfile()
+            guard case .slurm(var slurm) = profile.scheduler else { return profile }
+            slurm.controllerJob.extraSbatch = extras
+            profile.scheduler = .slurm(slurm)
+            return profile
+        }
+        for (extras, isFollowed) in [(["--time=2:00:00"], true), ([], false)]
+            as [([String], Bool)]
+        {
+            let clock = MovableCLIClock()
+            let harness = try makeHarness(
+                "limit-extras-\(extras.count)", profile: profile(extras: extras),
+                clock: clock)
+            await scriptHealthySite(harness)
+            await harness.shell.on("serverd.host", exit: 1)
+            await harness.shell.on("squeue") { earlier in
+                let submitted = earlier.contains { $0.contains("&& sbatch ") }
+                return ClusterShellResult(
+                    exitCode: 0, lines: submitted ? ["PENDING|Resources"] : [])
+            }
+            await harness.shell.on(
+                "&& sbatch ", exit: 0, lines: ["Submitted batch job 5151"])
+            try seedControllerJob(harness)
+            // Three hours on: past two hours, and short of twenty-four.
+            clock.advance(by: 3 * 3_600)
+            let next = await harness.runner.run(
+                invocation(harness, .ensure, permissions: .allMutations))
+            if isFollowed {
+                #expect(next.exitCode == 12, "\(extras)")
+                #expect(next.envelope.schedulerJobID == "5151", "\(extras)")
+            } else {
+                #expect(next.exitCode == 70, "\(extras)")
+                #expect(
+                    next.envelope.error?.code == "controllerEndedBeforeServing",
+                    "\(extras)")
+            }
+            #expect(
+                await harness.shell.callCount(containing: "&& sbatch ")
+                    == (isFollowed ? 1 : 0), "\(extras)")
+        }
+    }
+
     /// Records that a build before this one wrote say nothing of whether a
     /// job served or was stopped. A job they name is left as the scheduler
     /// says it, and `ensure` starts the next one as that build would have:

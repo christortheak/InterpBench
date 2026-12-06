@@ -3236,7 +3236,7 @@ struct ClusterProvisioningOperationsTests {
     /// The limit is the `--time` the controller's header is rendered with.
     @Test func theControllerTimeLimitIsTheOneItsHeaderCarries() {
         func profile(
-            cap: Int?, declared: String? = nil
+            cap: Int?, declared: String? = nil, extras: [String] = []
         ) -> ClusterSiteProfile {
             ClusterSiteProfile(
                 name: "Test Cluster",
@@ -3248,11 +3248,16 @@ struct ClusterProvisioningOperationsTests {
                     ClusterSiteProfile.SlurmSiteData(
                         partitions: [.init(name: "batch", maxWalltimeHours: cap)],
                         defaultPartition: "batch",
-                        controllerJob: .init(walltime: declared))))
+                        controllerJob: .init(walltime: declared, extraSbatch: extras))))
         }
         func header(_ profile: ClusterSiteProfile) -> String? {
             ClusterEnvironmentRenderer.renderSchedulerHeaders(profile, jobClass: .controller)
                 .first { $0.hasPrefix("#SBATCH --time=") }
+        }
+        /// The limit with these extra options for the controller's class,
+        /// under a profile whose header carries twenty-four hours.
+        func limit(_ extras: [String]) -> TimeInterval? {
+            ClusterEnvironmentRenderer.controllerTimeLimit(profile(cap: 168, extras: extras))
         }
         // Twenty-four hours under a longer cap, the cap where it is shorter,
         // and the profile's own value where it declares one.
@@ -3267,6 +3272,31 @@ struct ClusterProvisioningOperationsTests {
         #expect(
             ClusterEnvironmentRenderer.controllerTimeLimit(
                 profile(cap: 168, declared: "a long while")) == nil)
+
+        // The class's own extra options come after the header's `--time` in
+        // the script, and `sbatch` takes the last value. A `--time` among
+        // them is the job's limit, in each form `sbatch` reads.
+        let lines = ClusterEnvironmentRenderer.renderSchedulerHeaders(
+            profile(cap: 168, extras: ["--time=2:00:00"]), jobClass: .controller)
+        #expect(
+            lines.filter { $0.contains("--time") }
+                == ["#SBATCH --time=24:00:00", "#SBATCH --time=2:00:00"])
+        #expect(limit(["--time=2:00:00"]) == 7_200)
+        #expect(limit(["--exclusive", "-t 90"]) == 5_400)
+        #expect(limit(["--time 1-0"]) == 86_400)
+        #expect(limit(["-t30"]) == 1_800)
+        #expect(limit(["--mem=4G --time=\"3:00:00\""]) == 10_800)
+        // The last one counts, within a line and across lines.
+        #expect(limit(["--time=1:00:00 -t 10", "--time=45"]) == 2_700)
+        // Another option whose name begins the same way is not the limit,
+        // and neither is an option with no value.
+        #expect(limit(["--time-min=10"]) == 86_400)
+        #expect(limit(["--exclusive", "--time"]) == 86_400)
+        #expect(limit([]) == 86_400)
+        // A value that is not a length of time (no limit at all, say) gives
+        // no limit, and the header's is not used in its place.
+        #expect(limit(["--time=UNLIMITED"]) == nil)
+        #expect(limit(["--time=0"]) == 0)
     }
 
     @Test func hostRecordClassificationNeverTrustsAStaleFile() {
