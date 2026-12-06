@@ -3368,9 +3368,18 @@ public struct ClusterProvisioningOperations: Sendable {
         }
         let probe = await controllerProbe(
             site: site, configuration: configuration, jobID: recordedJobID)
+        let observation = Self.observation(of: probe, jobID: recordedJobID)
+        // The reason is the queue's word about the state the queue gave.
+        // Two states are answered under another word (`COMPLETING` as
+        // `RUNNING`, `CONFIGURING` as `PENDING`), and beside that word the
+        // reason would read as one for a state the queue did not give: a
+        // job on its way out after a failure was `RUNNING`, with the reason
+        // `NonZeroExitCode`.
         var reason: String?
-        if case .state(_, let word) = probe { reason = Self.carriedReason(word) }
-        return (Self.observation(of: probe, jobID: recordedJobID), reason)
+        if case .state(let state, let word) = probe, observation.schedulerState == state {
+            reason = Self.carriedReason(word)
+        }
+        return (observation, reason)
     }
 
     /// One probe of the queue for a recorded controller job, as an

@@ -3240,6 +3240,38 @@ struct ClusterCLIRunnerTests {
             #expect(status.envelope.schedulerReason == reason)
             #expect(lines(status).contains("  scheduler job 4242 \(state) (\(reason))"))
         }
+        // The reason is the queue's word about the state the queue gave. A
+        // job it shows as `COMPLETING` is answered as `RUNNING`, and one it
+        // shows as `CONFIGURING` as `PENDING`: beside a word the queue did
+        // not give, its reason is not carried.
+        for (line, state) in [
+            ("COMPLETING|NonZeroExitCode", "RUNNING"), ("CONFIGURING|Resources", "PENDING"),
+        ] {
+            let harness = try await site(String(line.prefix(4)).lowercased(), queue: line)
+            for verb in [ClusterCLIVerb.controllerStatus, .status] {
+                let outcome = await harness.runner.run(invocation(harness, verb))
+                #expect(outcome.envelope.schedulerState == state, "\(line) \(verb)")
+                #expect(outcome.envelope.schedulerReason == nil, "\(line) \(verb)")
+                #expect(
+                    lines(outcome).contains("  scheduler job 4242 \(state)"),
+                    "\(line) \(verb)")
+                #expect(
+                    try !keys(outcome).contains("schedulerreason"), "\(line) \(verb)")
+            }
+        }
+        // The reason is the scheduler's own text, and an administrator can
+        // write it. A report that is shared passes it through the rules
+        // the message goes through.
+        var held = ClusterCLIEnvelope(
+            verb: "cluster diagnose", state: .pending, message: "queued")
+        held.schedulerJobID = "4242"
+        held.schedulerState = "PENDING"
+        held.schedulerReason = "held by someone@login.example.edu, see /home/someone/held.txt"
+        let shared = held.redacted()
+        #expect(
+            shared.schedulerReason == "held by <user>@login.example.edu, see /home/<user>/held.txt")
+        #expect(shared.schedulerState == "PENDING")
+
         // The answer of a start that finds a job there carries it too, and
         // so does an adoption.
         let queued = try await site("queued", queue: "PENDING|Priority")

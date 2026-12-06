@@ -3954,19 +3954,32 @@ optionals: `operationID`, `siteID`, `siteName`, `target`, `step`,
 `preview`, `error`.
 
 `schedulerJobID` is the scheduler job an answer names. `schedulerState` is
-the scheduler's word for that job (`PENDING`, `RUNNING`, `FAILED`), and it is
-omitted where the answer has none: the queue does not show the job, the queue
-could not be read, or the verb did not ask the queue (a job that was just
-submitted, `controller logs`). `schedulerReason` (0.9.25) is the queue's
-reason word for the job (`squeue`'s `%r`: `Resources`, `NonZeroExitCode`,
-`TimeLimit`), from the same reading of the queue as the state. It is omitted
-where the queue gave none, or gave `None`, which is its word for no reason.
-`ensure`, `connect`, `plan`, `status`, `diagnose`, `controller status`, and
-`controller adopt` carry it, and so do `controller start`, for a job that is
-already there, and `controller stop`, for a job that had ended. Before 0.9.25
-the word was carried for a queued job alone, inside the message, so an answer
-for a job that had ended said `FAILED` and not what the scheduler said of
-the failure. No judgement of a job reads the reason: it is there to be shown.
+the scheduler's word for that job (`PENDING`, `RUNNING`, `FAILED`). It is the
+queue's own word, with two exceptions. The verbs that judge a controller
+(`ensure`, `connect`, `plan`, `status`, `diagnose`, `controller status`,
+`controller start`, and `controller adopt`) answer `RUNNING` for a job the
+queue shows as `COMPLETING`, and `PENDING` for one it shows as `CONFIGURING`.
+And for a job that ended before serving which the queue no longer shows, the
+state is the end word an earlier invocation recorded. It is omitted where the
+answer has none: the queue does not show the job and no end word is recorded
+for it, the queue could not be read, or the verb did not ask the queue (a job
+that was just submitted; `controller logs` where the log was there to read).
+`schedulerReason` (0.9.25) is the queue's reason word for the job (`squeue`'s
+`%r`: `Resources`, `NonZeroExitCode`, `TimeLimit`), from the same reading of
+the queue as the state. It is omitted where the queue gave none, or gave
+`None`, which is its word for no reason; where the state is a recorded end
+word, and not that reading's; and where the state is answered under another
+word than the queue's (`COMPLETING` as `RUNNING`, `CONFIGURING` as
+`PENDING`), beside which it would read as the reason for a state the queue
+did not give. `ensure`, `connect`, `plan`, `status`, `diagnose`, `controller
+status`, and `controller adopt` carry it, and so do `controller start`, for a
+job that is already there, `controller stop`, for a job that had ended, and
+`controller logs`, for a job whose log is not there. Before 0.9.25 the word
+was carried for a queued job alone, inside the message, so an answer for a
+job that had ended said `FAILED` and not what the scheduler said of the
+failure. No judgement of a job reads the reason: it is there to be shown. It
+is the scheduler's own text, which a site's administrator can write, and
+`diagnose --redact` passes it through the rules the message goes through.
 
 In the text output the line for the job is "scheduler job N STATE (Reason)",
 "scheduler job N STATE" where there is no reason, and "scheduler job N" where

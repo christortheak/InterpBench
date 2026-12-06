@@ -2599,6 +2599,10 @@ extension ClusterCLIEnvelope {
         copy.siteName = siteName.map(redact)
         copy.endpoint = endpoint.map(redact)
         copy.serverBuild = serverBuild.map(redact)
+        // The queue's reason is the scheduler's own text, and a site's
+        // administrator can write it (a held job's reason can name an
+        // account, or a file under a home folder).
+        copy.schedulerReason = schedulerReason.map(redact)
         copy.logPath = logPath.map(redact)
         copy.logLines = logLines.map { $0.map(redact) }
         copy.errorLogPath = errorLogPath.map(redact)
