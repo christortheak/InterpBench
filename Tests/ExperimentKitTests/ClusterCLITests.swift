@@ -3658,7 +3658,8 @@ struct ClusterCLIRunnerTests {
     /// The stop runs the cancel command the site profile declares, as the
     /// engine does for its own jobs. It ran a literal `scancel`, so a site
     /// that wraps the command had its wrapper ignored. A declared command
-    /// that is not one executable name is not run.
+    /// that is a path to an executable is run too, as the engine runs one.
+    /// A declared command that is not one executable is not run.
     @Test func aStopRunsTheCancelCommandTheSiteProfileDeclares() async throws {
         func profile(cancel: String) -> ClusterSiteProfile {
             var profile = slurmProfile()
@@ -3697,24 +3698,52 @@ struct ClusterCLIRunnerTests {
         _ = await plain.runner.run(invocation(plain, .controllerStop))
         #expect(await plain.shell.callCount(containing: "scancel 4242") == 1)
 
-        // A name only, never a shell string: nothing is run.
-        let unsafe = try makeHarness(
-            "stop-unsafe-cancel", profile: profile(cancel: "scancel; touch /tmp/x"))
-        await scriptHealthySite(unsafe)
-        try seedControllerJob(unsafe)
-        let refused = await unsafe.runner.run(invocation(unsafe, .controllerStop))
-        #expect(refused.exitCode == 70)
+        // A path to the command, which the engine accepts for its own
+        // cancel command: it is run as declared. It was refused as "not
+        // one executable name".
+        let byPath = try makeHarness(
+            "stop-cancel-by-path", profile: profile(cancel: "/opt/site/bin/site-cancel"))
+        await scriptHealthySite(byPath)
+        await byPath.shell.on("site-cancel", exit: 0, lines: [])
+        try seedControllerJob(byPath)
+        let pathed = await byPath.runner.run(invocation(byPath, .controllerStop))
+        #expect(pathed.exitCode == 0)
+        #expect(pathed.envelope.message == "cancelled controller job 4242")
         #expect(
-            refused.envelope.message
-                == "the site profile's cancel command is not one executable name, such "
-                + "as scancel, so nothing was run; correct "
-                + "`scheduler.slurm.commands.cancel` in the site profile")
-        #expect(await unsafe.shell.callCount(containing: "touch") == 0)
-        #expect(await unsafe.shell.callCount(containing: "scancel") == 0)
-        #expect(!refused.envelope.changed)
-        #expect(
-            unsafe.operationStore.lastController(forSite: "test-cluster")?.wasStoppedHere
-                == false)
+            await byPath.shell.callCount(containing: "/opt/site/bin/site-cancel 4242") == 1)
+
+        // One executable, never a shell string: nothing is run.
+        for (index, words) in [
+            "scancel; touch /tmp/x", "scancel --signal=KILL", "$(touch /tmp/x)",
+            "/opt/site/bin/", "bin//scancel", "'scancel'",
+        ].enumerated() {
+            let unsafe = try makeHarness(
+                "stop-unsafe-cancel-\(index)", profile: profile(cancel: words))
+            await scriptHealthySite(unsafe)
+            try seedControllerJob(unsafe)
+            let refused = await unsafe.runner.run(invocation(unsafe, .controllerStop))
+            #expect(refused.exitCode == 70, "\(words)")
+            #expect(
+                refused.envelope.message
+                    == "the site profile's cancel command is not one executable, by "
+                    + "name or by path (scancel, /opt/site/bin/scancel), so nothing "
+                    + "was run; correct `scheduler.slurm.commands.cancel` in the site "
+                    + "profile", "\(words)")
+            #expect(await unsafe.shell.callCount(containing: "touch") == 0, "\(words)")
+            #expect(await unsafe.shell.callCount(containing: "scancel") == 0, "\(words)")
+            #expect(!refused.envelope.changed, "\(words)")
+            #expect(
+                unsafe.operationStore.lastController(forSite: "test-cluster")?
+                    .wasStoppedHere == false, "\(words)")
+        }
+        for (words, isOne) in [
+            ("scancel", true), ("site-cancel", true), ("scancel.sh", true),
+            ("/usr/bin/scancel", true), ("bin/scancel", true), ("g++", true),
+            ("", false), ("/", false), ("scancel ", false), ("a b", false),
+            ("scancel\nrm", false), ("~/bin/scancel", false), ("$HOME/scancel", false),
+        ] {
+            #expect(ClusterProvisioningOperations.isOneExecutable(words) == isOne, "\(words)")
+        }
     }
 
     /// A stop whose `scancel` failed records no stop, whatever the queue

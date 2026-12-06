@@ -3423,6 +3423,19 @@ public struct ClusterProvisioningOperations: Sendable {
         return declared.isEmpty ? "scancel" : declared
     }
 
+    /// Whether a declared cancel command is one word that names an
+    /// executable: a name (`scancel`, `site-cancel`) or a path to one
+    /// (`/opt/site/bin/scancel`), of letters, digits, `_`, `.`, `+`, and
+    /// `-`, with `/` between the names of a path. The engine accepts a path
+    /// for its own cancel command (`STEERLAB_SLURM_SCANCEL`), so a profile
+    /// that declares one is a profile the engine works with. A word with a
+    /// space, a quote, or anything a shell reads is not run.
+    static func isOneExecutable(_ command: String) -> Bool {
+        command.range(
+            of: #"^/?[A-Za-z0-9_.+-]+(/[A-Za-z0-9_.+-]+)*$"#, options: .regularExpression)
+            != nil
+    }
+
     /// Stop a controller job. Narrowly typed, like every other remote step —
     /// there is deliberately no general `cluster exec` (§4.4).
     public func controllerStop(
@@ -3433,13 +3446,14 @@ public struct ClusterProvisioningOperations: Sendable {
                 "topology is \(site.topology.rawValue) — there is no controller job to stop")
         }
         let cancel = Self.cancelCommand(for: site)
-        // A name only, as the queue command is: never a shell string.
-        guard ClusterProvisioner.isValidSchedulerCommand(cancel) else {
+        // One executable, by name or by path: never a shell string.
+        guard Self.isOneExecutable(cancel) else {
             return ClusterOperationOutcome(
                 succeeded: false,
-                message: "the site profile's cancel command is not one executable "
-                    + "name, such as scancel, so nothing was run; correct "
-                    + "`scheduler.slurm.commands.cancel` in the site profile")
+                message: "the site profile's cancel command is not one executable, "
+                    + "by name or by path (scancel, /opt/site/bin/scancel), so "
+                    + "nothing was run; correct `scheduler.slurm.commands.cancel` "
+                    + "in the site profile")
         }
         let argv = ClusterProvisioner.sshRemoteArgv(
             site: site, remoteWords: [cancel, jobID])

@@ -874,8 +874,10 @@ migration that rewrites frozen bytes.
       declares* (`scheduler.slurm.commands.cancel`), as the engine does for
       its own jobs. It ran a literal `scancel`, so a site that wraps the
       command had its wrapper ignored. A profile that declares none runs
-      `scancel`, as before. A declared command that is not one executable
-      name is not run, and the stop answers `failed` (exit 70).
+      `scancel`, as before. The declared command is one executable, by name
+      or by path, as the engine accepts for its own cancel command; one
+      that is anything else is not run, and the stop answers `failed` (exit
+      70).
     - *`cluster controller start`, `cluster controller stop`, and `cluster
       controller adopt` take the site's lifecycle lock*, which `ensure` and
       `connect` hold while they run. While another of these holds it they
