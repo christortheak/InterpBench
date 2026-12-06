@@ -1782,14 +1782,15 @@ public struct ClusterCLIRunner: Sendable {
     /// state is, and whether a repeat can find more.
     ///
     /// A job that is waiting has yet to write, so the answer is a wait
-    /// (`pending`, with an interval). A job that has begun to run has made
-    /// its output file already, so a file that is not there is not one that
-    /// is late: the job writes somewhere else, and the answer is the whole
-    /// of what there is (`ready`, with no interval). That answer was a wait
-    /// too, and it was repeated for as long as the job ran. A job that has
-    /// ended, or that the queue does not show, writes no more, and is
-    /// answered the same way, so nothing repeats the command for a file
-    /// that will not come. Where the queue could not be read, or does not
+    /// (`pending`, with an interval). A job that runs makes its output file
+    /// as it starts, so a file that is not there is one of three things:
+    /// the job began to run moments ago, it writes somewhere else, or the
+    /// site's file system is late. None of them is a wait without an end,
+    /// which is what the answer was, for as long as the job ran: it is
+    /// `ready`, with no interval, and says that one repeat a minute later
+    /// tells which. A job whose run is over (on its way out, ended, or no
+    /// longer shown) writes no more, and is `ready` too, so nothing repeats
+    /// the command for a file that will not come. Where the queue could not be read, or does not
     /// yet show a job recorded seconds ago (`leavingANewJobUnjudged`), which
     /// of those it is is not known, and the answer is `degraded`, with an
     /// interval. `history` is nil for a job that is not the one these
@@ -1812,21 +1813,31 @@ public struct ClusterCLIRunner: Sendable {
                     + "and it writes these files once it does",
                 .pending, 30, word
             )
-        case .live(let word) where begunToRunStates.contains(word),
-            .ending(let word) where begunToRunStates.contains(word):
+        case .live(let word) where begunToRunStates.contains(word):
             return (
-                ". The queue shows the job as \(word)\(because): a job that has begun to "
-                    + "run has already made its output file, so this job writes "
-                    + "somewhere else (a job started by hand under another script "
-                    + "does), or the site's file system is late in showing the file "
-                    + "here. No repeat of this command is asked for",
+                ". The queue shows the job as \(word)\(because): a job makes its output "
+                    + "file as it begins to run, so this job began to run moments "
+                    + "ago, or it writes somewhere else (a job started by hand under "
+                    + "another script does), or the site's file system is late in "
+                    + "showing the file here. One repeat of this command a minute "
+                    + "from now tells which: where the file is still not there then, "
+                    + "further repeats find no more",
                 .ready, nil, word
             )
-        case .live(let word), .ending(let word):
+        case .live(let word):
             return (
                 ". The queue shows the job as \(word)\(because): it is still there, and "
                     + "a file it has yet to write may appear",
                 .pending, 30, word
+            )
+        case .ending(let word):
+            // On its way out: its run is over, and it writes no more. A job
+            // that was given nodes and failed as it was launched passes
+            // through here without having made either file.
+            return (
+                ". The queue shows the job as \(word)\(because): its run is over, and a "
+                    + "repeat of this command finds no more" + neverRan,
+                .ready, nil, word
             )
         case .ended(let word):
             return (
@@ -1873,12 +1884,11 @@ public struct ClusterCLIRunner: Sendable {
         }
     }
 
-    /// The queue's words for a job that has begun to run, or has run. The
-    /// scheduler opens a job's output file before the job's first line
-    /// runs, so a job under one of these words has that file.
+    /// The queue's words for a job that has begun to run and is still
+    /// there. The site opens a job's output file as it launches the job,
+    /// which is moments after the queue first shows the job as running.
     static let begunToRunStates: Set<String> = [
-        "RUNNING", "COMPLETING", "STAGE_OUT", "SUSPENDED", "STOPPED", "RESIZING",
-        "SIGNALING",
+        "RUNNING", "SUSPENDED", "STOPPED", "RESIZING", "SIGNALING",
     ]
 
     /// The line the text output prints above the error file's lines.

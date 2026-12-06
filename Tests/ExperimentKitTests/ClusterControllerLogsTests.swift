@@ -391,10 +391,14 @@ struct ClusterControllerLogsTests {
         let noMore = "it has ended, and a repeat of this command finds no more. A job "
             + "that ended before it began to run writes neither file"
         let stillThere = "it is still there, and a file it has yet to write may appear"
-        let writesElsewhere = "a job that has begun to run has already made its output "
-            + "file, so this job writes somewhere else (a job started by hand under "
-            + "another script does), or the site's file system is late in showing the "
-            + "file here. No repeat of this command is asked for"
+        let writesElsewhere = "a job makes its output file as it begins to run, so this "
+            + "job began to run moments ago, or it writes somewhere else (a job started "
+            + "by hand under another script does), or the site's file system is late in "
+            + "showing the file here. One repeat of this command a minute from now "
+            + "tells which: where the file is still not there then, further repeats "
+            + "find no more"
+        let runIsOver = "its run is over, and a repeat of this command finds no more. A "
+            + "job that ended before it began to run writes neither file"
         let cases = [
             // Ended, or gone from the queue: the whole answer, and no interval.
             Case(
@@ -428,10 +432,12 @@ struct ClusterControllerLogsTests {
                 name: "running", queue: ["RUNNING|None"], exit: 0, state: "ready",
                 retry: nil, schedulerState: "RUNNING", schedulerReason: nil,
                 ending: ". The queue shows the job as RUNNING: " + writesElsewhere),
+            // On its way out: its run is over. A job that failed as it was
+            // launched passes through here with neither file.
             Case(
                 name: "completing", queue: ["COMPLETING|None"], exit: 0, state: "ready",
                 retry: nil, schedulerState: "COMPLETING", schedulerReason: nil,
-                ending: ". The queue shows the job as COMPLETING: " + writesElsewhere),
+                ending: ". The queue shows the job as COMPLETING: " + runIsOver),
             // Not known which: asked again.
             Case(
                 name: "unread", queue: nil, exit: 13, state: "degraded", retry: 15,
@@ -675,17 +681,30 @@ struct ClusterControllerLogsTests {
         #expect(answer(.absent) == (.ready, nil, nil))
         #expect(answer(.notApplicable) == (.ready, nil, nil))
         #expect(answer(.unread) == (.degraded, 15, nil))
-        // No answer for a job that is still there says that it has ended.
+        // No answer for a job that waits or runs says that it has ended,
+        // and none says that a job which runs never began to.
         for reading: ClusterProvisioningOperations.ControllerQueueReading in [
-            .live(state: "PENDING"), .live(state: "RUNNING"), .ending(state: "COMPLETING"),
+            .live(state: "PENDING"), .live(state: "RUNNING"), .live(state: "REQUEUED"),
             .unread,
         ] {
             let words = ClusterCLIRunner.answerForAnAbsentLog(
                 reading, reason: nil, history: nil, now: Date(), neitherIsThere: true
             ).words
-            #expect(!words.contains("finds no more"))
+            #expect(!words.contains("its run is over"))
+            #expect(!words.contains("it has ended"))
             #expect(!words.contains("writes neither file"))
         }
+        // A job on its way out is not said to write somewhere else: one
+        // that failed as it was launched made neither file.
+        let leaving = ClusterCLIRunner.answerForAnAbsentLog(
+            .ending(state: "COMPLETING"), reason: nil, history: nil, now: Date(),
+            neitherIsThere: true
+        ).words
+        #expect(
+            leaving
+                == ". The queue shows the job as COMPLETING: its run is over, and a "
+                + "repeat of this command finds no more. A job that ended before it "
+                + "began to run writes neither file")
         // A job these records last named, which the queue does not show, is
         // gone. One they did not name (`--job-id`, for a job submitted by
         // hand) has no time of submission here, and the answer says so

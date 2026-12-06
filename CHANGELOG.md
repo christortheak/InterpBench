@@ -795,10 +795,12 @@ migration that rewrites frozen bytes.
       the queue is read once: a job that has ended, or that the queue does
       not show, is `ready` (exit 0) with no interval, and the message says
       that a repeat finds no more; a job that is waiting in the queue is
-      `pending` (exit 12) with `retryAfterSeconds` 30; a job that has begun
-      to run made its output file when it began, so it writes somewhere
-      else, and the answer is `ready` (exit 0) with no interval, where a
-      wait would have been repeated for as long as the job ran; and where
+      `pending` (exit 12) with `retryAfterSeconds` 30; a job that runs
+      makes its output file as it starts, so it began to run moments ago or
+      writes somewhere else, and the answer is `ready` (exit 0) with no
+      interval and says that one repeat a minute later tells which, where a
+      wait would have been repeated for as long as the job ran; a job on
+      its way out (`COMPLETING`, `STAGE_OUT`) is `ready` too; and where
       the queue could not be read, or does not yet show a job recorded
       seconds ago, the answer is `degraded` (exit 13) with
       `retryAfterSeconds` 15, as before. These answers carry `schedulerState` and `schedulerReason`
