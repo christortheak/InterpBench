@@ -141,7 +141,8 @@ struct ClusterJSONHarness {
     /// registry starts empty beside an older store holding those bytes, which
     /// the first verb to run absorbs.
     static func make(
-        _ name: String, legacyRegistry: Data? = nil
+        _ name: String, legacyRegistry: Data? = nil,
+        site: ClusterSiteProfile = exampleSite
     ) throws -> ClusterJSONHarness {
         let root = FileManager.default.temporaryDirectory
             .appending(components: "steerlab-cluster-json", "\(name)-\(UUID().uuidString)")
@@ -156,7 +157,7 @@ struct ClusterJSONHarness {
             directory: root.appending(component: "cluster-sites"),
             legacyRegistryData: { legacyRegistry })
         if legacyRegistry == nil {
-            _ = try repository.upsert(profile: exampleSite)
+            _ = try repository.upsert(profile: site)
         }
         let operationStore = ClusterOperationStore(
             rootDirectory: root.appending(component: "cluster-operations"))

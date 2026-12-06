@@ -1549,6 +1549,23 @@ public struct ClusterCLIRunner: Sendable {
                     + "`cluster controller adopt --site \(site.id) --job-id <id>`")
             return envelope
         }
+        // A profile that declares no workspace storage root does not say
+        // where the job writes: the hint is then a sentence, and not a
+        // path. It was handed to `tail` as a path, which found no such
+        // file, and the answer was `degraded` with an interval on every
+        // repeat. Nothing is read on the site for it.
+        guard ClusterProvisioner.controllerLogFolderIsDeclared(site.profile) else {
+            var envelope = self.envelope(
+                invocation, site: site, state: .blocked,
+                message: "the site profile declares no workspace storage root, so "
+                    + "where controller job \(jobID) writes its files is not known "
+                    + "on this Mac — read steerlab-serverd.\(jobID).out and "
+                    + "steerlab-serverd.\(jobID).err in the runs/ folder of the "
+                    + "site's workspace, or declare the workspace root in the "
+                    + "site profile")
+            envelope.schedulerJobID = jobID
+            return envelope
+        }
         let path = ClusterProvisioner.controllerLogHint(jobID: jobID, site: site.profile)
         let limit = Self.controllerLogTailLines
         // One line more than is carried, when the log is read once: a tail
@@ -1927,17 +1944,26 @@ public struct ClusterCLIRunner: Sendable {
     /// A file that is not there is told from one that cannot be read by the
     /// shell's own test, and not by what `tail` says of it, which is in the
     /// site's language: the command prints the absent marker between the
-    /// two markers and ends with zero. That is said only where the folder
-    /// that would hold the file can be searched, or is not there either. A
-    /// file in a folder this account may not search, and a link that points
-    /// nowhere, go to `tail`, which says why it cannot open them.
+    /// two markers and ends with zero. That is said only where the file was
+    /// looked for and not found: the nearest folder above it that is there
+    /// is a folder this account may search. The test starts at the folder
+    /// that would hold the file and goes up one name at a time, by the
+    /// shell's own parameter expansion, until something is there. A folder
+    /// this account may not search hides everything under it, and the shell
+    /// reads a path under it as one that is not there, so a test of the
+    /// file's own folder alone called a file under a closed folder two
+    /// levels up absent. Such a file, and a link that points nowhere, go to
+    /// `tail`, which says why it cannot open them.
     static func markedTailCommand(path: String, lines: Int) -> String {
         let file = ClusterEnvironmentFileComparison.remotePathWord(path)
         let folder = ClusterEnvironmentFileComparison.remotePathWord(Self.folder(of: path))
         return "printf '\\n\(logBeginMarker)\\n'; "
-            + "if [ ! -e \(file) ] && [ ! -L \(file) ] "
-            + "&& { [ ! -e \(folder) ] || [ -x \(folder) ]; }; then "
-            + "printf '\(logAbsentMarker)\\n\\n\(logEndMarker)\\n'; exit 0; fi; "
+            + "if [ ! -e \(file) ] && [ ! -L \(file) ]; then d=\(folder); "
+            + "while [ ! -e \"$d\" ] && [ ! -L \"$d\" ]; do "
+            + "case $d in */*) n=${d%/*}; [ -n \"$n\" ] || n=/;; *) n=.;; esac; "
+            + "[ \"$n\" = \"$d\" ] && break; d=$n; done; "
+            + "if [ -d \"$d\" ] && [ -x \"$d\" ]; then "
+            + "printf '\(logAbsentMarker)\\n\\n\(logEndMarker)\\n'; exit 0; fi; fi; "
             + "exec 4>&1; "
             + "s=$( { { tail -n \(lines) \(file) 2>&1; echo $? >&3; } "
             + "| sed 's/^/\(logLinePrefix)/' >&4; } 3>&1 ); exec 4>&-; "

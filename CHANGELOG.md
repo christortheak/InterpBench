@@ -799,7 +799,14 @@ migration that rewrites frozen bytes.
       could not be read, or does not yet show a job recorded seconds ago,
       the answer is `degraded` (exit 13) with `retryAfterSeconds` 15, as
       before. These answers carry `schedulerState` and `schedulerReason`
-      where the queue showed the job.
+      where the queue showed the job. A file is said to be not there only
+      where the nearest folder above it that is there can be searched: a
+      file under a folder the account may not search, at any depth, is
+      still one that could not be read. A site profile that declares no
+      workspace storage root does not say where the job writes, so the
+      verb reads nothing on the site and answers `blocked` (exit 64),
+      naming the two files; it handed the profile's sentence about the
+      folder to `tail` as a path, and answered `degraded` on every repeat.
     - *Started again as before*, with `--allow-controller-start`: a job that
       served and then ended; one that the queue shows, or that an `ensure`,
       a `connect`, or a `controller stop` on this Mac saw, ended at its time

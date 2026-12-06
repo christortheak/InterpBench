@@ -326,6 +326,44 @@ struct ClusterControllerLogsTests {
         #expect(!calls.contains { $0.contains("steerlab-serverd.4242.err") })
     }
 
+    /// A profile that declares no workspace storage root does not say where
+    /// the job writes. The hint for such a site is a sentence for a person,
+    /// and it was handed to `tail` as a path: the answer was `degraded`,
+    /// with an interval, on every repeat. With the test for a file that is
+    /// not there it would have been "neither file is there". Nothing is
+    /// read on the site, and the answer says where the files are.
+    @Test func aProfileThatDoesNotSayWhereTheJobWritesIsAnsweredWithoutAReading()
+        async throws
+    {
+        var site = ClusterJSONHarness.exampleSite
+        site.constraints.storageRoots = [:]
+        let harness = try ClusterJSONHarness.make("logs-no-workspace-root", site: site)
+        try harness.recordControllerJob()
+        await harness.shell.on(controllerLogNeedle, exit: 0, lines: controllerFileAbsentAnswer())
+        await harness.shell.on(
+            controllerErrorFileNeedle, exit: 0, lines: controllerFileAbsentAnswer())
+        await harness.shell.on("squeue", exit: 0, lines: ["RUNNING|None"])
+        for follow in [false, true] {
+            let outcome = await harness.runner.run(
+                harness.invocation(.controllerLogs, json: !follow, follow: follow))
+            #expect(outcome.exitCode == 64, "follow=\(follow)")
+            #expect(outcome.envelope.state == "blocked", "follow=\(follow)")
+            #expect(
+                outcome.envelope.message
+                    == "the site profile declares no workspace storage root, so where "
+                    + "controller job 4242 writes its files is not known on this Mac — "
+                    + "read steerlab-serverd.4242.out and steerlab-serverd.4242.err in "
+                    + "the runs/ folder of the site's workspace, or declare the "
+                    + "workspace root in the site profile", "follow=\(follow)")
+            #expect(outcome.envelope.schedulerJobID == "4242", "follow=\(follow)")
+            #expect(outcome.envelope.retryAfterSeconds == nil, "follow=\(follow)")
+            #expect(outcome.envelope.logPath == nil, "follow=\(follow)")
+            #expect(outcome.envelope.logLines == nil, "follow=\(follow)")
+        }
+        #expect(await harness.shell.joinedCalls().isEmpty)
+        #expect(harness.streamer.streamCount == 0)
+    }
+
     // MARK: A file that is not there
     //
     // A job that never began to run (one cancelled while it was queued, one
@@ -907,6 +945,46 @@ struct ClusterControllerLogsTests {
             #expect(unseen.exit == 1)
             #expect(!ClusterCLIRunner.saysTheFileIsAbsent(unseen.output))
         }
+        // A folder this account may not search hides what is under it at
+        // any depth. The shell reads a path under it as one that is not
+        // there, so a test of the file's own folder alone called a file two
+        // folders below a closed one absent. The test goes up to the
+        // nearest folder that is there: a file below a closed folder is
+        // not said to be absent, whether or not it is there, and neither
+        // is one in a folder below it that is not there.
+        let closedAbove = directory.appending(component: "closed above")
+        let below = closedAbove.appending(components: "ws", "runs")
+        try FileManager.default.createDirectory(at: below, withIntermediateDirectories: true)
+        try Data("kept\n".utf8).write(to: below.appending(component: "y.out"))
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o000], ofItemAtPath: closedAbove.path)
+        defer {
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o700], ofItemAtPath: closedAbove.path)
+        }
+        if getuid() != 0 {
+            for name in ["y.out", "z.out", "none/more/z.out"] {
+                let deep = try run(path: below.path + "/" + name)
+                #expect(deep.exit == 1, "\(name)")
+                #expect(!ClusterCLIRunner.saysTheFileIsAbsent(deep.output), "\(name)")
+                #expect(
+                    ClusterCLIRunner.logLines(betweenMarkersIn: deep.output)?.count == 1,
+                    "\(name)")
+            }
+        }
+        // Several folders that are not there, under one that is and can be
+        // searched: the file is not there.
+        let noFolders = try run(
+            path: directory.appending(components: "no", "such", "runs", "x.out").path)
+        #expect(noFolders.exit == 0)
+        #expect(noFolders.output == controllerFileAbsentAnswer())
+        // A name on the way that is a file, and not a folder: nothing was
+        // looked for under it, and `tail` says so.
+        try Data("a file\n".utf8).write(to: directory.appending(component: "plain"))
+        let underAFile = try run(
+            path: directory.appending(components: "plain", "runs", "x.out").path)
+        #expect(underAFile.exit == 1)
+        #expect(!ClusterCLIRunner.saysTheFileIsAbsent(underAFile.output))
         // What the test double answers is what the real command prints.
         #expect(ended.output == controllerLogAnswer(["first", "", "third"]))
         #expect(empty.output == controllerLogAnswer([]))
@@ -1019,6 +1097,36 @@ struct ClusterControllerLogsTests {
         let lines = String(decoding: data, as: UTF8.self)
             .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         #expect(ClusterCLIRunner.logLines(betweenMarkersIn: lines) == ["up", "listening"])
+
+        // The test for a file that is not there writes the folder the same
+        // way: a file that is not there, under a folder that is not there
+        // either, is said to be absent, and the home folder is the one
+        // that was searched.
+        func absence(of path: String, home: String) throws -> (exit: Int32, output: [String]) {
+            let process = Process()
+            process.executableURL = URL(filePath: "/bin/sh")
+            process.arguments = ["-c", ClusterCLIRunner.markedTailCommand(path: path, lines: 201)]
+            process.environment = ["PATH": "/usr/bin:/bin", "HOME": home]
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            process.standardError = pipe
+            try process.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            var output = String(decoding: data, as: UTF8.self)
+                .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            if output.last == "" { output.removeLast() }
+            return (process.terminationStatus, output)
+        }
+        let missing = try absence(
+            of: "~/my other runs/runs/steerlab-serverd.4242.out", home: home.path)
+        #expect(missing.exit == 0)
+        #expect(missing.output == controllerFileAbsentAnswer())
+        // A root with nothing to quote is written bare, and its tilde is
+        // the shell's to expand where the folder is assigned too.
+        let unquoted = try absence(of: "~/ws/runs/steerlab-serverd.4242.out", home: home.path)
+        #expect(unquoted.exit == 0)
+        #expect(unquoted.output == controllerFileAbsentAnswer())
 
         // Followed: the same word for the path.
         #expect(

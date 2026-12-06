@@ -3320,6 +3320,16 @@ public final class ClusterProvisioner {
         return "\(workspace)/runs/steerlab-serverd.\(jobID).out"
     }
 
+    /// Whether the site profile says where the controller job's files land:
+    /// it declares a workspace storage root. Where it declares none, the
+    /// two hints are a sentence for a person, and not a path to read.
+    nonisolated static func controllerLogFolderIsDeclared(
+        _ site: ClusterSiteProfile
+    ) -> Bool {
+        !(site.constraints.storageRoots["workspace"] ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     /// Where the controller job's error stream lands: beside the log, as
     /// `steerlab-serverd.%j.err`. The job script writes what stops it at
     /// startup there (an environment file that is not found, a token that
