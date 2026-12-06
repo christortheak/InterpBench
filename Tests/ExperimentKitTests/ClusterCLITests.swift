@@ -1566,6 +1566,159 @@ struct ClusterCLIRunnerTests {
         #expect(waiting.operationStore.pendingBootstrapJob(forSite: "test-cluster")?.jobID == "4300")
     }
 
+    /// A bootstrap in front of a controller job that ended before serving
+    /// names that job too, as a push or a validation in front of it does:
+    /// a bootstrap job that failed, one that is still queued when the poll
+    /// ends, and one that reported success and is asked for again. The
+    /// ending had tests for a push and for a validation, and none for the
+    /// bootstrap's three answers. In each, the answer is the bootstrap's
+    /// own, its repair is the bootstrap's own, and no controller is
+    /// submitted.
+    @Test func aBootstrapInFrontOfAWithheldControllerNamesItToo() async throws {
+        let behind = "; behind that step, " + Self.endedBeforeServingReason("4242", "FAILED")
+        /// A site with no bootstrapped environment, whose records name a
+        /// controller job that the queue shows as failed.
+        func site(_ name: String) async throws -> Harness {
+            let harness = try makeHarness(name)
+            await scriptUnbootstrappedSite(harness)
+            await harness.shell.on("squeue", exit: 0, lines: ["FAILED|NonZeroExitCode"])
+            await harness.shell.on("serverd.host", exit: 1)
+            await harness.shell.on("&& sbatch ", exit: 0, lines: ["Submitted batch job 5151"])
+            try seedControllerJob(harness)
+            return harness
+        }
+        let again = "Then run `steerlab-cli cluster ensure --site test-cluster --target "
+            + "connected --allow-push --allow-bootstrap --allow-controller-start` again, "
+            + "with any other option this invocation was given, which submits a new "
+            + "bootstrap job where the site still has no bootstrapped environment. "
+
+        // The bootstrap job failed.
+        let failing = try await site("bootstrap-failed-in-front")
+        await scriptBootstrapJob(
+            failing, jobID: "7001",
+            status: [
+                "STEERLAB_BOOTSTRAP_STATUS=completed-code-1 job=7001 exit=1",
+                #"{"ok":false,"steps":{"condaDetect":"failed"},"envFile":"/e","prefix":"/p"}"#,
+            ])
+        let failed = await failing.runner.run(
+            invocation(failing, .ensure, permissions: .allMutations))
+        #expect(failed.exitCode == 70)
+        #expect(failed.envelope.state == ClusterLifecycleState.failed.rawValue)
+        #expect(failed.envelope.step == "bootstrapApply")
+        #expect(
+            failed.envelope.message == "bootstrap step(s) failed: condaDetect" + behind)
+        let failure = try #require(failed.envelope.error)
+        #expect(failure.code == "bootstrapApplyFailed")
+        #expect(failure.reason == failed.envelope.message)
+        #expect(
+            failure.repairAction
+                == "Find the cause first: the message names what failed, and the log of "
+                + "bootstrap job 7001 is on the site (`/scratch/me/ws/b.log`). Correct it "
+                + "on the site or in the site profile. " + again
+                + "A repeat before the cause is corrected fails the same way.")
+        #expect(failed.envelope.nextAction == nil)
+        #expect(failed.envelope.retryAfterSeconds == nil)
+        // The step's own note in the record is the step's sentence.
+        let record = try #require(
+            failing.operationStore.records(forSite: "test-cluster")
+                .first { $0.operationID == failed.envelope.operationID })
+        #expect(record.failureCode == "bootstrapApplyFailed")
+        #expect(
+            record.steps.first { $0.step == .bootstrapApply }?.message
+                == "bootstrap step(s) failed: condaDetect")
+
+        // The bootstrap job is still queued when the poll ends: a wait, as
+        // it is with nothing behind it, and the wait names the controller.
+        let waiting = try await site("bootstrap-queued-in-front")
+        await scriptBootstrapJob(
+            waiting, jobID: "7002",
+            status: ["STEERLAB_BOOTSTRAP_STATUS=pending job=7002 state=PENDING"])
+        let queued = await waiting.runner.run(
+            invocation(waiting, .ensure, permissions: .allMutations))
+        #expect(queued.exitCode == 0)
+        #expect(queued.envelope.state == ClusterLifecycleState.planned.rawValue)
+        #expect(queued.envelope.step == "bootstrapApply")
+        #expect(queued.envelope.error == nil)
+        #expect(
+            queued.envelope.message
+                == "the site has no bootstrapped environment — apply the reviewed plan "
+                + "[bootstrap: absent]" + behind)
+        #expect(queued.envelope.nextAction?.verb == "cluster ensure")
+        #expect(
+            waiting.operationStore.pendingBootstrapJob(forSite: "test-cluster")?.jobID
+                == "7002")
+
+        // The bootstrap job reported success, and the site still has no
+        // environment that sources: the step is asked for again, which is a
+        // failure of the invocation.
+        let unmoved = try await site("bootstrap-again-in-front")
+        await scriptBootstrapJob(
+            unmoved, jobID: "7003",
+            status: [
+                "STEERLAB_BOOTSTRAP_STATUS=completed-ok job=7003 exit=0",
+                #"{"ok":true,"steps":{"envFile":"ok"},"envFile":"/e","prefix":"/p","#
+                    + #""envFileOutcome":"installed"}"#,
+            ])
+        let asked = await unmoved.runner.run(
+            invocation(unmoved, .ensure, permissions: .allMutations))
+        #expect(asked.exitCode == 70)
+        #expect(asked.envelope.state == ClusterLifecycleState.failed.rawValue)
+        #expect(asked.envelope.step == "bootstrapApply")
+        #expect(
+            asked.envelope.message
+                == "the bootstrapApply step ran in this invocation and reported success "
+                + "(bootstrap job 7003), and the plan made after it asks for the same "
+                + "step again: the site has no bootstrapped environment — apply the "
+                + "reviewed plan [bootstrap: absent]" + behind)
+        let askedAgain = try #require(asked.envelope.error)
+        #expect(askedAgain.code == "bootstrapApplyFailed")
+        #expect(askedAgain.reason == asked.envelope.message)
+        #expect(
+            askedAgain.repairAction
+                == "Read the `bootstrap` layer first, with `steerlab-cli cluster status "
+                + "--site test-cluster`. Where it now shows the step's result, a repeat "
+                + "goes on from there and does not run the step. Where it does not, find "
+                + "out why before a repeat, because a repeat submits another bootstrap "
+                + "job: look at the log of bootstrap job 7003 on the site "
+                + "(`/scratch/me/ws/b.log`), and at its status file "
+                + "(`/scratch/me/ws/b.status`). " + again
+                + "A repeat before the cause is corrected submits another bootstrap job "
+                + "and ends the same way.")
+        #expect(asked.envelope.nextAction == nil)
+        #expect(asked.envelope.retryAfterSeconds == nil)
+
+        for (name, harness, repair) in [
+            ("failed", failing, failure.repairAction),
+            ("queued", waiting, queued.envelope.nextAction?.detail ?? ""),
+            ("asked again", unmoved, askedAgain.repairAction),
+        ] {
+            // One bootstrap job, and no controller job over the one that
+            // ended before serving.
+            #expect(await submitCount(harness) == 1, "\(name)")
+            #expect(await harness.shell.callCount(containing: "&& sbatch ") == 0, "\(name)")
+            // What to do next is about the bootstrap alone.
+            #expect(!repair.contains("behind that step"), "\(name)")
+            #expect(!repair.contains("4242"), "\(name)")
+        }
+
+        // With no controller job behind it, the same failure ends with the
+        // step's own sentence.
+        let plain = try makeHarness("bootstrap-failed-nothing-behind")
+        await scriptUnbootstrappedSite(plain)
+        await plain.shell.on("serverd.host", exit: 1)
+        await plain.shell.on("squeue", exit: 0, lines: [])
+        await scriptBootstrapJob(
+            plain, jobID: "7004",
+            status: [
+                "STEERLAB_BOOTSTRAP_STATUS=completed-code-1 job=7004 exit=1",
+                #"{"ok":false,"steps":{"condaDetect":"failed"},"envFile":"/e","prefix":"/p"}"#,
+            ])
+        let alone = await plain.runner.run(
+            invocation(plain, .ensure, permissions: .allMutations))
+        #expect(alone.exitCode == 70)
+        #expect(alone.envelope.message == "bootstrap step(s) failed: condaDetect")
+    }
+
     /// **Second review 1.** A refusal the followed job reported ends `ensure`
     /// as a failure under the refusal's own code, with its own repair, in
     /// which the site is named. The job here was submitted for an earlier
