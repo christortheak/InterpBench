@@ -807,6 +807,8 @@ migration that rewrites frozen bytes.
       answered `failed` (exit 70). The `controller` layer reads "in the
       queue (<job> <word>)". A word this build does not know is read the
       same way, so a new scheduler word never licenses a second controller.
+      `REVOKED` is read this way too: it is a federated job's copy that a
+      sibling cluster took over, and not an end.
     - *`cluster controller stop` reads the queue before it stops a job*,
       because `scancel` exits with zero for a job that has already ended.
       A job that was queued, running, suspended, or held is recorded as
@@ -816,7 +818,9 @@ migration that rewrites frozen bytes.
       `ensure` start another after a job that ended on its own. A stop over
       a job the queue does not show says that, and records no stop. Both
       answers carry `changed: false`, where they carried `true`. Where the
-      queue could not be read, or showed the job as `COMPLETING`, it is read
+      queue could not be read, or showed the job as `COMPLETING` or
+      `STAGE_OUT` (a burst buffer's stage-out, which starts when the job
+      completes), it is read
       once more after the stop, and where neither reading says how the job
       ended, the answer says that nothing was recorded of the stop, and
       that `ensure` judges the job by what the queue shows next. A job that

@@ -3135,16 +3135,25 @@ struct ClusterProvisioningOperationsTests {
     /// mean the job ended on its own are among them.
     @Test func aQueueReadingForAStopTellsAJobThatIsThereFromOneThatEnded() {
         typealias Operations = ClusterProvisioningOperations
+        // `REVOKED` is a federated job's copy that a sibling cluster took
+        // over: the job's work has not ended.
         for state in ["PENDING", "CONFIGURING", "RUNNING", "SUSPENDED", "STOPPED",
-            "REQUEUED", "REQUEUE_HOLD", "RESIZING", "SIGNALING", "STAGE_OUT"]
+            "REQUEUED", "REQUEUE_HOLD", "RESIZING", "SIGNALING", "REVOKED"]
         {
             #expect(
                 Operations.queueReading(.state(state, reason: "None")) == .live(state: state),
                 "\(state)")
         }
-        #expect(Operations.queueReading(.state("COMPLETING", reason: "None")) == .ending)
+        // A burst buffer's stage-out starts when the job completes, so the
+        // job's run is over, as it is for one that is completing.
+        for state in ["COMPLETING", "STAGE_OUT"] {
+            #expect(
+                Operations.queueReading(.state(state, reason: "None"))
+                    == .ending(state: state),
+                "\(state)")
+        }
         for state in ["BOOT_FAIL", "CANCELLED", "COMPLETED", "DEADLINE", "FAILED",
-            "NODE_FAIL", "OUT_OF_MEMORY", "PREEMPTED", "REVOKED", "TIMEOUT"]
+            "NODE_FAIL", "OUT_OF_MEMORY", "PREEMPTED", "TIMEOUT"]
         {
             #expect(
                 Operations.queueReading(.state(state, reason: "None")) == .ended(state: state),
@@ -3152,9 +3161,10 @@ struct ClusterProvisioningOperationsTests {
         }
         #expect(Operations.queueReading(.absent) == .absent)
         #expect(Operations.queueReading(.unavailable) == .unread)
-        #expect(Operations.endStates.count == 10)
+        #expect(Operations.endStates.count == 9)
         #expect(Operations.endedOnItsOwnStates.isSubset(of: Operations.endStates))
-        #expect(!Operations.endStates.contains("COMPLETING"))
+        #expect(Operations.endStates.isDisjoint(with: Operations.endingStates))
+        #expect(!Operations.endStates.contains("REVOKED"))
     }
 
     /// A site with no controller job has no queue to read for one, and the

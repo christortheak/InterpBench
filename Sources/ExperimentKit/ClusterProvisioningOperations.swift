@@ -3133,20 +3133,33 @@ public struct ClusterProvisioningOperations: Sendable {
 
     /// The scheduler's words for a job that has ended, however it ended. Any
     /// other word the queue shows is of a job that is still there: queued,
-    /// running, suspended, held, or on its way out (`COMPLETING`).
+    /// running, suspended, held, or on its way out (`endingStates`).
+    ///
+    /// `REVOKED` is not among them. It is the word for a federated job's
+    /// copy on one cluster, withdrawn there because a sibling cluster
+    /// started the job: the job's work has not ended, and nothing is
+    /// submitted beside it.
     static let endStates: Set<String> = [
         "BOOT_FAIL", "CANCELLED", "COMPLETED", "DEADLINE", "FAILED", "NODE_FAIL",
-        "OUT_OF_MEMORY", "PREEMPTED", "REVOKED", "TIMEOUT",
+        "OUT_OF_MEMORY", "PREEMPTED", "TIMEOUT",
     ]
+
+    /// The scheduler's words for a job whose run is over and that has not
+    /// left yet: `COMPLETING` (cleanup, and the epilog), and `STAGE_OUT` (a
+    /// burst buffer's stage-out, which starts when the job completes, even
+    /// where it failed). How the job ended is not shown until it has gone,
+    /// and a stop does not end such a job.
+    static let endingStates: Set<String> = ["COMPLETING", "STAGE_OUT"]
 
     /// What the queue shows of a controller job, as `cluster controller
     /// stop` needs it: whether the job is there for a stop to end.
     public enum ControllerQueueReading: Sendable, Equatable {
         /// The job is there to end: queued, running, suspended, or held.
         case live(state: String)
-        /// `COMPLETING`: the job is already on its way out, and how it ended
-        /// is not shown until it has gone. A stop does not end such a job.
-        case ending
+        /// `COMPLETING` or `STAGE_OUT`: the job is already on its way out,
+        /// and how it ended is not shown until it has gone. A stop does not
+        /// end such a job. `state` is the word the queue showed.
+        case ending(state: String)
         /// The job has ended, and this is the scheduler's word for how.
         case ended(state: String)
         /// The queue answered, and does not show the job.
@@ -3161,7 +3174,7 @@ public struct ClusterProvisioningOperations: Sendable {
     static func queueReading(_ probe: ControllerJobProbe) -> ControllerQueueReading {
         switch probe {
         case .state(let state, _):
-            if state == "COMPLETING" { return .ending }
+            if endingStates.contains(state) { return .ending(state: state) }
             return endStates.contains(state) ? .ended(state: state) : .live(state: state)
         case .absent: return .absent
         case .unavailable: return .unread

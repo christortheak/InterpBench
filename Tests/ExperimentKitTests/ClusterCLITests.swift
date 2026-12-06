@@ -3117,6 +3117,23 @@ struct ClusterCLIRunnerTests {
                 endState: "FAILED",
                 message: cancelled + wasEnding + ", and it shows the job as FAILED after it",
                 reads: 2, isFollowed: false),
+            // A burst buffer's stage-out starts when the job completes: its
+            // run is over, as it is for one that is completing.
+            Case(
+                name: "staging out, then failed", before: shows("STAGE_OUT|None"),
+                after: shows("FAILED|NonZeroExitCode"), stoppedHere: false,
+                endState: "FAILED",
+                message: cancelled
+                    + "; the queue showed the job as STAGE_OUT before the stop, which "
+                    + "is a job that was already ending, and it shows the job as FAILED "
+                    + "after it",
+                reads: 2, isFollowed: false),
+            // A federated job's copy that a sibling cluster took over has not
+            // ended: it is there, and the word is not recorded as an end.
+            Case(
+                name: "revoked", before: shows("REVOKED|None"), after: nothing,
+                stoppedHere: true, endState: nil, message: cancelled, reads: 1,
+                isFollowed: true),
             Case(
                 name: "ending, then cancelled", before: shows("COMPLETING|None"),
                 after: shows("CANCELLED|None"), stoppedHere: false, endState: "CANCELLED",
@@ -3371,8 +3388,9 @@ struct ClusterCLIRunnerTests {
     /// end. A job the queue shows as suspended has not ended, and nothing is
     /// recorded of it as though it had.
     @Test func aWordThatIsNotAnEndIsNotRecordedAsHowTheJobEnded() async throws {
-        for (state, recorded) in [("SUSPENDED|None", nil), ("TIMEOUT|TimeLimit", "TIMEOUT")]
-            as [(String, String?)]
+        for (state, recorded) in [
+            ("SUSPENDED|None", nil), ("REVOKED|None", nil), ("TIMEOUT|TimeLimit", "TIMEOUT"),
+        ] as [(String, String?)]
         {
             let harness = try makeHarness("end-word-\(state.prefix(4))")
             await scriptHealthySite(harness, controllerState: state)
@@ -3400,7 +3418,8 @@ struct ClusterCLIRunnerTests {
     {
         let words = [
             "SUSPENDED", "STOPPED", "REQUEUED", "REQUEUE_HOLD", "REQUEUE_FED", "RESIZING",
-            "SIGNALING", "SPECIAL_EXIT", "RESV_DEL_HOLD", "STAGE_OUT", "A_WORD_FROM_LATER",
+            "SIGNALING", "SPECIAL_EXIT", "RESV_DEL_HOLD", "STAGE_OUT", "REVOKED",
+            "A_WORD_FROM_LATER",
         ]
         for (index, word) in words.enumerated() {
             let harness = try makeHarness("present-\(index)")

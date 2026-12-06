@@ -1810,10 +1810,13 @@ public struct ClusterCLIRunner: Sendable {
             // looks for a moment. The queue is read once more, after the
             // stop, and what it shows then is what is recorded.
             guard outcome.succeeded else { break }
-            let why = before == .ending
-                ? "the queue showed the job as COMPLETING before the stop, which is "
+            let why: String
+            if case .ending(let word) = before {
+                why = "the queue showed the job as \(word) before the stop, which is "
                     + "a job that was already ending"
-                : "the queue could not be read before the stop"
+            } else {
+                why = "the queue could not be read before the stop"
+            }
             let after = await operations.controllerQueueReading(
                 site: site.profile, configuration: configuration, jobID: jobID)
             switch after {
