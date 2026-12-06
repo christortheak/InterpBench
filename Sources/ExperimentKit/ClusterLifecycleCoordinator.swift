@@ -1803,15 +1803,23 @@ public actor ClusterLifecycleCoordinator {
             message += " [\(failing.layer): \(failing.state)]"
         }
         // The answer is for a step that stands in front of one `ensure`
-        // withholds (a push that lacks its flag, say, with a controller job
-        // behind it that ended before serving). The message names that one
-        // too, so that the caller does not take the first step for the
-        // whole of what remains.
-        if failure == nil, stop == nil,
-            let behind = plan.withheldBehindOtherSteps(
-                validation: observed.profileValidation)
+        // withholds (a push that lacks its flag, say, or a validation that
+        // failed, with a controller job behind it that ended before
+        // serving). The message names that one too, so that the caller does
+        // not take the first step for the whole of what remains. That holds
+        // for a step that failed and for one that is asked for again as it
+        // does for one that was not taken: the failure's repair ends with
+        // "run this again", and a repeat after the correction answers for
+        // the withheld step. An answer for the withheld step itself has no
+        // step behind it to name. A failure's reason is the message, so it
+        // ends the same way; its repair is the step's own.
+        var answeredFailure = failure
+        if let behind = plan.withheldBehindOtherSteps(
+            validation: observed.profileValidation)
         {
-            message += Self.behindThatStep(behind)
+            let ending = Self.behindThatStep(behind)
+            message += ending
+            answeredFailure?.reason += ending
         }
         // The bootstrap step followed, to success, a job this invocation's
         // plan did not submit (an earlier plan's, or one adopted from the
@@ -1841,7 +1849,7 @@ public actor ClusterLifecycleCoordinator {
             schedulerState: observed.controller.schedulerState,
             observed: observed,
             plan: plan,
-            failure: failure)
+            failure: answeredFailure)
     }
 
     /// Step → the observation layer that explains it.

@@ -1543,9 +1543,9 @@ public struct ClusterCLIRunner: Sendable {
         // The job's error file, which stands beside its log. The job script
         // writes what stops it at startup there, and so do the shell and
         // the server, so for a job that ended before serving the log holds
-        // a line or none and this file holds the cause. It is read where
-        // the log was, in the same way; a log that is followed is followed
-        // alone.
+        // a line or two, or none, and this file holds the cause. It is read
+        // where the log was, in the same way; a log that is followed is
+        // followed alone.
         let errorPath = ClusterProvisioner.controllerErrorLogHint(
             jobID: jobID, site: site.profile)
         var errorFile: MarkedTail?
@@ -1775,6 +1775,9 @@ public struct ClusterCLIRunner: Sendable {
         var outcome = await operations.controllerStop(site: site.profile, jobID: jobID)
         var wasThereToEnd = false
         var endState: String?
+        // The stop found a job that had ended, or none in the queue: it is
+        // not said to have changed anything.
+        var foundNothingToEnd = false
         switch before {
         case .live:
             // Queued, running, suspended, or held: a stop ends such a job.
@@ -1782,13 +1785,21 @@ public struct ClusterCLIRunner: Sendable {
         case .ended(let state):
             endState = state
             if outcome.succeeded {
+                foundNothingToEnd = true
                 outcome.message = "controller job \(jobID) had already ended (\(state)) "
                     + "before the stop; nothing was cancelled"
             }
         case .absent:
+            // Almost always a job that ended some time ago. A queue that is
+            // late in showing a job just submitted reads the same, and the
+            // stop did end such a job, so the sentence says only what was
+            // read, and not that nothing was cancelled.
             if outcome.succeeded {
+                foundNothingToEnd = true
                 outcome.message = "the queue did not show controller job \(jobID) "
-                    + "before the stop; nothing was cancelled"
+                    + "before the stop, which is a job that has ended or one the "
+                    + "queue does not show yet; these records do not say that the "
+                    + "stop ended it"
             }
         case .ending, .unread:
             // The reading before the stop does not say whether the job was
@@ -1811,11 +1822,14 @@ public struct ClusterCLIRunner: Sendable {
                 // Still there after the stop was sent: it was there to end.
                 wasThereToEnd = true
             case .live, .ending, .absent, .unread, .notApplicable:
+                // Nothing is promised of `ensure` here. It reads the queue
+                // itself, and a job the queue then shows as cancelled is one
+                // it replaces, where the caller permits it.
                 outcome.message += "; \(why), and it does not show how the job ended "
                     + "after it, so these records do not say that the stop ended the "
-                    + "job. Where the job was never seen serving, `cluster ensure` "
-                    + "submits no job to replace it, and `cluster controller start` "
-                    + "starts the next one"
+                    + "job. `cluster ensure` judges the job by what the queue shows of "
+                    + "it at its next reading, and where it submits no job to replace "
+                    + "this one, its answer says why, and who starts the next controller"
             }
         case .notApplicable:
             break
@@ -1836,6 +1850,9 @@ public struct ClusterCLIRunner: Sendable {
             invocation, site: site, step: .controllerStart,
             target: .controllerRunning, outcome: outcome)
         envelope.schedulerJobID = jobID
+        // How the job ended, where the queue showed that.
+        envelope.schedulerState = endState
+        if foundNothingToEnd { envelope.changed = false }
         return envelope
     }
 

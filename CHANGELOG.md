@@ -754,7 +754,7 @@ migration that rewrites frozen bytes.
     before the controller is still answered first: a push or a bootstrap
     that lacks its flag is exit 11, a step that fails is that step's
     failure, and the message of either ends "; behind that step, …" with
-    the controller's sentence.
+    the controller's sentence (as does `error.reason`, for a failure).
     - *Which job.* The one that the command line's records on this Mac name
       last, where no `ensure` or `connect` on this Mac saw it running with
       this site's server answering, and one of these holds: the queue shows
@@ -775,7 +775,8 @@ migration that rewrites frozen bytes.
       controller job writes what stops it at startup (an environment file
       that is not found, a token that is not exported, a server that does
       not start) to `steerlab-serverd.<job>.err`, beside its log, and the
-      verb read the log alone, which for such a job holds one line or none.
+      verb read the log alone, which for such a job holds a line or two,
+      or none.
       It now reads the end of both. `--json` carries the error file's lines
       as `errorLogLines`, with `errorLogPath`, `errorLogLineCount`, and
       `errorLogTruncated`; the text output prints them after the log's,
@@ -797,21 +798,29 @@ migration that rewrites frozen bytes.
       stopped here. A stop over a job that had already ended answers
       "controller job <job> had already ended (<state>) before the stop;
       nothing was cancelled", records how it ended, and does not make
-      `ensure` start another after a job that ended on its own. Where the
+      `ensure` start another after a job that ended on its own. A stop over
+      a job the queue does not show says that, and records no stop. Both
+      answers carry `changed: false`, where they carried `true`. Where the
       queue could not be read, or showed the job as `COMPLETING`, it is read
       once more after the stop, and where neither reading says how the job
-      ended, the answer says that nothing was recorded of the stop.
+      ended, the answer says that nothing was recorded of the stop, and
+      that `ensure` judges the job by what the queue shows next. A job that
+      ends on its own between the reading and the stop is recorded as
+      stopped.
     - *Where else it shows.* The `controller` layer reads "ended before
       serving (<job> <state>)", or "ended before serving (<job> not in the
       queue)". In a plan the `controllerStart` step has the gating label
       `withheld` and asks for no permission flag. `cluster plan`, `cluster
-      status`, and `cluster diagnose` say of a site what `ensure` would.
+      status`, and `cluster diagnose` answer for the step `ensure` would
+      answer for, with the same sentence.
       Where that step is the plan's next one, or stands behind a validation
       the verb did not run, `cluster plan` answers `failed` (exit 70) with
       the same code and repair, and `cluster status` and `cluster diagnose`
       answer `failed` (exit 70) with the next action `cluster controller
-      logs`. Where another step comes first, they answer for that step, as
-      before, and name the controller behind it. `cluster controller
+      logs`. Where another step comes first, they answer for that step,
+      and name the controller behind it. Their state for such a step is
+      `planned` (exit 0), as before, where `ensure` answers 11 or 70.
+      `cluster controller
       status` answers `failed` (exit 70) for such a job, with the same next
       action; for one that the queue no longer shows it answered `planned`
       (exit 0), with the next action `cluster controller start`.

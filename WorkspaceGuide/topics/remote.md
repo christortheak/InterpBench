@@ -387,11 +387,13 @@ the granular verb is itself the authorization.
 When the controller job this Mac last recorded died at startup, `cluster
 ensure` and `cluster connect` answer `failed` (exit `70`) with
 `error.code` `controllerEndedBeforeServing`, and submit nothing, with
-`--allow-controller-start` or without it. (A push or a bootstrap that lacks
-its flag is still answered first, with exit `11`, and its message names the
-controller behind it.) `cluster plan`, `cluster status`, and `cluster
-diagnose` say what `ensure` would, and `cluster controller status` answers
-`failed` for the job too. A new job would most likely end the same way, so
+`--allow-controller-start` or without it. (A step in front of the controller
+is still answered first: a push or a bootstrap that lacks its flag with exit
+`11`, a step that fails with exit `70` under its own code. Its message names
+the controller behind it.) `cluster plan`, `cluster status`, and `cluster
+diagnose` name the same step with the same sentence, and `cluster controller
+status` answers `failed` for the job too. A new job would most likely end
+the same way, so
 do not start one yourself: stop, and show the person the answer and what
 `cluster controller logs --site <id>` prints. That verb reads the end of the
 job's log and of its error file, and the error file (`errorLogLines` with

@@ -1179,6 +1179,86 @@ struct ClusterLifecycleCoordinatorTests {
         #expect(result.plan.next?.reason == "no server payload is deployed at this site")
     }
 
+    /// A step that failed, or that is asked for again, in front of a
+    /// controller job that ended before serving names that job in its
+    /// message: correcting the step is not all that remains, and the repeat
+    /// the answer ends with would answer for the controller. The failure's
+    /// reason is the message, and its repair is the step's own.
+    @Test func anAnswerForAStepInFrontOfAWithheldControllerNamesIt() async throws {
+        let behind = "; behind that step, controller job 4242 ended (FAILED) without "
+            + "having been seen serving" + Self.noJobToReplaceIt
+
+        let failing = try makeHarness("push-failed-in-front")
+        _ = try installVerifiablePayload(failing)
+        await scriptSiteWithNoPayload(failing)
+        await failing.shell.on("squeue", exit: 0, lines: ["FAILED|NonZeroExitCode"])
+        await failing.shell.on("serverd.host", exit: 1)
+        await failing.shell.on("/usr/bin/rsync", exit: 23, lines: Self.rsyncSaid)
+        await failing.shell.on("&& sbatch ", exit: 0, lines: ["Submitted batch job 5151"])
+        try seedControllerJob(failing)
+        let failed = try await failing.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: .allMutations)
+        #expect(failed.state == .failed)
+        #expect(failed.exitCode == 70)
+        #expect(failed.step == .pushCode)
+        #expect(
+            failed.message
+                == "rsync exited 23 — is the ControlMaster still alive? Its output "
+                + "ended: rsync error: some files/attrs were not transferred (see "
+                + "previous errors) (code 23) at main.c(1338) [sender=3.2.7]" + behind)
+        let failure = try #require(failed.failure)
+        #expect(failure.code == "pushCodeFailed")
+        #expect(failure.reason == failed.message)
+        #expect(failure.repairAction.hasPrefix("Find the cause first: "))
+        #expect(!failure.repairAction.contains("behind that step"))
+        #expect(!failure.repairAction.contains("4242"))
+        #expect(failed.nextAction == nil)
+        #expect(failed.retryAfterSeconds == nil)
+        // The step's own note in the record is the step's sentence.
+        let record = try #require(
+            failing.operationStore.records(forSite: "test-cluster")
+                .first { $0.operationID == failed.operationID })
+        #expect(record.failureCode == "pushCodeFailed")
+        #expect(
+            record.steps.first { $0.step == .pushCode }?.message.contains("behind that step")
+                == false)
+        #expect(await failing.shell.callCount(containing: "&& sbatch ") == 0)
+
+        // The push reported success, and the site still shows no payload.
+        let unmoved = try makeHarness("push-again-in-front")
+        _ = try installVerifiablePayload(unmoved)
+        await scriptSiteWithNoPayload(unmoved)
+        await unmoved.shell.on("squeue", exit: 0, lines: ["FAILED|NonZeroExitCode"])
+        await unmoved.shell.on("serverd.host", exit: 1)
+        await unmoved.shell.on("/usr/bin/rsync", exit: 0)
+        await unmoved.shell.on("BUILD_COMMIT", exit: 0)
+        await unmoved.shell.on("&& sbatch ", exit: 0, lines: ["Submitted batch job 5151"])
+        try seedControllerJob(unmoved)
+        let again = try await unmoved.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: .allMutations)
+        expectNoFailure(again, state: .degraded, exit: 13, step: .pushCode)
+        #expect(again.retryAfterSeconds == 15)
+        #expect(
+            again.message
+                == "the pushCode step ran in this invocation and reported success, and "
+                + "the plan made after it asks for the same step again: no server "
+                + "payload is deployed at this site [payload: absent]" + behind)
+        #expect(again.nextAction?.verb == "cluster ensure")
+        #expect(await unmoved.shell.callCount(containing: "&& sbatch ") == 0)
+
+        // With nothing withheld behind it, the same failure ends with the
+        // step's own sentence.
+        let plain = try makeHarness("push-failed-nothing-behind")
+        _ = try installVerifiablePayload(plain)
+        await scriptSiteWithNoPayload(plain)
+        await plain.shell.on("/usr/bin/rsync", exit: 23, lines: Self.rsyncSaid)
+        let alone = try await plain.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: .allMutations)
+        #expect(alone.failure?.code == "pushCodeFailed")
+        #expect(alone.message.hasSuffix("[sender=3.2.7]"))
+        #expect(alone.failure?.reason == alone.message)
+    }
+
     /// A payload that does not verify against its manifest fails the push
     /// before rsync runs. That is a failure of the step too.
     @Test func aPushRefusedBeforeRsyncRanEndsEnsureAsFailedToo() async throws {
