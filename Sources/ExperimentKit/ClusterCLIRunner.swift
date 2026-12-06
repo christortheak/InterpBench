@@ -1406,11 +1406,23 @@ public struct ClusterCLIRunner: Sendable {
             envFile: ClusterLifecycleInspector.envFile(for: configuration),
             prefix: prefix)
         if let jobID = outcome.jobID {
-            record(
+            let written = record(
                 site: site, target: .controllerRunning, step: .controllerStart,
                 status: .awaitingScheduler, message: outcome.outcome.message,
                 state: .pending, controllerJobID: jobID,
                 transcript: outcome.outcome.transcript)
+            // The job is submitted, and what a later invocation reads has to
+            // name it: one that does not know of the job may submit a
+            // second controller. A record that was not saved was lost in
+            // silence, so the record is read back.
+            let saved = operationStore.record(
+                siteID: site.id, operationID: written.operationID)
+            guard saved?.controllerJobID == jobID else {
+                throw ClusterLifecycleError.storeUnwritable(
+                    "the record of this submission could not be saved"
+                        + ClusterLifecycleCoordinator.whatTheRecordWasToKeep(
+                            controllerJobID: jobID, bootstrapJobID: nil, siteID: site.id))
+            }
         }
         // Submit and RETURN (§6.3): the queue wait belongs to `controller
         // status` and `ensure`, never a foreground ssh session.

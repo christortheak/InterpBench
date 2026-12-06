@@ -3508,6 +3508,26 @@ no job in the queue and submit a second one. The verbs that only read
 (`status`, `plan`, `diagnose`, `controller status`, `controller logs`) take
 no lock and are always answered. `cluster controller adopt` takes none.
 
+**A record that cannot be saved is a failure** (0.9.25). `ensure` and
+`connect` write a record of each invocation on this Mac, and every later
+judgement of the site reads those records. Where the record cannot be written
+at the start, nothing is run on the site, and the answer is `failed`, 70,
+with `error.code` `storeUnwritable`. Where it cannot be written after a step,
+or at the end, the invocation stops there with the same code, and where the
+record names a job, `error.reason` ends with it: "; the record that could not
+be saved names controller job 5151. Once the store is writable, and before
+`cluster ensure` is repeated, see whether these records name the job
+(`steerlab-cli cluster controller status --site <id>`), and where they do
+not, record it with `steerlab-cli cluster controller adopt --site <id>
+--job-id 5151`: a repeat that does not know of the job may submit a second
+controller". For a bootstrap job the ending says to look for the job in the
+site's queue before a repeat, which would submit another. `cluster
+controller start` answers the same way where the record of its submission
+was not saved. Before 0.9.25 these saves ignored a failure: the command
+answered as though the record had been written, and a repeat that did not
+know of the job could submit a second one. The other single-step verbs still
+ignore a failed save of their own records.
+
 **A job recorded seconds ago that the queue does not show yet** (0.9.25). A
 queue can be late in showing a job it has just taken (a queue command that
 answers from a cache, say). For 60 seconds after this Mac's records first name

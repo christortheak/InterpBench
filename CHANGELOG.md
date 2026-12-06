@@ -857,6 +857,16 @@ migration that rewrites frozen bytes.
       `retryAfterSeconds` 15 where the queue does not show it, and the
       start submits nothing. A job that was stopped from this Mac, or seen
       ended, is not waited for.
+    - *A record that cannot be saved is a failure.* `ensure` and `connect`
+      ignored a save of their operation record that failed, so a controller
+      job or a bootstrap job that was submitted and not recorded was lost
+      in silence, and a repeat that did not know of it could submit
+      another. Where the record cannot be written at the start, nothing is
+      run on the site. Where it cannot be written after a step, or at the
+      end, the invocation stops, and the answer is `failed` (exit 70) with
+      `storeUnwritable`, whose reason names the job and says how to record
+      it (`cluster controller adopt`) before a repeat. `cluster controller
+      start` answers the same way for the record of its own submission.
     - *Where else it shows.* The `controller` layer reads "ended before
       serving (<job> <state>)", or "ended before serving (<job> not in the
       queue)". In a plan the `controllerStart` step has the gating label

@@ -200,7 +200,11 @@ public actor ClusterLifecycleCoordinator {
             state: .running,
             startedAt: now(),
             updatedAt: now())
-        try? operationStore.save(record)
+        // Refused here, before anything is spent, where the record cannot be
+        // written: every later judgement of this site reads these records,
+        // and a job that is submitted and not recorded is one that a repeat
+        // does not know of.
+        try save(record, site: site)
 
         var currentSite = site
         var changed = false
@@ -334,7 +338,10 @@ public actor ClusterLifecycleCoordinator {
             changed = changed || outcome.changed
             lastStep = step
             if let updated = outcome.site { currentSite = updated }
-            try? operationStore.save(record)
+            // What the step did is recorded before anything else is done. A
+            // save that fails here ends the invocation, and its answer names
+            // a job the step submitted.
+            try save(record, site: currentSite)
             if let note = outcome.followedJobNote { followedJobNote = note }
             if !outcome.succeeded {
                 // A step that ran and failed ends the invocation as a
@@ -427,8 +434,55 @@ public actor ClusterLifecycleCoordinator {
             record.repairAction =
                 final.failure?.repairAction ?? final.nextAction?.detail ?? final.message
         }
-        try? operationStore.save(record)
+        try save(record, site: currentSite)
         return final
+    }
+
+    /// Save the operation's record. A save that fails is the invocation's
+    /// answer (`storeUnwritable`), and it names the jobs the record was to
+    /// keep: a controller job or a bootstrap job that is submitted and not
+    /// recorded is one that a repeat does not know of, and a repeat would
+    /// submit another. These saves ignored a failure, so a record that
+    /// could not be written after a submission was lost in silence.
+    private func save(_ record: ClusterOperationRecord, site: ClusterSiteRecord) throws {
+        do {
+            try operationStore.save(record)
+        } catch {
+            var detail: String
+            if case ClusterLifecycleError.storeUnwritable(let inner) = error {
+                detail = inner
+            } else {
+                detail = error.localizedDescription
+            }
+            detail += Self.whatTheRecordWasToKeep(
+                controllerJobID: record.controllerJobID,
+                bootstrapJobID: record.bootstrapJobID, siteID: site.id)
+            throw ClusterLifecycleError.storeUnwritable(detail)
+        }
+    }
+
+    /// The end of the answer for a record that could not be saved: the jobs
+    /// it names, and what to do about each before the command is repeated.
+    static func whatTheRecordWasToKeep(
+        controllerJobID: String?, bootstrapJobID: String?, siteID: String
+    ) -> String {
+        var words = ""
+        if let controllerJobID {
+            words += "; the record that could not be saved names controller job "
+                + "\(controllerJobID). Once the store is writable, and before "
+                + "`cluster ensure` is repeated, see whether these records name the "
+                + "job (`steerlab-cli cluster controller status --site \(siteID)`), and "
+                + "where they do not, record it with `steerlab-cli cluster controller "
+                + "adopt --site \(siteID) --job-id \(controllerJobID)`: a repeat that "
+                + "does not know of the job may submit a second controller"
+        }
+        if let bootstrapJobID {
+            words += "; the record that could not be saved names bootstrap job "
+                + "\(bootstrapJobID). Look for that job in the site's queue before "
+                + "`cluster ensure` or `cluster bootstrap apply` is repeated: a repeat "
+                + "that does not know of the job submits another"
+        }
+        return words
     }
 
     // MARK: Transition execution

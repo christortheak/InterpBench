@@ -5446,6 +5446,98 @@ struct ClusterCLIRunnerTests {
         again.release()
     }
 
+    /// `ensure` ignored a save of its record that failed. Where the record
+    /// cannot be written at the start, nothing is run on the site. Where it
+    /// cannot be written after a controller job was submitted, the answer
+    /// is a failure that names the job and says how to record it, because a
+    /// repeat that does not know of the job may submit a second one.
+    /// `cluster controller start` answers the same way for its own record.
+    @Test func aRecordThatCannotBeSavedIsAFailureThatNamesTheJob() async throws {
+        func siteDirectory(_ harness: Harness) throws -> URL {
+            // The lock is the site directory's first file.
+            let lock = try #require(
+                try harness.operationStore.acquireLock(siteID: "test-cluster"))
+            lock.release()
+            return lock.lockURL.deletingLastPathComponent()
+        }
+        @Sendable func setWritable(_ directory: URL, _ writable: Bool) {
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: writable ? 0o700 : 0o500], ofItemAtPath: directory.path)
+        }
+        func script(_ harness: Harness, lockingAt directory: URL?) async {
+            await scriptHealthySite(harness)
+            await harness.shell.on("serverd.host", exit: 1)
+            await harness.shell.on("squeue") { earlier in
+                let submitted = earlier.contains { $0.contains("&& sbatch ") }
+                return ClusterShellResult(
+                    exitCode: 0, lines: submitted ? ["PENDING|Resources"] : [])
+            }
+            await harness.shell.on("&& sbatch ") { _ in
+                // The store stops being writable while the job is submitted.
+                if let directory { setWritable(directory, false) }
+                return ClusterShellResult(exitCode: 0, lines: ["Submitted batch job 5151"])
+            }
+        }
+        let named = "; the record that could not be saved names controller job 5151. Once "
+            + "the store is writable, and before `cluster ensure` is repeated, see "
+            + "whether these records name the job (`steerlab-cli cluster controller "
+            + "status --site test-cluster`), and where they do not, record it with "
+            + "`steerlab-cli cluster controller adopt --site test-cluster --job-id 5151`: "
+            + "a repeat that does not know of the job may submit a second controller"
+
+        // Not writable at the start: refused before anything is run.
+        let closed = try makeHarness("record-unwritable-start")
+        let closedDirectory = try siteDirectory(closed)
+        await script(closed, lockingAt: nil)
+        setWritable(closedDirectory, false)
+        let refused = await closed.runner.run(
+            invocation(closed, .ensure, permissions: .allMutations))
+        setWritable(closedDirectory, true)
+        #expect(refused.exitCode == 70)
+        #expect(refused.envelope.error?.code == "storeUnwritable")
+        #expect(refused.envelope.error?.reason.contains("controller job") == false)
+        #expect(await closed.shell.joinedCalls().isEmpty)
+
+        // Not writable once the job is submitted: the answer names the job.
+        let harness = try makeHarness("record-unwritable-after")
+        let directory = try siteDirectory(harness)
+        await script(harness, lockingAt: directory)
+        let lost = await harness.runner.run(
+            invocation(harness, .ensure, permissions: .allMutations))
+        setWritable(directory, true)
+        #expect(lost.exitCode == 70)
+        #expect(lost.envelope.state == ClusterLifecycleState.failed.rawValue)
+        #expect(lost.envelope.error?.code == "storeUnwritable")
+        #expect(lost.envelope.error?.reason.hasSuffix(named) == true)
+        #expect(await harness.shell.callCount(containing: "&& sbatch ") == 1)
+        // The record does not name the job, which is what the answer says.
+        #expect(harness.operationStore.lastControllerJobID(forSite: "test-cluster") == nil)
+
+        // The verb that submits because it was typed says the same.
+        let typed = try makeHarness("record-unwritable-typed")
+        let typedDirectory = try siteDirectory(typed)
+        await script(typed, lockingAt: typedDirectory)
+        let started = await typed.runner.run(
+            invocation(typed, .controllerStart, permissions: .allMutations))
+        setWritable(typedDirectory, true)
+        #expect(started.exitCode == 70)
+        #expect(started.envelope.error?.code == "storeUnwritable")
+        #expect(
+            started.envelope.error?.reason
+                == "the cluster operation store is not writable: the record of this "
+                + "submission could not be saved" + named)
+        #expect(await typed.shell.callCount(containing: "&& sbatch ") == 1)
+
+        // A store that is writable records the job, and the answer is the
+        // wait for it, as before.
+        let open = try makeHarness("record-writable")
+        await script(open, lockingAt: nil)
+        let saved = await open.runner.run(
+            invocation(open, .ensure, permissions: .allMutations))
+        #expect(saved.exitCode == 12)
+        #expect(open.operationStore.lastControllerJobID(forSite: "test-cluster") == "5151")
+    }
+
     @Test func aSecondProcessObservesRatherThanDuplicating() async throws {
         let harness = try makeHarness("ensure-locked")
         await scriptHealthySite(harness)
