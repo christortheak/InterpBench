@@ -797,14 +797,16 @@ migration that rewrites frozen bytes.
       that a repeat finds no more; a job that is waiting in the queue is
       `pending` (exit 12) with `retryAfterSeconds` 30; a job that runs
       makes its output file as it starts, so it began to run moments ago or
-      writes somewhere else, and the answer is `ready` (exit 0) with no
-      interval and says that one repeat a minute later tells which, where a
-      wait would have been repeated for as long as the job ran; a job on
+      writes somewhere else, or the site's file system is late in showing
+      the file, and the answer is `ready` (exit 0) with no interval and
+      says that one repeat a minute later settles the first of these, where
+      a wait would have been repeated for as long as the job ran; a job on
       its way out (`COMPLETING`, `STAGE_OUT`) is `ready` too; and where
       the queue could not be read, or does not yet show a job recorded
       seconds ago, the answer is `degraded` (exit 13) with
-      `retryAfterSeconds` 15, as before. These answers carry `schedulerState` and `schedulerReason`
-      where the queue showed the job. A file is said to be not there only
+      `retryAfterSeconds` 15, as before. These answers carry
+      `schedulerState` and `schedulerReason` where the queue showed the
+      job. A file is said to be not there only
       where the nearest folder above it that is there can be searched: a
       file under a folder the account may not search, at any depth, is
       still one that could not be read. A site profile that declares no
@@ -871,15 +873,17 @@ migration that rewrites frozen bytes.
       records do not say that the stop ended it". Every answer that says
       nothing was cancelled, and every answer for a job the queue did not
       show before the stop and does not show after it as `CANCELLED` or as
-      still there (queued, running, or under another word that is not an
-      end), carries `changed: false`, where it carried `true`,
-      and does not begin "cancelled controller job". Where neither reading
+      still there (queued, running, or under another word that is neither
+      an end nor `COMPLETING` or `STAGE_OUT`), carries `changed: false`,
+      where it carried `true`, and does not begin "cancelled controller
+      job". Where neither reading
       says how the job ended, the answer says so, and that `ensure` judges
       the job by what the queue shows next; after a first reading that
       could not be read, that answer still begins "cancelled controller
       job" and carries `changed: true`, because the cancel command ran and
-      nothing that was read says that the job was not there. A job that ends on its own between the reading
-      and the stop is recorded as stopped.
+      nothing that was read says that the job was not there. A job that
+      ends on its own between the reading and the stop is recorded as
+      stopped.
     - *`cluster controller stop` runs the cancel command the site profile
       declares* (`scheduler.slurm.commands.cancel`), as the engine does for
       its own jobs. It ran a literal `scancel`, so a site that wraps the

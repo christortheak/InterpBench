@@ -395,8 +395,9 @@ struct ClusterControllerLogsTests {
             + "job began to run moments ago, or it writes somewhere else (a job started "
             + "by hand under another script does), or the site's file system is late in "
             + "showing the file here. One repeat of this command a minute from now "
-            + "tells which: where the file is still not there then, further repeats "
-            + "find no more"
+            + "settles the first of these: a file that is still not there then is one "
+            + "the job writes somewhere else, or one the site's file system does not "
+            + "show to this command"
         let runIsOver = "its run is over, and a repeat of this command finds no more. A "
             + "job that ended before it began to run writes neither file"
         let cases = [

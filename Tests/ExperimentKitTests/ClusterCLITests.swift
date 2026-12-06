@@ -3741,7 +3741,9 @@ struct ClusterCLIRunnerTests {
             ("/usr/bin/scancel", true), ("bin/scancel", true), ("g++", true),
             ("", false), ("/", false), ("scancel ", false), ("a b", false),
             ("scancel\nrm", false), ("~/bin/scancel", false), ("$HOME/scancel", false),
-            // A line end after the word, which `$` in a pattern lets by.
+            // A line end after the word. Under Foundation's Objective-C
+            // matcher `$` lets it by; under the Swift call made here it does
+            // not. `\z` refuses it under both.
             ("scancel\n", false),
             // A word `ssh` on this Mac would read as its own option.
             ("-oProxyCommand", false), ("-E/tmp/x", false), ("-v", false),
@@ -6126,9 +6128,9 @@ struct ClusterCLIRunnerTests {
                 + "--job-id 4242` while the queue still shows the job, which records "
                 + "how it ended. Where the queue no longer shows it, `cluster ensure` "
                 + "judges the job without this stop: a job that no invocation saw "
-                + "serving then reads as one that ended on its own, `ensure` submits "
-                + "none to replace it, and `cluster controller start`, which a person "
-                + "types, starts the next controller")
+                + "serving then reads, inside its time limit, as one that ended on its "
+                + "own, `ensure` submits none to replace it, and `cluster controller "
+                + "start`, which a person types, starts the next controller")
         #expect(await stopping.shell.callCount(containing: "scancel") == 1)
         #expect(
             stopping.operationStore.lastController(forSite: "test-cluster")?.wasStoppedHere

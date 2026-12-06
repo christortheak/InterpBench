@@ -1788,7 +1788,7 @@ public struct ClusterCLIRunner: Sendable {
     /// site's file system is late. None of them is a wait without an end,
     /// which is what the answer was, for as long as the job ran: it is
     /// `ready`, with no interval, and says that one repeat a minute later
-    /// tells which. A job whose run is over (on its way out, ended, or no
+    /// settles the first of them. A job whose run is over (on its way out, ended, or no
     /// longer shown) writes no more, and is `ready` too, so nothing repeats
     /// the command for a file that will not come. Where the queue could not be read, or does not
     /// yet show a job recorded seconds ago (`leavingANewJobUnjudged`), which
@@ -1820,8 +1820,9 @@ public struct ClusterCLIRunner: Sendable {
                     + "ago, or it writes somewhere else (a job started by hand under "
                     + "another script does), or the site's file system is late in "
                     + "showing the file here. One repeat of this command a minute "
-                    + "from now tells which: where the file is still not there then, "
-                    + "further repeats find no more",
+                    + "from now settles the first of these: a file that is still not "
+                    + "there then is one the job writes somewhere else, or one the "
+                    + "site's file system does not show to this command",
                 .ready, nil, word
             )
         case .live(let word):
@@ -2214,7 +2215,10 @@ public struct ClusterCLIRunner: Sendable {
         // reads as a job that ended on its own. A record that was not saved
         // was lost in silence, and the answer said "cancelled", so the
         // record is read back. A stop whose cancel command failed keeps its
-        // own answer: nothing was done on the site for a record to keep.
+        // own answer: it ended nothing on the site, so no stop is lost with
+        // a record that was not saved. What is lost is the end word the
+        // first reading showed, where it showed one, and `ensure` then
+        // reads the queue for itself.
         guard !outcome.succeeded
             || operationStore.record(siteID: site.id, operationID: written.operationID) != nil
         else {
@@ -2225,10 +2229,10 @@ public struct ClusterCLIRunner: Sendable {
                     + "\(site.id) --job-id \(jobID)` while the queue still shows the "
                     + "job, which records how it ended. Where the queue no longer shows "
                     + "it, `cluster ensure` judges the job without this stop: a job "
-                    + "that no invocation saw serving then reads as one that ended on "
-                    + "its own, `ensure` submits none to replace it, and `cluster "
-                    + "controller start`, which a person types, starts the next "
-                    + "controller")
+                    + "that no invocation saw serving then reads, inside its time "
+                    + "limit, as one that ended on its own, `ensure` submits none to "
+                    + "replace it, and `cluster controller start`, which a person "
+                    + "types, starts the next controller")
         }
         var envelope = operationEnvelope(
             invocation, site: site, step: .controllerStart,
