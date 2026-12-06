@@ -3447,11 +3447,18 @@ public struct ClusterProvisioningOperations: Sendable {
     /// and neither is one that begins with `-`: the command is handed to
     /// `ssh` after the host, and `ssh` on this Mac reads a word that begins
     /// that way as an option of its own, so nothing would run on the site
-    /// and the stop could still be answered as a cancellation.
+    /// and the stop could still be answered as a cancellation. A word whose
+    /// last name is `.` or `..` names a folder, and a shell reads `.` alone
+    /// as its own command, which runs the lines of a file: the job's
+    /// number would be the file's name.
     static func isOneExecutable(_ command: String) -> Bool {
-        command.range(
-            of: #"\A/?[A-Za-z0-9_.+][A-Za-z0-9_.+-]*(/[A-Za-z0-9_.+-]+)*\z"#,
-            options: .regularExpression) != nil
+        guard
+            command.range(
+                of: #"\A/?[A-Za-z0-9_.+][A-Za-z0-9_.+-]*(/[A-Za-z0-9_.+-]+)*\z"#,
+                options: .regularExpression) != nil
+        else { return false }
+        let last = command.split(separator: "/").last.map(String.init) ?? command
+        return last != "." && last != ".."
     }
 
     /// Stop a controller job. Narrowly typed, like every other remote step —

@@ -3746,6 +3746,9 @@ struct ClusterCLIRunnerTests {
             // A word `ssh` on this Mac would read as its own option.
             ("-oProxyCommand", false), ("-E/tmp/x", false), ("-v", false),
             ("/-x/scancel", false), ("site-cancel", true), ("/opt/x-y/scancel", true),
+            // A folder, and the shell's own command that runs a file.
+            (".", false), ("..", false), ("bin/..", false), ("/opt/.", false),
+            ("./scancel", true), ("../bin/scancel", true), ("scancel.", true),
         ] {
             #expect(ClusterProvisioningOperations.isOneExecutable(words) == isOne, "\(words)")
         }

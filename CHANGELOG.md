@@ -886,8 +886,8 @@ migration that rewrites frozen bytes.
       command had its wrapper ignored. A profile that declares none runs
       `scancel`, as before. The declared command is one executable, by name
       or by path, as the engine accepts for its own cancel command; one
-      that is anything else, or that begins with `-`, is not run, and the
-      stop answers `failed` (exit 70).
+      that is anything else, that begins with `-`, or whose last name is
+      `.` or `..`, is not run, and the stop answers `failed` (exit 70).
     - *`cluster controller start`, `cluster controller stop`, and `cluster
       controller adopt` take the site's lifecycle lock*, which `ensure` and
       `connect` hold while they run. While another of these holds it they
