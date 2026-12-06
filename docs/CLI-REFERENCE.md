@@ -3571,7 +3571,11 @@ show a job under a word that is neither queued (`PENDING`, `CONFIGURING`),
 running (`RUNNING`, `COMPLETING`), nor an end: `SUSPENDED`, `STOPPED`,
 `REQUEUED`, `REQUEUE_HOLD`, `REQUEUE_FED`, `RESIZING`, `SIGNALING`,
 `SPECIAL_EXIT`, `RESV_DEL_HOLD`, `STAGE_OUT`, `REVOKED`, or a word this
-build does not know. Such a job has not ended, and no controller is submitted beside it:
+build does not know. (A word is letters and underscores. A first line of the
+answer that is anything else, such as a login banner printed in front of it,
+is not the queue's answer about the job: the queue is then one that could not
+be read, which licenses no submission and records no stop.) Such a job has
+not ended, and no controller is submitted beside it:
 `ensure` and `connect` answer `pending`, 12, at the `controllerWait` step,
 with or without `--allow-controller-start`, `retryAfterSeconds` 30, and the
 word as `schedulerState`. The message is "the queue shows controller job 5151

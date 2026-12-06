@@ -5934,6 +5934,44 @@ struct ClusterCLIRunnerTests {
     /// `controller stop` takes the lock before it reads which job to stop,
     /// so with nothing recorded it is refused too, where it answered
     /// "nothing to stop" beside an operation that was about to record one.
+    /// A line in front of the queue's answer that is not a state word (a
+    /// login banner) is not the queue's answer. Read as a word this build
+    /// does not know, it was a job to wait for, and a stop over it was
+    /// recorded as having ended a job that was there. It is a queue that
+    /// could not be read: no job is submitted, and no stop is recorded.
+    @Test func aLineThatIsNotAStateWordIsAQueueThatWasNotRead() async throws {
+        let harness = try makeHarness("queue-banner")
+        await scriptHealthySite(harness)
+        await harness.shell.on("serverd.host", exit: 1)
+        await harness.shell.on(
+            "squeue", exit: 0, lines: ["Last login: Mon from 10.0.0.1", "RUNNING|None"])
+        await harness.shell.on("scancel", exit: 0, lines: [])
+        await harness.shell.on("&& sbatch ", exit: 0, lines: ["Submitted batch job 5151"])
+        try seedControllerJob(harness)
+
+        let status = await harness.runner.run(invocation(harness, .controllerStatus))
+        #expect(status.exitCode == 13)
+        #expect(status.envelope.schedulerState == nil)
+        #expect(status.envelope.schedulerReason == nil)
+        let ensured = await harness.runner.run(
+            invocation(harness, .ensure, permissions: .allMutations))
+        #expect(ensured.exitCode == 13)
+        #expect(ensured.envelope.schedulerState == nil)
+        let started = await harness.runner.run(
+            invocation(harness, .controllerStart, permissions: .allMutations))
+        #expect(started.exitCode == 13)
+        #expect(await harness.shell.callCount(containing: "&& sbatch ") == 0)
+
+        let stopped = await harness.runner.run(invocation(harness, .controllerStop))
+        #expect(stopped.exitCode == 0)
+        #expect(
+            stopped.envelope.message.contains("the queue could not be read before the stop"))
+        #expect(stopped.envelope.schedulerState == nil)
+        #expect(
+            harness.operationStore.lastController(forSite: "test-cluster")?.wasStoppedHere
+                == false)
+    }
+
     /// `cluster controller adopt` and `cluster controller stop` dropped a
     /// save of their record that failed. The adoption answered "recorded
     /// controller job N" with nothing recorded, and it is the command an

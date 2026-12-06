@@ -834,6 +834,9 @@ migration that rewrites frozen bytes.
       answered `failed` (exit 70). The `controller` layer reads "in the
       queue (<job> <word>)". A word this build does not know is read the
       same way, so a new scheduler word never licenses a second controller.
+      A word is letters and underscores: a first line that is anything else
+      (a login banner in front of the queue's answer) is a queue that could
+      not be read, and not a job, so no stop is recorded over it.
       `REVOKED` is read this way too: it is a federated job's copy that a
       sibling cluster took over, and not an end.
     - *`cluster controller stop` reads the queue before it stops a job*,

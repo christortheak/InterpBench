@@ -3275,6 +3275,14 @@ public final class ClusterProvisioner {
     /// job LEFT the queue (an answer), while any other failure (ssh exit
     /// 255, scheduler down) means the probe itself failed (say nothing about
     /// the job rather than guessing).
+    ///
+    /// The first line of a clean answer is the queue's only where it begins
+    /// with a state word: letters and underscores, as every scheduler state
+    /// is written. A line that is not (a login banner, a notice that `ssh`
+    /// or a wrapper printed before the queue's answer) says nothing about
+    /// the job, and is a probe that failed. Since a word this build does
+    /// not know is read as a job that is still there, such a line was read
+    /// as a job to wait for, and `controller stop` recorded a stop over it.
     nonisolated static func parseControllerJobProbe(
         exitCode: Int32, lines: [String]
     ) -> ControllerJobProbe {
@@ -3289,8 +3297,10 @@ public final class ClusterProvisioner {
                 .map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
             let reason = parts.count > 1
                 ? String(parts[1]).trimmingCharacters(in: .whitespaces) : ""
-            guard !state.isEmpty else { return .unavailable }
-            return .state(state.uppercased(), reason: reason)
+            let word = state.uppercased()
+            guard word.range(of: #"^[A-Z][A-Z_]*$"#, options: .regularExpression) != nil
+            else { return .unavailable }
+            return .state(word, reason: reason)
         }
         if text.localizedCaseInsensitiveContains("invalid job id") {
             return .absent

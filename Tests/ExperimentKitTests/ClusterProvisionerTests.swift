@@ -1462,6 +1462,26 @@ struct ClusterProvisionerTests {
         // Clean exit, no rows: the job left the queue.
         #expect(
             ClusterProvisioner.parseControllerJobProbe(exitCode: 0, lines: []) == .absent)
+        // A state is letters and underscores, in either case.
+        #expect(
+            ClusterProvisioner.parseControllerJobProbe(
+                exitCode: 0, lines: ["OUT_OF_MEMORY|OutOfMemory"])
+                == .state("OUT_OF_MEMORY", reason: "OutOfMemory"))
+        #expect(
+            ClusterProvisioner.parseControllerJobProbe(exitCode: 0, lines: ["running|None"])
+                == .state("RUNNING", reason: "None"))
+        // A first line that is not a state word is not the queue's answer
+        // about the job: a banner or a notice printed before it, or an
+        // empty state. The probe failed, and nothing is said of the job.
+        for lines in [
+            ["Last login: Mon from 10.0.0.1", "RUNNING|None"],
+            ["** maintenance on the 3rd **|see the site's page"],
+            ["squeue 23.02|None"], ["|Resources"], ["4242 RUNNING"],
+        ] {
+            #expect(
+                ClusterProvisioner.parseControllerJobProbe(exitCode: 0, lines: lines)
+                    == .unavailable, "\(lines)")
+        }
         // Aged-out job id is an ANSWER (absent), not a failed probe.
         #expect(
             ClusterProvisioner.parseControllerJobProbe(
