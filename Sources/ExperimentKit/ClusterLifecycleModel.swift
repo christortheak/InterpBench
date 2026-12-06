@@ -631,6 +631,11 @@ public struct ClusterObservedState: Sendable, Equatable {
         detail: "not inspected")
     public var profileValidation: ClusterProfileValidationObservation
     public var controller: ClusterControllerObservation
+    /// The queue's reason word for the controller job (`squeue`'s `%r`),
+    /// where this observation's reading of the queue showed the job and
+    /// gave one other than `None`. Beside `controller`, and not part of it:
+    /// the judgement of a job reads the state alone.
+    public var controllerQueueReason: String? = nil
     /// The rendered controller script vs the deployed template (§1 field
     /// report). Observed on the daemon-in-a-job topology only.
     public var controllerScript: ClusterControllerScriptObservation
@@ -938,6 +943,9 @@ public struct ClusterLifecycleResult: Sendable, Equatable {
     public var serverBuild: String?
     public var schedulerJobID: String?
     public var schedulerState: String?
+    /// The queue's reason word for the job, where the queue showed the job
+    /// and gave one (`ClusterObservedState.controllerQueueReason`).
+    public var schedulerReason: String?
     public var observed: ClusterObservedState
     public var plan: ClusterLifecyclePlan
     /// Set when a step of this invocation ran and reached a failure that the
@@ -997,6 +1005,7 @@ public struct ClusterLifecycleResult: Sendable, Equatable {
         serverBuild: String? = nil,
         schedulerJobID: String? = nil,
         schedulerState: String? = nil,
+        schedulerReason: String? = nil,
         observed: ClusterObservedState,
         plan: ClusterLifecyclePlan,
         failure: Failure? = nil
@@ -1019,6 +1028,7 @@ public struct ClusterLifecycleResult: Sendable, Equatable {
         self.serverBuild = serverBuild
         self.schedulerJobID = schedulerJobID
         self.schedulerState = schedulerState
+        self.schedulerReason = schedulerReason
         self.observed = observed
         self.plan = plan
     }

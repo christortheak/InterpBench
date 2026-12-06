@@ -914,10 +914,11 @@ public struct ClusterLifecycleInspector: Sendable {
             //      Order matters: the host file is read once, and is only
             //      trustworthy in light of what the scheduler then says.
             let daemonHost = await operations.readDaemonHost(site: profile)
-            state.controller = await operations.observeController(
-                site: profile, configuration: configuration,
-                recordedJobID: recordedController?.jobID, history: recordedController,
-                daemonHostPresent: daemonHost != nil, now: state.observedAt)
+            (state.controller, state.controllerQueueReason) =
+                await operations.observeControllerAndReason(
+                    site: profile, configuration: configuration,
+                    recordedJobID: recordedController?.jobID, history: recordedController,
+                    daemonHostPresent: daemonHost != nil, now: state.observedAt)
             state.daemonHost = profile.topology == .daemonInJob
                 ? ClusterProvisioningOperations.classifyDaemonHost(
                     host: daemonHost, controller: state.controller)

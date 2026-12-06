@@ -3167,6 +3167,22 @@ struct ClusterProvisioningOperationsTests {
         #expect(!Operations.endStates.contains("REVOKED"))
     }
 
+    /// The queue's reason word as an answer carries it: `None`, which is
+    /// the queue's word for no reason, and an empty column are not carried.
+    @Test func theQueuesWordForNoReasonIsNotCarried() {
+        typealias Operations = ClusterProvisioningOperations
+        #expect(Operations.carriedReason("NonZeroExitCode") == "NonZeroExitCode")
+        #expect(Operations.carriedReason(" TimeLimit ") == "TimeLimit")
+        #expect(Operations.carriedReason("None") == nil)
+        #expect(Operations.carriedReason("none") == nil)
+        #expect(Operations.carriedReason("") == nil)
+        #expect(Operations.carriedReason("  ") == nil)
+        // A reason of several words is carried whole.
+        #expect(
+            Operations.carriedReason("ReqNodeNotAvail, Reserved for maintenance")
+                == "ReqNodeNotAvail, Reserved for maintenance")
+    }
+
     /// Which readings are left unjudged for a job that was recorded less
     /// than a minute ago: only a queue that does not show the job, and only
     /// where nothing recorded says how the job ended or that it was stopped.

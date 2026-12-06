@@ -876,6 +876,17 @@ migration that rewrites frozen bytes.
       alone. A `--time` or `-t` in `controllerJob.extraSbatch` comes after
       it in the script, and `sbatch` takes the last value, so that is the
       limit now.
+    - *The queue's reason word is carried as `schedulerReason`*, a new
+      optional field of the `--json` answer, for any controller job the
+      queue shows: `NonZeroExitCode` or `TimeLimit` beside `FAILED` or
+      `TIMEOUT`, as well as `Resources` beside `PENDING`. It was read with
+      the state and carried for a queued job alone, inside the message.
+      `None`, the queue's word for no reason, is not carried. In the text
+      output the job's line reads "scheduler job N STATE (Reason)". Where
+      an answer carries no state for the job, that line names the job
+      alone. It read "scheduler job N state unknown", which was said of a
+      job the queue had answered about (one it no longer shows), and of a
+      job that had just been submitted.
     - *Where else it shows.* The `controller` layer reads "ended before
       serving (<job> <state>)", or "ended before serving (<job> not in the
       queue)". In a plan the `controllerStart` step has the gating label

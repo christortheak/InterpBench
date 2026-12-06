@@ -1903,6 +1903,7 @@ public actor ClusterLifecycleCoordinator {
             serverBuild: observed.serverHTTP.serverBuild,
             schedulerJobID: observed.controller.jobID,
             schedulerState: observed.controller.schedulerState,
+            schedulerReason: observed.controllerQueueReason,
             observed: observed,
             plan: plan,
             failure: answeredFailure)

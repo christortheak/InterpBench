@@ -3926,12 +3926,36 @@ Always present: `schemaVersion`, `verb`, `state`, `changed`, `observedAt`,
 `message`. Absent optionals are **omitted**, not emitted as null. Common
 optionals: `operationID`, `siteID`, `siteName`, `target`, `step`,
 `retryAfterSeconds`, `nextAction`, `endpoint`, `tokenAvailable`, `tokenSource`,
-`serverBuild`, `schedulerJobID`, `schedulerState`, `layers`, `plan`, `blockers`,
+`serverBuild`, `schedulerJobID`, `schedulerState`, `schedulerReason`,
+`layers`, `plan`, `blockers`,
 `advisories`, `advisoryDetails`, `sites`, `command`, `planHash`,
 `planTranscript`, `environmentFile`, `bootstrapSteps`, `logPath`, `logLines`,
 `logLineCount`, `logTruncated`, `errorLogPath`, `errorLogLines`,
 `errorLogLineCount`, `errorLogTruncated`, `outputPath`, `operations`,
 `preview`, `error`.
+
+`schedulerJobID` is the scheduler job an answer names. `schedulerState` is
+the scheduler's word for that job (`PENDING`, `RUNNING`, `FAILED`), and it is
+omitted where the answer has none: the queue does not show the job, the queue
+could not be read, or the verb did not ask the queue (a job that was just
+submitted, `controller logs`). `schedulerReason` (0.9.25) is the queue's
+reason word for the job (`squeue`'s `%r`: `Resources`, `NonZeroExitCode`,
+`TimeLimit`), from the same reading of the queue as the state. It is omitted
+where the queue gave none, or gave `None`, which is its word for no reason.
+`ensure`, `connect`, `plan`, `status`, `diagnose`, `controller status`, and
+`controller adopt` carry it, and so do `controller start`, for a job that is
+already there, and `controller stop`, for a job that had ended. Before 0.9.25
+the word was carried for a queued job alone, inside the message, so an answer
+for a job that had ended said `FAILED` and not what the scheduler said of
+the failure. No judgement of a job reads the reason: it is there to be shown.
+
+In the text output the line for the job is "scheduler job N STATE (Reason)",
+"scheduler job N STATE" where there is no reason, and "scheduler job N" where
+the answer carries no state (0.9.25). That last one read "scheduler job N
+state unknown", which was said of a job the queue had answered about (one it
+no longer shows), and of a job that had just been submitted. Where the queue
+does not show the job, the message and the `controller` layer say so ("not
+in the queue").
 
 `environmentFile` (from `bootstrap plan`, `bootstrap apply`, `bootstrap
 status`, `status`, `diagnose`, `plan`, and `ensure`) is the environment file

@@ -3030,6 +3030,116 @@ struct ClusterCLIRunnerTests {
         #expect(await harness.shell.callCount(containing: "&& sbatch ") == 0)
     }
 
+    /// The line of the text output that names the scheduler job read "state
+    /// unknown" wherever the answer carried no state: for a job the queue
+    /// had answered about (one it no longer shows), and for one that had
+    /// just been submitted. It names the job alone there. And the queue's
+    /// reason word, which was read with the state and carried for a queued
+    /// job alone, inside the message, is carried as `schedulerReason` for
+    /// any job the queue shows, an ended one among them, and printed after
+    /// the state.
+    @Test func theQueuesReasonWordIsCarriedAndAJobWithNoStateIsNotCalledUnknown()
+        async throws
+    {
+        func lines(_ outcome: ClusterCLIOutcome) -> [String] {
+            ClusterCLIRenderer.humanText(outcome.envelope).components(separatedBy: "\n")
+        }
+        func keys(_ outcome: ClusterCLIOutcome) throws -> Set<String> {
+            Self.allKeys(in: try outcome.envelope.jsonText())
+        }
+        /// A site whose records name job 4242, and whose queue answers
+        /// `line` for it (or nothing).
+        func site(_ name: String, queue line: String?) async throws -> Harness {
+            let harness = try makeHarness("reason-\(name)")
+            await scriptHealthySite(harness)
+            await harness.shell.on("serverd.host", exit: 1)
+            await harness.shell.on("squeue", exit: 0, lines: line.map { [$0] } ?? [])
+            await harness.shell.on("scancel", exit: 0, lines: [])
+            try seedControllerJob(harness)
+            return harness
+        }
+
+        // A job that ended: every verb that reads the queue carries the
+        // reason beside the state.
+        let ended = try await site("ended", queue: "FAILED|NonZeroExitCode")
+        for verb in [ClusterCLIVerb.controllerStatus, .status, .ensure, .controllerStop] {
+            let outcome = await ended.runner.run(
+                invocation(ended, verb, permissions: .allMutations))
+            #expect(outcome.envelope.schedulerJobID == "4242", "\(verb)")
+            #expect(outcome.envelope.schedulerState == "FAILED", "\(verb)")
+            #expect(outcome.envelope.schedulerReason == "NonZeroExitCode", "\(verb)")
+            #expect(try keys(outcome).contains("schedulerreason"), "\(verb)")
+            #expect(
+                lines(outcome).contains("  scheduler job 4242 FAILED (NonZeroExitCode)"),
+                "\(verb)")
+        }
+        #expect(await ended.shell.callCount(containing: "&& sbatch ") == 0)
+
+        // Each state the queue shows a job under, with its reason.
+        for (line, state, reason) in [
+            ("TIMEOUT|TimeLimit", "TIMEOUT", "TimeLimit"),
+            ("PENDING|Resources", "PENDING", "Resources"),
+            ("SUSPENDED|JobHeldAdmin", "SUSPENDED", "JobHeldAdmin"),
+        ] {
+            let harness = try await site(state.lowercased(), queue: line)
+            let status = await harness.runner.run(invocation(harness, .controllerStatus))
+            #expect(status.envelope.schedulerState == state)
+            #expect(status.envelope.schedulerReason == reason)
+            #expect(lines(status).contains("  scheduler job 4242 \(state) (\(reason))"))
+        }
+        // The answer of a start that finds a job there carries it too, and
+        // so does an adoption.
+        let queued = try await site("queued", queue: "PENDING|Priority")
+        let second = await queued.runner.run(
+            invocation(queued, .controllerStart, permissions: .allMutations))
+        #expect(second.envelope.message.hasSuffix("not submitting a second"))
+        #expect(second.envelope.schedulerReason == "Priority")
+        #expect(lines(second).contains("  scheduler job 4242 PENDING (Priority)"))
+        let adopted = await queued.runner.run(
+            invocation(queued, .controllerAdopt, jobID: "4242"))
+        #expect(adopted.envelope.error == nil)
+        #expect(adopted.envelope.schedulerReason == "Priority")
+
+        // `None` is the queue's word for no reason, and is not carried.
+        let running = try await site("running", queue: "RUNNING|None")
+        let serving = await running.runner.run(invocation(running, .controllerStatus))
+        #expect(serving.envelope.schedulerState == "RUNNING")
+        #expect(serving.envelope.schedulerReason == nil)
+        #expect(try !keys(serving).contains("schedulerreason"))
+        #expect(lines(serving).contains("  scheduler job 4242 RUNNING"))
+
+        // A job the queue does not show: no state is carried, and none is
+        // called unknown. The message and the layer say what the queue said.
+        let gone = try await site("gone", queue: nil)
+        for verb in [ClusterCLIVerb.controllerStatus, .status, .controllerStop] {
+            let outcome = await gone.runner.run(invocation(gone, verb))
+            #expect(outcome.envelope.schedulerJobID == "4242", "\(verb)")
+            #expect(outcome.envelope.schedulerState == nil, "\(verb)")
+            #expect(outcome.envelope.schedulerReason == nil, "\(verb)")
+            #expect(lines(outcome).contains("  scheduler job 4242"), "\(verb)")
+            #expect(
+                !ClusterCLIRenderer.humanText(outcome.envelope).contains("state unknown"),
+                "\(verb)")
+        }
+        let status = await gone.runner.run(invocation(gone, .controllerStatus))
+        #expect(
+            lines(status).contains(
+                "    controller: ended before serving (4242 not in the queue)"))
+
+        // A job that was just submitted, and that nothing has asked the
+        // queue about, is named alone too.
+        let fresh = try makeHarness("reason-submitted")
+        await scriptHealthySite(fresh)
+        await fresh.shell.on("serverd.host", exit: 1)
+        await fresh.shell.on("squeue", exit: 0, lines: [])
+        await fresh.shell.on("&& sbatch ", exit: 0, lines: ["Submitted batch job 5151"])
+        let started = await fresh.runner.run(
+            invocation(fresh, .controllerStart, permissions: .allMutations))
+        #expect(started.exitCode == 12)
+        #expect(lines(started).contains("  scheduler job 5151"))
+        #expect(!ClusterCLIRenderer.humanText(started.envelope).contains("state unknown"))
+    }
+
     /// What `cluster controller stop` records is what the queue showed of
     /// the job, and not `scancel`'s exit code, which is zero for a job that
     /// has already ended. A job that was there to end is recorded as

@@ -666,6 +666,7 @@ public struct ClusterCLIRunner: Sendable {
         envelope.serverBuild = observed.serverHTTP.serverBuild
         envelope.schedulerJobID = observed.controller.jobID
         envelope.schedulerState = observed.controller.schedulerState
+        envelope.schedulerReason = observed.controllerQueueReason
         if withheld != nil {
             // The message says that `ensure` submits nothing to replace the
             // job. The next thing is the read that comes before a person
@@ -1361,14 +1362,14 @@ public struct ClusterCLIRunner: Sendable {
         let recorded = operationStore.lastController(forSite: site.id)
         // A job recorded seconds ago that the queue does not show yet is not
         // read as one that ended: this verb submits on what it reads.
+        let (read, queueReason) = await operations.observeControllerAndReason(
+            site: site.profile, configuration: configuration,
+            recordedJobID: recorded?.jobID, history: recorded,
+            daemonHostPresent: await operations.readDaemonHost(site: site.profile)
+                != nil,
+            now: now())
         let existing = ClusterProvisioningOperations.leavingANewJobUnjudged(
-            await operations.observeController(
-                site: site.profile, configuration: configuration,
-                recordedJobID: recorded?.jobID, history: recorded,
-                daemonHostPresent: await operations.readDaemonHost(site: site.profile)
-                    != nil,
-                now: now()),
-            history: recorded, now: now())
+            read, history: recorded, now: now())
         switch existing {
         case .running(let jobID), .pending(let jobID, _), .present(let jobID, _):
             // A job the queue shows under a word that is not an end
@@ -1380,6 +1381,7 @@ public struct ClusterCLIRunner: Sendable {
                     + "\(existing.schedulerState ?? "in flight") — not submitting a second")
             envelope.schedulerJobID = jobID
             envelope.schedulerState = existing.schedulerState
+            envelope.schedulerReason = queueReason
             envelope.retryAfterSeconds = existing.schedulerState == "RUNNING" ? nil : 30
             return envelope
         case .unknown(let reason):
@@ -1446,9 +1448,12 @@ public struct ClusterCLIRunner: Sendable {
         return envelope
     }
 
+    /// The controller job as the queue and the records give it, the host
+    /// record in light of it, and the queue's reason word for the job,
+    /// where the queue showed the job and gave one.
     private func controllerObservation(
         _ invocation: ClusterCLIInvocation, site: ClusterSiteRecord
-    ) async -> (ClusterControllerObservation, ClusterDaemonHostObservation) {
+    ) async -> (ClusterControllerObservation, ClusterDaemonHostObservation, String?) {
         let configuration = configuration(invocation, site: site)
         // What the records say of a job's life is said of the job they
         // name. A job asked about by `--job-id` may be another one.
@@ -1458,23 +1463,24 @@ public struct ClusterCLIRunner: Sendable {
         let history = recorded?.jobID == jobID ? recorded : nil
         // A job recorded seconds ago that the queue does not show yet is
         // not answered as one that ended.
+        let (read, queueReason) = await operations.observeControllerAndReason(
+            site: site.profile, configuration: configuration, recordedJobID: jobID,
+            history: history, daemonHostPresent: host != nil, now: now())
         let controller = ClusterProvisioningOperations.leavingANewJobUnjudged(
-            await operations.observeController(
-                site: site.profile, configuration: configuration, recordedJobID: jobID,
-                history: history, daemonHostPresent: host != nil, now: now()),
-            history: history, now: now())
+            read, history: history, now: now())
         let daemonHost = site.profile.topology == .daemonInJob
             ? ClusterProvisioningOperations.classifyDaemonHost(
                 host: host, controller: controller)
             : ClusterDaemonHostObservation.notApplicable
-        return (controller, daemonHost)
+        return (controller, daemonHost, queueReason)
     }
 
     private func controllerStatus(
         _ invocation: ClusterCLIInvocation
     ) async throws -> ClusterCLIEnvelope {
         let site = try resolveSite(invocation)
-        let (controller, daemonHost) = await controllerObservation(invocation, site: site)
+        let (controller, daemonHost, queueReason) = await controllerObservation(
+            invocation, site: site)
         let state: ClusterLifecycleState
         switch controller {
         case .running, .notApplicable: state = .ready
@@ -1489,6 +1495,7 @@ public struct ClusterCLIRunner: Sendable {
                 + daemonHost.summary)
         envelope.schedulerJobID = controller.jobID
         envelope.schedulerState = controller.schedulerState
+        envelope.schedulerReason = queueReason
         envelope.layers = [
             .init(layer: "controller", state: controller.summary),
             .init(layer: "daemonHost", state: daemonHost.summary),
@@ -1816,11 +1823,13 @@ public struct ClusterCLIRunner: Sendable {
         // ended on its own was not stopped by a person, and `cluster ensure`
         // goes on withholding a new job after it.
         let configuration = configuration(invocation, site: site)
-        let before = await operations.controllerQueueReading(
+        let (before, reasonBefore) = await operations.controllerQueueReadingAndReason(
             site: site.profile, configuration: configuration, jobID: jobID)
         var outcome = await operations.controllerStop(site: site.profile, jobID: jobID)
         var wasThereToEnd = false
         var endState: String?
+        // The queue's reason word, from the reading that gave the end state.
+        var endReason: String?
         // The stop found a job that had ended or was already ending, or
         // none in the queue: it is not said to have changed anything.
         var foundNothingToEnd = false
@@ -1836,6 +1845,7 @@ public struct ClusterCLIRunner: Sendable {
             wasThereToEnd = true
         case .ended(let state):
             endState = state
+            endReason = reasonBefore
             if outcome.succeeded {
                 foundNothingToEnd = true
                 outcome.message = "controller job \(jobID) had already ended (\(state)) "
@@ -1851,10 +1861,11 @@ public struct ClusterCLIRunner: Sendable {
             foundNothingToEnd = true
             outcome.message = "controller job \(jobID) was already ending (\(word)) "
                 + "before the stop; nothing was cancelled. "
-            let after = await operations.controllerQueueReading(
+            let (after, reasonAfter) = await operations.controllerQueueReadingAndReason(
                 site: site.profile, configuration: configuration, jobID: jobID)
             if case .ended(let state) = after {
                 endState = state
+                endReason = reasonAfter
                 outcome.message += "The queue shows the job as \(state) after the stop"
             } else {
                 outcome.message += "The queue does not show how the job ended after "
@@ -1874,16 +1885,18 @@ public struct ClusterCLIRunner: Sendable {
             let why = wasNotShown
                 ? "the queue did not show the job before the stop"
                 : "the queue could not be read before the stop"
-            let after = await operations.controllerQueueReading(
+            let (after, reasonAfter) = await operations.controllerQueueReadingAndReason(
                 site: site.profile, configuration: configuration, jobID: jobID)
             switch after {
             case .ended(let state) where state == Self.cancelledState:
                 endState = state
+                endReason = reasonAfter
                 outcome.message += "; \(why), and it shows the job as \(state) after it"
             case .ended(let state):
                 // A job that a stop ends reads `CANCELLED`. This one ended
                 // some other way, so the stop did not end it.
                 endState = state
+                endReason = reasonAfter
                 foundNothingToEnd = true
                 outcome.message = (wasNotShown
                     ? "the queue did not show controller job \(jobID) before the "
@@ -1928,8 +1941,10 @@ public struct ClusterCLIRunner: Sendable {
             invocation, site: site, step: .controllerStart,
             target: .controllerRunning, outcome: outcome)
         envelope.schedulerJobID = jobID
-        // How the job ended, where the queue showed that.
+        // How the job ended, where the queue showed that, and the queue's
+        // reason word from the same reading.
         envelope.schedulerState = endState
+        envelope.schedulerReason = endReason
         if foundNothingToEnd { envelope.changed = false }
         return envelope
     }
@@ -1992,6 +2007,7 @@ public struct ClusterCLIRunner: Sendable {
             changed: true)
         envelope.schedulerJobID = outcome.jobID
         envelope.schedulerState = outcome.controller.schedulerState
+        envelope.schedulerReason = outcome.queueReason
         envelope.layers = [
             .init(layer: "controller", state: outcome.controller.summary),
             .init(layer: "daemonHost", state: outcome.daemonHost.summary),
@@ -2023,7 +2039,7 @@ public struct ClusterCLIRunner: Sendable {
         _ invocation: ClusterCLIInvocation, site: ClusterSiteRecord
     ) async -> (host: String?, daemonHost: ClusterDaemonHostObservation) {
         guard site.profile.topology == .daemonInJob else { return ("localhost", .notApplicable) }
-        let (_, daemonHost) = await controllerObservation(invocation, site: site)
+        let (_, daemonHost, _) = await controllerObservation(invocation, site: site)
         if case .current(let host) = daemonHost { return (host, daemonHost) }
         return (nil, daemonHost)
     }

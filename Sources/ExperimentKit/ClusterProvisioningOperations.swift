@@ -847,6 +847,9 @@ public struct ClusterControllerAdoptionOutcome: Sendable, Equatable {
     /// Nil when verification passed.
     public var refusalReason: String?
     public var controller: ClusterControllerObservation
+    /// The queue's reason word for the job (`carriedReason`), where the
+    /// queue showed the job and gave one.
+    public var queueReason: String? = nil
     public var daemonHost: ClusterDaemonHostObservation
     /// What the endpoint said, when there was one to ask. Nil means no forward
     /// is up yet — which is not a failure, just nothing to prove there.
@@ -3115,12 +3118,42 @@ public struct ClusterProvisioningOperations: Sendable {
         recordedJobID: String?, history: ClusterControllerHistory?,
         daemonHostPresent: Bool, now: Date
     ) async -> ClusterControllerObservation {
-        let scheduler = await observeControllerInTheQueue(
+        await observeControllerAndReason(
+            site: site, configuration: configuration, recordedJobID: recordedJobID,
+            history: history, daemonHostPresent: daemonHostPresent, now: now
+        ).controller
+    }
+
+    /// `observeController`, and beside it the queue's reason word for the
+    /// job (`carriedReason`), where the queue showed the job and gave one.
+    /// The word was read with the state and then dropped for every job but
+    /// a queued one, so an answer for a job that had ended carried `FAILED`
+    /// and not what the scheduler said of the failure.
+    public func observeControllerAndReason(
+        site: ClusterSiteProfile, configuration: ClusterProvisioningConfiguration,
+        recordedJobID: String?, history: ClusterControllerHistory?,
+        daemonHostPresent: Bool, now: Date
+    ) async -> (controller: ClusterControllerObservation, reason: String?) {
+        let (scheduler, reason) = await observeControllerAndReasonInTheQueue(
             site: site, configuration: configuration, recordedJobID: recordedJobID,
             daemonHostPresent: daemonHostPresent)
-        return Self.reconciledController(
-            scheduler, recordedJobID: recordedJobID, history: history,
-            timeLimit: ClusterEnvironmentRenderer.controllerTimeLimit(site), now: now)
+        return (
+            Self.reconciledController(
+                scheduler, recordedJobID: recordedJobID, history: history,
+                timeLimit: ClusterEnvironmentRenderer.controllerTimeLimit(site), now: now),
+            reason
+        )
+    }
+
+    /// The queue's reason word for a job (`squeue`'s `%r`: `Resources`,
+    /// `NonZeroExitCode`, `TimeLimit`), as an answer carries it: nil where
+    /// the queue gave none, or gave `None`, which is its word for no
+    /// reason.
+    static func carriedReason(_ reason: String) -> String? {
+        let word = reason.trimmingCharacters(in: .whitespaces)
+        guard !word.isEmpty, word.caseInsensitiveCompare("None") != .orderedSame
+        else { return nil }
+        return word
     }
 
     /// The scheduler states of a controller job that ended on its own: the
@@ -3186,11 +3219,26 @@ public struct ClusterProvisioningOperations: Sendable {
         site: ClusterSiteProfile, configuration: ClusterProvisioningConfiguration,
         jobID: String
     ) async -> ControllerQueueReading {
+        await controllerQueueReadingAndReason(
+            site: site, configuration: configuration, jobID: jobID
+        ).reading
+    }
+
+    /// `controllerQueueReading`, and beside it the queue's reason word for
+    /// the job (`carriedReason`), where the queue showed the job and gave
+    /// one.
+    public func controllerQueueReadingAndReason(
+        site: ClusterSiteProfile, configuration: ClusterProvisioningConfiguration,
+        jobID: String
+    ) async -> (reading: ControllerQueueReading, reason: String?) {
         guard site.topology == .daemonInJob, site.isSSHTransport else {
-            return .notApplicable
+            return (.notApplicable, nil)
         }
-        return Self.queueReading(
-            await controllerProbe(site: site, configuration: configuration, jobID: jobID))
+        let probe = await controllerProbe(
+            site: site, configuration: configuration, jobID: jobID)
+        var reason: String?
+        if case .state(_, let word) = probe { reason = Self.carriedReason(word) }
+        return (Self.queueReading(probe), reason)
     }
 
     /// The scheduler's answer about the recorded controller job, in light of
@@ -3295,27 +3343,42 @@ public struct ClusterProvisioningOperations: Sendable {
         }
     }
 
-    /// What the scheduler alone says of the recorded controller job.
-    private func observeControllerInTheQueue(
+    /// What the scheduler alone says of the recorded controller job, and
+    /// its reason word for the job (`carriedReason`), where it showed the
+    /// job and gave one.
+    private func observeControllerAndReasonInTheQueue(
         site: ClusterSiteProfile, configuration: ClusterProvisioningConfiguration,
         recordedJobID: String?, daemonHostPresent: Bool
-    ) async -> ClusterControllerObservation {
+    ) async -> (ClusterControllerObservation, String?) {
         guard site.topology == .daemonInJob, site.isSSHTransport else {
-            return .notApplicable
+            return (.notApplicable, nil)
         }
         guard let recordedJobID, !recordedJobID.isEmpty else {
             // No job of OURS. A host file we cannot attribute is not proof of
             // life — but it is also not proof of death, so refuse to claim
             // `absent` (which would license starting a second controller).
-            return daemonHostPresent
-                ? .unknown(
-                    reason: "a serverd.host record exists but no controller job is "
-                        + "recorded for this site — it cannot be attributed")
-                : .absent
+            return (
+                daemonHostPresent
+                    ? .unknown(
+                        reason: "a serverd.host record exists but no controller job is "
+                            + "recorded for this site — it cannot be attributed")
+                    : .absent,
+                nil
+            )
         }
-        switch await controllerProbe(
+        let probe = await controllerProbe(
             site: site, configuration: configuration, jobID: recordedJobID)
-        {
+        var reason: String?
+        if case .state(_, let word) = probe { reason = Self.carriedReason(word) }
+        return (Self.observation(of: probe, jobID: recordedJobID), reason)
+    }
+
+    /// One probe of the queue for a recorded controller job, as an
+    /// observation of that job.
+    static func observation(
+        of probe: ControllerJobProbe, jobID recordedJobID: String
+    ) -> ClusterControllerObservation {
+        switch probe {
         case .state(let state, let reason) where state == "PENDING" || state == "CONFIGURING":
             return .pending(jobID: recordedJobID, reason: reason)
         case .state(let state, _) where state == "RUNNING" || state == "COMPLETING":
@@ -3466,7 +3529,7 @@ public struct ClusterProvisioningOperations: Sendable {
         let host = await readDaemonHost(site: site)
         // The scheduler's answer alone: the job a person names to adopt is
         // not one whose life this Mac's records describe.
-        let controller = await observeControllerInTheQueue(
+        let (controller, queueReason) = await observeControllerAndReasonInTheQueue(
             site: site, configuration: configuration, recordedJobID: trimmed,
             daemonHostPresent: host != nil)
         let daemonHost = site.topology == .daemonInJob
@@ -3488,6 +3551,7 @@ public struct ClusterProvisioningOperations: Sendable {
             verified: refusal == nil,
             refusalReason: refusal,
             controller: controller,
+            queueReason: queueReason,
             daemonHost: daemonHost,
             serverHTTP: serverHTTP,
             outcome: ClusterOperationOutcome(

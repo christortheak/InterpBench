@@ -172,6 +172,11 @@ public struct ClusterCLIEnvelope: Encodable, Sendable, Equatable {
     public var serverBuild: String?
     public var schedulerJobID: String?
     public var schedulerState: String?
+    /// The queue's reason word for the job (`squeue`'s `%r`: `Resources`,
+    /// `NonZeroExitCode`, `TimeLimit`), where the queue showed the job and
+    /// gave one other than `None`. It was carried for a queued job alone,
+    /// inside the message.
+    public var schedulerReason: String?
     public var layers: [Layer]?
     public var plan: [PlanStep]?
     public var blockers: [String]?
@@ -300,6 +305,7 @@ public struct ClusterCLIEnvelope: Encodable, Sendable, Equatable {
         envelope.serverBuild = result.serverBuild
         envelope.schedulerJobID = result.schedulerJobID
         envelope.schedulerState = result.schedulerState
+        envelope.schedulerReason = result.schedulerReason
         envelope.attach(observed: result.observed)
         envelope.attach(plan: result.plan)
         // A step that ran and failed: its own code, its own sentence, and a
@@ -456,6 +462,21 @@ public struct ClusterCLIEnvelope: Encodable, Sendable, Equatable {
 /// by people in terminals that may not be terminals at all.
 public enum ClusterCLIRenderer {
 
+    /// The line for the scheduler job an answer names: the job, the state
+    /// the answer carries for it, and the queue's reason word in brackets.
+    /// Where the answer carries no state the line names the job alone. It
+    /// read "state unknown" there, which was said of a job the queue had
+    /// answered about (one it no longer shows), and of a job that had just
+    /// been submitted and that nothing had asked the queue about.
+    static func schedulerJobLine(jobID: String, state: String?, reason: String?) -> String {
+        var line = "  scheduler job \(jobID)"
+        if let state {
+            line += " \(state)"
+            if let reason { line += " (\(reason))" }
+        }
+        return line
+    }
+
     public static func humanText(_ envelope: ClusterCLIEnvelope) -> String {
         // The bootstrap dry run comes FIRST and verbatim, the way the command
         // printed it: its preamble points at "the plan hash below" and the
@@ -588,8 +609,9 @@ public enum ClusterCLIRenderer {
             lines.append(line)
         }
         if let jobID = envelope.schedulerJobID {
-            lines.append(
-                "  scheduler job \(jobID) \(envelope.schedulerState ?? "state unknown")")
+            lines.append(Self.schedulerJobLine(
+                jobID: jobID, state: envelope.schedulerState,
+                reason: envelope.schedulerReason))
         }
         if let next = envelope.nextAction {
             var line = "  next: \(next.verb)"
