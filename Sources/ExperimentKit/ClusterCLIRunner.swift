@@ -1359,11 +1359,16 @@ public struct ClusterCLIRunner: Sendable {
         // Reconcile FIRST: a site that already has a live or queued controller
         // must never get a second one (§7.10).
         let recorded = operationStore.lastController(forSite: site.id)
-        let existing = await operations.observeController(
-            site: site.profile, configuration: configuration,
-            recordedJobID: recorded?.jobID, history: recorded,
-            daemonHostPresent: await operations.readDaemonHost(site: site.profile) != nil,
-            now: now())
+        // A job recorded seconds ago that the queue does not show yet is not
+        // read as one that ended: this verb submits on what it reads.
+        let existing = ClusterProvisioningOperations.leavingANewJobUnjudged(
+            await operations.observeController(
+                site: site.profile, configuration: configuration,
+                recordedJobID: recorded?.jobID, history: recorded,
+                daemonHostPresent: await operations.readDaemonHost(site: site.profile)
+                    != nil,
+                now: now()),
+            history: recorded, now: now())
         switch existing {
         case .running(let jobID), .pending(let jobID, _), .present(let jobID, _):
             // A job the queue shows under a word that is not an end
@@ -1438,10 +1443,14 @@ public struct ClusterCLIRunner: Sendable {
         let recorded = operationStore.lastController(forSite: site.id)
         let jobID = invocation.jobID ?? recorded?.jobID
         let host = await operations.readDaemonHost(site: site.profile)
-        let controller = await operations.observeController(
-            site: site.profile, configuration: configuration, recordedJobID: jobID,
-            history: recorded?.jobID == jobID ? recorded : nil,
-            daemonHostPresent: host != nil, now: now())
+        let history = recorded?.jobID == jobID ? recorded : nil
+        // A job recorded seconds ago that the queue does not show yet is
+        // not answered as one that ended.
+        let controller = ClusterProvisioningOperations.leavingANewJobUnjudged(
+            await operations.observeController(
+                site: site.profile, configuration: configuration, recordedJobID: jobID,
+                history: history, daemonHostPresent: host != nil, now: now()),
+            history: history, now: now())
         let daemonHost = site.profile.topology == .daemonInJob
             ? ClusterProvisioningOperations.classifyDaemonHost(
                 host: host, controller: controller)

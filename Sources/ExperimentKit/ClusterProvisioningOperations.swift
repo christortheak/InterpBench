@@ -3255,6 +3255,46 @@ public struct ClusterProvisioningOperations: Sendable {
         }
     }
 
+    /// How long after these records first named a controller job a queue
+    /// that does not show the job is not taken at its word by the verbs
+    /// that act on one reading (`leavingANewJobUnjudged`).
+    static let newJobQueueGrace: TimeInterval = 60
+
+    /// A queue can be late in showing a job it has just taken (a queue
+    /// command that answers from a cache, say). `cluster controller start`
+    /// read a job recorded seconds ago that the queue did not show yet as
+    /// one that had ended, and submitted a second controller, and `cluster
+    /// controller status` answered that it had failed.
+    ///
+    /// For those two verbs, a job that the records first named less than
+    /// `newJobQueueGrace` ago, that the queue does not show, that was not
+    /// stopped from this Mac, and that no invocation saw ended, is read as
+    /// `unknown`: nothing is submitted over it, and the answer is a retry.
+    ///
+    /// `cluster ensure` does not use this. A job it submitted itself and
+    /// then does not find is read a second time and answered as a failure
+    /// (a ruling of its own), and one that another invocation submitted is
+    /// withheld over, so it submits nothing either way.
+    static func leavingANewJobUnjudged(
+        _ controller: ClusterControllerObservation, history: ClusterControllerHistory?,
+        now: Date
+    ) -> ClusterControllerObservation {
+        guard let history, !history.wasStoppedHere, history.lastSeenEndState == nil
+        else { return controller }
+        let age = now.timeIntervalSince(history.recordedAt)
+        guard age >= 0, age < newJobQueueGrace else { return controller }
+        switch controller {
+        case .absent, .endedBeforeServing(_, nil):
+            return .unknown(
+                reason: "the queue does not show controller job \(history.jobID), which "
+                    + "these records first named \(Int(age)) second(s) ago, and a queue "
+                    + "can be late in showing a new job")
+        case .endedBeforeServing, .pending, .running, .present, .failed, .unknown,
+            .notApplicable:
+            return controller
+        }
+    }
+
     /// What the scheduler alone says of the recorded controller job.
     private func observeControllerInTheQueue(
         site: ClusterSiteProfile, configuration: ClusterProvisioningConfiguration,

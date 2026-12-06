@@ -4898,6 +4898,86 @@ struct ClusterCLIRunnerTests {
 
     // MARK: controller
 
+    /// A queue can be late in showing a job it has just taken. `cluster
+    /// controller start` read a job it had recorded seconds before, and
+    /// that the queue did not show yet, as one that had ended, and submitted
+    /// a second controller. For a minute after the records first name a
+    /// job, a queue that does not show it is not taken at its word: the
+    /// start submits nothing, and `cluster controller status` does not
+    /// answer that the job failed. After that minute both answer as before.
+    @Test func aJobRecordedSecondsAgoThatTheQueueDoesNotShowYetIsNotReadAsEnded()
+        async throws
+    {
+        let clock = MovableCLIClock()
+        let harness = try makeHarness("controller-new-job", clock: clock)
+        await scriptHealthySite(harness)
+        await harness.shell.on("serverd.host", exit: 1)
+        // The queue never shows the job.
+        await harness.shell.on("squeue", exit: 0, lines: [])
+        await harness.shell.on("&& sbatch ", exit: 0, lines: ["Submitted batch job 5151"])
+        await harness.shell.on("scancel", exit: 0, lines: [])
+        let first = await harness.runner.run(
+            invocation(harness, .controllerStart, permissions: .allMutations))
+        #expect(first.exitCode == 12)
+        #expect(first.envelope.schedulerJobID == "5151")
+
+        clock.advance(by: 5)
+        let reason = "the queue does not show controller job 5151, which these records "
+            + "first named 5 second(s) ago, and a queue can be late in showing a new job"
+        let second = await harness.runner.run(
+            invocation(harness, .controllerStart, permissions: .allMutations))
+        #expect(second.exitCode == 13)
+        #expect(second.envelope.state == ClusterLifecycleState.degraded.rawValue)
+        #expect(
+            second.envelope.message
+                == "the existing controller's state could not be read (\(reason)) — an "
+                + "unproven death never licenses a resubmit")
+        #expect(second.envelope.retryAfterSeconds == 15)
+        #expect(await harness.shell.callCount(containing: "&& sbatch ") == 1)
+        let status = await harness.runner.run(invocation(harness, .controllerStatus))
+        #expect(status.exitCode == 13)
+        #expect(status.envelope.layers?.first?.state == "unknown (\(reason))")
+        #expect(status.envelope.retryAfterSeconds == 15)
+
+        // A minute after the job was recorded, a queue that does not show
+        // it is believed: the job is read as before, and the verb that
+        // submits because it was typed submits.
+        clock.advance(by: 55)
+        let later = await harness.runner.run(invocation(harness, .controllerStatus))
+        #expect(later.exitCode == 70)
+        #expect(
+            later.envelope.layers?.first?.state
+                == "ended before serving (5151 not in the queue)")
+        let third = await harness.runner.run(
+            invocation(harness, .controllerStart, permissions: .allMutations))
+        #expect(third.exitCode == 12)
+        #expect(await harness.shell.callCount(containing: "&& sbatch ") == 2)
+
+        // A job that was stopped from this Mac is not waited for: the queue
+        // showed it before the stop, and the next start submits at once.
+        let stopping = try makeHarness("controller-new-job-stopped", clock: clock)
+        await scriptHealthySite(stopping)
+        await stopping.shell.on("serverd.host", exit: 1)
+        await stopping.shell.on("squeue") { earlier in
+            let stopped = earlier.contains { $0.contains("scancel") }
+            let submitted = earlier.contains { $0.contains("&& sbatch ") }
+            return ClusterShellResult(
+                exitCode: 0, lines: submitted && !stopped ? ["RUNNING|None"] : [])
+        }
+        await stopping.shell.on("&& sbatch ", exit: 0, lines: ["Submitted batch job 5151"])
+        await stopping.shell.on("scancel", exit: 0, lines: [])
+        _ = await stopping.runner.run(
+            invocation(stopping, .controllerStart, permissions: .allMutations))
+        clock.advance(by: 5)
+        let stopped = await stopping.runner.run(invocation(stopping, .controllerStop))
+        #expect(stopped.envelope.message == "cancelled controller job 5151")
+        clock.advance(by: 5)
+        let restarted = await stopping.runner.run(
+            invocation(stopping, .controllerStart, permissions: .allMutations))
+        #expect(restarted.exitCode == 12)
+        #expect(await stopping.shell.callCount(containing: "&& sbatch ") == 2)
+    }
+
     @Test func controllerStartNeverSubmitsASecondJob() async throws {
         let harness = try makeHarness("controller-double")
         await scriptHealthySite(harness, controllerState: "PENDING|Resources")

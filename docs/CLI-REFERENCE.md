@@ -3508,6 +3508,25 @@ no job in the queue and submit a second one. The verbs that only read
 (`status`, `plan`, `diagnose`, `controller status`, `controller logs`) take
 no lock and are always answered. `cluster controller adopt` takes none.
 
+**A job recorded seconds ago that the queue does not show yet** (0.9.25). A
+queue can be late in showing a job it has just taken (a queue command that
+answers from a cache, say). For 60 seconds after this Mac's records first name
+a controller job, `cluster controller start` and `cluster controller status`
+do not take a queue that does not show the job at its word: the start submits
+nothing and answers `degraded`, 13, with `retryAfterSeconds` 15 ("the existing
+controller's state could not be read (the queue does not show controller job
+5151, which these records first named 5 second(s) ago, and a queue can be late
+in showing a new job) — an unproven death never licenses a resubmit"), and
+the status answers `degraded`, 13, with the same reason in its `controller`
+layer. Before 0.9.25 the start read such a job as one that had ended and
+submitted a second controller, and the status answered `failed`, 70. A job
+that `cluster controller stop` ended from this Mac, and one that an
+invocation saw ended, is not waited for. After the 60 seconds both verbs
+answer as before. `cluster ensure` is unchanged: over a job that another
+invocation submitted and that the queue does not show, it submits nothing and
+answers as for a job that ended before serving, and for a job it submitted
+itself it reads the queue a second time.
+
 **A controller job that is there under another word** (0.9.25). The queue can
 show a job under a word that is neither queued (`PENDING`, `CONFIGURING`),
 running (`RUNNING`, `COMPLETING`), nor an end: `SUSPENDED`, `STOPPED`,

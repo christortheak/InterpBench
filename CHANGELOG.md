@@ -848,6 +848,15 @@ migration that rewrites frozen bytes.
       lock, so a `controller start` beside an `ensure` that was submitting
       a controller, or beside another `controller start`, could submit a
       second one.
+    - *A job recorded seconds ago that the queue does not show yet is not
+      read as ended* by `cluster controller start` and `cluster controller
+      status`. A queue can be late in showing a job it has just taken. The
+      start read such a job as one that had ended and submitted a second
+      controller, and the status answered `failed`. For 60 seconds after
+      the records first name a job, both answer `degraded` (exit 13) with
+      `retryAfterSeconds` 15 where the queue does not show it, and the
+      start submits nothing. A job that was stopped from this Mac, or seen
+      ended, is not waited for.
     - *Where else it shows.* The `controller` layer reads "ended before
       serving (<job> <state>)", or "ended before serving (<job> not in the
       queue)". In a plan the `controllerStart` step has the gating label

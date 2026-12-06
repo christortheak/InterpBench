@@ -3167,6 +3167,52 @@ struct ClusterProvisioningOperationsTests {
         #expect(!Operations.endStates.contains("REVOKED"))
     }
 
+    /// Which readings are left unjudged for a job that was recorded less
+    /// than a minute ago: only a queue that does not show the job, and only
+    /// where nothing recorded says how the job ended or that it was stopped.
+    @Test func onlyAQueueThatDoesNotShowANewJobIsLeftUnjudged() {
+        typealias Operations = ClusterProvisioningOperations
+        let recordedAt = Date(timeIntervalSince1970: 1_000)
+        let now = recordedAt.addingTimeInterval(20)
+        let fresh = ClusterControllerHistory(jobID: "7", recordedAt: recordedAt)
+        func isUnknown(_ observation: ClusterControllerObservation) -> Bool {
+            if case .unknown = observation { return true }
+            return false
+        }
+        #expect(isUnknown(Operations.leavingANewJobUnjudged(.absent, history: fresh, now: now)))
+        #expect(
+            isUnknown(
+                Operations.leavingANewJobUnjudged(
+                    .endedBeforeServing(jobID: "7", state: nil), history: fresh, now: now)))
+        // What the queue shows of the job is what it is.
+        for shown: ClusterControllerObservation in [
+            .pending(jobID: "7", reason: "Resources"), .running(jobID: "7"),
+            .present(jobID: "7", state: "SUSPENDED"), .failed(jobID: "7", state: "TIMEOUT"),
+            .endedBeforeServing(jobID: "7", state: "FAILED"), .notApplicable,
+        ] {
+            #expect(
+                Operations.leavingANewJobUnjudged(shown, history: fresh, now: now) == shown)
+        }
+        // At the minute, and after it, the queue is believed.
+        let atTheMinute = recordedAt.addingTimeInterval(Operations.newJobQueueGrace)
+        #expect(
+            Operations.leavingANewJobUnjudged(.absent, history: fresh, now: atTheMinute)
+                == .absent)
+        // A job that was stopped here, or seen ended, is not waited for, and
+        // neither is one the records do not name.
+        var stopped = fresh
+        stopped.wasStoppedHere = true
+        #expect(Operations.leavingANewJobUnjudged(.absent, history: stopped, now: now) == .absent)
+        var ended = fresh
+        ended.lastSeenEndState = "CANCELLED"
+        #expect(Operations.leavingANewJobUnjudged(.absent, history: ended, now: now) == .absent)
+        #expect(Operations.leavingANewJobUnjudged(.absent, history: nil, now: now) == .absent)
+        // A record dated after the reading is not counted from.
+        #expect(
+            Operations.leavingANewJobUnjudged(
+                .absent, history: fresh, now: recordedAt.addingTimeInterval(-5)) == .absent)
+    }
+
     /// A site with no controller job has no queue to read for one, and the
     /// reading runs no command. One that has a controller job runs one.
     @Test func aSiteWithNoControllerJobHasNoQueueReading() async {
