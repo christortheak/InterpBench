@@ -2187,7 +2187,7 @@ public struct ClusterCLIRunner: Sendable {
         case .notApplicable:
             break
         }
-        record(
+        let written = record(
             site: site, target: .controllerRunning, step: .controllerStart,
             status: outcome.succeeded ? .succeeded : .failed,
             message: outcome.message,
@@ -2199,6 +2199,23 @@ public struct ClusterCLIRunner: Sendable {
             controllerEndedJobID: endState == nil ? nil : jobID,
             controllerEndedState: endState,
             transcript: outcome.transcript)
+        // What `ensure` does next follows from this record: a stop that is
+        // recorded lets it start the next controller, and one that is not
+        // reads as a job that ended on its own. A record that was not saved
+        // was lost in silence, and the answer said "cancelled", so the
+        // record is read back.
+        guard operationStore.record(siteID: site.id, operationID: written.operationID) != nil
+        else {
+            throw ClusterLifecycleError.storeUnwritable(
+                "the record of this stop could not be saved. What the stop did: "
+                    + "\(outcome.message). These records do not say so. Once the store "
+                    + "is writable, repeat `steerlab-cli cluster controller stop --site "
+                    + "\(site.id) --job-id \(jobID)` while the queue still shows the "
+                    + "job, which records how it ended. Where the queue no longer shows "
+                    + "it, `cluster ensure` reads the job as one that ended on its own "
+                    + "and submits none to replace it, and `cluster controller start`, "
+                    + "which a person types, starts the next controller")
+        }
         var envelope = operationEnvelope(
             invocation, site: site, step: .controllerStart,
             target: .controllerRunning, outcome: outcome)
@@ -2251,7 +2268,7 @@ public struct ClusterCLIRunner: Sendable {
                 jobID: outcome.jobID,
                 reason: outcome.refusalReason ?? "verification failed")
         }
-        record(
+        let written = record(
             site: site, target: .controllerRunning, step: .controllerStart,
             status: outcome.controller.schedulerState == "RUNNING"
                 ? .succeeded : .awaitingScheduler,
@@ -2261,6 +2278,22 @@ public struct ClusterCLIRunner: Sendable {
             // Adopted while it runs and this site's server answers: seen
             // serving, as `ensure` would record it.
             controllerServingJobID: Self.wasSeenServing(outcome) ? outcome.jobID : nil)
+        // The record is the whole of what an adoption does, and it is what
+        // an answer for a record that could not be saved tells its reader
+        // to run. A save that failed was dropped, and the answer said
+        // "recorded controller job N", so the record is read back.
+        guard
+            operationStore.record(siteID: site.id, operationID: written.operationID)?
+                .controllerJobID == outcome.jobID
+        else {
+            throw ClusterLifecycleError.storeUnwritable(
+                "the record of this adoption could not be saved, so these records do "
+                    + "not name controller job \(outcome.jobID). Once the store is "
+                    + "writable, and before `cluster ensure` is repeated, run "
+                    + "`steerlab-cli cluster controller adopt --site \(site.id) --job-id "
+                    + "\(outcome.jobID)` again: a repeat that does not know of the job "
+                    + "may submit a second controller")
+        }
         var envelope = self.envelope(
             invocation, site: site,
             state: outcome.controller.schedulerState == "RUNNING" ? .ready : .pending,

@@ -3535,9 +3535,16 @@ not, record it with `steerlab-cli cluster controller adopt --site <id>
 controller". For a bootstrap job the ending says to look for the job in the
 site's queue before a repeat, which would submit another. `cluster
 controller start` answers the same way where the record of its submission
-was not saved. Before 0.9.25 these saves ignored a failure: the command
-answered as though the record had been written, and a repeat that did not
-know of the job could submit a second one. The other single-step verbs still
+was not saved. `cluster controller adopt` answers `storeUnwritable` where its
+record was not saved, and says to run the same command again once the store
+is writable: the record is the whole of what an adoption does. `cluster
+controller stop` answers `storeUnwritable` where its record was not saved,
+with what the stop did in `error.reason` ("What the stop did: cancelled
+controller job 5151"): a stop that is not recorded reads, to `ensure`, as a
+job that ended on its own, so the answer says to repeat the stop while the
+queue still shows the job, which records how it ended. Before 0.9.25 these
+saves ignored a failure: the command answered as though the record had been
+written, and a repeat that did not know of the job could submit a second one. The other single-step verbs still
 ignore a failed save of their own records.
 
 **A job recorded seconds ago that the queue does not show yet** (0.9.25). A

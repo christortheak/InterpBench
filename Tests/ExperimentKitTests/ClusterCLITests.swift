@@ -5934,6 +5934,79 @@ struct ClusterCLIRunnerTests {
     /// `controller stop` takes the lock before it reads which job to stop,
     /// so with nothing recorded it is refused too, where it answered
     /// "nothing to stop" beside an operation that was about to record one.
+    /// `cluster controller adopt` and `cluster controller stop` dropped a
+    /// save of their record that failed. The adoption answered "recorded
+    /// controller job N" with nothing recorded, and it is the command an
+    /// answer for a record that could not be saved tells its reader to
+    /// run. The stop answered "cancelled controller job N" with no stop
+    /// recorded, so `ensure` would read the job as one that ended on its
+    /// own. Both now read their record back, and answer `failed`.
+    @Test func anAdoptionOrAStopThatCannotBeRecordedIsAFailure() async throws {
+        func closedStore(_ harness: Harness) throws -> URL {
+            // The lock is the site directory's first file, and it is opened,
+            // not made, once it is there.
+            let lock = try #require(
+                try harness.operationStore.acquireLock(siteID: "test-cluster"))
+            lock.release()
+            return lock.lockURL.deletingLastPathComponent()
+        }
+        func setWritable(_ directory: URL, _ writable: Bool) {
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: writable ? 0o700 : 0o500], ofItemAtPath: directory.path)
+        }
+
+        let adopting = try makeHarness("adopt-unwritable")
+        await scriptHealthySite(adopting)
+        let adoptDirectory = try closedStore(adopting)
+        setWritable(adoptDirectory, false)
+        let adopted = await adopting.runner.run(
+            invocation(adopting, .controllerAdopt, jobID: "6001"))
+        setWritable(adoptDirectory, true)
+        #expect(adopted.exitCode == 70)
+        #expect(adopted.envelope.error?.code == "storeUnwritable")
+        #expect(
+            adopted.envelope.error?.reason
+                == "the cluster operation store is not writable: the record of this "
+                + "adoption could not be saved, so these records do not name controller "
+                + "job 6001. Once the store is writable, and before `cluster ensure` is "
+                + "repeated, run `steerlab-cli cluster controller adopt --site "
+                + "test-cluster --job-id 6001` again: a repeat that does not know of the "
+                + "job may submit a second controller")
+        #expect(adopting.operationStore.lastControllerJobID(forSite: "test-cluster") == nil)
+        // With the store writable the same command records the job.
+        let again = await adopting.runner.run(
+            invocation(adopting, .controllerAdopt, jobID: "6001"))
+        #expect(again.envelope.error == nil)
+        #expect(
+            adopting.operationStore.lastControllerJobID(forSite: "test-cluster") == "6001")
+
+        let stopping = try makeHarness("stop-unwritable")
+        await scriptHealthySite(stopping)
+        await stopping.shell.on("scancel", exit: 0, lines: [])
+        try seedControllerJob(stopping)
+        let stopDirectory = try closedStore(stopping)
+        setWritable(stopDirectory, false)
+        let stopped = await stopping.runner.run(invocation(stopping, .controllerStop))
+        setWritable(stopDirectory, true)
+        #expect(stopped.exitCode == 70)
+        #expect(stopped.envelope.error?.code == "storeUnwritable")
+        #expect(
+            stopped.envelope.error?.reason
+                == "the cluster operation store is not writable: the record of this "
+                + "stop could not be saved. What the stop did: cancelled controller job "
+                + "4242. These records do not say so. Once the store is writable, "
+                + "repeat `steerlab-cli cluster controller stop --site test-cluster "
+                + "--job-id 4242` while the queue still shows the job, which records "
+                + "how it ended. Where the queue no longer shows it, `cluster ensure` "
+                + "reads the job as one that ended on its own and submits none to "
+                + "replace it, and `cluster controller start`, which a person types, "
+                + "starts the next controller")
+        #expect(await stopping.shell.callCount(containing: "scancel") == 1)
+        #expect(
+            stopping.operationStore.lastController(forSite: "test-cluster")?.wasStoppedHere
+                == false)
+    }
+
     @Test func aRefusalNamesNoOperationThatIsNotTheOneRunning() async throws {
         let harness = try makeHarness("lock-holder-unrecorded")
         await scriptHealthySite(harness)

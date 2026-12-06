@@ -910,7 +910,11 @@ migration that rewrites frozen bytes.
       end, the invocation stops, and the answer is `failed` (exit 70) with
       `storeUnwritable`, whose reason names the job and says how to record
       it (`cluster controller adopt`) before a repeat. `cluster controller
-      start` answers the same way for the record of its own submission.
+      start` answers the same way for the record of its own submission,
+      and so do `cluster controller adopt`, which answered "recorded
+      controller job <job>" with nothing recorded, and `cluster controller
+      stop`, which answered "cancelled controller job <job>" with no stop
+      recorded: its failure says what the stop did.
     - *A time limit among the controller's extra `sbatch` options is the
       one a job is judged by.* A job that the queue no longer shows, and
       that nobody saw end, is taken to have run to its time limit once that
