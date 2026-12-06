@@ -367,7 +367,8 @@ public enum ClusterLifecyclePlanner {
                 "controller job \(jobID) ended (\($0)) without having been seen serving"
             }
                 ?? "the queue does not show controller job \(jobID), which was never "
-                + "seen serving, and which is not known to have run to its time limit"
+                + "seen serving, and too little time has passed for it to have run "
+                + "to its time limit"
             return [
                 ClusterLifecycleTransition(
                     step: .controllerStart,

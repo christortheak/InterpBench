@@ -3320,6 +3320,22 @@ public final class ClusterProvisioner {
         return "\(workspace)/runs/steerlab-serverd.\(jobID).out"
     }
 
+    /// Where the controller job's error stream lands: beside the log, as
+    /// `steerlab-serverd.%j.err`. The job script writes what stops it at
+    /// startup there (an environment file that is not found, a token that
+    /// is not exported), and so do the shell and the server, so for a job
+    /// that ended before serving this is the file that holds the cause.
+    nonisolated static func controllerErrorLogHint(
+        jobID: String, site: ClusterSiteProfile
+    ) -> String {
+        let workspace = (site.constraints.storageRoots["workspace"] ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !workspace.isEmpty else {
+            return "the workspace runs/ directory (steerlab-serverd.\(jobID).err)"
+        }
+        return "\(workspace)/runs/steerlab-serverd.\(jobID).err"
+    }
+
     /// The state→plain-language mapping for a failed Connect step. Pure so
     /// tests cover every branch with fixtures; the wizard renders the
     /// returned sentence verbatim.

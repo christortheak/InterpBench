@@ -27,7 +27,7 @@ struct ClusterControllerLogsTests {
             "",
             "INFO:     10.0.0.4 - \"GET /api/capabilities HTTP/1.1\" 200 OK",
         ]
-        await harness.shell.on("tail", exit: 0, lines: controllerLogAnswer(log))
+        await harness.shell.on(controllerLogNeedle, exit: 0, lines: controllerLogAnswer(log))
 
         let emitted = EmittedLines()
         let outcome = await harness.runner.run(
@@ -43,7 +43,8 @@ struct ClusterControllerLogsTests {
         #expect(document["logTruncated"] as? Bool == false)
         #expect((document["logPath"] as? String)?.hasSuffix("steerlab-serverd.4242.out") == true)
         #expect(document["schedulerJobID"] as? String == "4242")
-        #expect(document["message"] as? String == "tailed 4 line(s) of controller job 4242")
+        #expect(document["message"] as? String
+            == "tailed 4 line(s) of controller job 4242; its error file is empty")
         // One line more than is carried is asked for, which is how the verb
         // knows whether there are earlier lines.
         #expect((document["command"] as? [String])?.last?.contains("tail -n 201 ") == true)
@@ -63,7 +64,7 @@ struct ClusterControllerLogsTests {
         // The log holds more than 200 lines, so all 201 that were asked for
         // came back.
         let log = (1...201).map { "line \($0)" }
-        await harness.shell.on("tail", exit: 0, lines: controllerLogAnswer(log))
+        await harness.shell.on(controllerLogNeedle, exit: 0, lines: controllerLogAnswer(log))
         let emitted = EmittedLines()
         let outcome = await harness.runner.run(
             harness.invocation(.controllerLogs, json: true)) { emitted.record($0) }
@@ -73,7 +74,7 @@ struct ClusterControllerLogsTests {
         #expect(outcome.envelope.logTruncated == true)
         #expect(outcome.envelope.message
             == "tailed 200 line(s) of controller job 4242 (the last 200; earlier "
-            + "lines are in the file at logPath)")
+            + "lines are in the file at logPath); its error file is empty")
         // The text output prints the lines the envelope carries, and no other.
         #expect(emitted.lines == Array(log.dropFirst()))
         let calls = await harness.shell.joinedCalls()
@@ -88,21 +89,22 @@ struct ClusterControllerLogsTests {
         let harness = try ClusterJSONHarness.make("logs-exact")
         try harness.recordControllerJob()
         let log = (1...200).map { "line \($0)" }
-        await harness.shell.on("tail", exit: 0, lines: controllerLogAnswer(log))
+        await harness.shell.on(controllerLogNeedle, exit: 0, lines: controllerLogAnswer(log))
         let emitted = EmittedLines()
         let outcome = await harness.runner.run(
             harness.invocation(.controllerLogs, json: true)) { emitted.record($0) }
         #expect(outcome.envelope.logLines == log)
         #expect(outcome.envelope.logLineCount == 200)
         #expect(outcome.envelope.logTruncated == false)
-        #expect(outcome.envelope.message == "tailed 200 line(s) of controller job 4242")
+        #expect(outcome.envelope.message
+            == "tailed 200 line(s) of controller job 4242; its error file is empty")
         #expect(emitted.lines == log)
     }
 
     @Test func anEmptyLogIsAnEmptyArrayNotAMissingOne() async throws {
         let harness = try ClusterJSONHarness.make("logs-empty")
         try harness.recordControllerJob()
-        await harness.shell.on("tail", exit: 0, lines: controllerLogAnswer([]))
+        await harness.shell.on(controllerLogNeedle, exit: 0, lines: controllerLogAnswer([]))
         let outcome = await harness.runner.run(harness.invocation(.controllerLogs, json: true))
         let document = try ClusterJSONHarness.document(outcome.envelope)
         #expect(document["logLines"] as? [String] == [])
@@ -114,7 +116,7 @@ struct ClusterControllerLogsTests {
         let harness = try ClusterJSONHarness.make("logs-missing")
         try harness.recordControllerJob()
         await harness.shell.on(
-            "tail", exit: 1,
+            controllerLogNeedle, exit: 1,
             lines: controllerLogAnswer([
                 "tail: cannot open 'steerlab-serverd.4242.out' for reading: "
                     + "No such file or directory"
@@ -131,6 +133,226 @@ struct ClusterControllerLogsTests {
         #expect(document["logLineCount"] == nil)
         #expect(document["logTruncated"] == nil)
         #expect(document["retryAfterSeconds"] as? Int == 15)
+    }
+
+    // MARK: The error file
+    //
+    // The controller job writes its log to one file and its error stream to
+    // another beside it. What stops a job at startup (an environment file
+    // that is not found, a token that is not exported, a shell error, a
+    // server that does not start) is written to the error stream, so for a
+    // job that ended before serving the log holds a line or none, and the
+    // cause is in the other file. Every answer about such a job sends the
+    // reader to this verb, which used to read the log alone.
+
+    @Test func theErrorFileIsReadAfterTheLogAndCarriedBesideIt() async throws {
+        let harness = try ClusterJSONHarness.make("logs-error-file")
+        try harness.recordControllerJob("4242")
+        let log = ["controller-job: server exited with status 64"]
+        let errors = [
+            "controller-job: environment file /scratch/me/ws/steerlab-env.sh not found",
+            "",
+            "controller-job: refusing to start",
+        ]
+        await harness.shell.on(controllerLogNeedle, exit: 0, lines: controllerLogAnswer(log))
+        await harness.shell.on(
+            controllerErrorFileNeedle, exit: 0, lines: controllerLogAnswer(errors))
+
+        let emitted = EmittedLines()
+        let outcome = await harness.runner.run(
+            harness.invocation(.controllerLogs, json: true)) { emitted.record($0) }
+        #expect(outcome.exitCode == 0)
+        let document = try ClusterJSONHarness.document(outcome.envelope)
+        #expect(document["state"] as? String == "ready")
+        #expect(document["logLines"] as? [String] == log)
+        #expect(document["errorLogLines"] as? [String] == errors)
+        #expect(document["errorLogLineCount"] as? Int == 3)
+        #expect(document["errorLogTruncated"] as? Bool == false)
+        let logPath = try #require(document["logPath"] as? String)
+        let errorPath = try #require(document["errorLogPath"] as? String)
+        // The same file name with the other ending, in the same folder.
+        #expect(logPath.hasSuffix("/runs/steerlab-serverd.4242.out"))
+        #expect(errorPath == String(logPath.dropLast("out".count)) + "err")
+        #expect(document["message"] as? String
+            == "tailed 1 line(s) of controller job 4242, and 3 line(s) of its error file")
+
+        // Two reads, the log first, each of one line more than is carried,
+        // and each of its own file.
+        let tails = await harness.shell.joinedCalls().filter { $0.contains("tail -n ") }
+        #expect(tails.count == 2)
+        #expect(tails.first?.contains("steerlab-serverd.4242.out") == true)
+        #expect(tails.last?.contains("steerlab-serverd.4242.err") == true)
+        #expect(tails.allSatisfy { $0.contains("tail -n 201 ") })
+        // The envelope's command is the log's, as it was.
+        #expect((document["command"] as? [String])?.last?
+            .contains("steerlab-serverd.4242.out") == true)
+
+        // The text output prints the log, then the error file under a line
+        // that names it.
+        #expect(emitted.lines == log + ["==> \(errorPath) <=="] + errors)
+        let text = ClusterCLIRenderer.humanText(outcome.envelope)
+        #expect(text.contains("  log: \(logPath)"))
+        #expect(text.contains("  error log: \(errorPath)"))
+        #expect(!text.contains("refusing to start"))
+    }
+
+    @Test func anEmptyErrorFileIsSaidAndPrintsNoHeading() async throws {
+        let harness = try ClusterJSONHarness.make("logs-error-empty")
+        try harness.recordControllerJob()
+        await harness.shell.on(
+            controllerLogNeedle, exit: 0, lines: controllerLogAnswer(["serving"]))
+        await harness.shell.on(
+            controllerErrorFileNeedle, exit: 0, lines: controllerLogAnswer([]))
+        let emitted = EmittedLines()
+        let outcome = await harness.runner.run(
+            harness.invocation(.controllerLogs, json: true)) { emitted.record($0) }
+        #expect(outcome.exitCode == 0)
+        let document = try ClusterJSONHarness.document(outcome.envelope)
+        // An empty array and a count of zero: the file was read.
+        #expect(document["errorLogLines"] as? [String] == [])
+        #expect(document["errorLogLineCount"] as? Int == 0)
+        #expect(document["errorLogTruncated"] as? Bool == false)
+        #expect(document["message"] as? String
+            == "tailed 1 line(s) of controller job 4242; its error file is empty")
+        #expect(emitted.lines == ["serving"])
+    }
+
+    @Test func anErrorFileLongerThanTheTailSaysSoAndDropsTheOldestLine() async throws {
+        let harness = try ClusterJSONHarness.make("logs-error-longer")
+        try harness.recordControllerJob()
+        let errors = (1...201).map { "error \($0)" }
+        await harness.shell.on(controllerLogNeedle, exit: 0, lines: controllerLogAnswer([]))
+        await harness.shell.on(
+            controllerErrorFileNeedle, exit: 0, lines: controllerLogAnswer(errors))
+        let emitted = EmittedLines()
+        let outcome = await harness.runner.run(
+            harness.invocation(.controllerLogs, json: true)) { emitted.record($0) }
+        #expect(outcome.exitCode == 0)
+        #expect(outcome.envelope.logLines == [])
+        #expect(outcome.envelope.logTruncated == false)
+        #expect(outcome.envelope.errorLogLines == Array(errors.dropFirst()))
+        #expect(outcome.envelope.errorLogLineCount == 200)
+        #expect(outcome.envelope.errorLogTruncated == true)
+        #expect(outcome.envelope.message
+            == "tailed 0 line(s) of controller job 4242, and 200 line(s) of its error "
+            + "file (the last 200; earlier lines are in the file at errorLogPath)")
+        let errorPath = try #require(outcome.envelope.errorLogPath)
+        #expect(emitted.lines == ["==> \(errorPath) <=="] + Array(errors.dropFirst()))
+
+        // Exactly 200 lines claim no earlier ones.
+        let exact = try ClusterJSONHarness.make("logs-error-exact")
+        try exact.recordControllerJob()
+        await exact.shell.on(controllerLogNeedle, exit: 0, lines: controllerLogAnswer([]))
+        await exact.shell.on(
+            controllerErrorFileNeedle, exit: 0,
+            lines: controllerLogAnswer(Array(errors.dropFirst())))
+        let whole = await exact.runner.run(exact.invocation(.controllerLogs, json: true))
+        #expect(whole.envelope.errorLogLineCount == 200)
+        #expect(whole.envelope.errorLogTruncated == false)
+        #expect(whole.envelope.message
+            == "tailed 0 line(s) of controller job 4242, and 200 line(s) of its error "
+            + "file")
+    }
+
+    @Test func anErrorFileThatCannotBeReadLeavesTheAnswerShortWithTheLogsLines() async throws {
+        let harness = try ClusterJSONHarness.make("logs-error-unread")
+        try harness.recordControllerJob()
+        await harness.shell.on(
+            controllerLogNeedle, exit: 0, lines: controllerLogAnswer(["one", "two"]))
+        await harness.shell.on(
+            controllerErrorFileNeedle, exit: 1,
+            lines: controllerLogAnswer([
+                "tail: cannot open 'steerlab-serverd.4242.err' for reading: "
+                    + "No such file or directory"
+            ]))
+        let emitted = EmittedLines()
+        let outcome = await harness.runner.run(
+            harness.invocation(.controllerLogs, json: true)) { emitted.record($0) }
+        // Half of what was asked for is not the answer: `degraded`, with an
+        // interval, and the lines that were read.
+        #expect(outcome.exitCode == 13)
+        let document = try ClusterJSONHarness.document(outcome.envelope)
+        #expect(document["state"] as? String == "degraded")
+        #expect(document["retryAfterSeconds"] as? Int == 15)
+        #expect(document["logLines"] as? [String] == ["one", "two"])
+        #expect(document["logLineCount"] as? Int == 2)
+        // What `tail` printed is not the error file.
+        #expect(document["errorLogLines"] == nil)
+        #expect(document["errorLogLineCount"] == nil)
+        #expect(document["errorLogTruncated"] == nil)
+        // Where it is, all the same.
+        #expect((document["errorLogPath"] as? String)?
+            .hasSuffix("steerlab-serverd.4242.err") == true)
+        #expect(document["message"] as? String
+            == "tailed 2 line(s) of controller job 4242; its error file could not be "
+            + "read (exit 1): tail: cannot open 'steerlab-serverd.4242.err' for "
+            + "reading: No such file or directory")
+        #expect(emitted.lines == ["one", "two"])
+
+        // An answer for the error file in which the markers did not come
+        // back is not the file either, whatever the exit code.
+        let unmarked = try ClusterJSONHarness.make("logs-error-unmarked")
+        try unmarked.recordControllerJob()
+        await unmarked.shell.on(
+            controllerLogNeedle, exit: 0, lines: controllerLogAnswer(["one"]))
+        await unmarked.shell.on(
+            controllerErrorFileNeedle, exit: 0, lines: ["something else answered"])
+        let other = await unmarked.runner.run(unmarked.invocation(.controllerLogs, json: true))
+        #expect(other.exitCode == 13)
+        #expect(other.envelope.errorLogLines == nil)
+        #expect(other.envelope.message
+            == "tailed 1 line(s) of controller job 4242; its error file could not be "
+            + "read (exit 0): something else answered")
+    }
+
+    @Test func aLogThatCannotBeReadAsksForNoErrorFileAndStillNamesIt() async throws {
+        let harness = try ClusterJSONHarness.make("logs-error-not-asked")
+        try harness.recordControllerJob()
+        await harness.shell.on(
+            controllerLogNeedle, exit: 1,
+            lines: controllerLogAnswer([
+                "tail: cannot open 'steerlab-serverd.4242.out' for reading: "
+                    + "No such file or directory"
+            ]))
+        let outcome = await harness.runner.run(harness.invocation(.controllerLogs, json: true))
+        #expect(outcome.exitCode == 13)
+        // The message is the log's, as it was.
+        #expect(outcome.envelope.message
+            == "could not read the controller log (exit 1): tail: cannot open "
+            + "'steerlab-serverd.4242.out' for reading: No such file or directory")
+        #expect(outcome.envelope.errorLogLines == nil)
+        #expect(outcome.envelope.errorLogPath?.hasSuffix("steerlab-serverd.4242.err") == true)
+        let calls = await harness.shell.joinedCalls()
+        #expect(!calls.contains { $0.contains("steerlab-serverd.4242.err") })
+    }
+
+    @Test func aLogThatIsFollowedIsFollowedAlone() async throws {
+        let harness = try ClusterJSONHarness.make("logs-error-follow")
+        try harness.recordControllerJob()
+        let outcome = await harness.runner.run(
+            harness.invocation(.controllerLogs, follow: true)) { _ in }
+        #expect(outcome.exitCode == 0)
+        #expect(harness.streamer.streamCount == 1)
+        // Nothing of the error file: it was not read, and a path with no
+        // lines beside it would read as a file that was.
+        #expect(outcome.envelope.errorLogPath == nil)
+        #expect(outcome.envelope.errorLogLines == nil)
+        #expect(await harness.shell.joinedCalls().isEmpty)
+    }
+
+    @Test func theErrorFilesPathAndLinesAreRedactedAsTheLogsAre() throws {
+        var envelope = ClusterCLIEnvelope(
+            verb: "cluster controller logs", state: .ready, message: "tailed")
+        envelope.logPath = "/home/someone/ws/runs/steerlab-serverd.7.out"
+        envelope.logLines = ["read /home/someone/ws/token"]
+        envelope.errorLogPath = "/home/someone/ws/runs/steerlab-serverd.7.err"
+        envelope.errorLogLines = ["no such file /home/someone/ws/steerlab-env.sh"]
+        let redacted = envelope.redacted()
+        #expect(redacted.logPath?.contains("someone") == false)
+        #expect(redacted.errorLogPath?.contains("someone") == false)
+        #expect(redacted.errorLogPath?.hasSuffix("/runs/steerlab-serverd.7.err") == true)
+        #expect(redacted.errorLogLines?.allSatisfy { !$0.contains("someone") } == true)
+        #expect(redacted.errorLogLines?.first?.hasSuffix("/ws/steerlab-env.sh") == true)
     }
 
     // MARK: A line outside the log is not a line of the log
@@ -157,7 +379,7 @@ struct ClusterControllerLogsTests {
             try harness.recordControllerJob()
             var answer = marked
             answer.insert(stray, at: position)
-            await harness.shell.on("tail", exit: 0, lines: answer)
+            await harness.shell.on(controllerLogNeedle, exit: 0, lines: answer)
             let emitted = EmittedLines()
             let outcome = await harness.runner.run(
                 harness.invocation(.controllerLogs, json: true)) { emitted.record($0) }
@@ -172,7 +394,7 @@ struct ClusterControllerLogsTests {
         let harness = try ClusterJSONHarness.make("logs-stray-only")
         try harness.recordControllerJob()
         await harness.shell.on(
-            "tail", exit: 0,
+            controllerLogNeedle, exit: 0,
             lines: ["", ClusterCLIRunner.logBeginMarker, stray, ClusterCLIRunner.logEndMarker])
         let outcome = await harness.runner.run(harness.invocation(.controllerLogs, json: true))
         #expect(outcome.envelope.logLines == [])
@@ -189,7 +411,7 @@ struct ClusterControllerLogsTests {
         try exact.recordControllerJob()
         let log = (1...200).map { "line \($0)" }
         await exact.shell.on(
-            "tail", exit: 0, lines: [notice] + controllerLogAnswer(log) + [closed])
+            controllerLogNeedle, exit: 0, lines: [notice] + controllerLogAnswer(log) + [closed])
         let emitted = EmittedLines()
         let whole = await exact.runner.run(
             exact.invocation(.controllerLogs, json: true)) { emitted.record($0) }
@@ -197,7 +419,8 @@ struct ClusterControllerLogsTests {
         #expect(whole.envelope.logLines == log)
         #expect(whole.envelope.logLineCount == 200)
         #expect(whole.envelope.logTruncated == false)
-        #expect(whole.envelope.message == "tailed 200 line(s) of controller job 4242")
+        #expect(whole.envelope.message
+            == "tailed 200 line(s) of controller job 4242; its error file is empty")
         // The text output prints the log's lines, and not what ssh said.
         #expect(emitted.lines == log)
 
@@ -208,7 +431,7 @@ struct ClusterControllerLogsTests {
         try longer.recordControllerJob()
         let more = (1...201).map { "line \($0)" }
         await longer.shell.on(
-            "tail", exit: 0, lines: [notice] + controllerLogAnswer(more) + [closed])
+            controllerLogNeedle, exit: 0, lines: [notice] + controllerLogAnswer(more) + [closed])
         let cut = await longer.runner.run(longer.invocation(.controllerLogs, json: true))
         #expect(cut.envelope.logLines == Array(more.dropFirst()))
         #expect(cut.envelope.logLineCount == 200)
@@ -218,7 +441,7 @@ struct ClusterControllerLogsTests {
         let short = try ClusterJSONHarness.make("logs-ssh-line-short")
         try short.recordControllerJob()
         await short.shell.on(
-            "tail", exit: 0, lines: [notice] + controllerLogAnswer(["one", "two"]))
+            controllerLogNeedle, exit: 0, lines: [notice] + controllerLogAnswer(["one", "two"]))
         let few = await short.runner.run(short.invocation(.controllerLogs, json: true))
         #expect(few.envelope.logLines == ["one", "two"])
         #expect(few.envelope.logLineCount == 2)
@@ -230,7 +453,7 @@ struct ClusterControllerLogsTests {
         let harness = try ClusterJSONHarness.make("logs-no-session")
         try harness.recordControllerJob()
         await harness.shell.on(
-            "tail", exit: 255,
+            controllerLogNeedle, exit: 255,
             lines: ["ssh: connect to host login.example.edu port 22: Operation timed out"])
         let outcome = await harness.runner.run(harness.invocation(.controllerLogs, json: true))
         #expect(outcome.exitCode == 13)
@@ -244,7 +467,7 @@ struct ClusterControllerLogsTests {
         // markers to read it between.
         let unmarked = try ClusterJSONHarness.make("logs-no-markers")
         try unmarked.recordControllerJob()
-        await unmarked.shell.on("tail", exit: 0, lines: ["something else answered"])
+        await unmarked.shell.on(controllerLogNeedle, exit: 0, lines: ["something else answered"])
         let strange = await unmarked.runner.run(
             unmarked.invocation(.controllerLogs, json: true))
         #expect(strange.exitCode == 13)

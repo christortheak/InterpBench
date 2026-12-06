@@ -3129,6 +3129,54 @@ struct ClusterProvisioningOperationsTests {
         #expect(SiteEditorModel.walltimeSeconds("00:00:00") == 0)
     }
 
+    /// What one reading of the queue says of a job, for a stop: there to
+    /// end, already ending, ended (and how), not shown, or not read. Only
+    /// the scheduler's words for an end count as one, and the three that
+    /// mean the job ended on its own are among them.
+    @Test func aQueueReadingForAStopTellsAJobThatIsThereFromOneThatEnded() {
+        typealias Operations = ClusterProvisioningOperations
+        for state in ["PENDING", "CONFIGURING", "RUNNING", "SUSPENDED", "STOPPED",
+            "REQUEUED", "REQUEUE_HOLD", "RESIZING", "SIGNALING", "STAGE_OUT"]
+        {
+            #expect(
+                Operations.queueReading(.state(state, reason: "None")) == .live(state: state),
+                "\(state)")
+        }
+        #expect(Operations.queueReading(.state("COMPLETING", reason: "None")) == .ending)
+        for state in ["BOOT_FAIL", "CANCELLED", "COMPLETED", "DEADLINE", "FAILED",
+            "NODE_FAIL", "OUT_OF_MEMORY", "PREEMPTED", "REVOKED", "TIMEOUT"]
+        {
+            #expect(
+                Operations.queueReading(.state(state, reason: "None")) == .ended(state: state),
+                "\(state)")
+        }
+        #expect(Operations.queueReading(.absent) == .absent)
+        #expect(Operations.queueReading(.unavailable) == .unread)
+        #expect(Operations.endStates.count == 10)
+        #expect(Operations.endedOnItsOwnStates.isSubset(of: Operations.endStates))
+        #expect(!Operations.endStates.contains("COMPLETING"))
+    }
+
+    /// A site with no controller job has no queue to read for one, and the
+    /// reading runs no command. One that has a controller job runs one.
+    @Test func aSiteWithNoControllerJobHasNoQueueReading() async {
+        let shell = RecordingShell([ClusterShellResult(exitCode: 0, lines: ["RUNNING|None"])])
+        let operations = ClusterProvisioningOperations(
+            shell: shell, secrets: RecordingSecretStore())
+        var other = site()
+        other.topology = .loginDaemon
+        #expect(
+            await operations.controllerQueueReading(
+                site: other, configuration: configuration(), jobID: "4242")
+                == .notApplicable)
+        #expect(await shell.callCount() == 0)
+        #expect(
+            await operations.controllerQueueReading(
+                site: site(), configuration: configuration(), jobID: "4242")
+                == .live(state: "RUNNING"))
+        #expect(await shell.callCount() == 1)
+    }
+
     /// The limit is the `--time` the controller's header is rendered with.
     @Test func theControllerTimeLimitIsTheOneItsHeaderCarries() {
         func profile(

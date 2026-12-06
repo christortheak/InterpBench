@@ -93,14 +93,19 @@ public actor ClusterLifecycleCoordinator {
             permissions: permissions)
         // A step `cluster ensure` would withhold is said here as `ensure`
         // would say it: a failure with its repair, and no next action that
-        // points at `cluster ensure`. It is said wherever the step stands
-        // among those that remain. A process of its own does not remember a
-        // validation, so the step is seldom this plan's next one, and the
-        // target cannot be reached by `ensure` either way.
-        let withheldStep = plan.withheld
+        // points at `cluster ensure`. It is said where `ensure` would say
+        // it: the step is the plan's next one, or stands behind a validation
+        // this process has not run (a process of its own does not remember
+        // one, and `ensure` runs it on its way). Where another step comes
+        // first, the answer is that step's, as `ensure`'s is.
+        let withheldStep = plan.withheld(validation: observed.profileValidation)
         let withheld = withheldStep.map { step in
-            withheldOverAJobThatEndedBeforeServing(
+            var failure = withheldOverAJobThatEndedBeforeServing(
                 step, site: site, observed: observed, submittedHere: false)
+            if plan.next?.step != step.step {
+                failure.message += Self.afterAValidationThatHasNotBeenRun
+            }
+            return failure
         }
         return result(
             operationID: ClusterOperationStore.newOperationID(now: now()),
@@ -115,6 +120,19 @@ public actor ClusterLifecycleCoordinator {
                     submitsAJob: ClusterProvisioningOperations
                         .looksForAPendingBootstrapJob(configuration))
             })
+    }
+
+    /// What a verb that only reports adds to the answer for a withheld step
+    /// that stands behind a validation it did not run.
+    static let afterAValidationThatHasNotBeenRun =
+        "; `cluster ensure` validates the site profile first, and gives this answer "
+        + "where that passes"
+
+    /// What an answer for another step adds where a step `cluster ensure`
+    /// withholds stands behind it: taking the step that is named does not
+    /// bring the target within `ensure`'s reach.
+    static func behindThatStep(_ withheld: ClusterLifecycleTransition) -> String {
+        "; behind that step, \(withheld.reason)"
     }
 
     // MARK: Ensure
@@ -381,13 +399,18 @@ public actor ClusterLifecycleCoordinator {
         {
             record.controllerServingJobID = jobID
         }
-        // How the scheduler shows the job ended, while it still shows it. A
-        // queue forgets an ended job after some minutes, and a later
-        // invocation then judges the job by what this one saw.
+        // How the job ended, in the scheduler's word: the one the queue
+        // shows now, or the one an earlier record kept, which this record
+        // then keeps too. A queue forgets an ended job after some minutes,
+        // and a later invocation then judges the job by what was seen. A
+        // word that is not an end (a job the queue shows as suspended, say)
+        // is not recorded as one.
         switch observed.controller {
         case .failed(let jobID, let state), .endedBeforeServing(let jobID, let state?):
-            record.controllerEndedJobID = jobID
-            record.controllerEndedState = state
+            if ClusterProvisioningOperations.endStates.contains(state) {
+                record.controllerEndedJobID = jobID
+                record.controllerEndedState = state
+            }
         case .absent, .pending, .running, .endedBeforeServing, .unknown, .notApplicable:
             break
         }
@@ -671,15 +694,28 @@ public actor ClusterLifecycleCoordinator {
             // starts the next controller.
             let jobID = record.controllerJobID
             job = jobID.map { "controller job \($0)" }
+            // Whether the queue shows the job at all. Where it does not,
+            // two readings a few seconds after the submission are all there
+            // is, and a queue that is late is likelier than a job that came
+            // and went: the first thing is another reading, after a minute.
+            let isShown = !Self.theQueueDoesNotShowTheJob(observed.controller)
             let startedByAPerson = Self.theNextControllerIsStartedByAPerson(
-                job: job ?? "the controller job", siteID: site.id)
-            wholeRepair = { again in
-                "Read the `\(layer)` layer first, with \(status). Where it now shows "
+                job: job ?? "the controller job", siteID: site.id,
+                howItEndedIsKnown: isShown)
+            let readFirst = isShown
+                ? "Read the `\(layer)` layer first, with \(status). Where it now shows "
                     + "the job queued or running, a repeat goes on from there and "
                     + "submits nothing. Where it does not, the job ended before "
                     + "serving, and a repeat submits no controller job to replace it. "
-                    + startedByAPerson + " Then run `\(again)` again, with any other "
-                    + "option this invocation was given, which goes on from the job "
+                : "The queue may only be late in showing the job. Read the `\(layer)` "
+                    + "layer again after a minute, with \(status). Where it then shows "
+                    + "the job queued or running, a repeat goes on from there and "
+                    + "submits nothing. Where it still does not show the job, the job "
+                    + "ended before serving, and a repeat submits no controller job to "
+                    + "replace it. "
+            wholeRepair = { again in
+                readFirst + startedByAPerson + " After that, `\(again)`, with any "
+                    + "other option this invocation was given, goes on from the job "
                     + "that is then queued or running."
             }
             whereToLook = ""
@@ -716,6 +752,19 @@ public actor ClusterLifecycleCoordinator {
         }
 
         var message = askedForAgainSentence(next, observed: observed, job: job)
+        if step == .controllerStart, next.gating.isWithheld,
+            Self.theQueueDoesNotShowTheJob(observed.controller)
+        {
+            // The plan's reason for this step is about a job found on a
+            // later day: that too little time has passed for it to have run
+            // to its limit, and that a person starts the next one. Of a job
+            // submitted seconds ago, what is known is less, and is said
+            // plainly: the queue has not shown it.
+            message = "the \(step.rawValue) step ran in this invocation and reported "
+                + "success\(job.map { " (\($0))" } ?? ""), and the queue has not shown "
+                + "that job at either of two readings since "
+                + "[\(layer): \(observed.controller.summary)]"
+        }
         if step == .controllerStart, Self.theQueueDoesNotShowTheJob(observed.controller) {
             // The queue was read twice after the submission and showed no
             // job either time. A queue goes on showing a job that has ended
@@ -742,23 +791,33 @@ public actor ClusterLifecycleCoordinator {
     /// The middle of both repairs for a controller job that ended before
     /// serving: who starts the next controller, and how.
     ///
-    /// It says in words that the step is a person's. The exit code cannot:
-    /// `10` is the SSH sign-in or a credential, and this is neither. An
-    /// agent that follows a repair to the letter would otherwise read the
-    /// log, start a controller, and repeat, and spend a job on every round
-    /// without anyone having looked.
-    private static func theNextControllerIsStartedByAPerson(
-        job: String, siteID: String
+    /// It is written about the person and the agent, and not as steps for
+    /// whoever reads it. The exit code cannot say that the step is a
+    /// person's: `10` is the SSH sign-in or a credential, and this is
+    /// neither. An agent is told to follow a repair, and one that followed
+    /// three imperatives to the letter would read the log, start a
+    /// controller, and repeat, and spend a job on every round without anyone
+    /// having looked. So the agent's part is said first, and is to stop.
+    ///
+    /// `howItEndedIsKnown`: the scheduler's word for how the job ended is in
+    /// the answer. Where the queue does not show the job, no cause is known
+    /// yet, and the job may have been ended from outside.
+    static func theNextControllerIsStartedByAPerson(
+        job: String, siteID: String, howItEndedIsKnown: Bool
     ) -> String {
-        "Starting the next controller is a person's step, and a caller with nobody "
-            + "to ask stops here and reports this answer. Read what \(job) wrote, "
-            + "with `steerlab-cli cluster controller logs --site \(siteID)`, correct "
-            + "the cause on the site or in the site profile, and start a controller "
-            + "with `steerlab-cli cluster controller start --site \(siteID)`, which "
-            + "submits one controller job. Where a controller for this site is already "
-            + "running that these records do not name, record it with `steerlab-cli "
-            + "cluster controller adopt --site \(siteID) --job-id <job id>` instead, "
-            + "and start none."
+        "Starting the next controller is a person's decision. An agent stops here, "
+            + "and shows the person this answer and what `steerlab-cli cluster "
+            + "controller logs --site \(siteID)` prints, which is the end of what "
+            + "\(job) wrote to its output file and to its error file. The person "
+            + (howItEndedIsKnown
+                ? "corrects the cause on the site or in the site profile"
+                : "finds out how the job ended (the site's accounting, or the files "
+                    + "the job wrote), corrects the cause where there is one")
+            + ", and starts a controller with `steerlab-cli cluster controller start "
+            + "--site \(siteID)`, which submits one controller job. Where a "
+            + "controller for this site is already running that these records do "
+            + "not name, the person records it with `steerlab-cli cluster controller "
+            + "adopt --site \(siteID) --job-id <job id>` instead, and starts none."
     }
 
     /// The queue answered, and does not show the controller job: `absent`,
@@ -802,13 +861,14 @@ public actor ClusterLifecycleCoordinator {
             message += "; this invocation submitted the job"
         }
         let startedByAPerson = Self.theNextControllerIsStartedByAPerson(
-            job: job, siteID: site.id)
+            job: job, siteID: site.id,
+            howItEndedIsKnown: !Self.theQueueDoesNotShowTheJob(observed.controller))
         return StepFailure(
             step: next.step, code: Self.controllerEndedBeforeServingCode,
             message: message,
             wholeRepair: { again in
-                startedByAPerson + " Then run `\(again)`, with any other option this "
-                    + "command was given, which goes on from the job that is then "
+                startedByAPerson + " After that, `\(again)`, with any other option "
+                    + "this command was given, goes on from the job that is then "
                     + "queued or running. A repeat before then submits nothing, and "
                     + "answers as this one did."
             })
@@ -1741,6 +1801,17 @@ public actor ClusterLifecycleCoordinator {
         }) {
             // Every failure names the failing LAYER, not just the step.
             message += " [\(failing.layer): \(failing.state)]"
+        }
+        // The answer is for a step that stands in front of one `ensure`
+        // withholds (a push that lacks its flag, say, with a controller job
+        // behind it that ended before serving). The message names that one
+        // too, so that the caller does not take the first step for the
+        // whole of what remains.
+        if failure == nil, stop == nil,
+            let behind = plan.withheldBehindOtherSteps(
+                validation: observed.profileValidation)
+        {
+            message += Self.behindThatStep(behind)
         }
         // The bootstrap step followed, to success, a job this invocation's
         // plan did not submit (an earlier plan's, or one adopted from the

@@ -354,7 +354,8 @@ struct ClusterLifecyclePlannerTests {
             (
                 nil,
                 "the queue does not show controller job 77, which was never seen "
-                    + "serving, and which is not known to have run to its time limit"
+                    + "serving, and too little time has passed for it to have run to "
+                    + "its time limit"
             ),
         ]
         for (state, ended) in cases {
@@ -369,7 +370,8 @@ struct ClusterLifecyclePlannerTests {
                     + "to replace it, and a person starts the next one with `cluster "
                     + "controller start`")
             #expect(result.next?.gating.isWithheld == true)
-            #expect(result.withheld == result.next)
+            #expect(result.withheld(validation: observed.profileValidation) == result.next)
+            #expect(result.withheldBehindOtherSteps(validation: observed.profileValidation) == nil)
             #expect(result.next?.gating.requiredPermission == nil)
             #expect(result.next?.gating.labels == ["resourceConsuming", "withheld"])
             #expect(result.state(permissions: .allMutations) == .failed)
@@ -387,41 +389,80 @@ struct ClusterLifecyclePlannerTests {
             observed.daemonHost = .absent
             let result = plan(observed)
             #expect(result.next?.gating.isWithheld == false)
-            #expect(result.withheld == nil)
+            #expect(result.withheld(validation: observed.profileValidation) == nil)
+            #expect(result.withheldBehindOtherSteps(validation: observed.profileValidation) == nil)
             #expect(result.next?.gating.requiredPermission == .controllerStart)
             #expect(result.state(permissions: []) == .needsApproval)
             #expect(result.state(permissions: .allMutations) == .planned)
         }
     }
 
-    /// The withheld step is found wherever it stands among the steps that
-    /// remain, which is how the verbs that only report answer by it. The
-    /// plan's own state stays that of its next step, which is what `ensure`
-    /// takes next. It is not found where the site was not read far enough
-    /// to say: the SSH sign-in comes first, or the site is blocked.
-    @Test func theWithheldStepIsFoundBehindTheStepsBeforeIt() {
+    /// The verbs that only report answer by the withheld step where
+    /// `ensure` would: the step is the plan's next one, or stands behind a
+    /// validation that was not run, which `ensure` runs on its way. Where
+    /// another step comes first, `ensure` answers for that step, and the
+    /// withheld one is named as standing behind it. Neither is found where
+    /// the site was not read far enough to say: the SSH sign-in comes
+    /// first, or the site is blocked. The plan's own state stays that of
+    /// its next step, which is what `ensure` takes next.
+    @Test func theWithheldStepIsTheAnswerWhereEnsureWouldGiveIt() {
         let site = sshSite()
         var observed = connectedState(site: site)
         observed.controller = .endedBeforeServing(jobID: "77", state: "FAILED")
         observed.daemonHost = .absent
+
+        // Behind a validation that was not run.
         observed.profileValidation = .notRun
         let behind = plan(observed)
         #expect(behind.next?.step == .validate)
         #expect(behind.state(permissions: .allMutations) == .planned)
-        #expect(behind.withheld?.step == .controllerStart)
+        #expect(behind.withheld(validation: .notRun)?.step == .controllerStart)
+        #expect(behind.withheldBehindOtherSteps(validation: .notRun) == nil)
 
         // A target below the controller has no such step.
-        #expect(plan(observed, target: .validated).withheld == nil)
+        let below = plan(observed, target: .validated)
+        #expect(below.withheld(validation: .notRun) == nil)
+        #expect(below.withheldBehindOtherSteps(validation: .notRun) == nil)
 
+        // Behind a validation that failed. `ensure` runs it again and
+        // answers for it, so the withheld step is not the answer.
+        let failure: ClusterProfileValidationObservation = .fail(findings: [
+            ClusterProfileValidationFinding(
+                code: "runRootNotWritable", severity: .failure,
+                message: "the run root is not writable")
+        ])
+        observed.profileValidation = failure
+        let failed = plan(observed)
+        #expect(failed.next?.step == .validate)
+        #expect(failed.withheld(validation: failure) == nil)
+        #expect(failed.withheldBehindOtherSteps(validation: failure)?.step == .controllerStart)
+
+        // Behind a push, with the validation not run. `ensure` answers for
+        // the push: its flag, where the caller did not pass it.
+        observed.profileValidation = .notRun
+        observed.payload = .absent
+        let push = plan(observed)
+        #expect(push.next?.step == .pushCode)
+        #expect(push.state(permissions: []) == .needsApproval)
+        #expect(push.withheld(validation: .notRun) == nil)
+        #expect(push.withheldBehindOtherSteps(validation: .notRun)?.step == .controllerStart)
+
+        // The sign-in first: the site was not read.
         observed.controlMaster = .absent
         let signIn = plan(observed)
         #expect(signIn.next?.step == .authenticate)
-        #expect(signIn.withheld == nil)
+        #expect(signIn.withheld(validation: .notRun) == nil)
+        #expect(signIn.withheldBehindOtherSteps(validation: .notRun) == nil)
 
         var blocked = behind
         blocked.blockers = ["the site has no SSH host"]
-        #expect(blocked.withheld == nil)
+        #expect(blocked.withheld(validation: .notRun) == nil)
+        #expect(blocked.withheldBehindOtherSteps(validation: .notRun) == nil)
         #expect(blocked.state(permissions: .allMutations) == .blocked)
+
+        var blockedBehindAPush = push
+        blockedBehindAPush.blockers = ["the site has no SSH host"]
+        #expect(blockedBehindAPush.withheldBehindOtherSteps(validation: .notRun) == nil)
     }
 
     @Test func aStaleHostFileNeverSatisfiesTheControllerRung() {

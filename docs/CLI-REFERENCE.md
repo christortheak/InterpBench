@@ -2946,7 +2946,7 @@ steerlab-cli cluster ensure [--allow-bootstrap] [--allow-controller-start] [--al
 | `cluster validate` | Run the remote engine's own profile validation. |
 | `cluster controller start` | Submit the controller job, then return. |
 | `cluster controller status` | Report the controller job's scheduler state and log path. |
-| `cluster controller logs` | Read the tail of the controller job's log. |
+| `cluster controller logs` | Read the tail of the controller job's log and of its error file. |
 | `cluster controller stop` | Cancel the recorded controller job. |
 | `cluster controller adopt` | Record a hand-started controller after verifying it. |
 | `cluster tunnel open` | Install or adopt the local forward to the controller. |
@@ -2981,8 +2981,8 @@ Every verb above also accepts `--json` and `--help`. `--site <id>` is required w
 | `validate` | Remote `steerlab-server profile validate --json`. **Every warning and every failure is named** (0.9.25, public issue #19): the message lists the checks (`profile validate passed with 2 warning(s): transfer, quotaCommand`), `advisoryDetails` carries each one as fields (the engine's check name as `code`, `severity`, what it found as `message`, the engine's `repairAction`, and `path` where the check is about one), and `advisories` carries the same findings as sentences, which the text output prints as `ADVISORY:` lines. Before 0.9.25 the answer was the count and an empty `advisories`. Warnings leave the state `ready` (exit 0); a failure is `failed` (exit 70) with `error.code` `validateFailed`, and its `repairAction` points at the failures' own repairs. The same findings ride on every verb that runs the validation and reports the `profileValidation` layer: `status --refresh`, `diagnose`, `ensure`, and `connect`. Under `ensure` and `connect` a validation that failed is `failed` (exit 70) with `validateFailed` too, and one that passed with warnings is not a failure. (`plan` does not run the validation, so from the command line its layer is `notRun` and it names no finding.) An engine older than 0.9.25 sends no repairs: the findings are still named, each without a `repairAction`; the message says the engine names none, whether the validation passed or failed, and so does a sentence at the end of `advisories` on every verb that reports the layer. An engine that does not answer `--json` is read from its text lines, the same way. **Output that cannot be read is never a pass.** The report is found among the lines a login shell prints, around a banner, a stray brace, or a line from another stream. Where nothing can be read, the answer is the client's own finding, with the last lines of the output and a repair: with exit code 0 it is the warning `profileValidateUnreadable` (the engine found no failure, and its warnings are not known; the state stays `ready`), and otherwise the failure `profileValidateDidNotReport`. A report that lists a failed check fails the validation whatever the exit code, and an error beside a report that lists none is the failure `profileValidateExitedNonzero`. The verb reads the site and changes nothing, and reports `changed: false` (it reported `true` before 0.9.25). See §3.9.3. |
 | `controller start` | Reconciles first, then **submits and returns**. Never waits on the queue. Refuses to submit a second job when one is running, queued, or unreadable. A submission that fails says what the scheduler said: its message ends with the last line the command printed. `--render-only` is the render half alone: it refreshes `<metadataRoot>/controller-job.sbatch` from the deployed template and stops before `sbatch` — see §3.9.7. |
 | `controller status` | Scheduler state + `serverd.host` + the log path. |
-| `controller logs` | The last 200 lines of the controller job's log (`tail -n 201`, one more than is carried, to learn whether there are earlier lines; `tail -n 200 -f` with `--follow`). Without `--follow` the log is read between two marker lines that the command prints around it, and each line of the log carries a prefix that the site adds and this Mac removes. A line without the prefix is neither carried nor counted: one that `ssh` prints of its own (a banner, a notice about a host key), and one that a login script prints on the other stream, which can arrive between the markers. A line ends at its newline, and one carriage return before the newline is not part of it, so a log whose lines end CR LF is read line by line, and a log whose last byte is a carriage return (a progress line with no newline yet) is read. The log's path is written for the site's shell as an environment file's is, so a workspace root that begins `~/` and holds a space is found. The text output prints the lines. With `--json` the envelope carries them as `logLines`, oldest first, beside `logPath` and `logLineCount` (0.9.25, public issue #20; before it the envelope had the path and the count, and not the lines). `logTruncated` says whether the log holds lines before those: it is `true` only when the extra line came back, the oldest line is then dropped, and `message` says that earlier lines are in the file. The text output prints the same lines the envelope carries. A log that cannot be read is `degraded` (exit 13), with what `tail` said in `message` and no `logLines`. An answer in which the markers did not come back is reported the same way. **`--follow --json` is refused** (`followWithJSON`, exit 64): following prints lines until it is interrupted, so it cannot be one document. Run the verb without `--follow` and repeat it to read newer lines, or drop `--json` to follow the log in a terminal. |
-| `controller stop` | `scancel` the recorded job. A cancellation that fails says what `scancel` said: its message ends with the last line the command printed. |
+| `controller logs` | The last 200 lines of the controller job's log (`tail -n 201`, one more than is carried, to learn whether there are earlier lines; `tail -n 200 -f` with `--follow`). Without `--follow` the log is read between two marker lines that the command prints around it, and each line of the log carries a prefix that the site adds and this Mac removes. A line without the prefix is neither carried nor counted: one that `ssh` prints of its own (a banner, a notice about a host key), and one that a login script prints on the other stream, which can arrive between the markers. A line ends at its newline, and one carriage return before the newline is not part of it, so a log whose lines end CR LF is read line by line, and a log whose last byte is a carriage return (a progress line with no newline yet) is read. The log's path is written for the site's shell as an environment file's is, so a workspace root that begins `~/` and holds a space is found. The text output prints the lines. With `--json` the envelope carries them as `logLines`, oldest first, beside `logPath` and `logLineCount` (0.9.25, public issue #20; before it the envelope had the path and the count, and not the lines). `logTruncated` says whether the log holds lines before those: it is `true` only when the extra line came back, the oldest line is then dropped, and `message` says that earlier lines are in the file. The text output prints the same lines the envelope carries. A log that cannot be read is `degraded` (exit 13), with what `tail` said in `message` and no `logLines`. An answer in which the markers did not come back is reported the same way. **The job's error file is read too** (0.9.25): after the log, and in the same way, the verb reads the last 200 lines of `steerlab-serverd.<job>.err`, which stands beside the log and is where a controller job writes what stops it at startup. The envelope carries them as `errorLogLines`, with `errorLogPath`, `errorLogLineCount`, and `errorLogTruncated`, and `message` says how many there are, or that the file is empty. The text output prints them after the log's lines, under a line `==> <path> <==`, and prints no such line for an empty file. An error file that cannot be read, beside a log that was, is `degraded` (exit 13) with the log's lines, what `tail` said in `message`, and no `errorLogLines`. The error file is not asked for where the log could not be read, and is not followed: `--follow` follows the log alone, and its envelope has no `errorLogPath`. **`--follow --json` is refused** (`followWithJSON`, exit 64): following prints lines until it is interrupted, so it cannot be one document. Run the verb without `--follow` and repeat it to read newer lines, or drop `--json` to follow the log in a terminal. |
+| `controller stop` | Reads the queue for the recorded job, then runs `scancel` for it. `scancel` exits with zero for a job that has already ended, so what the answer says, and what is recorded, follow from what the queue showed: a job that was queued, running, suspended, or held is "cancelled controller job N", and the stop is recorded; a job that had ended is "controller job N had already ended (STATE) before the stop; nothing was cancelled", and its end state is recorded; a job the queue did not show is "the queue did not show controller job N before the stop; nothing was cancelled". Where the queue could not be read, or showed the job as `COMPLETING`, it is read once more after the stop (§3.9.1, "What a stop records"). A cancellation that fails says what `scancel` said: its message ends with the last line the command printed. On a site with no controller job the queue is not read. |
 | `controller adopt` | **Beyond the v1 lifecycle contract.** Records a hand-started controller after verifying it — see §3.9.5. |
 | `tunnel open` | Installs or **adopts** the local forward. Refuses when the controller has published no trustworthy node record. A forward it could not open is `degraded` (exit 13) with no `error`; the same outcome under `ensure` and `connect` is `failed` (exit 70) with `tunnelOpenFailed`. A port held by a forward the Mac app opened is said as that, and this verb never cancels it (see "The Mac app's forward", below). Where that forward points somewhere else, a person has to act in the app, and the answer has no `retryAfterSeconds`. A forward that is up and was left as it is, because what answers behind it is not this site's server, is `ready` (exit 0) with an advisory (layer `serverHTTP`, code `identityMismatch`) whose repair is `cluster connect`. |
 | `tunnel status` | absent / up / stale / conflicted. |
@@ -3273,7 +3273,7 @@ deployed at this site". Such a step now ends the command as `failed` (exit
 | `bootstrapApply` | `bootstrapApplyFailed`, or the code of a refusal the run reported (`environmentFileChanged` and the other environment-file codes) | The bootstrap ran and failed, the run reported a refusal, or the bootstrap reported success and the site still shows no environment when it is read again, twice ("A step that reported success and is asked for again", below). | `bootstrap apply`: the same code, `failed`, 70, for the first two. It reports the step's own result and makes no plan afterwards, so it has no answer for the third. |
 | `validate` | `validateFailed` | A check failed, or the validation did not report (the client's own findings `profileValidateDidNotReport` and `profileValidateExitedNonzero`, which are in `advisoryDetails`). The repair points at the failures' own repairs there. | `validate`: the same code, `failed`, 70. |
 | `controllerStart` | `controllerStartFailed` | The submission failed, or printed no job id, or the job was submitted and the queue showed it neither queued nor running when the site was read again, twice ("A step that reported success and is asked for again", below). | `controller start`: the same code, `failed`, 70, for the first two. It reports the step's own result and makes no plan afterwards, so it has no answer for the third. |
-| `controllerStart` | `controllerEndedBeforeServing` | The controller job this Mac last recorded for the site ended before serving, and `ensure` submits none to replace it ("A controller job that ended before serving", below). The step was not taken. The one exception is an invocation that submitted the job, took another step, and then found the job ended: its message ends "; this invocation submitted the job". | A person starts the next controller with `controller start`, which submits because it was typed. `plan`, `status`, `diagnose`, and `controller status` answer `failed`, 70, for such a job. |
+| `controllerStart` | `controllerEndedBeforeServing` | The controller job this Mac last recorded for the site ended before serving, and `ensure` submits none to replace it ("A controller job that ended before serving", below). The step was not taken. The one exception is an invocation that submitted the job, took another step, and then found the job ended: its message ends "; this invocation submitted the job". | A person starts the next controller with `controller start`, which submits because it was typed. An agent stops and shows the person the answer. `plan`, `status`, and `diagnose` answer `failed`, 70, for such a job where `ensure` would, and `controller status` does always. |
 | `tunnelOpen` | `tunnelOpenFailed` | The forward could not be opened: a port held by a listener that no record names, or that only another site's command-line record names, a port held by a forward of the Mac app that points somewhere else or serves another site, a stale forward that could not be cancelled, no free local port, or an `ssh -O forward` that failed. | `tunnel open`: `degraded`, 13, with no `error`. |
 | `registerConnection` | `registerConnectionFailed` | The token was read from the site and the Keychain did not take it, the server refused the stored token (HTTP 401), something answered that is not this server in working order and that waiting does not change, the URL cannot be used (a host name that cannot be found, or a secure connection or a certificate that was not accepted), or the registration could not be saved. | There is none: `connect` is this step's verb. |
 
@@ -3467,8 +3467,8 @@ depends on what a repeat of that step costs.
   controller job that ended on its own, or that the queue does not show, a
   repeat submits nothing ("A controller job that ended before serving",
   below). The repair for that job says so, says that starting the next
-  controller is a person's step, and names `cluster controller start --site
-  <id>`.
+  controller is a person's decision and that an agent stops and shows the
+  person the answer, and names `cluster controller start --site <id>`.
 
 Before either failure the site is read a second time, after a pause of at
 most three seconds. The view of a site can be late: a queue may not show yet
@@ -3482,10 +3482,14 @@ For the bootstrap this is a job (or a run on the SSH host) that ended with
 an ok verdict, on a site whose environment file does not source at either
 reading. For the controller it is a job that the queue shows as ended, or does
 not show at all, at both readings. Where the queue does not show it at all,
-the message ends "the queue may not show job 5151 yet". A queue goes on
-showing an ended job for some minutes, so a job that is not shown is more
-likely not shown yet than gone, and the repair's first sentence, to read the
-`controller` layer, is the next thing to do.
+the message is a sentence of its own: "the controllerStart step ran in this
+invocation and reported success (controller job 5151), and the queue has not
+shown that job at either of two readings since [controller: ended before
+serving (5151 not in the queue)]; the queue may not show job 5151 yet". A
+queue goes on showing an ended job for some minutes, so a job that is not
+shown is more likely not shown yet than gone. The repair begins "The queue
+may only be late in showing the job", and its first step is to read the
+`controller` layer again after a minute.
 
 Only this sequence has these answers: a step that ran earlier in the
 invocation, with another step since, answers as the plan does, and a
@@ -3520,76 +3524,129 @@ another.
     reads as no limit, is never taken to have passed.
 - **The answer.** `failed`, 70, with `error.code`
   `controllerEndedBeforeServing`, no `retryAfterSeconds`, and no
-  `nextAction`, with any permission flag or with none. It does not ask for
-  `--allow-controller-start`. Nothing is submitted. A repeat answers the same
-  and submits nothing, until a person starts a controller. (For a job that
-  no invocation saw ended, that holds until its time limit has passed since
-  it was recorded. From then on it is a job that may have run to its limit,
-  and at most one new job follows it.) The message is "controller job 5151
-  ended (FAILED) without having been seen serving; `cluster ensure` and
-  `cluster connect` submit no job to replace it, and a person starts the next
-  one with `cluster controller start` [controller: ended before serving (5151
+  `nextAction`, with `--allow-controller-start` or without it. It does not
+  ask for that flag. Nothing is submitted. A repeat answers the same and
+  submits nothing, until a person starts a controller. (For a job that no
+  invocation saw ended, that holds until its time limit has passed since it
+  was recorded. From then on it is a job that may have run to its limit, and
+  at most one new job follows it.) The message is "controller job 5151 ended
+  (FAILED) without having been seen serving; `cluster ensure` and `cluster
+  connect` submit no job to replace it, and a person starts the next one
+  with `cluster controller start` [controller: ended before serving (5151
   FAILED)]", or, for a job the queue does not show and no invocation saw
   ended, "the queue does not show controller job 5151, which was never seen
-  serving, and which is not known to have run to its time limit; …". The
-  operation record keeps the code and the repair, and records the step as
-  skipped.
-- **The repair is a person's step.** The exit code is 70 and not 10, which is
-  kept for the SSH sign-in and for a credential, so the repair says it in
-  words: a caller with nobody to ask stops here and reports the answer. A
-  person reads what the job wrote with `cluster controller logs --site <id>`,
+  serving, and too little time has passed for it to have run to its time
+  limit; …". The operation record keeps the code and the repair, and records
+  the step as skipped.
+- **A step that comes before the controller is answered first.** `ensure`
+  takes the steps in order, and a push or a bootstrap may be the correction,
+  so this answer is given once those steps are done. Where a push or a
+  bootstrap lacks its flag the answer is `needsApproval`, 11, for that step,
+  and where a step fails (a validation, say) it is that step's failure,
+  under its own code. The message of an answer for an earlier step ends
+  "; behind that step, controller job 5151 ended (FAILED) without having
+  been seen serving; …", so taking that step is not mistaken for all that
+  remains.
+- **The repair is a person's decision.** The exit code is 70 and not 10,
+  which is kept for the SSH sign-in and for a credential, so the repair says
+  it in words, and says it about the person and the agent and not as steps
+  for whoever reads it: an agent stops here, and shows the person this
+  answer and what `cluster controller logs --site <id>` prints. The person
   corrects the cause on the site or in the site profile, and starts a
   controller with `cluster controller start --site <id>`. That verb submits
   one job because it was typed, whatever the last job did, and its answer
   says which job the new one replaces. `ensure` then goes on from the job
-  that is queued or running. Where a controller for the site is already
-  running that these records do not name (one started by hand, or by the Mac
-  app), record it with `cluster controller adopt --site <id> --job-id <id>`
-  instead, and start none.
+  that is queued or running. Where the queue does not show the job, no
+  cause is known yet, and the repair says to find out first how the job
+  ended (the site's accounting, or the files the job wrote). Where a
+  controller for the site is already running that these records do not name
+  (one started by hand, or by the Mac app), the person records it with
+  `cluster controller adopt --site <id> --job-id <id>` instead, and starts
+  none.
+- **Where the cause is.** A controller job writes its log to
+  `runs/steerlab-serverd.<job>.out` under the workspace root, and its error
+  stream to `steerlab-serverd.<job>.err` beside it. What stops a job at
+  startup is written to the error stream: an environment file that is not
+  found, a server profile that does not match, a token that is not
+  exported, a shell error, a server that does not start. For such a job the
+  log holds one line or none. `cluster controller logs` reads the end of
+  both files (0.9.25; before it, the log alone).
 - **Where else it shows.** The `controller` layer reads "ended before serving
   (5151 FAILED)" or "ended before serving (5151 not in the queue)". In a plan
   the `controllerStart` step has the gating label `withheld` and no
-  permission flag. Where a plan up to the target has that step, wherever it
-  stands among the steps that remain, `cluster plan` answers `failed`, 70,
-  with the same code and repair, and `cluster status` (with `--refresh` or
-  without) and `cluster diagnose` answer `failed`, 70, with no `error` and
-  the next action `cluster controller logs`. `cluster controller status`
-  answers `failed`, 70, with the same next action. `ensure` itself takes the
-  steps that come before the controller (a push or a bootstrap may be the
-  correction), and stops at the controller.
+  permission flag. `cluster plan`, `cluster status`, and `cluster diagnose`
+  say of a site what `ensure` would: where the step is the plan's next one,
+  `cluster plan` answers `failed`, 70, with the same code and repair, and
+  `cluster status` and `cluster diagnose` answer `failed`, 70, with no
+  `error` and the next action `cluster controller logs`. Where a validation
+  that the verb did not run stands in front of the step (`plan`, and
+  `status` without `--refresh`, run none), the answer is the same one, and
+  its message ends "; `cluster ensure` validates the site profile first, and
+  gives this answer where that passes". Where another step stands in front
+  (a push, a bootstrap, a validation that failed), the answer is that
+  step's, with the "; behind that step, …" ending. `cluster controller
+  status` answers `failed`, 70, with the next action `cluster controller
+  logs`.
 - **Jobs that are started again as before**, where the caller passes
   `--allow-controller-start`:
   - one that served and then ended, however it ended;
-  - one that the queue shows, or that an invocation on this Mac saw, as
-    ended from outside the job: at its time limit (`TIMEOUT`), cancelled,
-    preempted, or on a node that failed (`CANCELLED`, `PREEMPTED`,
-    `NODE_FAIL`, `BOOT_FAIL`, `DEADLINE`);
-  - one that `cluster controller stop` ended from this Mac. The stop counts
-    where the queue showed the job queued or running just before it. A stop
-    over a job that had already ended says that it ended nothing, and
-    changes nothing here;
+  - one that the queue shows, or that an `ensure`, a `connect`, or a
+    `controller stop` on this Mac saw, as ended from outside the job: at its
+    time limit (`TIMEOUT`, `DEADLINE`), cancelled (`CANCELLED`), preempted
+    (`PREEMPTED`), or on a node that failed (`NODE_FAIL`, `BOOT_FAIL`).
+    Where the queue has forgotten such a job and none of those three saw
+    how it ended, it reads as the third case of *Which job*, above;
+  - one that `cluster controller stop` ended from this Mac ("What a stop
+    records", below);
   - one that no invocation saw ended, once its time limit has passed since
     it was recorded;
   - one that a record written before 0.9.25 first named. Those records do
     not say whether a job served or was stopped.
 
-  A job that something outside it ends at startup, every time (a site policy
-  that cancels it, say), is therefore still followed by a new job on each
-  repeat that passes the flag. `ensure` does not tell that from a job a
-  person cancelled.
+  Two kinds of job are therefore still followed by a new job on each repeat
+  that passes the flag: one that something outside it ends at startup, every
+  time (a site policy that cancels it, say), which `ensure` does not tell
+  from a job a person cancelled, and one that serves, is seen serving, and
+  then ends, every time. A site whose controller time limit is short also
+  gets at most one new job per limit from a caller that repeats for that
+  long over a job nobody saw end.
+- **What a stop records.** `cluster controller stop` reads the queue before
+  it runs `scancel`, because `scancel` exits with zero for a job that has
+  already ended. A job the queue shows as queued, running, suspended, or
+  held was there to end: the stop is recorded, and `ensure` may start the
+  next job. A job the queue shows as ended is answered "controller job 5151
+  had already ended (FAILED) before the stop; nothing was cancelled", and
+  how it ended is recorded, which for `FAILED`, `OUT_OF_MEMORY`, and
+  `COMPLETED` keeps `ensure` from starting another. A job the queue does not
+  show is answered "the queue did not show controller job 5151 before the
+  stop; nothing was cancelled". Where the queue could not be read before the
+  stop, or showed the job as `COMPLETING` (a job that is already ending,
+  which is how one that ended on its own looks for a moment), the queue is
+  read once more after the stop: an end state it shows then is recorded, a
+  job it shows still queued or running after an unreadable first reading
+  was there to end, and where it says neither, the answer says that the
+  records do not say that the stop ended the job. For such a job that was
+  never seen serving, `ensure` submits nothing, and `cluster controller
+  start` starts the next one.
 - **What the records do not know.** Only the command line on this Mac writes
   them, and only `ensure`, `connect`, and `controller adopt` see a server
-  answer. These jobs read as never seen serving, and where one of them ends
-  on its own before its time limit, the answer is this failure until
-  `cluster controller start` starts the next one:
+  answer. These jobs read as never seen serving, and where the queue shows
+  one of them ended on its own, or forgets it before its time limit has
+  passed since it was recorded, the answer is this failure until `cluster
+  controller start` starts the next one:
   - a job that served while no `ensure` or `connect` ran here (one that only
     the Mac app connected to, say);
   - a job that `ensure` only ever took as far as `--target
     controller-running`, which opens no forward and so reaches no server;
   - a job that was adopted before a forward existed, and that no `ensure` or
-    `connect` reached afterwards;
+    `connect` reached afterwards. An adopted job is also dated from its
+    adoption, and not from its start, so one that ran to its limit soon
+    after being adopted is not taken to have done so;
   - a job whose server answered HTTP 401. That answer does not say whose
-    server it was, so it is not counted.
+    server it was, so it is not counted;
+  - a job that something outside it ended (cancelled on the site, preempted,
+    lost with its node) while no `ensure`, `connect`, or `controller stop`
+    on this Mac was looking, once the queue has forgotten it.
 
 **The Mac app's forward.** The app and the command line each open a forward
 for an SSH site, and each adopts the other's when a SteerLab server answers
@@ -3748,7 +3805,9 @@ optionals: `operationID`, `siteID`, `siteName`, `target`, `step`,
 `serverBuild`, `schedulerJobID`, `schedulerState`, `layers`, `plan`, `blockers`,
 `advisories`, `advisoryDetails`, `sites`, `command`, `planHash`,
 `planTranscript`, `environmentFile`, `bootstrapSteps`, `logPath`, `logLines`,
-`logLineCount`, `logTruncated`, `outputPath`, `operations`, `preview`, `error`.
+`logLineCount`, `logTruncated`, `errorLogPath`, `errorLogLines`,
+`errorLogLineCount`, `errorLogTruncated`, `outputPath`, `operations`,
+`preview`, `error`.
 
 `environmentFile` (from `bootstrap plan`, `bootstrap apply`, `bootstrap
 status`, `status`, `diagnose`, `plan`, and `ensure`) is the environment file
@@ -3834,6 +3893,16 @@ last 200. `logTruncated` is `true` when the log holds lines before them, and
 `false` when these are the whole log. A line counts as the log's only where
 it came back with the prefix the site puts on each of the log's lines, so a
 line from `ssh` or from a login script is never one of them.
+
+`errorLogLines`, `errorLogLineCount`, and `errorLogTruncated` (from `cluster
+controller logs` only, 0.9.25) are the same three for the job's error file at
+`errorLogPath`, which stands beside the log. A controller job writes what
+stops it at startup to that file, so for a job that ended before serving the
+cause is in `errorLogLines`, and `logLines` holds one line or none. An empty
+file is an empty array and a count of zero. The three are absent where the
+file could not be read, and all four are absent with `--follow`. `cluster
+diagnose` carries `errorLogPath` beside `logPath` for the recorded job, and
+reads neither file.
 
 `planTranscript` (from `cluster bootstrap plan` only) is the dry run that
 `planHash` approves, one string per line: the materialization line, the exact
@@ -3970,10 +4039,13 @@ where it is another act, which the line under it names.
   `controllerEndedBeforeServing` and submits nothing, on each repeat, until a
   person starts a controller. Before, a loop that passed the flag on every
   round submitted one more job on each round for as long as each job died at
-  startup. The repair is a person's step, and an agent with nobody to ask
-  stops and reports it: read the job's output with `controller logs`, correct
-  the cause, and start the next controller with `controller start` (§3.9.1,
-  "A controller job that ended before serving").
+  startup. Starting the next controller is a person's decision: an agent
+  stops, and shows the person the answer and what `controller logs` prints
+  (the end of the job's log and of its error file, where a startup failure
+  is written). The person corrects the cause and starts the next controller
+  with `controller start` (§3.9.1, "A controller job that ended before
+  serving"). A push or a bootstrap that lacks its flag is still answered
+  first, with exit 11.
 - **A failed scheduler *query* is `degraded`, not `absent`.** An unproven death
   never licenses a resubmit, so `controller start` refuses in that state.
 - **`bootstrap apply` needs the hash from *this* plan.** Any site, payload,

@@ -3131,6 +3131,55 @@ public struct ClusterProvisioningOperations: Sendable {
     /// itself says a new one would end the same way.
     static let endedOnItsOwnStates: Set<String> = ["FAILED", "OUT_OF_MEMORY", "COMPLETED"]
 
+    /// The scheduler's words for a job that has ended, however it ended. Any
+    /// other word the queue shows is of a job that is still there: queued,
+    /// running, suspended, held, or on its way out (`COMPLETING`).
+    static let endStates: Set<String> = [
+        "BOOT_FAIL", "CANCELLED", "COMPLETED", "DEADLINE", "FAILED", "NODE_FAIL",
+        "OUT_OF_MEMORY", "PREEMPTED", "REVOKED", "TIMEOUT",
+    ]
+
+    /// What the queue shows of a controller job, as `cluster controller
+    /// stop` needs it: whether the job is there for a stop to end.
+    public enum ControllerQueueReading: Sendable, Equatable {
+        /// The job is there to end: queued, running, suspended, or held.
+        case live(state: String)
+        /// `COMPLETING`: the job is already on its way out, and how it ended
+        /// is not shown until it has gone. A stop does not end such a job.
+        case ending
+        /// The job has ended, and this is the scheduler's word for how.
+        case ended(state: String)
+        /// The queue answered, and does not show the job.
+        case absent
+        /// The queue could not be read.
+        case unread
+        /// The site has no controller job.
+        case notApplicable
+    }
+
+    /// What one probe of the queue says of a job, for a stop.
+    static func queueReading(_ probe: ControllerJobProbe) -> ControllerQueueReading {
+        switch probe {
+        case .state(let state, _):
+            if state == "COMPLETING" { return .ending }
+            return endStates.contains(state) ? .ended(state: state) : .live(state: state)
+        case .absent: return .absent
+        case .unavailable: return .unread
+        }
+    }
+
+    /// Read the queue once for a controller job, for a stop.
+    public func controllerQueueReading(
+        site: ClusterSiteProfile, configuration: ClusterProvisioningConfiguration,
+        jobID: String
+    ) async -> ControllerQueueReading {
+        guard site.topology == .daemonInJob, site.isSSHTransport else {
+            return .notApplicable
+        }
+        return Self.queueReading(
+            await controllerProbe(site: site, configuration: configuration, jobID: jobID))
+    }
+
     /// The scheduler's answer about the recorded controller job, in light of
     /// what this Mac's records say of that job's life.
     ///

@@ -830,17 +830,40 @@ public struct ClusterLifecyclePlan: Sendable, Equatable {
     /// the ladder order, so this is also "the lowest layer that is not up".
     public var next: ClusterLifecycleTransition? { remaining.first }
 
-    /// The step this plan has that `cluster ensure` withholds, wherever it
-    /// stands among the steps that remain: the target cannot be reached by
-    /// `ensure`, whatever comes before that step. Nil where the site is
-    /// blocked or the SSH sign-in comes first, because the site was then
-    /// not read far enough to say.
+    /// The step this plan has that `cluster ensure` withholds, where `ensure`
+    /// would give that answer of this plan: the step is the plan's next one,
+    /// or the one step before it is a validation that has not been run.
+    /// `ensure` runs that validation on its way, and where it passes, the
+    /// step is the next one. Nil where the site is blocked.
     ///
     /// The verbs that only report (`plan`, `status`, `diagnose`) answer by
-    /// this. `ensure` takes the steps before it, which may be the
-    /// correction (a push, a bootstrap), and stops at the step itself.
-    public var withheld: ClusterLifecycleTransition? {
-        guard blockers.isEmpty, next?.gating.requiresHumanAuthentication != true
+    /// this, so that they say of a site what `ensure` would. Where another
+    /// step stands first (a push or a bootstrap that lacks its flag, a
+    /// validation that failed, the SSH sign-in), `ensure` answers for that
+    /// step, and so do they: see `withheldBehindOtherSteps`.
+    public func withheld(
+        validation: ClusterProfileValidationObservation
+    ) -> ClusterLifecycleTransition? {
+        guard blockers.isEmpty else { return nil }
+        var steps = remaining[...]
+        if validation == .notRun, steps.first?.step == .validate {
+            steps = steps.dropFirst()
+        }
+        guard let step = steps.first, step.gating.isWithheld else { return nil }
+        return step
+    }
+
+    /// A step `cluster ensure` withholds that stands behind a step `ensure`
+    /// answers for first. The answer is that first step's, and its message
+    /// names this one too: taking the first step does not bring the target
+    /// within `ensure`'s reach. Nil where the site is blocked or the SSH
+    /// sign-in comes first, because the site was then not read far enough
+    /// to say.
+    public func withheldBehindOtherSteps(
+        validation: ClusterProfileValidationObservation
+    ) -> ClusterLifecycleTransition? {
+        guard blockers.isEmpty, next?.gating.requiresHumanAuthentication != true,
+            withheld(validation: validation) == nil
         else { return nil }
         return remaining.first { $0.gating.isWithheld }
     }

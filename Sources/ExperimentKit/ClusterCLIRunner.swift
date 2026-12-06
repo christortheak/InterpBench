@@ -635,18 +635,27 @@ public struct ClusterCLIRunner: Sendable {
         let plan = ClusterLifecyclePlanner.plan(
             site: site.profile, observed: observed, target: invocation.target,
             permissions: permissions)
-        // A step `cluster ensure` withholds is the answer wherever it stands
-        // among the steps that remain. A plain `status` does not run the
-        // validation, so the step is seldom the plan's next one, and the
-        // target cannot be reached by `ensure` either way. `status` and
-        // `status --refresh` then say the same of one site.
-        let withheld = plan.withheld
+        // A step `cluster ensure` withholds is the answer where `ensure`
+        // would give it: the step is the plan's next one, or stands behind a
+        // validation that was not run here (a plain `status` runs none, and
+        // `ensure` runs it on its way). Where another step comes first (a
+        // validation that failed, a push, a bootstrap), the answer is that
+        // step's, as `ensure`'s is, and the message names the withheld step
+        // behind it.
+        let withheld = plan.withheld(validation: observed.profileValidation)
         let state = withheld == nil ? plan.state(permissions: permissions) : .failed
+        var message = state == .ready
+            ? "\(site.displayName) is \(invocation.target.cliName)"
+            : ((withheld ?? plan.next)?.reason ?? "work remains")
+        if let withheld, plan.next?.step != withheld.step {
+            message += ClusterLifecycleCoordinator.afterAValidationThatHasNotBeenRun
+        } else if let behind = plan.withheldBehindOtherSteps(
+            validation: observed.profileValidation)
+        {
+            message += ClusterLifecycleCoordinator.behindThatStep(behind)
+        }
         var envelope = self.envelope(
-            invocation, site: site, state: state,
-            message: state == .ready
-                ? "\(site.displayName) is \(invocation.target.cliName)"
-                : ((withheld ?? plan.next)?.reason ?? "work remains"))
+            invocation, site: site, state: state, message: message)
         envelope.attach(observed: observed)
         envelope.attach(plan: plan)
         envelope.step = (withheld ?? plan.next)?.step.rawValue
@@ -668,6 +677,9 @@ public struct ClusterCLIRunner: Sendable {
             envelope.command = authenticationArgv(site.profile)
             if let jobID = observed.controller.jobID {
                 envelope.logPath = ClusterProvisioner.controllerLogHint(
+                    jobID: jobID, site: site.profile)
+                // The file a job that died at startup wrote its cause to.
+                envelope.errorLogPath = ClusterProvisioner.controllerErrorLogHint(
                     jobID: jobID, site: site.profile)
             }
             envelope.operations = operationStore.records(forSite: site.id)
@@ -1461,10 +1473,10 @@ public struct ClusterCLIRunner: Sendable {
     /// once what the job wrote has been read.
     private static let readWhatTheControllerWrote = ClusterCLIEnvelope.NextAction(
         verb: ClusterCLIVerb.controllerLogs.displayName,
-        detail: "read what the job wrote before a new controller is started: "
-            + "`cluster ensure` submits none to replace a job that ended before "
-            + "serving, and `cluster controller start`, which a person types, "
-            + "submits one")
+        detail: "read the end of what the job wrote, to its output file and to its "
+            + "error file, before a new controller is started: `cluster ensure` "
+            + "submits none to replace a job that ended before serving, and "
+            + "`cluster controller start`, which a person types, submits one")
 
     private func controllerLogs(
         _ invocation: ClusterCLIInvocation,
@@ -1528,6 +1540,15 @@ public struct ClusterCLIRunner: Sendable {
         var wasRead = true
         // What the command said, where it did not give the log.
         var said = ""
+        // The job's error file, which stands beside its log. The job script
+        // writes what stops it at startup there, and so do the shell and
+        // the server, so for a job that ended before serving the log holds
+        // a line or none and this file holds the cause. It is read where
+        // the log was, in the same way; a log that is followed is followed
+        // alone.
+        let errorPath = ClusterProvisioner.controllerErrorLogHint(
+            jobID: jobID, site: site.profile)
+        var errorFile: MarkedTail?
         if invocation.follow {
             result = await logStreamer.stream(argv, onLine: emit)
             lines = result.lines
@@ -1535,27 +1556,32 @@ public struct ClusterCLIRunner: Sendable {
             said = Self.lastWords(of: result.lines)
         } else {
             result = await shell.run(argv)
-            let marked = Self.logLines(betweenMarkersIn: result.lines)
-            wasRead = result.succeeded && marked != nil
-            lines = wasRead ? (marked ?? []) : []
-            // `tail` says which file it could not open, between the markers.
-            // Where there are no markers, the command did not run, and what
-            // is there is what `ssh` said.
-            said = Self.lastWords(of: marked ?? [])
-            if said.isEmpty {
-                said = Self.lastWords(
-                    of: result.lines.filter {
-                        $0 != Self.logBeginMarker && $0 != Self.logEndMarker
-                    })
-            }
-            if wasRead, lines.count > limit {
-                // The extra line came back, so there are earlier lines. It
-                // is dropped: the verb carries the last `limit`.
-                truncated = true
-                lines.removeFirst(lines.count - limit)
-            }
+            let log = Self.markedTail(result, limit: limit)
+            wasRead = log.wasRead
+            lines = log.lines
+            truncated = log.truncated
+            said = log.said
             // What is printed is what the envelope carries, line for line.
             for line in lines { emit(line) }
+            if wasRead {
+                let read = Self.markedTail(
+                    await shell.run(
+                        ClusterProvisioner.sshRemoteArgv(
+                            site: site.profile,
+                            remoteWords: [
+                                "sh", "-c",
+                                Self.markedTailCommand(path: errorPath, lines: limit + 1),
+                            ])),
+                    limit: limit)
+                errorFile = read
+                if read.wasRead, !read.lines.isEmpty {
+                    // The two files are printed one after the other, and the
+                    // second under a line that names it, as `tail` names
+                    // each of two files.
+                    emit(Self.errorFileHeading(errorPath))
+                    for line in read.lines { emit(line) }
+                }
+            }
         }
         var message: String
         if wasRead {
@@ -1563,14 +1589,32 @@ public struct ClusterCLIRunner: Sendable {
             if truncated {
                 message += " (the last \(limit); earlier lines are in the file at logPath)"
             }
+            if let errorFile {
+                if !errorFile.wasRead {
+                    message += "; its error file could not be read (exit "
+                        + "\(errorFile.exitCode))"
+                    if !errorFile.said.isEmpty { message += ": \(errorFile.said)" }
+                } else if errorFile.lines.isEmpty {
+                    message += "; its error file is empty"
+                } else {
+                    message += ", and \(errorFile.lines.count) line(s) of its error file"
+                    if errorFile.truncated {
+                        message += " (the last \(limit); earlier lines are in the file "
+                            + "at errorLogPath)"
+                    }
+                }
+            }
         } else {
             // Why, in the command's own words.
             message = "could not read the controller log (exit \(result.exitCode))"
             if !said.isEmpty { message += ": \(said)" }
         }
+        // Both files are the answer. One that could not be read leaves it
+        // short of what was asked for, with the lines of the other.
+        let isWhole = wasRead && (errorFile?.wasRead ?? true)
         var envelope = self.envelope(
             invocation, site: site,
-            state: wasRead ? .ready : .degraded, message: message)
+            state: isWhole ? .ready : .degraded, message: message)
         envelope.schedulerJobID = jobID
         envelope.logPath = path
         envelope.command = argv
@@ -1582,8 +1626,58 @@ public struct ClusterCLIRunner: Sendable {
             envelope.logLineCount = lines.count
             envelope.logTruncated = truncated
         }
-        if !wasRead { envelope.retryAfterSeconds = 15 }
+        if !invocation.follow {
+            envelope.errorLogPath = errorPath
+            if let errorFile, errorFile.wasRead {
+                envelope.errorLogLines = errorFile.lines
+                envelope.errorLogLineCount = errorFile.lines.count
+                envelope.errorLogTruncated = errorFile.truncated
+            }
+        }
+        if !isWhole { envelope.retryAfterSeconds = 15 }
         return envelope
+    }
+
+    /// The line the text output prints above the error file's lines.
+    static func errorFileHeading(_ path: String) -> String { "==> \(path) <==" }
+
+    /// One file's tail, as the marked command gave it.
+    struct MarkedTail {
+        /// Whether what came back is the file: the command ended with zero,
+        /// and both markers are there.
+        var wasRead: Bool
+        /// The file's last lines, oldest first: `limit` of them at most.
+        var lines: [String]
+        /// Whether the file holds lines before those.
+        var truncated: Bool
+        /// What the command said, where it did not give the file.
+        var said: String
+        var exitCode: Int32
+    }
+
+    /// What one run of `markedTailCommand` for `limit + 1` lines gave.
+    static func markedTail(_ result: ClusterShellResult, limit: Int) -> MarkedTail {
+        let marked = logLines(betweenMarkersIn: result.lines)
+        let wasRead = result.succeeded && marked != nil
+        var lines = wasRead ? (marked ?? []) : []
+        // `tail` says which file it could not open, between the markers.
+        // Where there are no markers, the command did not run, and what
+        // is there is what `ssh` said.
+        var said = lastWords(of: marked ?? [])
+        if said.isEmpty {
+            said = lastWords(
+                of: result.lines.filter { $0 != logBeginMarker && $0 != logEndMarker })
+        }
+        var truncated = false
+        if wasRead, lines.count > limit {
+            // The extra line came back, so there are earlier lines. It
+            // is dropped: the verb carries the last `limit`.
+            truncated = true
+            lines.removeFirst(lines.count - limit)
+        }
+        return MarkedTail(
+            wasRead: wasRead, lines: lines, truncated: truncated, said: said,
+            exitCode: result.exitCode)
     }
 
     /// How many lines `controller logs` reads from the end of the log.
@@ -1675,27 +1769,55 @@ public struct ClusterCLIRunner: Sendable {
         // having ended the job only where the job was there to end: one that
         // ended on its own was not stopped by a person, and `cluster ensure`
         // goes on withholding a new job after it.
-        let before = await operations.observeController(
-            site: site.profile, configuration: configuration(invocation, site: site),
-            recordedJobID: jobID, history: nil, daemonHostPresent: false, now: now())
+        let configuration = configuration(invocation, site: site)
+        let before = await operations.controllerQueueReading(
+            site: site.profile, configuration: configuration, jobID: jobID)
         var outcome = await operations.controllerStop(site: site.profile, jobID: jobID)
         var wasThereToEnd = false
-        var endedBefore: String?
+        var endState: String?
         switch before {
-        case .pending, .running:
+        case .live:
+            // Queued, running, suspended, or held: a stop ends such a job.
             wasThereToEnd = true
-        case .failed(_, let state):
-            endedBefore = state
+        case .ended(let state):
+            endState = state
             if outcome.succeeded {
-                outcome.message += "; the queue showed the job as \(state) before the "
-                    + "stop, so the stop ended nothing"
+                outcome.message = "controller job \(jobID) had already ended (\(state)) "
+                    + "before the stop; nothing was cancelled"
             }
         case .absent:
             if outcome.succeeded {
-                outcome.message += "; the queue did not show the job before the stop, "
-                    + "so the stop ended nothing"
+                outcome.message = "the queue did not show controller job \(jobID) "
+                    + "before the stop; nothing was cancelled"
             }
-        case .endedBeforeServing, .unknown, .notApplicable:
+        case .ending, .unread:
+            // The reading before the stop does not say whether the job was
+            // there to end: the queue could not be read, or it showed the
+            // job on its way out, which is how a job that ended on its own
+            // looks for a moment. The queue is read once more, after the
+            // stop, and what it shows then is what is recorded.
+            guard outcome.succeeded else { break }
+            let why = before == .ending
+                ? "the queue showed the job as COMPLETING before the stop, which is "
+                    + "a job that was already ending"
+                : "the queue could not be read before the stop"
+            let after = await operations.controllerQueueReading(
+                site: site.profile, configuration: configuration, jobID: jobID)
+            switch after {
+            case .ended(let state):
+                endState = state
+                outcome.message += "; \(why), and it shows the job as \(state) after it"
+            case .live where before == .unread:
+                // Still there after the stop was sent: it was there to end.
+                wasThereToEnd = true
+            case .live, .ending, .absent, .unread, .notApplicable:
+                outcome.message += "; \(why), and it does not show how the job ended "
+                    + "after it, so these records do not say that the stop ended the "
+                    + "job. Where the job was never seen serving, `cluster ensure` "
+                    + "submits no job to replace it, and `cluster controller start` "
+                    + "starts the next one"
+            }
+        case .notApplicable:
             break
         }
         record(
@@ -1706,8 +1828,9 @@ public struct ClusterCLIRunner: Sendable {
             // A job that was stopped here did not fail: `ensure` may start
             // the next one, where the caller permits it.
             controllerStoppedJobID: outcome.succeeded && wasThereToEnd ? jobID : nil,
-            controllerEndedJobID: endedBefore == nil ? nil : jobID,
-            controllerEndedState: endedBefore,
+            // How the job had ended, where the queue showed that.
+            controllerEndedJobID: endState == nil ? nil : jobID,
+            controllerEndedState: endState,
             transcript: outcome.transcript)
         var envelope = operationEnvelope(
             invocation, site: site, step: .controllerStart,
@@ -2094,6 +2217,8 @@ extension ClusterCLIEnvelope {
         copy.serverBuild = serverBuild.map(redact)
         copy.logPath = logPath.map(redact)
         copy.logLines = logLines.map { $0.map(redact) }
+        copy.errorLogPath = errorLogPath.map(redact)
+        copy.errorLogLines = errorLogLines.map { $0.map(redact) }
         copy.outputPath = outputPath.map(redact)
         copy.command = command.map { $0.map(redact) }
         copy.planTranscript = planTranscript.map { $0.map(redact) }

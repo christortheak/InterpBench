@@ -2479,16 +2479,25 @@ struct ClusterLifecycleCoordinatorTests {
             + "last one recorded did not end before serving. "
         // The job ended on its own, or the queue does not show it. A repeat
         // submits nothing to replace it: a person starts the next controller,
-        // and the repair says that it is a person's step.
+        // and the repair says that it is a person's decision.
+        let afterThat = " After that, `steerlab-cli cluster ensure --site test-cluster "
+            + "--target connected --allow-push --allow-bootstrap "
+            + "--allow-controller-start`, with any other option this invocation was "
+            + "given, goes on from the job that is then queued or running."
         let repair = "Read the `controller` layer first, with `steerlab-cli cluster "
             + "status --site test-cluster`. Where it now shows the job queued or running, "
             + "a repeat goes on from there and submits nothing. Where it does not, the "
             + "job ended before serving, and a repeat submits no controller job to "
-            + "replace it. " + Self.startedByAPerson(job: "5151")
-            + " Then run `steerlab-cli cluster ensure --site test-cluster --target "
-            + "connected --allow-push --allow-bootstrap --allow-controller-start` again, "
-            + "with any other option this invocation was given, which goes on from the "
-            + "job that is then queued or running."
+            + "replace it. " + Self.startedByAPerson(job: "5151") + afterThat
+        // The queue does not show the job at all. The first thing is another
+        // reading, later, and no cause is known for the person to correct.
+        let repairOfAJobTheQueueDoesNotShow = "The queue may only be late in showing "
+            + "the job. Read the `controller` layer again after a minute, with "
+            + "`steerlab-cli cluster status --site test-cluster`. Where it then shows the "
+            + "job queued or running, a repeat goes on from there and submits nothing. "
+            + "Where it still does not show the job, the job ended before serving, and a "
+            + "repeat submits no controller job to replace it. "
+            + Self.startedByAPerson(job: "5151", shown: false) + afterThat
         // The scheduler, or a person, ended the job. A repeat submits another.
         let repairOfAJobThatWasEnded = readFirst + "submits another controller job: "
             + "`steerlab-cli cluster controller logs --site test-cluster` shows what "
@@ -2546,11 +2555,17 @@ struct ClusterLifecycleCoordinatorTests {
             siteReference: "test-cluster", target: .connected, permissions: .allMutations)
         try expectFailedAfterAReportedSuccess(
             absent, gone, step: .controllerStart, code: "controllerStartFailed",
+            // Its own sentence: the plan's reason is about a job found on a
+            // later day (too little time for its limit, a person starts the
+            // next one), and of a job submitted seconds ago the answer says
+            // what is known.
             message: "the controllerStart step ran in this invocation and reported success "
-                + "(controller job 5151), and the plan made after it asks for the same "
-                + "step again: " + Self.notInTheQueue("5151")
-                + "; the queue may not show job 5151 yet",
-            repair: repair)
+                + "(controller job 5151), and the queue has not shown that job at either "
+                + "of two readings since [controller: ended before serving (5151 not in "
+                + "the queue)]; the queue may not show job 5151 yet",
+            repair: repairOfAJobTheQueueDoesNotShow)
+        #expect(!absent.message.contains("time limit"))
+        #expect(!absent.message.contains("a person starts the next one"))
         #expect(await gone.shell.callCount(containing: "&& sbatch ") == 1)
         #expect(await Self.queueReadsAfterTheSubmission(gone) == 2)
         // The words are for a job the queue does not show. One it shows as
@@ -2615,23 +2630,31 @@ struct ClusterLifecycleCoordinatorTests {
 
     /// The middle of both repairs: the step is a person's, and how it is
     /// taken.
-    private static func startedByAPerson(job: String) -> String {
-        "Starting the next controller is a person's step, and a caller with nobody to "
-            + "ask stops here and reports this answer. Read what controller job \(job) "
-            + "wrote, with `steerlab-cli cluster controller logs --site test-cluster`, "
-            + "correct the cause on the site or in the site profile, and start a "
-            + "controller with `steerlab-cli cluster controller start --site "
-            + "test-cluster`, which submits one controller job. Where a controller for "
-            + "this site is already running that these records do not name, record it "
-            + "with `steerlab-cli cluster controller adopt --site test-cluster --job-id "
-            + "<job id>` instead, and start none."
+    private static func startedByAPerson(job: String, shown: Bool = true) -> String {
+        "Starting the next controller is a person's decision. An agent stops here, and "
+            + "shows the person this answer and what `steerlab-cli cluster controller "
+            + "logs --site test-cluster` prints, which is the end of what controller job "
+            + "\(job) wrote to its output file and to its error file. The person "
+            + (shown
+                ? "corrects the cause on the site or in the site profile"
+                : "finds out how the job ended (the site's accounting, or the files the "
+                    + "job wrote), corrects the cause where there is one")
+            + ", and starts a controller with `steerlab-cli cluster controller start "
+            + "--site test-cluster`, which submits one controller job. Where a "
+            + "controller for this site is already running that these records do not "
+            + "name, the person records it with `steerlab-cli cluster controller adopt "
+            + "--site test-cluster --job-id <job id>` instead, and starts none."
     }
 
-    private static func withheldRepair(job: String, again: String) -> String {
-        startedByAPerson(job: job) + " Then run `\(again)`, with any other option this "
-            + "command was given, which goes on from the job that is then queued or "
-            + "running. A repeat before then submits nothing, and answers as this one "
-            + "did."
+    /// `shown`: the queue shows the job, or an earlier record kept how it
+    /// ended. Where neither does, no cause is known yet.
+    private static func withheldRepair(
+        job: String, again: String, shown: Bool = true
+    ) -> String {
+        startedByAPerson(job: job, shown: shown) + " After that, `\(again)`, with any "
+            + "other option this command was given, goes on from the job that is then "
+            + "queued or running. A repeat before then submits nothing, and answers as "
+            + "this one did."
     }
 
     private static let noJobToReplaceIt =
@@ -2645,7 +2668,8 @@ struct ClusterLifecycleCoordinatorTests {
 
     private static func notInTheQueue(_ job: String) -> String {
         "the queue does not show controller job \(job), which was never seen serving, "
-            + "and which is not known to have run to its time limit" + noJobToReplaceIt
+            + "and too little time has passed for it to have run to its time limit"
+            + noJobToReplaceIt
             + " [controller: ended before serving (\(job) not in the queue)]"
     }
 
@@ -2654,9 +2678,10 @@ struct ClusterLifecycleCoordinatorTests {
     private func expectWithheld(
         _ result: ClusterLifecycleResult, _ harness: Harness, job: String,
         message: String, again: String = ClusterLifecycleCoordinatorTests.ensureEverything,
-        recorded: Bool = true, sourceLocation: SourceLocation = #_sourceLocation
+        shown: Bool = true, recorded: Bool = true,
+        sourceLocation: SourceLocation = #_sourceLocation
     ) throws {
-        let repair = Self.withheldRepair(job: job, again: again)
+        let repair = Self.withheldRepair(job: job, again: again, shown: shown)
         #expect(result.state == .failed, sourceLocation: sourceLocation)
         #expect(result.exitCode == 70, sourceLocation: sourceLocation)
         #expect(result.step == .controllerStart, sourceLocation: sourceLocation)
@@ -2784,7 +2809,9 @@ struct ClusterLifecycleCoordinatorTests {
             planned, harness, job: "5151",
             message: Self.endedBeforeServing("5151", "FAILED"), recorded: false)
         #expect(planned.plan.next?.gating.isWithheld == true)
-        #expect(planned.plan.withheld?.step == .controllerStart)
+        #expect(
+            planned.plan.withheld(validation: planned.observed.profileValidation)?.step
+                == .controllerStart)
 
         // A target below the controller is not held back by it.
         let validated = try await harness.coordinator.ensure(
@@ -2987,6 +3014,13 @@ struct ClusterLifecycleCoordinatorTests {
                 withheld.message
                     == (item.state.map { Self.endedBeforeServing("4242", $0) }
                         ?? Self.notInTheQueue("4242")),
+                "\(item.name)")
+            // The repair names a cause to correct only where one is known.
+            #expect(
+                withheld.failure?.repairAction
+                    == Self.withheldRepair(
+                        job: "4242", again: Self.ensureEverything,
+                        shown: item.state != nil),
                 "\(item.name)")
             #expect(
                 await harness.shell.callCount(containing: "&& sbatch ") == 0, "\(item.name)")

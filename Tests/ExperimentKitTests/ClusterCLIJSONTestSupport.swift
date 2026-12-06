@@ -12,7 +12,13 @@ import Testing
 /// A shell whose answers are scripted by a word the command contains. The
 /// rule added last wins, so a test can replace one answer of a healthy site.
 actor ScriptedClusterShell: ClusterShellRunner {
-    private var rules: [(needle: String, result: ClusterShellResult)] = []
+    /// A controller job's error file is there and empty until a test
+    /// scripts it: the tests of `controller logs` that are about the log
+    /// say nothing of the file beside it.
+    private var rules: [(needle: String, result: ClusterShellResult)] = [
+        (controllerErrorFileNeedle,
+            ClusterShellResult(exitCode: 0, lines: controllerLogAnswer([])))
+    ]
     private var calls: [[String]] = []
 
     func on(_ needle: String, exit: Int32 = 0, lines: [String] = []) {
@@ -74,6 +80,12 @@ private struct StubLauncher: ClusterAuthenticationLauncher {
 /// puts on a line of the log, as the marked command prints them. A log that
 /// ends with a newline, as a log does, leaves one empty line with no prefix
 /// before the end marker.
+/// A word only the command that reads a controller job's log holds, and one
+/// only the command that reads its error file holds. Both commands are a
+/// `tail`, so a rule under that word would answer both.
+let controllerLogNeedle = ".out"
+let controllerErrorFileNeedle = ".err"
+
 func controllerLogAnswer(_ log: [String], endsWithNewline: Bool = true) -> [String] {
     ["", ClusterCLIRunner.logBeginMarker]
         + log.map { ClusterCLIRunner.logLinePrefix + $0 }

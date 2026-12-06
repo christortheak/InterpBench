@@ -738,7 +738,7 @@ migration that rewrites frozen bytes.
     controller logs`, because a repeat submits another job. For a controller
     job that ended on its own, or that the queue does not show, a repeat
     submits nothing (the next item), and the repair says that starting the
-    next controller is a person's step, with `cluster controller start`.
+    next controller is a person's decision, with `cluster controller start`.
   - **`ensure` submits no controller job to replace one that ended before
     serving.** A controller job that died at startup was submitted again by
     every repeat of `cluster ensure --allow-controller-start`. One invocation
@@ -747,51 +747,82 @@ migration that rewrites frozen bytes.
     repeats `ensure` until it answers `ready` spent one job on every round.
     `ensure` and `connect` now answer `failed` (exit 70) with
     `controllerEndedBeforeServing`, no `retryAfterSeconds`, and no
-    `nextAction`, with any permission flag or with none, and submit nothing.
-    A repeat answers the same and submits nothing, until a person starts a
-    controller.
+    `nextAction`, with `--allow-controller-start` or without it, and submit
+    nothing. A repeat answers the same and submits nothing, until a person
+    starts a controller. (For a job that nobody saw end, that holds until
+    its time limit has passed since it was recorded.) A step that comes
+    before the controller is still answered first: a push or a bootstrap
+    that lacks its flag is exit 11, a step that fails is that step's
+    failure, and the message of either ends "; behind that step, …" with
+    the controller's sentence.
     - *Which job.* The one that the command line's records on this Mac name
       last, where no `ensure` or `connect` on this Mac saw it running with
       this site's server answering, and one of these holds: the queue shows
       that it ended on its own (`FAILED`, `OUT_OF_MEMORY`, or `COMPLETED`);
-      an invocation on this Mac saw it so before the queue forgot it; or the
-      queue does not show it, nothing is recorded of how it ended, `cluster
-      controller stop` did not end it from this Mac, and its time limit
-      cannot have passed since it was recorded.
-    - *The repair is a person's step*, and says so: a caller with nobody to
-      ask stops and reports the answer. A person reads what the job wrote
-      with `cluster controller logs`, corrects the cause, and starts the
-      next controller with `cluster controller start`. That verb submits one
-      job because it was typed, and its answer now says which job the new
-      one replaces. `ensure` then goes on from that job.
+      an `ensure`, a `connect`, or a `controller stop` on this Mac saw it so
+      before the queue forgot it; or the queue does not show it, nothing is
+      recorded of how it ended, `cluster controller stop` did not end it
+      from this Mac, and its time limit cannot have passed since it was
+      recorded.
+    - *The repair is a person's decision*, and says so about the person and
+      the agent, and not as steps for whoever reads it: an agent stops, and
+      shows the person the answer and what `cluster controller logs`
+      prints. The person corrects the cause, and starts the next controller
+      with `cluster controller start`. That verb submits one job because it
+      was typed, and its answer now says which job the new one replaces.
+      `ensure` then goes on from that job.
+    - *`cluster controller logs` reads the job's error file too.* A
+      controller job writes what stops it at startup (an environment file
+      that is not found, a token that is not exported, a server that does
+      not start) to `steerlab-serverd.<job>.err`, beside its log, and the
+      verb read the log alone, which for such a job holds one line or none.
+      It now reads the end of both. `--json` carries the error file's lines
+      as `errorLogLines`, with `errorLogPath`, `errorLogLineCount`, and
+      `errorLogTruncated`; the text output prints them after the log's,
+      under a line that names the file. Where the log is read and the error
+      file cannot be, the answer is `degraded` (exit 13) with the log's
+      lines. `--follow` follows the log alone.
     - *Started again as before*, with `--allow-controller-start`: a job that
-      served and then ended; one that ended at its time limit, was
-      cancelled, was preempted, or lost its node; one that `cluster
-      controller stop` ended from this Mac; one that may have run to its
-      time limit; and one that a record written before this release first
-      named. A job that something outside it ends at startup on every
-      attempt is therefore still followed by a new job on each repeat.
-    - *`cluster controller stop` reads the queue before it stops a job.* A
-      stop over a job that had already ended says that it ended nothing,
-      and does not make `ensure` start another.
+      served and then ended; one that the queue shows, or that an `ensure`,
+      a `connect`, or a `controller stop` on this Mac saw, ended at its time
+      limit, cancelled, preempted, or on a node that failed; one that
+      `cluster controller stop` ended from this Mac; one that may have run
+      to its time limit; and one that a record written before this release
+      first named. A job that something outside it ends at startup on every
+      attempt is therefore still followed by a new job on each repeat, and
+      so is one that serves, is seen serving, and then ends, every time.
+    - *`cluster controller stop` reads the queue before it stops a job*,
+      because `scancel` exits with zero for a job that has already ended.
+      A job that was queued, running, suspended, or held is recorded as
+      stopped here. A stop over a job that had already ended answers
+      "controller job <job> had already ended (<state>) before the stop;
+      nothing was cancelled", records how it ended, and does not make
+      `ensure` start another after a job that ended on its own. Where the
+      queue could not be read, or showed the job as `COMPLETING`, it is read
+      once more after the stop, and where neither reading says how the job
+      ended, the answer says that nothing was recorded of the stop.
     - *Where else it shows.* The `controller` layer reads "ended before
       serving (<job> <state>)", or "ended before serving (<job> not in the
       queue)". In a plan the `controllerStart` step has the gating label
-      `withheld` and asks for no permission flag. Where a plan up to the
-      target has that step, `cluster plan` answers `failed` (exit 70) with
+      `withheld` and asks for no permission flag. `cluster plan`, `cluster
+      status`, and `cluster diagnose` say of a site what `ensure` would.
+      Where that step is the plan's next one, or stands behind a validation
+      the verb did not run, `cluster plan` answers `failed` (exit 70) with
       the same code and repair, and `cluster status` and `cluster diagnose`
       answer `failed` (exit 70) with the next action `cluster controller
-      logs`. Before, the three answered by the plan's next step alone.
-      `cluster controller status` answers `failed` (exit 70) for such a
-      job, with the same next action; for one that the queue no longer
-      shows it answered `planned` (exit 0), with the next action `cluster
-      controller start`.
+      logs`. Where another step comes first, they answer for that step, as
+      before, and name the controller behind it. `cluster controller
+      status` answers `failed` (exit 70) for such a job, with the same next
+      action; for one that the queue no longer shows it answered `planned`
+      (exit 0), with the next action `cluster controller start`.
     - *What the records do not know.* Only the command line on this Mac
       records that a job was seen serving. A job that served while no
-      `ensure` or `connect` ran here, and that then ended on its own before
-      its time limit, reads as never seen serving, and the answer is this
-      failure until `cluster controller start` starts the next one. The
-      reference lists the other such cases (§3.9.1).
+      `ensure` or `connect` ran here reads as never seen serving, and where
+      the queue shows it ended on its own, or forgets it before its time
+      limit has passed, the answer is this failure until `cluster
+      controller start` starts the next one. So does a job that was ended
+      from outside while nothing on this Mac was looking, once the queue
+      has forgotten it. The reference lists the other such cases (§3.9.1).
   - **An endpoint that answers as something else is a failure.** At the
     registration, an answer that is not the engine's description of itself,
     and that waiting does not change, answers `failed` (exit 70) with
@@ -949,12 +980,17 @@ migration that rewrites frozen bytes.
     loop that passes `--allow-controller-start` on every round gets `failed`
     (70) with `controllerEndedBeforeServing` once the job it submitted has
     ended before serving, where every round used to submit another job. It
-    must stop there: the repair is a person's step, and an agent that has
-    nobody to ask reports the answer and starts no controller itself. The
-    messages of `cluster push`, `cluster controller start`, `cluster
-    controller stop`, `cluster bootstrap plan`, and `cluster bootstrap
-    apply` continue after the words they had, so match their beginning, or
-    match `error.code`. For the outcomes above that are not failures, the two
+    must stop there: starting the next controller is a person's decision,
+    and an agent shows the person the answer and starts no controller
+    itself. The messages of `cluster push`, `cluster controller start`,
+    `cluster controller stop`, `cluster bootstrap plan`, and `cluster
+    bootstrap apply` continue after the words they had, so match their
+    beginning, or match `error.code`. (`cluster controller stop` over a job
+    that had already ended, or that the queue did not show, does not begin
+    "cancelled controller job": nothing was cancelled, and it says so.)
+    `cluster controller logs` ends its message with what it read of the
+    error file, and answers `degraded` (exit 13) where it read the log and
+    not the error file. For the outcomes above that are not failures, the two
     commands exit 10 or 13 where they exited 0 with `planned`. Exit 10 at the
     `registerConnection` step has no `retryAfterSeconds`, and a repeat
     answers the same until a person has saved the token: a loop must stop

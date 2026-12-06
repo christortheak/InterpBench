@@ -256,7 +256,7 @@ public enum ClusterCLIVerb: String, CaseIterable, Sendable, Equatable {
         case .validate: "Run the remote engine's own profile validation."
         case .controllerStart: "Submit the controller job, then return."
         case .controllerStatus: "Report the controller job's scheduler state and log path."
-        case .controllerLogs: "Read the tail of the controller job's log."
+        case .controllerLogs: "Read the tail of the controller job's log and of its error file."
         case .controllerStop: "Cancel the recorded controller job."
         case .controllerAdopt: "Record a hand-started controller after verifying it."
         case .tunnelOpen: "Install or adopt the local forward to the controller."

@@ -227,6 +227,15 @@ public struct ClusterCLIEnvelope: Encodable, Sendable, Equatable {
     /// not inferred from a full count: the verb reads one line more than it
     /// carries, and this is true only when that line came back.
     public var logTruncated: Bool?
+    /// `cluster controller logs`: the job's error file, which stands beside
+    /// its log, and the lines read from it, as `logLines` are read from the
+    /// log. A controller job writes what stops it at startup to this file,
+    /// and not to the log, so for a job that ended before serving the cause
+    /// is here.
+    public var errorLogPath: String?
+    public var errorLogLines: [String]?
+    public var errorLogLineCount: Int?
+    public var errorLogTruncated: Bool?
     /// A file this verb wrote locally (`sites export`).
     public var outputPath: String?
     public var operations: [Operation]?
@@ -565,6 +574,9 @@ public enum ClusterCLIRenderer {
         }
         if let logPath = envelope.logPath {
             lines.append("  log: \(logPath)")
+        }
+        if let errorLogPath = envelope.errorLogPath {
+            lines.append("  error log: \(errorLogPath)")
         }
         if let outputPath = envelope.outputPath {
             lines.append("  wrote \(outputPath)")
