@@ -411,7 +411,8 @@ public actor ClusterLifecycleCoordinator {
                 record.controllerEndedJobID = jobID
                 record.controllerEndedState = state
             }
-        case .absent, .pending, .running, .endedBeforeServing, .unknown, .notApplicable:
+        case .absent, .pending, .running, .present, .endedBeforeServing, .unknown,
+            .notApplicable:
             break
         }
         record.lastDaemonHost = observed.daemonHost.host
@@ -827,7 +828,8 @@ public actor ClusterLifecycleCoordinator {
     ) -> Bool {
         switch controller {
         case .absent, .endedBeforeServing(_, nil): true
-        case .endedBeforeServing, .pending, .running, .failed, .unknown, .notApplicable:
+        case .endedBeforeServing, .pending, .running, .present, .failed, .unknown,
+            .notApplicable:
             false
         }
     }

@@ -3223,6 +3223,7 @@ struct ClusterProvisioningOperationsTests {
                 == .current(host: "c4-12"))
         for controller: ClusterControllerObservation in [
             .absent, .pending(jobID: "1", reason: "Resources"),
+            .present(jobID: "1", state: "SUSPENDED"),
             .failed(jobID: "1", state: "TIMEOUT"), .unknown(reason: "probe failed"),
             .endedBeforeServing(jobID: "1", state: "FAILED"),
             .endedBeforeServing(jobID: "1", state: nil),

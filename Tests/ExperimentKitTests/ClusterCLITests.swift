@@ -3378,13 +3378,96 @@ struct ClusterCLIRunnerTests {
             await scriptHealthySite(harness, controllerState: state)
             await harness.shell.on("serverd.host", exit: 1)
             try seedControllerJob(harness)
-            // Without the permission the invocation only looks.
+            // Without the permission the invocation only looks. A job that
+            // ended is a start that lacks its flag, and one that is
+            // suspended is a wait.
             let looked = await harness.runner.run(invocation(harness, .ensure))
-            #expect(looked.exitCode == 11, "\(state)")
+            #expect(looked.exitCode == (recorded == nil ? 12 : 11), "\(state)")
             let history = try #require(
                 harness.operationStore.lastController(forSite: "test-cluster"))
             #expect(history.lastSeenEndState == recorded, "\(state)")
         }
+    }
+
+    /// A job the queue shows under a word that is not an end is still
+    /// there: suspended, stopped, requeued, being resized, staging out, or
+    /// under a word this build does not know. It was read as a job that had
+    /// failed, and `ensure` with `--allow-controller-start` submitted a
+    /// second controller beside it. Nothing is submitted beside it, by
+    /// `ensure` or by `cluster controller start`, and the answer is a wait.
+    @Test func aJobTheQueueShowsUnderAWordThatIsNotAnEndGetsNoSecondController()
+        async throws
+    {
+        let words = [
+            "SUSPENDED", "STOPPED", "REQUEUED", "REQUEUE_HOLD", "REQUEUE_FED", "RESIZING",
+            "SIGNALING", "SPECIAL_EXIT", "RESV_DEL_HOLD", "STAGE_OUT", "A_WORD_FROM_LATER",
+        ]
+        for (index, word) in words.enumerated() {
+            let harness = try makeHarness("present-\(index)")
+            await scriptHealthySite(harness, controllerState: "\(word)|None")
+            await harness.shell.on("serverd.host", exit: 1)
+            await harness.shell.on(
+                "&& sbatch ", exit: 0, lines: ["Submitted batch job 5151"])
+            try seedControllerJob(harness)
+            let sentence = "the queue shows controller job 4242 as \(word), which is not "
+                + "an end: the job is still there, so no controller is submitted beside "
+                + "it. This is a wait, not a failure; `cluster controller stop` ends the "
+                + "job where a new one is wanted [controller: in the queue (4242 \(word))]"
+            // With every permission, and with none: it is a wait, and not a
+            // step that lacks its flag.
+            for permissions in [ClusterLifecyclePermissions.allMutations, []] {
+                let waiting = await harness.runner.run(
+                    invocation(harness, .ensure, permissions: permissions))
+                #expect(waiting.exitCode == 12, "\(word)")
+                #expect(
+                    waiting.envelope.state == ClusterLifecycleState.pending.rawValue,
+                    "\(word)")
+                #expect(waiting.envelope.step == "controllerWait", "\(word)")
+                #expect(waiting.envelope.error == nil, "\(word)")
+                #expect(waiting.envelope.message == sentence, "\(word)")
+                #expect(waiting.envelope.schedulerJobID == "4242", "\(word)")
+                #expect(waiting.envelope.schedulerState == word, "\(word)")
+                #expect(waiting.envelope.retryAfterSeconds == 30, "\(word)")
+                #expect(!waiting.envelope.changed, "\(word)")
+            }
+            // The verb that submits because it was typed submits none
+            // either: the job is there.
+            let started = await harness.runner.run(
+                invocation(harness, .controllerStart, permissions: .allMutations))
+            #expect(started.exitCode == 12, "\(word)")
+            #expect(
+                started.envelope.message
+                    == "controller job 4242 is already \(word) — not submitting a second",
+                "\(word)")
+            #expect(started.envelope.schedulerJobID == "4242", "\(word)")
+            #expect(started.envelope.schedulerState == word, "\(word)")
+            #expect(started.envelope.retryAfterSeconds == 30, "\(word)")
+            let status = await harness.runner.run(invocation(harness, .controllerStatus))
+            #expect(status.exitCode == 12, "\(word)")
+            #expect(status.envelope.schedulerState == word, "\(word)")
+            #expect(
+                status.envelope.layers?.first?.state == "in the queue (4242 \(word))",
+                "\(word)")
+            #expect(await harness.shell.callCount(containing: "&& sbatch ") == 0, "\(word)")
+        }
+
+        // A word that is an end is a job that has gone, as before: with the
+        // flag, the next one is submitted.
+        let ended = try makeHarness("present-ended")
+        await scriptHealthySite(ended)
+        await ended.shell.on("serverd.host", exit: 1)
+        await ended.shell.on("squeue") { earlier in
+            let submitted = earlier.contains { $0.contains("&& sbatch ") }
+            return ClusterShellResult(
+                exitCode: 0, lines: [submitted ? "PENDING|Resources" : "TIMEOUT|TimeLimit"])
+        }
+        await ended.shell.on("&& sbatch ", exit: 0, lines: ["Submitted batch job 5151"])
+        try seedControllerJob(ended)
+        let onward = await ended.runner.run(
+            invocation(ended, .ensure, permissions: .allMutations))
+        #expect(onward.exitCode == 12)
+        #expect(onward.envelope.schedulerJobID == "5151")
+        #expect(await ended.shell.callCount(containing: "&& sbatch ") == 1)
     }
 
     /// Records that a build before this one wrote say nothing of whether a

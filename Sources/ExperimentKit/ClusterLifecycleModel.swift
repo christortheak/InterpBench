@@ -375,10 +375,19 @@ public enum ClusterProfileValidationObservation: Sendable, Equatable {
 /// ensure` would spend one job on every repeat. So `ensure` submits nothing
 /// over it, and a person starts the next one with `cluster controller start`
 /// (see `ClusterProvisioningOperations.reconciledController`).
+///
+/// `present` is a job the queue shows under a word that is neither queued,
+/// running, nor an end: suspended, stopped, requeued, being resized, staging
+/// out, or a word this build does not know. The job has not ended, so it is
+/// not `failed`, which licenses a new controller job. Nothing is submitted
+/// beside it: the planner waits, as for a queued job.
 public enum ClusterControllerObservation: Sendable, Equatable {
     case absent
     case pending(jobID: String, reason: String)
     case running(jobID: String)
+    /// `state` is the scheduler's word, which is not an end.
+    case present(jobID: String, state: String)
+    /// `state` is the scheduler's word for how the job ended.
     case failed(jobID: String, state: String)
     /// `state` is the scheduler's word for how the job ended, or nil where
     /// the queue does not show the job.
@@ -391,6 +400,7 @@ public enum ClusterControllerObservation: Sendable, Equatable {
         case .absent: "absent"
         case .pending(let jobID, _): "pending (\(jobID))"
         case .running(let jobID): "running (\(jobID))"
+        case .present(let jobID, let state): "in the queue (\(jobID) \(state))"
         case .failed(let jobID, let state): "failed (\(jobID) \(state))"
         case .endedBeforeServing(let jobID, let state):
             "ended before serving (\(jobID) \(state ?? "not in the queue"))"
@@ -401,8 +411,8 @@ public enum ClusterControllerObservation: Sendable, Equatable {
 
     public var jobID: String? {
         switch self {
-        case .pending(let id, _), .running(let id), .failed(let id, _),
-            .endedBeforeServing(let id, _):
+        case .pending(let id, _), .running(let id), .present(let id, _),
+            .failed(let id, _), .endedBeforeServing(let id, _):
             id
         case .absent, .unknown, .notApplicable: nil
         }
@@ -412,6 +422,7 @@ public enum ClusterControllerObservation: Sendable, Equatable {
         switch self {
         case .pending: "PENDING"
         case .running: "RUNNING"
+        case .present(_, let state): state
         case .failed(_, let state): state
         case .endedBeforeServing(_, let state): state
         case .absent, .unknown, .notApplicable: nil

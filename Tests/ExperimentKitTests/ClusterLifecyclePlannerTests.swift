@@ -314,6 +314,24 @@ struct ClusterLifecyclePlannerTests {
         #expect(result.state(permissions: .allMutations) == .pending)
     }
 
+    /// A job the queue shows under a word that is not an end is there, and
+    /// the plan is a wait with no start in it, whatever is permitted.
+    @Test func aJobThatIsThereUnderAnotherWordIsAWaitAndNeverAStart() {
+        let site = sshSite()
+        var observed = connectedState(site: site)
+        observed.controller = .present(jobID: "9", state: "SUSPENDED")
+        observed.daemonHost = .stale(host: "c4-12", reason: "not running")
+        for permissions in [ClusterLifecyclePermissions.allMutations, []] {
+            let result = plan(observed, permissions: permissions)
+            #expect(result.next?.step == .controllerWait)
+            #expect(result.next?.gating.isReadOnly == true)
+            #expect(result.next?.gating.requiredPermission == nil)
+            #expect(!result.remaining.map(\.step).contains(.controllerStart))
+            #expect(result.state(permissions: permissions) == .pending)
+            #expect(result.next?.reason.contains("as SUSPENDED, which is not an end") == true)
+        }
+    }
+
     @Test func anUnprovenSchedulerStateNeverLicensesASecondController() {
         let site = sshSite()
         var observed = connectedState(site: site)

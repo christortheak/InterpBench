@@ -3236,7 +3236,8 @@ public struct ClusterProvisioningOperations: Sendable {
                 return scheduler
             }
             return .endedBeforeServing(jobID: recordedJobID, state: nil)
-        case .failed, .pending, .running, .endedBeforeServing, .unknown, .notApplicable:
+        case .failed, .pending, .running, .present, .endedBeforeServing, .unknown,
+            .notApplicable:
             return scheduler
         }
     }
@@ -3266,8 +3267,14 @@ public struct ClusterProvisioningOperations: Sendable {
             return .pending(jobID: recordedJobID, reason: reason)
         case .state(let state, _) where state == "RUNNING" || state == "COMPLETING":
             return .running(jobID: recordedJobID)
-        case .state(let state, _):
+        case .state(let state, _) where Self.endStates.contains(state):
             return .failed(jobID: recordedJobID, state: state)
+        case .state(let state, _):
+            // The queue shows the job, and not as ended: suspended, stopped,
+            // requeued, being resized, staging out, or a word this build
+            // does not know. Read as `failed`, it licensed a new controller
+            // job beside one that is still there.
+            return .present(jobID: recordedJobID, state: state)
         case .absent:
             return .absent
         case .unavailable:
@@ -3338,9 +3345,11 @@ public struct ClusterProvisioningOperations: Sendable {
                 ?? "the scheduler does not know this job — it has left the queue"
         case .unknown(let reason):
             return "the job's state could not be read (\(reason)), so it cannot be verified"
-        case .pending:
+        case .pending, .present:
             // A queued job IS this site's controller-to-be. Recording it is
             // exactly what stops a later `ensure` submitting a second one.
+            // So is one the queue shows under another word that is not an
+            // end (suspended, requeued): it is still there.
             return nil
         case .running:
             break
@@ -3461,6 +3470,11 @@ public struct ClusterProvisioningOperations: Sendable {
                 host: host,
                 reason: "written by an earlier controller job — the current job is "
                     + "still queued")
+        case .present(_, let state):
+            return .stale(
+                host: host,
+                reason: "the queue shows the controller job as \(state), which is "
+                    + "not running")
         case .absent, .failed, .endedBeforeServing:
             return .stale(
                 host: host,

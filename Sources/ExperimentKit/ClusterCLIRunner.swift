@@ -1346,7 +1346,9 @@ public struct ClusterCLIRunner: Sendable {
             daemonHostPresent: await operations.readDaemonHost(site: site.profile) != nil,
             now: now())
         switch existing {
-        case .running(let jobID), .pending(let jobID, _):
+        case .running(let jobID), .pending(let jobID, _), .present(let jobID, _):
+            // A job the queue shows under a word that is not an end
+            // (suspended, requeued) is there too, and gets no second one.
             var envelope = self.envelope(
                 invocation, site: site,
                 state: existing.schedulerState == "RUNNING" ? .ready : .pending,
@@ -1436,7 +1438,7 @@ public struct ClusterCLIRunner: Sendable {
         let state: ClusterLifecycleState
         switch controller {
         case .running, .notApplicable: state = .ready
-        case .pending: state = .pending
+        case .pending, .present: state = .pending
         case .absent: state = .planned
         case .failed, .endedBeforeServing: state = .failed
         case .unknown: state = .degraded

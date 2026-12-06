@@ -792,6 +792,21 @@ migration that rewrites frozen bytes.
       first named. A job that something outside it ends at startup on every
       attempt is therefore still followed by a new job on each repeat, and
       so is one that serves, is seen serving, and then ends, every time.
+    - *A job that is there under another word gets no second controller.*
+      The queue can show a job as `SUSPENDED`, `STOPPED`, `REQUEUED`,
+      `RESIZING`, `STAGE_OUT`, or under another word that is neither queued,
+      running, nor an end. Such a job was read as one that had failed:
+      `ensure` asked for `--allow-controller-start` (exit 11), with the flag
+      it submitted a second controller beside the first, and `cluster
+      controller start` did the same. Now nothing is submitted beside it.
+      `ensure` and `connect` answer `pending` (exit 12) at the
+      `controllerWait` step, with or without the flag, and say that `cluster
+      controller stop` ends the job where a new one is wanted. `cluster
+      controller start` answers `pending` (exit 12) and submits nothing, and
+      `cluster controller status` answers `pending` (exit 12), where it
+      answered `failed` (exit 70). The `controller` layer reads "in the
+      queue (<job> <word>)". A word this build does not know is read the
+      same way, so a new scheduler word never licenses a second controller.
     - *`cluster controller stop` reads the queue before it stops a job*,
       because `scancel` exits with zero for a job that has already ended.
       A job that was queued, running, suspended, or held is recorded as

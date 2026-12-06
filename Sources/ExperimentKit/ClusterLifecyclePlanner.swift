@@ -341,6 +341,22 @@ public enum ClusterLifecyclePlanner {
                     gating: ClusterTransitionGating(
                         isReadOnly: true, isAsynchronous: true))
             ]
+        case .present(let jobID, let state):
+            // The job has not ended, so nothing is submitted beside it, with
+            // any permission. It is a wait, like a queued job: the scheduler
+            // (or whoever suspended or held the job) moves it on, and a
+            // person who wants another controller ends this one first.
+            return [
+                ClusterLifecycleTransition(
+                    step: .controllerWait,
+                    reason: "the queue shows controller job \(jobID) as \(state), "
+                        + "which is not an end: the job is still there, so no "
+                        + "controller is submitted beside it. This is a wait, not a "
+                        + "failure; `cluster controller stop` ends the job where a "
+                        + "new one is wanted",
+                    gating: ClusterTransitionGating(
+                        isReadOnly: true, isAsynchronous: true))
+            ]
         case .absent:
             return [
                 ClusterLifecycleTransition(
