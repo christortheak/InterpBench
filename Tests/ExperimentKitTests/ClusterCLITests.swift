@@ -2829,6 +2829,10 @@ struct ClusterCLIRunnerTests {
         // reports as next, with the withheld step behind it.
         let status = await harness.runner.run(invocation(harness, .status))
         #expect(status.envelope.state != ClusterLifecycleState.failed.rawValue)
+        // Its state is its own: a step to take, where `ensure` and `plan`
+        // answer for the flag they lack.
+        #expect(status.exitCode == 0)
+        #expect(status.envelope.state == ClusterLifecycleState.planned.rawValue)
         #expect(status.envelope.step == "pushCode")
         #expect(status.envelope.message.hasSuffix(behind))
         #expect(status.envelope.nextAction?.verb != "cluster controller logs")
@@ -3290,6 +3294,12 @@ struct ClusterCLIRunnerTests {
             #expect(failed.envelope.message.hasPrefix("scancel exited 1"), "\(name)")
             #expect(!failed.envelope.message.contains("the queue"), "\(name)")
             #expect(!failed.envelope.message.contains("already ended"), "\(name)")
+            // Nothing was changed, and the answer still carries how the job
+            // had ended where the queue showed that.
+            #expect(!failed.envelope.changed, "\(name)")
+            #expect(
+                failed.envelope.schedulerState == (name.hasPrefix("FAILED") ? "FAILED" : nil),
+                "\(name)")
             #expect(await harness.shell.callCount(containing: "squeue") == 1, "\(name)")
             let history = try #require(
                 harness.operationStore.lastController(forSite: "test-cluster"))
@@ -3309,6 +3319,10 @@ struct ClusterCLIRunnerTests {
         #expect(other.exitCode == 0)
         #expect(other.envelope.message == "cancelled controller job 777")
         #expect(other.envelope.schedulerJobID == "777")
+        // The queue showed job 777 running: the stop ended it, and the
+        // answer carries no end state.
+        #expect(other.envelope.changed)
+        #expect(other.envelope.schedulerState == nil)
         #expect(await harness.shell.joinedCalls().contains { $0.hasSuffix("scancel 777") })
         // The records still name 4242 as the site's controller job, and say
         // nothing of a stop of it.

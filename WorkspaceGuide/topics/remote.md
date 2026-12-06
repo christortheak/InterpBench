@@ -391,9 +391,9 @@ ensure` and `cluster connect` answer `failed` (exit `70`) with
 is still answered first: a push or a bootstrap that lacks its flag with exit
 `11`, a step that fails with exit `70` under its own code. Its message names
 the controller behind it.) `cluster plan`, `cluster status`, and `cluster
-diagnose` name the same step with the same sentence, and `cluster controller
-status` answers `failed` for the job too. A new job would most likely end
-the same way, so
+diagnose` say the same of the controller, and `cluster controller status`
+answers `failed` for the job too. A new job would most likely end the same
+way, so
 do not start one yourself: stop, and show the person the answer and what
 `cluster controller logs --site <id>` prints. That verb reads the end of the
 job's log and of its error file, and the error file (`errorLogLines` with

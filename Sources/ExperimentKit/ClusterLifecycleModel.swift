@@ -837,14 +837,16 @@ public struct ClusterLifecyclePlan: Sendable, Equatable {
     /// step is the next one. Nil where the site is blocked.
     ///
     /// The verbs that only report (`plan`, `status`, `diagnose`) answer by
-    /// this, so that they answer for the step `ensure` would, with its
+    /// this, so that they give this answer where `ensure` would, with its
     /// sentence. Where another step stands first (a push or a bootstrap
     /// that lacks its flag, a validation that failed, the SSH sign-in),
     /// `ensure` answers for that step, and so do they: see
     /// `withheldBehindOtherSteps`. The state of such an answer is each
-    /// verb's own: the reporting verbs take no step, so a step in front is
-    /// `planned` for them, where `ensure` answers for a flag it lacks or
-    /// for a step that failed.
+    /// verb's own. `status` and `diagnose` judge with every flag and take
+    /// no step, so a push that lacks its flag under `ensure`, or a
+    /// validation that failed, is `planned` for them: a step to take.
+    /// `plan` judges with the flags it was given, and answers for one it
+    /// lacks as `ensure` does.
     public func withheld(
         validation: ClusterProfileValidationObservation
     ) -> ClusterLifecycleTransition? {

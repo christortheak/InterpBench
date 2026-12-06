@@ -811,15 +811,19 @@ migration that rewrites frozen bytes.
       serving (<job> <state>)", or "ended before serving (<job> not in the
       queue)". In a plan the `controllerStart` step has the gating label
       `withheld` and asks for no permission flag. `cluster plan`, `cluster
-      status`, and `cluster diagnose` answer for the step `ensure` would
-      answer for, with the same sentence.
+      status`, and `cluster diagnose` give this answer where `ensure` would,
+      with the same sentence.
       Where that step is the plan's next one, or stands behind a validation
       the verb did not run, `cluster plan` answers `failed` (exit 70) with
       the same code and repair, and `cluster status` and `cluster diagnose`
       answer `failed` (exit 70) with the next action `cluster controller
       logs`. Where another step comes first, they answer for that step,
       and name the controller behind it. Their state for such a step is
-      `planned` (exit 0), as before, where `ensure` answers 11 or 70.
+      their own, as before, and can differ from `ensure`'s: `cluster
+      status` and `cluster diagnose` judge with every flag and take no
+      step, so a push that lacks its flag, or a validation that failed, is
+      `planned` (exit 0) for them, where `ensure` answers 11 or 70, and
+      `cluster plan` answers 11 for a flag it lacks, as `ensure` does.
       `cluster controller
       status` answers `failed` (exit 70) for such a job, with the same next
       action; for one that the queue no longer shows it answered `planned`
@@ -996,7 +1000,9 @@ migration that rewrites frozen bytes.
     bootstrap apply` continue after the words they had, so match their
     beginning, or match `error.code`. (`cluster controller stop` over a job
     that had already ended, or that the queue did not show, does not begin
-    "cancelled controller job": nothing was cancelled, and it says so.)
+    "cancelled controller job": the first says that nothing was cancelled,
+    and the second that the records do not say that the stop ended the
+    job.)
     `cluster controller logs` ends its message with what it read of the
     error file, and answers `degraded` (exit 13) where it read the log and
     not the error file. For the outcomes above that are not failures, the two

@@ -3578,8 +3578,8 @@ another.
   (5151 FAILED)" or "ended before serving (5151 not in the queue)". In a plan
   the `controllerStart` step has the gating label `withheld` and no
   permission flag. `cluster plan`, `cluster status`, and `cluster diagnose`
-  answer for the step `ensure` would answer for, with the same sentence:
-  where the step is the plan's next one,
+  give this answer where `ensure` would, with the same sentence: where the
+  step is the plan's next one,
   `cluster plan` answers `failed`, 70, with the same code and repair, and
   `cluster status` and `cluster diagnose` answer `failed`, 70, with no
   `error` and the next action `cluster controller logs`. Where a validation
@@ -3589,11 +3589,17 @@ another.
   gives this answer where that passes". Where another step stands in front
   (a push, a bootstrap, a validation that failed), the answer is for that
   step, with the "; behind that step, …" ending. Its state is the reporting
-  verb's own, as before 0.9.25: these verbs take no step, so a step in front
-  is `planned`, exit 0, where `ensure` answers `needsApproval`, 11, for a
-  flag it lacks and `failed`, 70, for a step that failed. `cluster
-  controller status` answers `failed`, 70, with the next action `cluster
-  controller logs`.
+  verb's own, as before 0.9.25, and can differ from `ensure`'s. `cluster
+  status` and `cluster diagnose` judge with every flag and take no step: a
+  push that `ensure` answers `needsApproval`, 11, for want of its flag is
+  `planned`, exit 0, for them, and so is a validation that failed, which
+  `ensure` answers `failed`, 70. For them it is a step to take again.
+  `cluster plan` judges with the flags it was given, and answers
+  `needsApproval`, 11, for a flag it lacks, as `ensure` does. (The three
+  also name the first step that would be taken, so with no environment on
+  the site they name `bootstrapPlan` where `ensure` names `bootstrapApply`.)
+  `cluster controller status` answers `failed`, 70, with the next action
+  `cluster controller logs`.
 - **Jobs that are started again as before**, where the caller passes
   `--allow-controller-start`:
   - one that served and then ended, however it ended;
