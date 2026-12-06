@@ -835,6 +835,12 @@ migration that rewrites frozen bytes.
       ended, the answer says so, and that `ensure` judges the job by what
       the queue shows next. A job that ends on its own between the reading
       and the stop is recorded as stopped.
+    - *`cluster controller stop` runs the cancel command the site profile
+      declares* (`scheduler.slurm.commands.cancel`), as the engine does for
+      its own jobs. It ran a literal `scancel`, so a site that wraps the
+      command had its wrapper ignored. A profile that declares none runs
+      `scancel`, as before. A declared command that is not one executable
+      name is not run, and the stop answers `failed` (exit 70).
     - *Where else it shows.* The `controller` layer reads "ended before
       serving (<job> <state>)", or "ended before serving (<job> not in the
       queue)". In a plan the `controllerStart` step has the gating label

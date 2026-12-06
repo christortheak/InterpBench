@@ -3352,6 +3352,68 @@ struct ClusterCLIRunnerTests {
         #expect(await harness.shell.callCount(containing: "&& sbatch ") == 0)
     }
 
+    /// The stop runs the cancel command the site profile declares, as the
+    /// engine does for its own jobs. It ran a literal `scancel`, so a site
+    /// that wraps the command had its wrapper ignored. A declared command
+    /// that is not one executable name is not run.
+    @Test func aStopRunsTheCancelCommandTheSiteProfileDeclares() async throws {
+        func profile(cancel: String) -> ClusterSiteProfile {
+            var profile = slurmProfile()
+            guard case .slurm(var slurm) = profile.scheduler else { return profile }
+            slurm.commands.cancel = cancel
+            profile.scheduler = .slurm(slurm)
+            return profile
+        }
+        let harness = try makeHarness(
+            "stop-declared-cancel", profile: profile(cancel: "site-cancel"))
+        await scriptHealthySite(harness)
+        await harness.shell.on("site-cancel", exit: 0, lines: [])
+        try seedControllerJob(harness)
+        let stopped = await harness.runner.run(invocation(harness, .controllerStop))
+        #expect(stopped.exitCode == 0)
+        #expect(stopped.envelope.message == "cancelled controller job 4242")
+        #expect(await harness.shell.callCount(containing: "site-cancel 4242") == 1)
+        #expect(await harness.shell.callCount(containing: "scancel") == 0)
+        #expect(
+            harness.operationStore.lastController(forSite: "test-cluster")?.wasStoppedHere
+                == true)
+
+        // What the declared command said, under its own name.
+        await harness.shell.on(
+            "site-cancel", exit: 1, lines: ["site-cancel: error: not permitted"])
+        let failed = await harness.runner.run(invocation(harness, .controllerStop))
+        #expect(failed.exitCode == 70)
+        #expect(failed.envelope.message.hasPrefix("site-cancel exited 1"))
+        #expect(failed.envelope.message.hasSuffix("site-cancel: error: not permitted"))
+
+        // A profile that declares none runs `scancel`, as before.
+        let plain = try makeHarness("stop-default-cancel")
+        await scriptHealthySite(plain)
+        await plain.shell.on("scancel", exit: 0, lines: [])
+        try seedControllerJob(plain)
+        _ = await plain.runner.run(invocation(plain, .controllerStop))
+        #expect(await plain.shell.callCount(containing: "scancel 4242") == 1)
+
+        // A name only, never a shell string: nothing is run.
+        let unsafe = try makeHarness(
+            "stop-unsafe-cancel", profile: profile(cancel: "scancel; touch /tmp/x"))
+        await scriptHealthySite(unsafe)
+        try seedControllerJob(unsafe)
+        let refused = await unsafe.runner.run(invocation(unsafe, .controllerStop))
+        #expect(refused.exitCode == 70)
+        #expect(
+            refused.envelope.message
+                == "the site profile's cancel command is not one executable name, such "
+                + "as scancel, so nothing was run; correct "
+                + "`scheduler.slurm.commands.cancel` in the site profile")
+        #expect(await unsafe.shell.callCount(containing: "touch") == 0)
+        #expect(await unsafe.shell.callCount(containing: "scancel") == 0)
+        #expect(!refused.envelope.changed)
+        #expect(
+            unsafe.operationStore.lastController(forSite: "test-cluster")?.wasStoppedHere
+                == false)
+    }
+
     /// A stop whose `scancel` failed records no stop, whatever the queue
     /// showed, and does not read the queue a second time. A job the queue
     /// showed as ended is still recorded with how it ended. A stop names

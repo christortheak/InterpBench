@@ -3299,6 +3299,18 @@ public struct ClusterProvisioningOperations: Sendable {
 
     // MARK: Controller adoption (Phase C)
 
+    /// The command that cancels a job on the site: the one the site profile
+    /// declares (`scheduler.slurm.commands.cancel`), which is `scancel`
+    /// unless the profile says otherwise. The engine cancels its own jobs
+    /// with the same one (`STEERLAB_SLURM_SCANCEL`). The stop ran a literal
+    /// `scancel`, so a site that wraps the command could declare its
+    /// wrapper and have the stop ignore it.
+    static func cancelCommand(for site: ClusterSiteProfile) -> String {
+        guard case .slurm(let slurm) = site.scheduler else { return "scancel" }
+        let declared = slurm.commands.cancel.trimmingCharacters(in: .whitespaces)
+        return declared.isEmpty ? "scancel" : declared
+    }
+
     /// Stop a controller job. Narrowly typed, like every other remote step —
     /// there is deliberately no general `cluster exec` (§4.4).
     public func controllerStop(
@@ -3308,8 +3320,17 @@ public struct ClusterProvisioningOperations: Sendable {
             return .skipped(
                 "topology is \(site.topology.rawValue) — there is no controller job to stop")
         }
+        let cancel = Self.cancelCommand(for: site)
+        // A name only, as the queue command is: never a shell string.
+        guard ClusterProvisioner.isValidSchedulerCommand(cancel) else {
+            return ClusterOperationOutcome(
+                succeeded: false,
+                message: "the site profile's cancel command is not one executable "
+                    + "name, such as scancel, so nothing was run; correct "
+                    + "`scheduler.slurm.commands.cancel` in the site profile")
+        }
         let argv = ClusterProvisioner.sshRemoteArgv(
-            site: site, remoteWords: ["scancel", jobID])
+            site: site, remoteWords: [cancel, jobID])
         guard !argv.isEmpty else {
             return ClusterOperationOutcome(
                 succeeded: false, message: "site has no SSH host configured")
@@ -3319,9 +3340,10 @@ public struct ClusterProvisioningOperations: Sendable {
         guard result.succeeded else {
             return ClusterOperationOutcome(
                 succeeded: false,
-                // What scancel said: whether the job is gone is in its words.
+                // What the command said: whether the job is gone is in its
+                // words.
                 message: ClusterCommandWords.describing(
-                    "scancel exited \(result.exitCode) — the job may already be gone",
+                    "\(cancel) exited \(result.exitCode) — the job may already be gone",
                     exitCode: result.exitCode, lines: result.lines),
                 transcript: transcript, exitCode: result.exitCode)
         }
