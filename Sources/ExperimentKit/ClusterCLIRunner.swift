@@ -1302,11 +1302,11 @@ public struct ClusterCLIRunner: Sendable {
     // MARK: controller
 
     /// The site's lifecycle lock, which `cluster ensure` and `cluster
-    /// connect` hold while they run. The two verbs that submit or cancel a
-    /// controller job take it too: without it, a `controller start` beside
-    /// an `ensure` (or beside another `controller start`) could find no job
-    /// in the queue while the other was submitting one, and submit a
-    /// second. The verbs that only read take none.
+    /// connect` hold while they run. The verbs that submit, cancel, or
+    /// record a controller job take it too: without it, a `controller
+    /// start` beside an `ensure` (or beside another `controller start`)
+    /// could find no job in the queue while the other was submitting one,
+    /// and submit a second. The verbs that only read take none.
     private func lifecycleLock(_ site: ClusterSiteRecord) throws -> ClusterSiteLock {
         guard let lock = try operationStore.acquireLock(siteID: site.id) else {
             let active = operationStore.activeRecord(forSite: site.id)
@@ -1945,6 +1945,14 @@ public struct ClusterCLIRunner: Sendable {
             throw ClusterCLIError.missingArgument(
                 verb: invocation.verb, what: "--job-id <scheduler job id>")
         }
+        // The records are read newest first by when their invocation
+        // started. An adoption recorded while an `ensure` was still running
+        // would stand in front of a job that `ensure` submitted after it,
+        // and the site's controller would be read as the adopted one. With
+        // the lock, every record that names a controller job is written in
+        // the order the jobs were named.
+        let lock = try lifecycleLock(site)
+        defer { lock.release() }
         let configuration = configuration(invocation, site: site)
         // Probe the endpoint too when a forward already exists — adopting a job
         // whose endpoint answers as someone ELSE would attach this site to the

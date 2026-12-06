@@ -5423,10 +5423,12 @@ struct ClusterCLIRunnerTests {
         #expect(harness.launcher.openCount == 1)
     }
 
-    /// `cluster controller start` and `cluster controller stop` take the
-    /// site's lifecycle lock, as `ensure` does. While another operation
-    /// holds it they run nothing on the site: a start beside an `ensure`
-    /// that is submitting a controller would submit a second one.
+    /// `cluster controller start`, `cluster controller stop`, and `cluster
+    /// controller adopt` take the site's lifecycle lock, as `ensure` does.
+    /// While another operation holds it they run nothing on the site: a
+    /// start beside an `ensure` that is submitting a controller would
+    /// submit a second one, and an adoption recorded beside it would stand
+    /// in front of the job that `ensure` then submits.
     @Test func controllerStartAndStopRunNothingWhileAnotherOperationHoldsTheSite()
         async throws
     {
@@ -5451,6 +5453,7 @@ struct ClusterCLIRunnerTests {
             invocation(harness, .controllerStart, permissions: .allMutations),
             invocation(harness, .controllerStart, renderOnly: true),
             invocation(harness, .controllerStop),
+            invocation(harness, .controllerAdopt, jobID: "6001"),
         ]
         for attempt in attempts {
             let refused = await harness.runner.run(attempt)
@@ -5463,7 +5466,9 @@ struct ClusterCLIRunnerTests {
                 refused.envelope.error?.repairAction.contains("cluster status") == true,
                 "\(name)")
         }
-        // Nothing was read, rendered, submitted, or cancelled.
+        // Nothing was read, rendered, submitted, cancelled, or recorded.
+        #expect(
+            harness.operationStore.lastControllerJobID(forSite: "test-cluster") == "4242")
         #expect(await harness.shell.callCount(containing: "squeue") == 0)
         #expect(await harness.shell.callCount(containing: "controller-job.sbatch") == 0)
         #expect(await harness.shell.callCount(containing: "&& sbatch ") == 0)

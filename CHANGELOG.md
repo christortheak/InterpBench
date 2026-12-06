@@ -841,13 +841,15 @@ migration that rewrites frozen bytes.
       command had its wrapper ignored. A profile that declares none runs
       `scancel`, as before. A declared command that is not one executable
       name is not run, and the stop answers `failed` (exit 70).
-    - *`cluster controller start` and `cluster controller stop` take the
-      site's lifecycle lock*, which `ensure` and `connect` hold while they
-      run. While another of these holds it they run nothing on the site and
-      answer `failed` (exit 70) with `operationInProgress`. They took no
-      lock, so a `controller start` beside an `ensure` that was submitting
-      a controller, or beside another `controller start`, could submit a
-      second one.
+    - *`cluster controller start`, `cluster controller stop`, and `cluster
+      controller adopt` take the site's lifecycle lock*, which `ensure` and
+      `connect` hold while they run. While another of these holds it they
+      run nothing on the site and answer `failed` (exit 70) with
+      `operationInProgress`. They took no lock, so a `controller start`
+      beside an `ensure` that was submitting a controller, or beside
+      another `controller start`, could submit a second one, and an
+      adoption recorded while an `ensure` was running stood in front of the
+      job that `ensure` then submitted.
     - *A job recorded seconds ago that the queue does not show yet is not
       read as ended* by `cluster controller start` and `cluster controller
       status`. A queue can be late in showing a job it has just taken. The

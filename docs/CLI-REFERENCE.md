@@ -3292,7 +3292,7 @@ A wait and a boundary are not failures. These answer as they always did:
 | A permission flag is missing. | `needsApproval`, 11 |
 | A controller job is queued, or is running and has not published its node. | `pending`, 12 |
 | The scheduler could not be read, so no second controller is submitted. | `degraded`, 13 |
-| Another operation holds the site. (`cluster controller start` and `cluster controller stop` answer the same way since 0.9.25: see below.) | `failed`, 70, `operationInProgress` |
+| Another operation holds the site. (`cluster controller start`, `cluster controller stop`, and `cluster controller adopt` answer the same way since 0.9.25: see below.) | `failed`, 70, `operationInProgress` |
 | A bootstrap job is still pending when the poll ends. | `planned`, 0 |
 | The server asks for a token, and the token cannot be read from the site yet (`connect` and the last step of `ensure`). | `planned`, 0 |
 
@@ -3498,15 +3498,19 @@ controller job that is still queued or running after its submission is the
 wait for that job (`pending`, 12).
 
 **One operation at a time for a site** (0.9.25). `cluster controller start`
-(with `--render-only` too) and `cluster controller stop` take the site's
-lifecycle lock, which `ensure` and `connect` hold while they run. While
+(with `--render-only` too), `cluster controller stop`, and `cluster
+controller adopt` take the site's lifecycle lock, which `ensure` and
+`connect` hold while they run. While
 another of these holds it they run nothing on the site, and answer `failed`,
 70, with `error.code` `operationInProgress` and the repair `cluster status`.
 Before 0.9.25 they took no lock: a `controller start` beside an `ensure` that
 was submitting a controller, or beside another `controller start`, could find
-no job in the queue and submit a second one. The verbs that only read
-(`status`, `plan`, `diagnose`, `controller status`, `controller logs`) take
-no lock and are always answered. `cluster controller adopt` takes none.
+no job in the queue and submit a second one, and an adoption recorded while
+an `ensure` was running stood in front of a job that `ensure` submitted
+after it (the records are read newest first, by when their invocation
+started). The verbs that only read (`status`, `plan`, `diagnose`,
+`controller status`, `controller logs`) take no lock and are always
+answered.
 
 **A record that cannot be saved is a failure** (0.9.25). `ensure` and
 `connect` write a record of each invocation on this Mac, and every later
