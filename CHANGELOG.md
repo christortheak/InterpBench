@@ -816,16 +816,22 @@ migration that rewrites frozen bytes.
       "controller job <job> had already ended (<state>) before the stop;
       nothing was cancelled", records how it ended, and does not make
       `ensure` start another after a job that ended on its own. A stop over
-      a job the queue does not show says that, and records no stop. Both
-      answers carry `changed: false`, where they carried `true`. Where the
-      queue could not be read, or showed the job as `COMPLETING` or
-      `STAGE_OUT` (a burst buffer's stage-out, which starts when the job
-      completes), it is read
-      once more after the stop, and where neither reading says how the job
-      ended, the answer says that nothing was recorded of the stop, and
-      that `ensure` judges the job by what the queue shows next. A job that
-      ends on its own between the reading and the stop is recorded as
-      stopped.
+      a job the queue does not show says that, and records no stop. A stop
+      over a job the queue shows as `COMPLETING` or `STAGE_OUT` (a burst
+      buffer's stage-out, which starts when the job completes) answers
+      "controller job <job> was already ending (<word>) before the stop;
+      nothing was cancelled", and the queue is read once more after the
+      stop for how the job ended. Where the queue could not be read before
+      the stop, it is read once more after it: a job it shows as
+      `CANCELLED` is "cancelled controller job <job>; …", and one it shows
+      under another end word is "…; a job that a stop ends reads CANCELLED,
+      so nothing was cancelled". Every answer that says nothing was
+      cancelled, and the one for a job the queue did not show, carries
+      `changed: false`, where it carried `true`, and does not begin
+      "cancelled controller job". Where neither reading says how the job
+      ended, the answer says so, and that `ensure` judges the job by what
+      the queue shows next. A job that ends on its own between the reading
+      and the stop is recorded as stopped.
     - *Where else it shows.* The `controller` layer reads "ended before
       serving (<job> <state>)", or "ended before serving (<job> not in the
       queue)". In a plan the `controllerStart` step has the gating label
@@ -1017,11 +1023,14 @@ migration that rewrites frozen bytes.
     itself. The messages of `cluster push`, `cluster controller start`,
     `cluster controller stop`, `cluster bootstrap plan`, and `cluster
     bootstrap apply` continue after the words they had, so match their
-    beginning, or match `error.code`. (`cluster controller stop` over a job
-    that had already ended, or that the queue did not show, does not begin
-    "cancelled controller job": the first says that nothing was cancelled,
-    and the second that the records do not say that the stop ended the
-    job.)
+    beginning, or match `error.code`. (`cluster controller stop` begins
+    "cancelled controller job" only where it carries `changed: true`. Over
+    a job that had already ended or was already ending, over one the queue
+    did not show, and over one the queue shows after the stop under an end
+    word that is not `CANCELLED`, it says what the queue showed, and that
+    nothing was cancelled or that the records do not say that the stop
+    ended the job. Read `changed`, and `schedulerState` for how the job
+    ended.)
     `cluster controller logs` ends its message with what it read of the
     error file, and answers `degraded` (exit 13) where it read the log and
     not the error file. For the outcomes above that are not failures, the two

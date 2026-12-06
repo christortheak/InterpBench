@@ -3050,7 +3050,9 @@ struct ClusterCLIRunnerTests {
             var message: String
             /// Whether the answer says that the stop changed anything. It
             /// does not where the queue showed, before the stop, a job that
-            /// had ended, or none.
+            /// had ended or was already ending, or none, and not where it
+            /// showed, after a stop it could not be read before, an end that
+            /// is not a stop's.
             var changed = true
             /// How many times the queue is read by the stop.
             var reads: Int
@@ -3065,16 +3067,22 @@ struct ClusterCLIRunnerTests {
         let unread = ClusterShellResult(
             exitCode: 1, lines: ["slurm_load_jobs error: Unable to contact slurm controller"])
         let cancelled = "cancelled controller job 4242"
-        let wasEnding = "; the queue showed the job as COMPLETING before the stop, which "
-            + "is a job that was already ending"
+        // A job that was already ending was not cancelled by the stop, and
+        // the answer does not begin as though it had been.
+        func wasEnding(_ word: String = "COMPLETING") -> String {
+            "controller job 4242 was already ending (\(word)) before the stop; nothing "
+                + "was cancelled. "
+        }
         let wasUnread = "; the queue could not be read before the stop"
         // Nothing is promised of `ensure`, which reads the queue itself, and
         // nobody is told to start a controller.
+        let ensureJudges = "`cluster ensure` judges the job by what the queue shows of "
+            + "it at its next reading, and where it submits no job to replace this one, "
+            + "its answer says why, and who starts the next controller"
+        let notShownAfter = "The queue does not show how the job ended after the stop. "
+            + ensureJudges
         let notRecorded = ", and it does not show how the job ended after it, so these "
-            + "records do not say that the stop ended the job. `cluster ensure` judges "
-            + "the job by what the queue shows of it at its next reading, and where it "
-            + "submits no job to replace this one, its answer says why, and who starts "
-            + "the next controller"
+            + "records do not say that the stop ended the job. " + ensureJudges
         let cases = [
             // There to end.
             Case(
@@ -3115,19 +3123,17 @@ struct ClusterCLIRunnerTests {
                 name: "ending, then failed", before: shows("COMPLETING|None"),
                 after: shows("FAILED|NonZeroExitCode"), stoppedHere: false,
                 endState: "FAILED",
-                message: cancelled + wasEnding + ", and it shows the job as FAILED after it",
-                reads: 2, isFollowed: false),
+                message: wasEnding() + "The queue shows the job as FAILED after the stop",
+                changed: false, reads: 2, isFollowed: false),
             // A burst buffer's stage-out starts when the job completes: its
             // run is over, as it is for one that is completing.
             Case(
                 name: "staging out, then failed", before: shows("STAGE_OUT|None"),
                 after: shows("FAILED|NonZeroExitCode"), stoppedHere: false,
                 endState: "FAILED",
-                message: cancelled
-                    + "; the queue showed the job as STAGE_OUT before the stop, which "
-                    + "is a job that was already ending, and it shows the job as FAILED "
-                    + "after it",
-                reads: 2, isFollowed: false),
+                message: wasEnding("STAGE_OUT")
+                    + "The queue shows the job as FAILED after the stop",
+                changed: false, reads: 2, isFollowed: false),
             // A federated job's copy that a sibling cluster took over has not
             // ended: it is there, and the word is not recorded as an end.
             Case(
@@ -3137,23 +3143,25 @@ struct ClusterCLIRunnerTests {
             Case(
                 name: "ending, then cancelled", before: shows("COMPLETING|None"),
                 after: shows("CANCELLED|None"), stoppedHere: false, endState: "CANCELLED",
-                message: cancelled + wasEnding
-                    + ", and it shows the job as CANCELLED after it",
-                reads: 2, isFollowed: true),
+                message: wasEnding() + "The queue shows the job as CANCELLED after the stop",
+                changed: false, reads: 2, isFollowed: true),
             Case(
                 name: "ending, and still ending", before: shows("COMPLETING|None"),
                 after: shows("COMPLETING|None"), stoppedHere: false, endState: nil,
-                message: cancelled + wasEnding + notRecorded, reads: 2, isFollowed: false),
+                message: wasEnding() + notShownAfter, changed: false, reads: 2,
+                isFollowed: false),
             Case(
                 name: "ending, then gone", before: shows("COMPLETING|None"), after: nothing,
                 stoppedHere: false, endState: nil,
-                message: cancelled + wasEnding + notRecorded, reads: 2, isFollowed: false),
+                message: wasEnding() + notShownAfter, changed: false, reads: 2,
+                isFollowed: false),
             // A job that is shown as running after having been shown as
             // ending is not a job this stop is known to have ended.
             Case(
                 name: "ending, then running", before: shows("COMPLETING|None"),
                 after: shows("RUNNING|None"), stoppedHere: false, endState: nil,
-                message: cancelled + wasEnding + notRecorded, reads: 2, isFollowed: false),
+                message: wasEnding() + notShownAfter, changed: false, reads: 2,
+                isFollowed: false),
             // The queue could not be read before the stop.
             Case(
                 name: "unread, then cancelled", before: unread,
@@ -3161,12 +3169,25 @@ struct ClusterCLIRunnerTests {
                 message: cancelled + wasUnread
                     + ", and it shows the job as CANCELLED after it",
                 reads: 2, isFollowed: true),
+            // A job that a stop ends reads CANCELLED. One that reads
+            // otherwise after the stop ended some other way: nothing was
+            // cancelled, and the answer does not begin as though it had been.
             Case(
                 name: "unread, then failed", before: unread,
                 after: shows("FAILED|NonZeroExitCode"), stoppedHere: false,
                 endState: "FAILED",
-                message: cancelled + wasUnread + ", and it shows the job as FAILED after it",
-                reads: 2, isFollowed: false),
+                message: "the queue could not be read before the stop, and it shows "
+                    + "controller job 4242 as FAILED after it; a job that a stop ends "
+                    + "reads CANCELLED, so nothing was cancelled",
+                changed: false, reads: 2, isFollowed: false),
+            Case(
+                name: "unread, then timed out", before: unread,
+                after: shows("TIMEOUT|TimeLimit"), stoppedHere: false,
+                endState: "TIMEOUT",
+                message: "the queue could not be read before the stop, and it shows "
+                    + "controller job 4242 as TIMEOUT after it; a job that a stop ends "
+                    + "reads CANCELLED, so nothing was cancelled",
+                changed: false, reads: 2, isFollowed: true),
             // Still there after the stop was sent: it was there to end.
             Case(
                 name: "unread, then running", before: unread, after: shows("RUNNING|None"),
@@ -3205,6 +3226,11 @@ struct ClusterCLIRunnerTests {
             #expect(stopped.envelope.message == item.message, "\(item.name)")
             #expect(stopped.envelope.schedulerJobID == "4242", "\(item.name)")
             #expect(stopped.envelope.changed == item.changed, "\(item.name)")
+            // An answer that says nothing was changed does not begin as a
+            // cancellation.
+            #expect(
+                stopped.envelope.message.hasPrefix("cancelled controller job")
+                    == item.changed, "\(item.name)")
             // The answer carries how the job ended where the queue showed
             // that, and no state where it did not.
             #expect(stopped.envelope.schedulerState == item.endState, "\(item.name)")

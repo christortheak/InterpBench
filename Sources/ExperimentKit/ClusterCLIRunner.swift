@@ -1777,9 +1777,15 @@ public struct ClusterCLIRunner: Sendable {
         var outcome = await operations.controllerStop(site: site.profile, jobID: jobID)
         var wasThereToEnd = false
         var endState: String?
-        // The stop found a job that had ended, or none in the queue: it is
-        // not said to have changed anything.
+        // The stop found a job that had ended or was already ending, or
+        // none in the queue: it is not said to have changed anything.
         var foundNothingToEnd = false
+        // Nothing is promised of `ensure` where neither reading says how the
+        // job ended. It reads the queue itself, and a job the queue then
+        // shows as cancelled is one it replaces, where the caller permits it.
+        let ensureJudges = "`cluster ensure` judges the job by what the queue shows "
+            + "of it at its next reading, and where it submits no job to replace this "
+            + "one, its answer says why, and who starts the next controller"
         switch before {
         case .live:
             // Queued, running, suspended, or held: a stop ends such a job.
@@ -1803,38 +1809,52 @@ public struct ClusterCLIRunner: Sendable {
                     + "queue does not show yet; these records do not say that the "
                     + "stop ended it"
             }
-        case .ending, .unread:
-            // The reading before the stop does not say whether the job was
-            // there to end: the queue could not be read, or it showed the
-            // job on its way out, which is how a job that ended on its own
-            // looks for a moment. The queue is read once more, after the
-            // stop, and what it shows then is what is recorded.
+        case .ending(let word):
+            // The job's run was over before the stop, which is also how a
+            // job that ended on its own looks for a moment: the stop
+            // cancelled nothing. How the job ended is not shown while it is
+            // on its way out, so the queue is read once more, after the
+            // stop, and an end it shows then is what is recorded.
             guard outcome.succeeded else { break }
-            let why: String
-            if case .ending(let word) = before {
-                why = "the queue showed the job as \(word) before the stop, which is "
-                    + "a job that was already ending"
+            foundNothingToEnd = true
+            outcome.message = "controller job \(jobID) was already ending (\(word)) "
+                + "before the stop; nothing was cancelled. "
+            let after = await operations.controllerQueueReading(
+                site: site.profile, configuration: configuration, jobID: jobID)
+            if case .ended(let state) = after {
+                endState = state
+                outcome.message += "The queue shows the job as \(state) after the stop"
             } else {
-                why = "the queue could not be read before the stop"
+                outcome.message += "The queue does not show how the job ended after "
+                    + "the stop. " + ensureJudges
             }
+        case .unread:
+            // The reading before the stop does not say whether the job was
+            // there to end. The queue is read once more, after the stop, and
+            // what it shows then is what is recorded.
+            guard outcome.succeeded else { break }
+            let why = "the queue could not be read before the stop"
             let after = await operations.controllerQueueReading(
                 site: site.profile, configuration: configuration, jobID: jobID)
             switch after {
-            case .ended(let state):
+            case .ended(let state) where state == Self.cancelledState:
                 endState = state
                 outcome.message += "; \(why), and it shows the job as \(state) after it"
-            case .live where before == .unread:
+            case .ended(let state):
+                // A job that a stop ends reads `CANCELLED`. This one ended
+                // some other way, so the stop did not end it.
+                endState = state
+                foundNothingToEnd = true
+                outcome.message = "\(why), and it shows controller job \(jobID) as "
+                    + "\(state) after it; a job that a stop ends reads "
+                    + "\(Self.cancelledState), so nothing was cancelled"
+            case .live:
                 // Still there after the stop was sent: it was there to end.
                 wasThereToEnd = true
-            case .live, .ending, .absent, .unread, .notApplicable:
-                // Nothing is promised of `ensure` here. It reads the queue
-                // itself, and a job the queue then shows as cancelled is one
-                // it replaces, where the caller permits it.
+            case .ending, .absent, .unread, .notApplicable:
                 outcome.message += "; \(why), and it does not show how the job ended "
                     + "after it, so these records do not say that the stop ended the "
-                    + "job. `cluster ensure` judges the job by what the queue shows of "
-                    + "it at its next reading, and where it submits no job to replace "
-                    + "this one, its answer says why, and who starts the next controller"
+                    + "job. " + ensureJudges
             }
         case .notApplicable:
             break
@@ -1860,6 +1880,9 @@ public struct ClusterCLIRunner: Sendable {
         if foundNothingToEnd { envelope.changed = false }
         return envelope
     }
+
+    /// The scheduler's word for a job that a stop ended.
+    private static let cancelledState = "CANCELLED"
 
     private func controllerAdopt(
         _ invocation: ClusterCLIInvocation
