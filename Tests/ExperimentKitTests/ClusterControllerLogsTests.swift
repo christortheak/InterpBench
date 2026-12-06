@@ -1054,6 +1054,10 @@ struct ClusterControllerLogsTests {
         // A name on the way that is a file, and not a folder: nothing was
         // looked for under it, and `tail` says so.
         try Data("a file\n".utf8).write(to: directory.appending(component: "plain"))
+        // One that can be run, so that only its not being a folder is why.
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o755],
+            ofItemAtPath: directory.appending(component: "plain").path)
         let underAFile = try run(
             path: directory.appending(components: "plain", "runs", "x.out").path)
         #expect(underAFile.exit == 1)

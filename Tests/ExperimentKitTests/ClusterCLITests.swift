@@ -5916,6 +5916,37 @@ struct ClusterCLIRunnerTests {
                 + "submission could not be saved" + named)
         #expect(await typed.shell.callCount(containing: "&& sbatch ") == 1)
 
+        // Not writable once an earlier step has run: the invocation stops
+        // at that step's save, and takes no later step. A save after a step
+        // that was ignored would go on to submit a controller job, and the
+        // save at the end would then fail with a job to name.
+        let stepped = try makeHarness("record-unwritable-after-a-step")
+        let deployed = try installVerifiablePayload(stepped)
+        let steppedDirectory = try siteDirectory(stepped)
+        await script(stepped, lockingAt: nil)
+        await stepped.shell.on("BUILD_COMMIT", exit: 0)
+        await stepped.shell.on(ClusterProvisioner.deploymentManifestFileName) { earlier in
+            earlier.contains { $0.contains("/usr/bin/rsync") }
+                ? ClusterShellResult(exitCode: 0, lines: [deployed])
+                : ClusterShellResult(exitCode: 1)
+        }
+        // Registered last: the rsync command names the manifest too. The
+        // store stops being writable while the payload is pushed.
+        await stepped.shell.on("/usr/bin/rsync") { _ in
+            setWritable(steppedDirectory, false)
+            return ClusterShellResult(exitCode: 0)
+        }
+        let stopped = await stepped.runner.run(
+            invocation(stepped, .ensure, permissions: .allMutations))
+        setWritable(steppedDirectory, true)
+        #expect(stopped.exitCode == 70)
+        #expect(stopped.envelope.error?.code == "storeUnwritable")
+        #expect(await stepped.shell.callCount(containing: "/usr/bin/rsync") == 1)
+        // No step after the push ran, so there is no job to name.
+        #expect(await stepped.shell.callCount(containing: "&& sbatch ") == 0)
+        #expect(stopped.envelope.error?.reason.contains("controller job") == false)
+        #expect(stepped.operationStore.lastControllerJobID(forSite: "test-cluster") == nil)
+
         // A store that is writable records the job, and the answer is the
         // wait for it, as before.
         let open = try makeHarness("record-writable")
