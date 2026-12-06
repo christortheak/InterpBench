@@ -830,6 +830,21 @@ public struct ClusterLifecyclePlan: Sendable, Equatable {
     /// the ladder order, so this is also "the lowest layer that is not up".
     public var next: ClusterLifecycleTransition? { remaining.first }
 
+    /// The step this plan has that `cluster ensure` withholds, wherever it
+    /// stands among the steps that remain: the target cannot be reached by
+    /// `ensure`, whatever comes before that step. Nil where the site is
+    /// blocked or the SSH sign-in comes first, because the site was then
+    /// not read far enough to say.
+    ///
+    /// The verbs that only report (`plan`, `status`, `diagnose`) answer by
+    /// this. `ensure` takes the steps before it, which may be the
+    /// correction (a push, a bootstrap), and stops at the step itself.
+    public var withheld: ClusterLifecycleTransition? {
+        guard blockers.isEmpty, next?.gating.requiresHumanAuthentication != true
+        else { return nil }
+        return remaining.first { $0.gating.isWithheld }
+    }
+
     /// The state this plan implies, before anything is executed.
     public func state(
         permissions: ClusterLifecyclePermissions

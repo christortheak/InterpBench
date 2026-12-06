@@ -2954,11 +2954,13 @@ struct ClusterProvisioningOperationsTests {
         let day: TimeInterval = 24 * 60 * 60
         func history(
             seenServing: Bool = false, stoppedHere: Bool = false,
-            age: TimeInterval = 60, jobID: String = "77"
+            age: TimeInterval = 60, jobID: String = "77", seenEnded: String? = nil,
+            inFull: Bool = true
         ) -> ClusterControllerHistory {
             ClusterControllerHistory(
                 jobID: jobID, recordedAt: now.addingTimeInterval(-age),
-                wasSeenServing: seenServing, wasStoppedHere: stoppedHere)
+                wasSeenServing: seenServing, wasStoppedHere: stoppedHere,
+                lastSeenEndState: seenEnded, isRecordedInFull: inFull)
         }
         func read(
             _ scheduler: ClusterControllerObservation, _ history: ClusterControllerHistory?,
@@ -2983,17 +2985,52 @@ struct ClusterProvisioningOperationsTests {
         for state in ["TIMEOUT", "CANCELLED", "PREEMPTED", "NODE_FAIL", "BOOT_FAIL", "DEADLINE"] {
             #expect(read(ended(state), history()) == ended(state))
         }
-        // It was seen serving, or it was stopped from this Mac.
+        // It was seen serving.
         #expect(read(ended("FAILED"), history(seenServing: true)) == ended("FAILED"))
-        #expect(read(ended("FAILED"), history(stoppedHere: true)) == ended("FAILED"))
         #expect(read(.absent, history(seenServing: true)) == .absent)
+        #expect(
+            read(.absent, history(seenServing: true, seenEnded: "FAILED")) == .absent)
+        // It was stopped from this Mac, and the queue does not show it or
+        // shows it cancelled. A stop does not excuse what the queue shows: a
+        // job that `scancel` ended reads `CANCELLED`, and one the queue
+        // shows as failed, failed.
         #expect(read(.absent, history(stoppedHere: true)) == .absent)
-        // Nothing is recorded of its life, or what is recorded is another
-        // job's.
+        #expect(read(ended("CANCELLED"), history(stoppedHere: true)) == ended("CANCELLED"))
+        #expect(
+            read(ended("FAILED"), history(stoppedHere: true))
+                == .endedBeforeServing(jobID: "77", state: "FAILED"))
+        // Nothing is recorded of its life, what is recorded is another
+        // job's, or the scheduler's answer is about another job.
         #expect(read(ended("FAILED"), nil) == ended("FAILED"))
         #expect(read(.absent, nil) == .absent)
         #expect(read(ended("FAILED"), history(jobID: "76")) == ended("FAILED"))
         #expect(read(.absent, history(jobID: "76")) == .absent)
+        #expect(
+            read(.failed(jobID: "76", state: "FAILED"), history())
+                == .failed(jobID: "76", state: "FAILED"))
+        // The record that first named it was written by a build that did
+        // not record a job's life: it is left as the scheduler says it.
+        #expect(read(ended("FAILED"), history(inFull: false)) == ended("FAILED"))
+        #expect(read(.absent, history(inFull: false)) == .absent)
+        #expect(read(.absent, history(seenEnded: "FAILED", inFull: false)) == .absent)
+
+        // The queue has forgotten the job, and an invocation saw how it
+        // ended. It is the job it was then: one that ended on its own is
+        // withheld over, whatever its age and with a stop recorded, and one
+        // that something else ended is not.
+        for state in ["FAILED", "OUT_OF_MEMORY", "COMPLETED"] {
+            for seen in [
+                history(seenEnded: state), history(age: 30 * day, seenEnded: state),
+                history(stoppedHere: true, seenEnded: state),
+            ] {
+                #expect(read(.absent, seen) == .endedBeforeServing(jobID: "77", state: state))
+            }
+        }
+        for state in ["TIMEOUT", "CANCELLED", "PREEMPTED", "NODE_FAIL"] {
+            #expect(read(.absent, history(seenEnded: state)) == .absent)
+        }
+        // What the queue shows now outranks what was seen before.
+        #expect(read(ended("CANCELLED"), history(seenEnded: "FAILED")) == ended("CANCELLED"))
         #expect(
             Operations.reconciledController(
                 .absent, recordedJobID: nil, history: history(), timeLimit: day, now: now)
@@ -3006,11 +3043,14 @@ struct ClusterProvisioningOperationsTests {
                 == .endedBeforeServing(jobID: "77", state: nil))
         #expect(read(.absent, history(age: day)) == .absent)
         #expect(read(.absent, history(age: 30 * day)) == .absent)
-        // A limit that is not known is not taken to have passed, and neither
-        // is one counted from a record dated after now.
-        #expect(
-            read(.absent, history(age: 30 * day), limit: nil)
-                == .endedBeforeServing(jobID: "77", state: nil))
+        // A limit that is not known is not taken to have passed, nor is one
+        // that is no length of time (Slurm reads zero as no limit), nor one
+        // counted from a record dated after now.
+        for limit in [nil, 0, -1] as [TimeInterval?] {
+            #expect(
+                read(.absent, history(age: 30 * day), limit: limit)
+                    == .endedBeforeServing(jobID: "77", state: nil))
+        }
         #expect(
             read(.absent, history(age: -60))
                 == .endedBeforeServing(jobID: "77", state: nil))
@@ -3075,9 +3115,18 @@ struct ClusterProvisioningOperationsTests {
         for (text, seconds) in forms {
             #expect(SiteEditorModel.walltimeSeconds(text) == seconds, "\(text)")
         }
-        for notATime in ["", "soon", "1-", "-12", "1:2:3:4", "1-2:3:4:5", "12h"] {
-            #expect(SiteEditorModel.walltimeSeconds(notATime) == nil)
+        // Digits that are not ASCII are not a Slurm time: the value is not
+        // read with those parts left out.
+        for notATime in [
+            "", "soon", "1-", "-12", "1:2:3:4", "1-2:3:4:5", "12h", "٢٤:00:00", "١-00:00:00",
+            "01:٣٠:00",
+        ] {
+            #expect(SiteEditorModel.walltimeSeconds(notATime) == nil, "\(notATime)")
         }
+        // Zero is a value, and Slurm reads it as no limit. What is made of
+        // it is the reader's to say (`reconciledController`).
+        #expect(SiteEditorModel.walltimeSeconds("0") == 0)
+        #expect(SiteEditorModel.walltimeSeconds("00:00:00") == 0)
     }
 
     /// The limit is the `--time` the controller's header is rendered with.
@@ -3127,6 +3176,8 @@ struct ClusterProvisioningOperationsTests {
         for controller: ClusterControllerObservation in [
             .absent, .pending(jobID: "1", reason: "Resources"),
             .failed(jobID: "1", state: "TIMEOUT"), .unknown(reason: "probe failed"),
+            .endedBeforeServing(jobID: "1", state: "FAILED"),
+            .endedBeforeServing(jobID: "1", state: nil),
         ] {
             guard case .stale = Operations.classifyDaemonHost(
                 host: "c4-12", controller: controller)

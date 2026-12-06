@@ -206,7 +206,8 @@ public enum CLIFlagVocabulary {
         "--agent": "The promoted agent the policy perturbs.",
         "--agent-name": "Name the minted variant artifact.",
         "--allow-bootstrap": "Authorize the bootstrap step to run.",
-        "--allow-controller-start": "Authorize submitting the controller job.",
+        "--allow-controller-start":
+            "Authorize submitting a controller job, where the last one recorded did not end before serving.",
         "--allow-open-auth-terminal": "Authorize opening the authentication Terminal.",
         "--allow-push": "Authorize deploying the server payload.",
         "--allow-unverified-epoch":

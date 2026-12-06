@@ -365,8 +365,11 @@ struct ClusterLifecyclePlannerTests {
             #expect(result.next?.step == .controllerStart)
             #expect(
                 result.next?.reason
-                    == ended + "; `cluster ensure` submits no controller job over it")
+                    == ended + "; `cluster ensure` and `cluster connect` submit no job "
+                    + "to replace it, and a person starts the next one with `cluster "
+                    + "controller start`")
             #expect(result.next?.gating.isWithheld == true)
+            #expect(result.withheld == result.next)
             #expect(result.next?.gating.requiredPermission == nil)
             #expect(result.next?.gating.labels == ["resourceConsuming", "withheld"])
             #expect(result.state(permissions: .allMutations) == .failed)
@@ -384,10 +387,41 @@ struct ClusterLifecyclePlannerTests {
             observed.daemonHost = .absent
             let result = plan(observed)
             #expect(result.next?.gating.isWithheld == false)
+            #expect(result.withheld == nil)
             #expect(result.next?.gating.requiredPermission == .controllerStart)
             #expect(result.state(permissions: []) == .needsApproval)
             #expect(result.state(permissions: .allMutations) == .planned)
         }
+    }
+
+    /// The withheld step is found wherever it stands among the steps that
+    /// remain, which is how the verbs that only report answer by it. The
+    /// plan's own state stays that of its next step, which is what `ensure`
+    /// takes next. It is not found where the site was not read far enough
+    /// to say: the SSH sign-in comes first, or the site is blocked.
+    @Test func theWithheldStepIsFoundBehindTheStepsBeforeIt() {
+        let site = sshSite()
+        var observed = connectedState(site: site)
+        observed.controller = .endedBeforeServing(jobID: "77", state: "FAILED")
+        observed.daemonHost = .absent
+        observed.profileValidation = .notRun
+        let behind = plan(observed)
+        #expect(behind.next?.step == .validate)
+        #expect(behind.state(permissions: .allMutations) == .planned)
+        #expect(behind.withheld?.step == .controllerStart)
+
+        // A target below the controller has no such step.
+        #expect(plan(observed, target: .validated).withheld == nil)
+
+        observed.controlMaster = .absent
+        let signIn = plan(observed)
+        #expect(signIn.next?.step == .authenticate)
+        #expect(signIn.withheld == nil)
+
+        var blocked = behind
+        blocked.blockers = ["the site has no SSH host"]
+        #expect(blocked.withheld == nil)
+        #expect(blocked.state(permissions: .allMutations) == .blocked)
     }
 
     @Test func aStaleHostFileNeverSatisfiesTheControllerRung() {

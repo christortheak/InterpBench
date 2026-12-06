@@ -3142,32 +3142,48 @@ public struct ClusterProvisioningOperations: Sendable {
     /// `endedBeforeServing`, which the planner withholds a new submission
     /// over.
     ///
-    /// A job is read that way only where all of this holds:
-    /// - the records name it, and no invocation saw it serving;
-    /// - `cluster controller stop` did not end it from this Mac;
-    /// - the scheduler shows that it ended on its own
-    ///   (`endedOnItsOwnStates`), or the queue does not show it and its time
-    ///   limit cannot have passed since it was recorded. A queue forgets an
-    ///   ended job after some minutes, so a job that could have run to its
-    ///   limit is taken to have done so. Where the limit is not known, the
-    ///   job is not taken to have reached it.
+    /// A job is read that way only where the records name it, the record
+    /// that first named it was written by a build that records a job's life
+    /// (`isRecordedInFull`), no invocation saw it serving, and one of these
+    /// holds:
+    /// - the queue shows that it ended on its own (`endedOnItsOwnStates`).
+    ///   What the queue shows is not excused by a stop: a job that
+    ///   `scancel` ended reads `CANCELLED`;
+    /// - the queue does not show it, and an invocation saw it ended on its
+    ///   own before the queue forgot it;
+    /// - the queue does not show it, no invocation saw how it ended, it was
+    ///   not stopped from this Mac, and its time limit cannot have passed
+    ///   since it was recorded. A job that could have run to its limit is
+    ///   taken to have done so. Where the limit is not known, or is not a
+    ///   positive length of time (Slurm reads zero as no limit), the job is
+    ///   not taken to have reached it.
     ///
     /// Everything else is left as the scheduler said it: a job that served
     /// and then failed, one that ended at its time limit, one that was
-    /// cancelled, and one about whose life nothing is recorded here.
+    /// cancelled (while the queue shows it so, or where an invocation saw it
+    /// so), and one about whose life nothing is recorded here.
     static func reconciledController(
         _ scheduler: ClusterControllerObservation, recordedJobID: String?,
         history: ClusterControllerHistory?, timeLimit: TimeInterval?, now: Date
     ) -> ClusterControllerObservation {
         guard let recordedJobID, let history, history.jobID == recordedJobID,
-            !history.wasSeenServing, !history.wasStoppedHere
+            history.isRecordedInFull, !history.wasSeenServing
         else { return scheduler }
         switch scheduler {
-        case .failed(let jobID, let state)
-        where jobID == recordedJobID && endedOnItsOwnStates.contains(state):
-            return .endedBeforeServing(jobID: jobID, state: state)
+        case .failed(let jobID, let state) where jobID == recordedJobID:
+            return endedOnItsOwnStates.contains(state)
+                ? .endedBeforeServing(jobID: jobID, state: state) : scheduler
         case .absent:
-            if let timeLimit, now.timeIntervalSince(history.recordedAt) >= timeLimit {
+            if let seen = history.lastSeenEndState {
+                // The queue has forgotten the job, and the records have
+                // not: the job is what it was when it was last seen.
+                return endedOnItsOwnStates.contains(seen)
+                    ? .endedBeforeServing(jobID: recordedJobID, state: seen) : scheduler
+            }
+            if history.wasStoppedHere { return scheduler }
+            if let timeLimit, timeLimit > 0,
+                now.timeIntervalSince(history.recordedAt) >= timeLimit
+            {
                 return scheduler
             }
             return .endedBeforeServing(jobID: recordedJobID, state: nil)

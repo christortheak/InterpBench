@@ -383,9 +383,25 @@ steerlab-cli cluster tunnel open --site <id> --json
 `controller start` accepts `--allow-controller-start` and ignores it — typing
 the granular verb is itself the authorization.
 
+**A controller job that ended before serving is a person's to look at.**
+When the controller job this Mac last recorded died at startup, `cluster
+ensure` and `cluster connect` answer `failed` (exit `70`) with
+`error.code` `controllerEndedBeforeServing`, and submit nothing, with
+`--allow-controller-start` or without it. `cluster plan`, `cluster status`,
+`cluster diagnose`, and `cluster controller status` answer `failed` for it
+too. A new job would most likely end the same way, so do not start one
+yourself: stop, show the person the answer and what `cluster controller logs
+--site <id>` printed, and let them decide. `cluster controller start`
+submits a job because it was typed, whatever the last job did, so typing it
+without anyone having looked spends a job for nothing. Once the person has
+corrected the cause and a controller is started, `cluster ensure` goes on
+from that job.
+
 **A push does not restart the engine.** The running controller keeps the code
 it loaded; a push only replaces files on disk. Cycle the controller and
-re-open the tunnel before importing anything:
+re-open the tunnel before importing anything. (This pair is for a controller
+that is running. `controller stop` over a job that had already ended says
+that it ended nothing, and `ensure` then answers as above.)
 
 ```bash
 steerlab-cli cluster controller stop --site <id> --json

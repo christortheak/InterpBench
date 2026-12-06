@@ -358,11 +358,11 @@ public enum ClusterLifecyclePlanner {
             ]
         case .endedBeforeServing(let jobID, let state):
             // No permission is asked for, because none is the repair. The
-            // step is withheld: `ensure` submits no controller job over one
-            // that ended before serving, and a person starts the next one
-            // with `cluster controller start`, after a look at what this one
-            // wrote. Without this a caller that repeats `ensure` under
-            // `--allow-controller-start` spends a job on every repeat.
+            // step is withheld: `ensure` submits no controller job to
+            // replace one that ended before serving, and a person starts the
+            // next one with `cluster controller start`, after a look at what
+            // this one wrote. Without this a caller that repeats `ensure`
+            // under `--allow-controller-start` spends a job on every repeat.
             let ended = state.map {
                 "controller job \(jobID) ended (\($0)) without having been seen serving"
             }
@@ -371,8 +371,9 @@ public enum ClusterLifecyclePlanner {
             return [
                 ClusterLifecycleTransition(
                     step: .controllerStart,
-                    reason: ended + "; `cluster ensure` submits no controller job "
-                        + "over it",
+                    reason: ended + "; `cluster ensure` and `cluster connect` submit "
+                        + "no job to replace it, and a person starts the next one "
+                        + "with `cluster controller start`",
                     gating: ClusterTransitionGating(
                         isResourceConsuming: true, isWithheld: true))
             ]

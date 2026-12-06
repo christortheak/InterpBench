@@ -329,7 +329,8 @@ struct ClusterLifecycleStorageTests {
         let store = ClusterOperationStore(rootDirectory: directory)
         func save(
             _ id: String, at: TimeInterval, savedAt: TimeInterval? = nil,
-            job: String? = nil, serving: String? = nil, stopped: String? = nil
+            job: String? = nil, serving: String? = nil, stopped: String? = nil,
+            ended: (job: String, state: String)? = nil, inFull: Bool = true
         ) throws {
             var record = ClusterOperationRecord(
                 operationID: id, siteID: "s", siteProfileHash: "h", target: .connected,
@@ -338,6 +339,9 @@ struct ClusterLifecycleStorageTests {
             record.controllerJobID = job
             record.controllerServingJobID = serving
             record.controllerStoppedJobID = stopped
+            record.controllerEndedJobID = ended?.job
+            record.controllerEndedState = ended?.state
+            record.recordsControllerLife = inFull
             try store.save(record)
         }
         #expect(store.lastController(forSite: "s") == nil)
@@ -377,6 +381,29 @@ struct ClusterLifecycleStorageTests {
                 == ClusterControllerHistory(
                     jobID: "1000", recordedAt: Date(timeIntervalSince1970: 81)))
         #expect(store.lastControllerJobID(forSite: "s") == "1000")
+
+        // How the scheduler showed a job ended is that job's, and the latest
+        // look is the one that counts.
+        #expect(store.lastController(forSite: "s")?.lastSeenEndState == nil)
+        try save("op-6", at: 90, job: "1000", ended: (job: "999", state: "FAILED"))
+        #expect(store.lastController(forSite: "s")?.lastSeenEndState == nil)
+        try save("op-7", at: 100, job: "1000", ended: (job: "1000", state: "CANCELLED"))
+        #expect(store.lastController(forSite: "s")?.lastSeenEndState == "CANCELLED")
+        try save("op-8", at: 110, ended: (job: "1000", state: "FAILED"))
+        #expect(store.lastController(forSite: "s")?.lastSeenEndState == "FAILED")
+        #expect(store.lastController(forSite: "s")?.isRecordedInFull == true)
+
+        // A job that a record of an earlier build first named is not
+        // recorded in full, whatever later records say of it. One that a
+        // record of this build first named is, though an older record with
+        // a later date names it too.
+        try save("op-9", at: 120, job: "2000", inFull: false)
+        try save("op-10", at: 130, job: "2000", serving: "2000")
+        #expect(store.lastController(forSite: "s")?.isRecordedInFull == false)
+        try save("op-11", at: 140, job: "3000")
+        try save("op-12", at: 150, job: "3000", inFull: false)
+        #expect(store.lastController(forSite: "s")?.jobID == "3000")
+        #expect(store.lastController(forSite: "s")?.isRecordedInFull == true)
     }
 
     /// The two marks are written only where they are set, and a record
@@ -401,8 +428,29 @@ struct ClusterLifecycleStorageTests {
 
         record.controllerServingJobID = "999"
         record.controllerStoppedJobID = "999"
+        record.controllerEndedJobID = "999"
+        record.controllerEndedState = "FAILED"
         try store.save(record)
         #expect(store.record(siteID: "s", operationID: "op-old") == record)
+
+        // The bytes of a build before the controller's life was recorded:
+        // none of these keys. The record reads, and says of itself that it
+        // does not record that life, so a job it names is not judged by it.
+        #expect(written.contains("recordsControllerLife"))
+        var object = try #require(
+            try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        for key in [
+            "controllerServingJobID", "controllerStoppedJobID", "controllerEndedJobID",
+            "controllerEndedState", "recordsControllerLife",
+        ] {
+            #expect(object.removeValue(forKey: key) != nil, "\(key)")
+        }
+        try JSONSerialization.data(withJSONObject: object).write(to: url)
+        let earlier = try #require(store.record(siteID: "s", operationID: "op-old"))
+        #expect(!earlier.recordsControllerLife)
+        #expect(earlier.controllerJobID == "999")
+        #expect(earlier.controllerEndedState == nil)
+        #expect(store.lastController(forSite: "s")?.isRecordedInFull == false)
     }
 
     // MARK: Pending bootstrap jobs (review finding 5)

@@ -412,7 +412,8 @@ public struct ClusterCLIRunner: Sendable {
         step: ClusterLifecycleStep, status: ClusterOperationStepRecord.Status,
         message: String, state: ClusterLifecycleState,
         controllerJobID: String? = nil, controllerServingJobID: String? = nil,
-        controllerStoppedJobID: String? = nil, bootstrapJobID: String? = nil,
+        controllerStoppedJobID: String? = nil, controllerEndedJobID: String? = nil,
+        controllerEndedState: String? = nil, bootstrapJobID: String? = nil,
         bootstrapStatusFile: String? = nil,
         bootstrapPlanHash: String? = nil,
         bootstrapReplacesEnvironmentFile: Bool? = nil,
@@ -429,6 +430,8 @@ public struct ClusterCLIRunner: Sendable {
         record.controllerJobID = controllerJobID
         record.controllerServingJobID = controllerServingJobID
         record.controllerStoppedJobID = controllerStoppedJobID
+        record.controllerEndedJobID = controllerEndedJobID
+        record.controllerEndedState = controllerEndedState
         record.bootstrapJobID = bootstrapJobID
         record.bootstrapStatusFile = bootstrapStatusFile
         record.bootstrapPlanHash = bootstrapPlanHash
@@ -632,15 +635,21 @@ public struct ClusterCLIRunner: Sendable {
         let plan = ClusterLifecyclePlanner.plan(
             site: site.profile, observed: observed, target: invocation.target,
             permissions: permissions)
-        let state = plan.state(permissions: permissions)
+        // A step `cluster ensure` withholds is the answer wherever it stands
+        // among the steps that remain. A plain `status` does not run the
+        // validation, so the step is seldom the plan's next one, and the
+        // target cannot be reached by `ensure` either way. `status` and
+        // `status --refresh` then say the same of one site.
+        let withheld = plan.withheld
+        let state = withheld == nil ? plan.state(permissions: permissions) : .failed
         var envelope = self.envelope(
             invocation, site: site, state: state,
             message: state == .ready
                 ? "\(site.displayName) is \(invocation.target.cliName)"
-                : (plan.next?.reason ?? "work remains"))
+                : ((withheld ?? plan.next)?.reason ?? "work remains"))
         envelope.attach(observed: observed)
         envelope.attach(plan: plan)
-        envelope.step = plan.next?.step.rawValue
+        envelope.step = (withheld ?? plan.next)?.step.rawValue
         envelope.endpoint = ClusterLifecycleInspector.baseURL(
             for: site, tunnel: observed.tunnel)?.absoluteString
         envelope.tokenAvailable = observed.bearerToken.isAvailable
@@ -648,10 +657,10 @@ public struct ClusterCLIRunner: Sendable {
         envelope.serverBuild = observed.serverHTTP.serverBuild
         envelope.schedulerJobID = observed.controller.jobID
         envelope.schedulerState = observed.controller.schedulerState
-        if plan.next?.gating.isWithheld == true {
-            // The message says that `ensure` submits nothing over the job.
-            // The next thing is the read that comes before a person starts
-            // the next controller.
+        if withheld != nil {
+            // The message says that `ensure` submits nothing to replace the
+            // job. The next thing is the read that comes before a person
+            // starts the next controller.
             envelope.nextAction = Self.readWhatTheControllerWrote
         }
 
@@ -1344,9 +1353,9 @@ public struct ClusterCLIRunner: Sendable {
             return envelope
         case .absent, .failed, .endedBeforeServing, .notApplicable:
             // A job that ended before serving does not hold this verb back.
-            // `cluster ensure` submits nothing over one, and names this verb
-            // as the way to start the next: it submits because a person
-            // typed it, after a look at what the last job wrote.
+            // `cluster ensure` submits nothing to replace one, and names
+            // this verb as the way to start the next: it submits because a
+            // person typed it, after a look at what the last job wrote.
             break
         }
         let bootstrap = await operations.observeBootstrap(
@@ -1372,6 +1381,12 @@ public struct ClusterCLIRunner: Sendable {
             target: .controllerRunning, outcome: outcome.outcome,
             successState: outcome.jobID == nil ? .ready : .pending)
         envelope.schedulerJobID = outcome.jobID
+        if case .endedBeforeServing(let ended, _) = existing, outcome.jobID != nil {
+            // Said in the answer, so that whoever typed this (or reads the
+            // output of an agent that did) sees what the new job follows.
+            envelope.message += "; it replaces controller job \(ended), which ended "
+                + "before serving"
+        }
         if outcome.jobID != nil {
             envelope.retryAfterSeconds = 30
             envelope.nextAction = .init(
@@ -1447,8 +1462,9 @@ public struct ClusterCLIRunner: Sendable {
     private static let readWhatTheControllerWrote = ClusterCLIEnvelope.NextAction(
         verb: ClusterCLIVerb.controllerLogs.displayName,
         detail: "read what the job wrote before a new controller is started: "
-            + "`cluster ensure` submits none over a job that ended before "
-            + "serving, and `cluster controller start` submits one")
+            + "`cluster ensure` submits none to replace a job that ended before "
+            + "serving, and `cluster controller start`, which a person types, "
+            + "submits one")
 
     private func controllerLogs(
         _ invocation: ClusterCLIInvocation,
@@ -1653,7 +1669,35 @@ public struct ClusterCLIRunner: Sendable {
                 detail: "record a hand-started controller before stopping it")
             return envelope
         }
-        let outcome = await operations.controllerStop(site: site.profile, jobID: jobID)
+        // What the queue shows of the job before the stop. `scancel` exits
+        // with zero for a job that has already ended, so its exit code alone
+        // does not say that the stop ended anything. The stop is recorded as
+        // having ended the job only where the job was there to end: one that
+        // ended on its own was not stopped by a person, and `cluster ensure`
+        // goes on withholding a new job after it.
+        let before = await operations.observeController(
+            site: site.profile, configuration: configuration(invocation, site: site),
+            recordedJobID: jobID, history: nil, daemonHostPresent: false, now: now())
+        var outcome = await operations.controllerStop(site: site.profile, jobID: jobID)
+        var wasThereToEnd = false
+        var endedBefore: String?
+        switch before {
+        case .pending, .running:
+            wasThereToEnd = true
+        case .failed(_, let state):
+            endedBefore = state
+            if outcome.succeeded {
+                outcome.message += "; the queue showed the job as \(state) before the "
+                    + "stop, so the stop ended nothing"
+            }
+        case .absent:
+            if outcome.succeeded {
+                outcome.message += "; the queue did not show the job before the stop, "
+                    + "so the stop ended nothing"
+            }
+        case .endedBeforeServing, .unknown, .notApplicable:
+            break
+        }
         record(
             site: site, target: .controllerRunning, step: .controllerStart,
             status: outcome.succeeded ? .succeeded : .failed,
@@ -1661,7 +1705,9 @@ public struct ClusterCLIRunner: Sendable {
             state: outcome.succeeded ? .ready : .failed,
             // A job that was stopped here did not fail: `ensure` may start
             // the next one, where the caller permits it.
-            controllerStoppedJobID: outcome.succeeded ? jobID : nil,
+            controllerStoppedJobID: outcome.succeeded && wasThereToEnd ? jobID : nil,
+            controllerEndedJobID: endedBefore == nil ? nil : jobID,
+            controllerEndedState: endedBefore,
             transcript: outcome.transcript)
         var envelope = operationEnvelope(
             invocation, site: site, step: .controllerStart,

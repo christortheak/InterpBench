@@ -103,9 +103,21 @@ public struct ClusterOperationRecord: Codable, Sendable, Equatable, Identifiable
     /// never seen serving and is gone is not followed by another one that
     /// `cluster ensure` submits by itself.
     public var controllerServingJobID: String?
-    /// The controller job `cluster controller stop` ended from this Mac. A
-    /// job a person stopped did not fail.
+    /// The controller job `cluster controller stop` ended from this Mac: the
+    /// queue showed it queued or running just before the stop. A job a
+    /// person stopped did not fail.
     public var controllerStoppedJobID: String?
+    /// The controller job the scheduler showed as ended at this invocation's
+    /// last look, and the scheduler's word for how (`FAILED`, `CANCELLED`,
+    /// `TIMEOUT`, …). A queue forgets an ended job after some minutes, and
+    /// this is what a later invocation then judges the job by.
+    public var controllerEndedJobID: String?
+    public var controllerEndedState: String?
+    /// Whether the build that wrote this record records a controller job's
+    /// life (the fields above). A record written before they existed reads
+    /// `false`, and a job such a record first named is left as the scheduler
+    /// says it: nothing here says whether it served or was stopped.
+    public var recordsControllerLife: Bool
     public var lastDaemonHost: String?
     public var lastServerBuild: String?
     public var localPort: Int?
@@ -148,6 +160,7 @@ public struct ClusterOperationRecord: Codable, Sendable, Equatable, Identifiable
         transcript: [String] = []
     ) {
         self.schemaVersion = Self.currentSchemaVersion
+        self.recordsControllerLife = true
         self.operationID = operationID
         self.siteID = siteID
         self.siteProfileHash = siteProfileHash
@@ -214,6 +227,12 @@ public struct ClusterOperationRecord: Codable, Sendable, Equatable, Identifiable
             String.self, forKey: .controllerServingJobID)
         controllerStoppedJobID = try container.decodeIfPresent(
             String.self, forKey: .controllerStoppedJobID)
+        controllerEndedJobID = try container.decodeIfPresent(
+            String.self, forKey: .controllerEndedJobID)
+        controllerEndedState = try container.decodeIfPresent(
+            String.self, forKey: .controllerEndedState)
+        recordsControllerLife = try container.decodeIfPresent(
+            Bool.self, forKey: .recordsControllerLife) ?? false
         lastDaemonHost = try container.decodeIfPresent(String.self, forKey: .lastDaemonHost)
         lastServerBuild = try container.decodeIfPresent(String.self, forKey: .lastServerBuild)
         localPort = try container.decodeIfPresent(Int.self, forKey: .localPort)
@@ -268,17 +287,28 @@ public struct ClusterControllerHistory: Sendable, Equatable {
     public var recordedAt: Date
     /// An invocation saw the job running, with this site's server answering.
     public var wasSeenServing: Bool
-    /// `cluster controller stop` ended the job from this Mac.
+    /// `cluster controller stop` ended the job from this Mac: the queue
+    /// showed it queued or running just before the stop.
     public var wasStoppedHere: Bool
+    /// The scheduler's word for how the job ended, as an invocation last saw
+    /// it. Nil where no invocation saw the job ended.
+    public var lastSeenEndState: String?
+    /// The record that first named the job was written by a build that
+    /// records these facts. Where it was not, they are not known, and the
+    /// job is left as the scheduler says it.
+    public var isRecordedInFull: Bool
 
     public init(
         jobID: String, recordedAt: Date, wasSeenServing: Bool = false,
-        wasStoppedHere: Bool = false
+        wasStoppedHere: Bool = false, lastSeenEndState: String? = nil,
+        isRecordedInFull: Bool = true
     ) {
         self.jobID = jobID
         self.recordedAt = recordedAt
         self.wasSeenServing = wasSeenServing
         self.wasStoppedHere = wasStoppedHere
+        self.lastSeenEndState = lastSeenEndState
+        self.isRecordedInFull = isRecordedInFull
     }
 }
 
@@ -561,9 +591,9 @@ public struct ClusterOperationStore: Sendable {
     }
 
     /// The same job, with what this Mac's records say of its life: when a
-    /// record first named it, whether an invocation saw it serving, and
-    /// whether `cluster controller stop` ended it here. Nil where no record
-    /// names a controller job.
+    /// record first named it, whether an invocation saw it serving, whether
+    /// `cluster controller stop` ended it here, and how the scheduler last
+    /// showed it ended. Nil where no record names a controller job.
     ///
     /// Only this Mac's command line writes these records. A job that served
     /// while no `cluster ensure` or `cluster connect` was run reads as never
@@ -575,12 +605,16 @@ public struct ClusterOperationStore: Sendable {
         // was submitted (or adopted). Its last save is the later of its two
         // dates, so the job is never taken for older than it is.
         let firstNamed = records.filter { $0.controllerJobID == jobID }
-            .map(\.updatedAt).min()
+            .min { $0.updatedAt < $1.updatedAt }
         return ClusterControllerHistory(
             jobID: jobID,
-            recordedAt: firstNamed ?? .distantFuture,
+            recordedAt: firstNamed?.updatedAt ?? .distantFuture,
             wasSeenServing: records.contains { $0.controllerServingJobID == jobID },
-            wasStoppedHere: records.contains { $0.controllerStoppedJobID == jobID })
+            wasStoppedHere: records.contains { $0.controllerStoppedJobID == jobID },
+            // The records are newest first, so this is the latest look.
+            lastSeenEndState: records.first { $0.controllerEndedJobID == jobID }?
+                .controllerEndedState,
+            isRecordedInFull: firstNamed?.recordsControllerLife ?? false)
     }
 
     // MARK: Locking

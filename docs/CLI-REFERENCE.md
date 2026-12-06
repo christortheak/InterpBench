@@ -3273,7 +3273,7 @@ deployed at this site". Such a step now ends the command as `failed` (exit
 | `bootstrapApply` | `bootstrapApplyFailed`, or the code of a refusal the run reported (`environmentFileChanged` and the other environment-file codes) | The bootstrap ran and failed, the run reported a refusal, or the bootstrap reported success and the site still shows no environment when it is read again, twice ("A step that reported success and is asked for again", below). | `bootstrap apply`: the same code, `failed`, 70, for the first two. It reports the step's own result and makes no plan afterwards, so it has no answer for the third. |
 | `validate` | `validateFailed` | A check failed, or the validation did not report (the client's own findings `profileValidateDidNotReport` and `profileValidateExitedNonzero`, which are in `advisoryDetails`). The repair points at the failures' own repairs there. | `validate`: the same code, `failed`, 70. |
 | `controllerStart` | `controllerStartFailed` | The submission failed, or printed no job id, or the job was submitted and the queue showed it neither queued nor running when the site was read again, twice ("A step that reported success and is asked for again", below). | `controller start`: the same code, `failed`, 70, for the first two. It reports the step's own result and makes no plan afterwards, so it has no answer for the third. |
-| `controllerStart` | `controllerEndedBeforeServing` | The step was not taken. The controller job this Mac last recorded for the site ended before serving, and `ensure` submits none over it ("A controller job that ended before serving", below). | `controller start` submits the next job, because it was typed. `controller status` answers `failed`, 70, for such a job, with no `error`. |
+| `controllerStart` | `controllerEndedBeforeServing` | The controller job this Mac last recorded for the site ended before serving, and `ensure` submits none to replace it ("A controller job that ended before serving", below). The step was not taken. The one exception is an invocation that submitted the job, took another step, and then found the job ended: its message ends "; this invocation submitted the job". | A person starts the next controller with `controller start`, which submits because it was typed. `plan`, `status`, `diagnose`, and `controller status` answer `failed`, 70, for such a job. |
 | `tunnelOpen` | `tunnelOpenFailed` | The forward could not be opened: a port held by a listener that no record names, or that only another site's command-line record names, a port held by a forward of the Mac app that points somewhere else or serves another site, a stale forward that could not be cancelled, no free local port, or an `ssh -O forward` that failed. | `tunnel open`: `degraded`, 13, with no `error`. |
 | `registerConnection` | `registerConnectionFailed` | The token was read from the site and the Keychain did not take it, the server refused the stored token (HTTP 401), something answered that is not this server in working order and that waiting does not change, the URL cannot be used (a host name that cannot be found, or a secure connection or a certificate that was not accepted), or the registration could not be saved. | There is none: `connect` is this step's verb. |
 
@@ -3452,8 +3452,10 @@ depends on what a repeat of that step costs.
   with the job where the step ran as one: "the controllerStart step ran in
   this invocation and reported success (controller job 5151), and the plan
   made after it asks for the same step again: controller job 5151 ended
-  (FAILED) without having been seen serving; `cluster ensure` submits no
-  controller job over it [controller: ended before serving (5151 FAILED)]".
+  (FAILED) without having been seen serving; `cluster ensure` and `cluster
+  connect` submit no job to replace it, and a person starts the next one with
+  `cluster controller start` [controller: ended before serving (5151
+  FAILED)]".
   The repair says, in this order: read the layer with `cluster status --site
   <id>`; where it now shows the step's result, a repeat goes on from there
   and does not run the step; where it does not, find out why before a
@@ -3464,8 +3466,9 @@ depends on what a repeat of that step costs.
   scheduler or a person ended (`CANCELLED`, say), that is one more job. For a
   controller job that ended on its own, or that the queue does not show, a
   repeat submits nothing ("A controller job that ended before serving",
-  below), and the repair says to start the next controller with `cluster
-  controller start --site <id>`.
+  below). The repair for that job says so, says that starting the next
+  controller is a person's step, and names `cluster controller start --site
+  <id>`.
 
 Before either failure the site is read a second time, after a pause of at
 most three seconds. The view of a site can be late: a queue may not show yet
@@ -3490,60 +3493,103 @@ controller job that is still queued or running after its submission is the
 wait for that job (`pending`, 12).
 
 **A controller job that ended before serving.** `ensure` and `connect` submit
-no controller job over one that never got as far as serving. Such a job most
-likely ended for a reason that a new job would meet too (an environment file
-that does not source, a token that is not exported, a server that does not
-start), and a caller that repeats `ensure --allow-controller-start` would
-spend one job on every repeat: one invocation would see the new job queued
-and answer `pending`, and the next would find it ended and submit another.
+no controller job to replace one that never got as far as serving. Such a job
+most likely ended for a reason that a new job would meet too (an environment
+file that does not source, a token that is not exported, or a server that
+does not start), and a caller that repeats `ensure --allow-controller-start`
+would spend one job on every repeat: one invocation would see the new job
+queued and answer `pending`, and the next would find it ended and submit
+another.
 
 - **Which job.** The controller job that the command line's records on this
-  Mac name last, where all of this holds:
-  - no `ensure` or `connect` on this Mac saw it running with this site's
-    server answering, and `controller adopt` did not adopt it in that state;
-  - `cluster controller stop` did not end it from this Mac;
-  - the scheduler shows that it ended on its own (`FAILED`, `OUT_OF_MEMORY`,
-    or `COMPLETED`), or the queue does not show it and its time limit cannot
-    have passed since it was recorded. A queue forgets an ended job after
-    some minutes, so a job that could have run to its limit is taken to have
-    done so. The limit is the `--time` of the controller's rendered header:
-    24 hours, or the partition's cap where that is shorter, or the value the
-    profile declares for the controller job.
+  Mac name last, where no `ensure` or `connect` on this Mac saw it running
+  with this site's server answering (and `controller adopt` did not adopt it
+  in that state), and one of these holds:
+  - the queue shows that it ended on its own: `FAILED`, `OUT_OF_MEMORY`, or
+    `COMPLETED`;
+  - the queue no longer shows it, and an `ensure`, a `connect`, or a
+    `controller stop` on this Mac saw it in one of those three states while
+    the queue still showed it. A queue forgets an ended job after some
+    minutes, and the records do not;
+  - the queue does not show it, no invocation saw how it ended, `controller
+    stop` did not end it from this Mac, and its time limit cannot have passed
+    since it was recorded. A job that could have run to its limit is taken
+    to have done so. The limit is read from the site profile as it is saved
+    now: 24 hours, or the partition's cap where that is shorter, or the value
+    the profile declares for the controller job. A limit of zero, which Slurm
+    reads as no limit, is never taken to have passed.
 - **The answer.** `failed`, 70, with `error.code`
   `controllerEndedBeforeServing`, no `retryAfterSeconds`, and no
   `nextAction`, with any permission flag or with none. It does not ask for
-  `--allow-controller-start`. Nothing is submitted, and a repeat answers the
-  same and submits nothing. The message is "controller job 5151 ended
-  (FAILED) without having been seen serving; `cluster ensure` submits no
-  controller job over it [controller: ended before serving (5151 FAILED)]",
-  or, for a job the queue does not show, "the queue does not show controller
-  job 5151, which was never seen serving, and which is not known to have run
-  to its time limit; …". The operation record keeps the code and the repair,
-  and records the step as skipped.
-- **The repair.** Read what the job wrote with `cluster controller logs --site
-  <id>`, and correct the cause on the site or in the site profile. Then start
-  a controller with `cluster controller start --site <id>`. That verb submits
-  one job because it was typed, whatever the last job did. `ensure` then goes
-  on from the job that is queued or running.
+  `--allow-controller-start`. Nothing is submitted. A repeat answers the same
+  and submits nothing, until a person starts a controller. (For a job that
+  no invocation saw ended, that holds until its time limit has passed since
+  it was recorded. From then on it is a job that may have run to its limit,
+  and at most one new job follows it.) The message is "controller job 5151
+  ended (FAILED) without having been seen serving; `cluster ensure` and
+  `cluster connect` submit no job to replace it, and a person starts the next
+  one with `cluster controller start` [controller: ended before serving (5151
+  FAILED)]", or, for a job the queue does not show and no invocation saw
+  ended, "the queue does not show controller job 5151, which was never seen
+  serving, and which is not known to have run to its time limit; …". The
+  operation record keeps the code and the repair, and records the step as
+  skipped.
+- **The repair is a person's step.** The exit code is 70 and not 10, which is
+  kept for the SSH sign-in and for a credential, so the repair says it in
+  words: a caller with nobody to ask stops here and reports the answer. A
+  person reads what the job wrote with `cluster controller logs --site <id>`,
+  corrects the cause on the site or in the site profile, and starts a
+  controller with `cluster controller start --site <id>`. That verb submits
+  one job because it was typed, whatever the last job did, and its answer
+  says which job the new one replaces. `ensure` then goes on from the job
+  that is queued or running. Where a controller for the site is already
+  running that these records do not name (one started by hand, or by the Mac
+  app), record it with `cluster controller adopt --site <id> --job-id <id>`
+  instead, and start none.
 - **Where else it shows.** The `controller` layer reads "ended before serving
   (5151 FAILED)" or "ended before serving (5151 not in the queue)". In a plan
   the `controllerStart` step has the gating label `withheld` and no
-  permission flag. Where that step is the plan's next one, `cluster plan`
-  answers `failed`, 70, with the same code and repair, and `cluster status`
-  and `cluster diagnose` answer `failed`, 70, with no `error` and the next
-  action `cluster controller logs`. `cluster controller status` answers
-  `failed`, 70, with the same next action.
+  permission flag. Where a plan up to the target has that step, wherever it
+  stands among the steps that remain, `cluster plan` answers `failed`, 70,
+  with the same code and repair, and `cluster status` (with `--refresh` or
+  without) and `cluster diagnose` answer `failed`, 70, with no `error` and
+  the next action `cluster controller logs`. `cluster controller status`
+  answers `failed`, 70, with the same next action. `ensure` itself takes the
+  steps that come before the controller (a push or a bootstrap may be the
+  correction), and stops at the controller.
 - **Jobs that are started again as before**, where the caller passes
-  `--allow-controller-start`: one that served and then ended, however it
-  ended; one that ended at its time limit (`TIMEOUT`), or that the queue no
-  longer shows once the limit has passed; one that was cancelled, was
-  preempted, or lost its node (`CANCELLED`, `PREEMPTED`, `NODE_FAIL`,
-  `BOOT_FAIL`, `DEADLINE`); and one that `cluster controller stop` ended.
+  `--allow-controller-start`:
+  - one that served and then ended, however it ended;
+  - one that the queue shows, or that an invocation on this Mac saw, as
+    ended from outside the job: at its time limit (`TIMEOUT`), cancelled,
+    preempted, or on a node that failed (`CANCELLED`, `PREEMPTED`,
+    `NODE_FAIL`, `BOOT_FAIL`, `DEADLINE`);
+  - one that `cluster controller stop` ended from this Mac. The stop counts
+    where the queue showed the job queued or running just before it. A stop
+    over a job that had already ended says that it ended nothing, and
+    changes nothing here;
+  - one that no invocation saw ended, once its time limit has passed since
+    it was recorded;
+  - one that a record written before 0.9.25 first named. Those records do
+    not say whether a job served or was stopped.
+
+  A job that something outside it ends at startup, every time (a site policy
+  that cancels it, say), is therefore still followed by a new job on each
+  repeat that passes the flag. `ensure` does not tell that from a job a
+  person cancelled.
 - **What the records do not know.** Only the command line on this Mac writes
-  them. A job that served while no `ensure` or `connect` ran here (one that
-  only the Mac app connected to, say) reads as never seen serving. Where such
-  a job ended before its time limit, the answer is this failure, once:
-  `cluster controller start` starts the next one.
+  them, and only `ensure`, `connect`, and `controller adopt` see a server
+  answer. These jobs read as never seen serving, and where one of them ends
+  on its own before its time limit, the answer is this failure until
+  `cluster controller start` starts the next one:
+  - a job that served while no `ensure` or `connect` ran here (one that only
+    the Mac app connected to, say);
+  - a job that `ensure` only ever took as far as `--target
+    controller-running`, which opens no forward and so reaches no server;
+  - a job that was adopted before a forward existed, and that no `ensure` or
+    `connect` reached afterwards;
+  - a job whose server answered HTTP 401. That answer does not say whose
+    server it was, so it is not counted.
 
 **The Mac app's forward.** The app and the command line each open a forward
 for an SSH site, and each adopts the other's when a SteerLab server answers
@@ -3919,13 +3965,15 @@ where it is another act, which the line under it names.
   with 255, and the message says how its output ended.
 - **A queued controller stays `pending` forever if need be.** It never decays
   into a timeout failure. Poll it; do not "retry" by starting another.
-- **`--allow-controller-start` does not start a controller over one that
-  ended before serving** (0.9.25). `ensure` answers `failed` (70) with
-  `controllerEndedBeforeServing` and submits nothing, on every repeat. Before,
-  a loop that passed the flag on every round submitted one more job on each
-  round for as long as each job died at startup. Read the job's output with
-  `controller logs`, correct the cause, and start the next controller with
-  `controller start` (§3.9.1, "A controller job that ended before serving").
+- **`--allow-controller-start` does not start a controller to replace one
+  that ended before serving** (0.9.25). `ensure` answers `failed` (70) with
+  `controllerEndedBeforeServing` and submits nothing, on each repeat, until a
+  person starts a controller. Before, a loop that passed the flag on every
+  round submitted one more job on each round for as long as each job died at
+  startup. The repair is a person's step, and an agent with nobody to ask
+  stops and reports it: read the job's output with `controller logs`, correct
+  the cause, and start the next controller with `controller start` (§3.9.1,
+  "A controller job that ended before serving").
 - **A failed scheduler *query* is `degraded`, not `absent`.** An unproven death
   never licenses a resubmit, so `controller start` refuses in that state.
 - **`bootstrap apply` needs the hash from *this* plan.** Any site, payload,

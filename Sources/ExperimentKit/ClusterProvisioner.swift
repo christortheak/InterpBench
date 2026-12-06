@@ -838,8 +838,11 @@ public final class SiteEditorModel {
             guard days != nil else { return nil }
             body = String(body[body.index(after: dash)...])
         }
-        let parts = body.split(separator: ":", omittingEmptySubsequences: false)
-            .compactMap { Int($0) }
+        // A part that is not a whole number in ASCII digits is not a Slurm
+        // time, and the value is not read with that part left out.
+        let fields = body.split(separator: ":", omittingEmptySubsequences: false)
+        let parts = fields.compactMap { Int($0) }
+        guard parts.count == fields.count else { return nil }
         let hours: Int
         let minutes: Int
         let seconds: Int

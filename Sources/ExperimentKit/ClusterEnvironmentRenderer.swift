@@ -1421,8 +1421,11 @@ public enum ClusterEnvironmentRenderer {
     }
 
     /// The time limit a controller job is submitted with at this site, in
-    /// seconds: the `--time` its rendered header carries. Nil where the
-    /// profile is not a Slurm one, or the value is not a Slurm time.
+    /// seconds: the `--time` its header carries, rendered from the profile
+    /// as it is now. (A job that was submitted before the profile's value
+    /// changed has the limit it was submitted with, which is not kept.) Nil
+    /// where the profile is not a Slurm one, or the value is not a Slurm
+    /// time. Zero, which Slurm reads as no limit, is returned as zero.
     static func controllerTimeLimit(_ profile: ClusterSiteProfile) -> TimeInterval? {
         guard case .slurm(let slurm) = profile.scheduler,
             let walltime = resolvedWalltime(

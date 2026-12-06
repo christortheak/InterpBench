@@ -93,17 +93,20 @@ public actor ClusterLifecycleCoordinator {
             permissions: permissions)
         // A step `cluster ensure` would withhold is said here as `ensure`
         // would say it: a failure with its repair, and no next action that
-        // points at `cluster ensure`.
-        let withheld = plan.next.flatMap { next in
-            next.gating.isWithheld
-                ? withheldOverAJobThatEndedBeforeServing(
-                    next, site: site, observed: observed, submittedHere: false)
-                : nil
+        // points at `cluster ensure`. It is said wherever the step stands
+        // among those that remain. A process of its own does not remember a
+        // validation, so the step is seldom this plan's next one, and the
+        // target cannot be reached by `ensure` either way.
+        let withheldStep = plan.withheld
+        let withheld = withheldStep.map { step in
+            withheldOverAJobThatEndedBeforeServing(
+                step, site: site, observed: observed, submittedHere: false)
         }
         return result(
             operationID: ClusterOperationStore.newOperationID(now: now()),
             site: site, target: target, observed: observed, plan: plan,
             permissions: permissions, changed: false,
+            step: withheldStep?.step,
             failure: withheld.map {
                 $0.asResultFailure(
                     site: site,
@@ -378,6 +381,16 @@ public actor ClusterLifecycleCoordinator {
         {
             record.controllerServingJobID = jobID
         }
+        // How the scheduler shows the job ended, while it still shows it. A
+        // queue forgets an ended job after some minutes, and a later
+        // invocation then judges the job by what this one saw.
+        switch observed.controller {
+        case .failed(let jobID, let state), .endedBeforeServing(let jobID, let state?):
+            record.controllerEndedJobID = jobID
+            record.controllerEndedState = state
+        case .absent, .pending, .running, .endedBeforeServing, .unknown, .notApplicable:
+            break
+        }
         record.lastDaemonHost = observed.daemonHost.host
         record.lastServerBuild = observed.serverHTTP.serverBuild
         record.localPort = observed.tunnel.localPort
@@ -649,20 +662,28 @@ public actor ClusterLifecycleCoordinator {
         let job: String?
         let whereToLook: String
         let afterARepeat: String
+        var wholeRepair: (@Sendable (String) -> String)?
         if step == .controllerStart, next.gating.isWithheld {
             // The job ended before serving, or the queue does not show it. A
-            // repeat submits nothing over such a job, so the repair is not a
-            // repeat alone: a person starts the next controller.
+            // repeat submits nothing to replace such a job, so the usual
+            // shape (find out why, then a repeat, which runs the step again)
+            // is not this repair, and its two parts are left empty: a person
+            // starts the next controller.
             let jobID = record.controllerJobID
             job = jobID.map { "controller job \($0)" }
-            whereToLook = "submits no controller job over one that ended before "
-                + "serving: `steerlab-cli cluster controller logs --site \(site.id)` "
-                + "shows what " + (job ?? "the controller job") + " wrote. Correct the "
-                + "cause on the site or in the site profile, and start a controller "
-                + "with `steerlab-cli cluster controller start --site \(site.id)`, "
-                + "which submits one controller job"
-            afterARepeat = "A repeat before a controller is started that way submits "
-                + "nothing, and answers that the job ended before serving."
+            let startedByAPerson = Self.theNextControllerIsStartedByAPerson(
+                job: job ?? "the controller job", siteID: site.id)
+            wholeRepair = { again in
+                "Read the `\(layer)` layer first, with \(status). Where it now shows "
+                    + "the job queued or running, a repeat goes on from there and "
+                    + "submits nothing. Where it does not, the job ended before "
+                    + "serving, and a repeat submits no controller job to replace it. "
+                    + startedByAPerson + " Then run `\(again)` again, with any other "
+                    + "option this invocation was given, which goes on from the job "
+                    + "that is then queued or running."
+            }
+            whereToLook = ""
+            afterARepeat = ""
         } else if step == .controllerStart {
             let jobID = record.controllerJobID
             job = jobID.map { "controller job \($0)" }
@@ -714,7 +735,30 @@ public actor ClusterLifecycleCoordinator {
         }
         return StepFailure(
             step: step, code: Self.failedCode(for: step), message: message,
-            repair: readTheLayer + whereToLook, afterARepeat: afterARepeat)
+            repair: readTheLayer + whereToLook, afterARepeat: afterARepeat,
+            wholeRepair: wholeRepair)
+    }
+
+    /// The middle of both repairs for a controller job that ended before
+    /// serving: who starts the next controller, and how.
+    ///
+    /// It says in words that the step is a person's. The exit code cannot:
+    /// `10` is the SSH sign-in or a credential, and this is neither. An
+    /// agent that follows a repair to the letter would otherwise read the
+    /// log, start a controller, and repeat, and spend a job on every round
+    /// without anyone having looked.
+    private static func theNextControllerIsStartedByAPerson(
+        job: String, siteID: String
+    ) -> String {
+        "Starting the next controller is a person's step, and a caller with nobody "
+            + "to ask stops here and reports this answer. Read what \(job) wrote, "
+            + "with `steerlab-cli cluster controller logs --site \(siteID)`, correct "
+            + "the cause on the site or in the site profile, and start a controller "
+            + "with `steerlab-cli cluster controller start --site \(siteID)`, which "
+            + "submits one controller job. Where a controller for this site is already "
+            + "running that these records do not name, record it with `steerlab-cli "
+            + "cluster controller adopt --site \(siteID) --job-id <job id>` instead, "
+            + "and start none."
     }
 
     /// The queue answered, and does not show the controller job: `absent`,
@@ -739,9 +783,14 @@ public actor ClusterLifecycleCoordinator {
     /// The answer is `failed`, with no interval and no next action, under a
     /// code of its own. Nothing was submitted, and a repeat submits nothing
     /// either, so a caller that repeats this command spends no job. The
-    /// repair is a person's: read what the job wrote, correct the cause, and
-    /// start the next controller with `cluster controller start`, which
-    /// submits because it was typed. `ensure` then goes on from that job.
+    /// repair is a person's, and says so: read what the job wrote, correct
+    /// the cause, and start the next controller with `cluster controller
+    /// start`, which submits because it was typed. `ensure` then goes on
+    /// from that job.
+    ///
+    /// `submittedHere`: this invocation submitted the job, saw it queued or
+    /// running, took another step (the forward), and then found it ended.
+    /// The step was taken, so the message says whose job it is.
     private func withheldOverAJobThatEndedBeforeServing(
         _ next: ClusterLifecycleTransition, site: ClusterSiteRecord,
         observed: ClusterObservedState, submittedHere: Bool
@@ -752,19 +801,16 @@ public actor ClusterLifecycleCoordinator {
         if submittedHere {
             message += "; this invocation submitted the job"
         }
-        let siteID = site.id
+        let startedByAPerson = Self.theNextControllerIsStartedByAPerson(
+            job: job, siteID: site.id)
         return StepFailure(
             step: next.step, code: Self.controllerEndedBeforeServingCode,
             message: message,
             wholeRepair: { again in
-                "Read what \(job) wrote, with `steerlab-cli cluster controller logs "
-                    + "--site \(siteID)`, and correct the cause on the site or in the "
-                    + "site profile. Then start a controller with `steerlab-cli cluster "
-                    + "controller start --site \(siteID)`, which submits one controller "
-                    + "job, and run `\(again)` again, with any other option this "
-                    + "invocation was given, which goes on from the job that is then "
-                    + "queued or running. A repeat before a controller is started that "
-                    + "way submits nothing, and answers as this one did."
+                startedByAPerson + " Then run `\(again)`, with any other option this "
+                    + "command was given, which goes on from the job that is then "
+                    + "queued or running. A repeat before then submits nothing, and "
+                    + "answers as this one did."
             })
     }
 
