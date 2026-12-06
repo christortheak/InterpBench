@@ -3503,6 +3503,14 @@ controller adopt` take the site's lifecycle lock, which `ensure` and
 `connect` hold while they run. While
 another of these holds it they run nothing on the site, and answer `failed`,
 70, with `error.code` `operationInProgress` and the repair `cluster status`.
+The message names an operation only where a record shows one running, which
+is an `ensure` or a `connect`: the three `controller` verbs record nothing
+until they end, and while one of them holds the lock the message says that
+the lock is held and that no operation is recorded yet. (The newest
+unfinished record was named, which can be an `ensure` that ended waiting
+some days ago.) `controller stop` takes the lock before it reads which job
+to stop, so it is refused while the lock is held even on a site with no
+controller job recorded.
 Before 0.9.25 they took no lock: a `controller start` beside an `ensure` that
 was submitting a controller, or beside another `controller start`, could find
 no job in the queue and submit a second one, and an adoption recorded while

@@ -5714,9 +5714,11 @@ struct ClusterCLIRunnerTests {
         await harness.shell.on("scancel", exit: 0, lines: [])
         let lock = try #require(
             try harness.operationStore.acquireLock(siteID: "test-cluster"))
+        // An `ensure` that holds the lock has saved a record that is
+        // `running`, and keeps it so until it ends.
         var running = ClusterOperationRecord(
             operationID: "op-other", siteID: "test-cluster", siteProfileHash: "h",
-            target: .connected, state: .pending)
+            target: .connected, state: .running)
         running.controllerJobID = "4242"
         try harness.operationStore.save(running)
 
@@ -5863,6 +5865,65 @@ struct ClusterCLIRunnerTests {
         #expect(open.operationStore.lastControllerJobID(forSite: "test-cluster") == "5151")
     }
 
+    /// The refusal names an operation only where a record shows it
+    /// running. The verbs that take the lock and record nothing until they
+    /// end (`controller start`, `stop`, `adopt`) leave no such record, and
+    /// the newest unfinished record is then an operation that ended
+    /// waiting, perhaps days ago: it was named as the one running. And
+    /// `controller stop` takes the lock before it reads which job to stop,
+    /// so with nothing recorded it is refused too, where it answered
+    /// "nothing to stop" beside an operation that was about to record one.
+    @Test func aRefusalNamesNoOperationThatIsNotTheOneRunning() async throws {
+        let harness = try makeHarness("lock-holder-unrecorded")
+        await scriptHealthySite(harness)
+        let lock = try #require(
+            try harness.operationStore.acquireLock(siteID: "test-cluster"))
+        defer { lock.release() }
+        // An `ensure` that ended waiting for its controller job: unfinished,
+        // and holding nothing.
+        var waited = ClusterOperationRecord(
+            operationID: "op-earlier", siteID: "test-cluster", siteProfileHash: "h",
+            target: .connected, state: .pending)
+        waited.controllerJobID = "4242"
+        try harness.operationStore.save(waited)
+        let noOperation = "another SteerLab process holds the lifecycle lock for site "
+            + "test-cluster: a `cluster ensure`, `cluster connect`, or `cluster "
+            + "controller start`, `stop`, or `adopt` that is running now and has "
+            + "recorded no operation yet — wait for it to end rather than starting a "
+            + "second one"
+        for attempt in [
+            invocation(harness, .ensure, permissions: .allMutations),
+            invocation(harness, .controllerStart, permissions: .allMutations),
+            invocation(harness, .controllerStop),
+            invocation(harness, .controllerAdopt, jobID: "6001"),
+        ] {
+            let refused = await harness.runner.run(attempt)
+            #expect(refused.exitCode == 70, "\(attempt.verb)")
+            #expect(refused.envelope.error?.code == "operationInProgress", "\(attempt.verb)")
+            #expect(refused.envelope.error?.reason == noOperation, "\(attempt.verb)")
+            #expect(
+                refused.envelope.error?.repairAction.contains("cluster status") == true,
+                "\(attempt.verb)")
+        }
+
+        // A site with no controller job recorded: a stop is refused while
+        // the lock is held, and reads no record first.
+        let empty = try makeHarness("lock-stop-nothing-recorded")
+        await scriptHealthySite(empty)
+        let held = try #require(
+            try empty.operationStore.acquireLock(siteID: "test-cluster"))
+        let refused = await empty.runner.run(invocation(empty, .controllerStop))
+        #expect(refused.exitCode == 70)
+        #expect(refused.envelope.error?.code == "operationInProgress")
+        #expect(refused.envelope.error?.reason == noOperation)
+        held.release()
+        let free = await empty.runner.run(invocation(empty, .controllerStop))
+        #expect(free.exitCode == 0)
+        #expect(
+            free.envelope.message
+                == "no controller job is recorded for this site — nothing to stop")
+    }
+
     @Test func aSecondProcessObservesRatherThanDuplicating() async throws {
         let harness = try makeHarness("ensure-locked")
         await scriptHealthySite(harness)
@@ -5871,7 +5932,7 @@ struct ClusterCLIRunnerTests {
         defer { lock.release() }
         var running = ClusterOperationRecord(
             operationID: "op-other", siteID: "test-cluster", siteProfileHash: "h",
-            target: .connected, state: .pending)
+            target: .connected, state: .running)
         running.controllerJobID = "4242"
         try harness.operationStore.save(running)
 

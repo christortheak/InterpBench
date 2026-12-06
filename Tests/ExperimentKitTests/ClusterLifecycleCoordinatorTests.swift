@@ -4310,12 +4310,13 @@ struct ClusterLifecycleCoordinatorTests {
     {
         let harness = try makeHarness("locked")
         await scriptHealthySite(harness)
-        // Another process holds the site lock and has a record in flight.
+        // Another process holds the site lock and has a record in flight:
+        // `running`, as an `ensure` keeps its record until it ends.
         let lock = try #require(try harness.operationStore.acquireLock(siteID: "test-cluster"))
         defer { lock.release() }
         var running = ClusterOperationRecord(
             operationID: "op-other", siteID: "test-cluster", siteProfileHash: "h",
-            target: .connected, state: .pending)
+            target: .connected, state: .running)
         running.controllerJobID = "4242"
         try harness.operationStore.save(running)
 

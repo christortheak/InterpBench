@@ -1310,9 +1310,13 @@ public struct ClusterCLIRunner: Sendable {
     /// and submit a second. The verbs that only read take none.
     private func lifecycleLock(_ site: ClusterSiteRecord) throws -> ClusterSiteLock {
         guard let lock = try operationStore.acquireLock(siteID: site.id) else {
-            let active = operationStore.activeRecord(forSite: site.id)
+            // The operation is named only where a record shows it running.
+            // The newest unfinished record was named, which can be an
+            // `ensure` that ended waiting some days ago.
             throw ClusterLifecycleError.operationInProgress(
-                siteID: site.id, operationID: active?.operationID ?? "(unrecorded)")
+                siteID: site.id,
+                operationID: operationStore.operationHoldingTheLock(forSite: site.id)?
+                    .operationID)
         }
         return lock
     }
@@ -2044,6 +2048,13 @@ public struct ClusterCLIRunner: Sendable {
         _ invocation: ClusterCLIInvocation
     ) async throws -> ClusterCLIEnvelope {
         let site = try resolveSite(invocation)
+        // One lifecycle operation at a time for a site: a stop beside an
+        // `ensure` would end the job that `ensure` is reading or waiting on.
+        // The lock is taken before the records are read for the job to
+        // stop: read first, they could name a job that an `ensure` which
+        // held the lock a moment ago has since replaced.
+        let lock = try lifecycleLock(site)
+        defer { lock.release() }
         guard let jobID = invocation.jobID
             ?? operationStore.lastControllerJobID(forSite: site.id)
         else {
@@ -2055,10 +2066,6 @@ public struct ClusterCLIRunner: Sendable {
                 detail: "record a hand-started controller before stopping it")
             return envelope
         }
-        // One lifecycle operation at a time for a site: a stop beside an
-        // `ensure` would end the job that `ensure` is reading or waiting on.
-        let lock = try lifecycleLock(site)
-        defer { lock.release() }
         // What the queue shows of the job before the stop. `scancel` exits
         // with zero for a job that has already ended, so its exit code alone
         // does not say that the stop ended anything. The stop is recorded as

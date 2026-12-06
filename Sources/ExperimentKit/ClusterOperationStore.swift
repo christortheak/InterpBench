@@ -558,6 +558,19 @@ public struct ClusterOperationStore: Sendable {
         records(forSite: siteID).first { !$0.isTerminal }
     }
 
+    /// The operation that holds the site's lifecycle lock, where a record
+    /// says which: the newest one still `running`. `cluster ensure` and
+    /// `cluster connect` save such a record as soon as they hold the lock,
+    /// and keep it `running` until they end. Nothing else writes one. The
+    /// verbs that take the lock and write their record when they end
+    /// (`cluster controller start`, `stop`, and `adopt`) leave none while
+    /// they run, so for them this is nil. An operation that ended waiting
+    /// (`pending`, say) is unfinished, and it holds no lock: it is not the
+    /// one a caller that was refused the lock should be told to observe.
+    public func operationHoldingTheLock(forSite siteID: String) -> ClusterOperationRecord? {
+        records(forSite: siteID).first { $0.state == .running }
+    }
+
     /// The most recently REVIEWED bootstrap plan hash for a site — the
     /// durable half of the dry-run-before-real gate across processes.
     public func lastBootstrapPlanHash(forSite siteID: String) -> String? {

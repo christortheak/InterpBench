@@ -1043,7 +1043,9 @@ public struct ClusterLifecycleResult: Sendable, Equatable {
 public enum ClusterLifecycleError: Error, LocalizedError, Equatable {
     case unknownSite(String)
     case siteConfigurationInvalid([String])
-    case operationInProgress(siteID: String, operationID: String)
+    /// Another process holds the site's lifecycle lock. `operationID` is
+    /// the operation a record shows running, and nil where none does.
+    case operationInProgress(siteID: String, operationID: String?)
     case bootstrapPlanMismatch(expected: String, supplied: String)
     case bootstrapPlanMissing
     case storeUnwritable(String)
@@ -1126,8 +1128,15 @@ public enum ClusterLifecycleError: Error, LocalizedError, Equatable {
         case .siteConfigurationInvalid(let problems):
             "the site profile cannot be acted on: \(problems.joined(separator: " · "))"
         case .operationInProgress(let siteID, let operationID):
-            "another SteerLab process is already running lifecycle operation "
-                + "\(operationID) for site \(siteID) — observe it rather than "
+            operationID.map {
+                "another SteerLab process is already running lifecycle operation "
+                    + "\($0) for site \(siteID) — observe it rather than "
+                    + "starting a second one"
+            }
+                ?? "another SteerLab process holds the lifecycle lock for site "
+                + "\(siteID): a `cluster ensure`, `cluster connect`, or `cluster "
+                + "controller start`, `stop`, or `adopt` that is running now and "
+                + "has recorded no operation yet — wait for it to end rather than "
                 + "starting a second one"
         case .bootstrapPlanMismatch(let expected, let supplied):
             "the bootstrap plan changed since it was reviewed (reviewed "

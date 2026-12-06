@@ -884,7 +884,12 @@ migration that rewrites frozen bytes.
       beside an `ensure` that was submitting a controller, or beside
       another `controller start`, could submit a second one, and an
       adoption recorded while an `ensure` was running stood in front of the
-      job that `ensure` then submitted.
+      job that `ensure` then submitted. The refusal, from these verbs and
+      from `ensure` and `connect`, names an operation only where a record
+      shows one running. It named the newest unfinished record, which can
+      be an `ensure` that ended waiting days ago, and "(unrecorded)" where
+      there was none. `controller stop` takes the lock before it reads
+      which job to stop.
     - *A job recorded seconds ago that the queue does not show yet is not
       read as ended* by `cluster controller start` and `cluster controller
       status`. A queue can be late in showing a job it has just taken. The

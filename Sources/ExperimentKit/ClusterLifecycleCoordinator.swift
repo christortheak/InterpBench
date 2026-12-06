@@ -184,10 +184,14 @@ public actor ClusterLifecycleCoordinator {
 
         // A second caller OBSERVES; it never starts a duplicate.
         guard let lock = try operationStore.acquireLock(siteID: site.id) else {
-            let active = operationStore.activeRecord(forSite: site.id)
+            // Named only where a record shows it running: the newest
+            // unfinished record can be an operation that ended waiting
+            // days ago, and the lock's holder can be a verb that records
+            // nothing until it ends.
             throw ClusterLifecycleError.operationInProgress(
                 siteID: site.id,
-                operationID: active?.operationID ?? "(unrecorded)")
+                operationID: operationStore.operationHoldingTheLock(forSite: site.id)?
+                    .operationID)
         }
         defer { lock.release() }
 
