@@ -783,6 +783,23 @@ migration that rewrites frozen bytes.
       under a line that names the file. Where the log is read and the error
       file cannot be, the answer is `degraded` (exit 13) with the log's
       lines. `--follow` follows the log alone.
+    - *`cluster controller logs` does not ask again for a file that will
+      not come.* A job that never began to run (one cancelled while it was
+      queued, one the scheduler could not launch) writes neither file, and
+      a job started by hand may write no error file. A file that was not
+      there was read as one that could not be read, so the answer for such
+      a job was `degraded` (exit 13) with `retryAfterSeconds` 15 on every
+      repeat. The site's shell now says that a file is not there, before
+      `tail` is run. A log beside an error file that is not there is
+      `ready` (exit 0) with the log's lines. Where the log is not there,
+      the queue is read once: a job that has ended, or that the queue does
+      not show, is `ready` (exit 0) with no interval, and the message says
+      that a repeat finds no more; a job that is still in the queue is
+      `pending` (exit 12) with `retryAfterSeconds` 30; and where the queue
+      could not be read, or does not yet show a job recorded seconds ago,
+      the answer is `degraded` (exit 13) with `retryAfterSeconds` 15, as
+      before. These answers carry `schedulerState` and `schedulerReason`
+      where the queue showed the job.
     - *Started again as before*, with `--allow-controller-start`: a job that
       served and then ended; one that the queue shows, or that an `ensure`,
       a `connect`, or a `controller stop` on this Mac saw, ended at its time
@@ -1088,7 +1105,11 @@ migration that rewrites frozen bytes.
     ended.)
     `cluster controller logs` ends its message with what it read of the
     error file, and answers `degraded` (exit 13) where it read the log and
-    not the error file. For the outcomes above that are not failures, the two
+    could not read the error file. For a log that is not there it carries
+    no `logLines`, and answers `ready` (exit 0), `pending` (exit 12), or
+    `degraded` (exit 13) by what the queue shows of the job: repeat it only
+    where the answer carries `retryAfterSeconds`. For the outcomes above
+    that are not failures, the two
     commands exit 10 or 13 where they exited 0 with `planned`. Exit 10 at the
     `registerConnection` step has no `retryAfterSeconds`, and a repeat
     answers the same until a person has saved the token: a loop must stop

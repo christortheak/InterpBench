@@ -1598,6 +1598,9 @@ public struct ClusterCLIRunner: Sendable {
         let errorPath = ClusterProvisioner.controllerErrorLogHint(
             jobID: jobID, site: site.profile)
         var errorFile: MarkedTail?
+        // Whether the site answered that the log is not there, which is not
+        // a log that could not be read.
+        var logIsAbsent = false
         if invocation.follow {
             result = await logStreamer.stream(argv, onLine: emit)
             lines = result.lines
@@ -1607,12 +1610,15 @@ public struct ClusterCLIRunner: Sendable {
             result = await shell.run(argv)
             let log = Self.markedTail(result, limit: limit)
             wasRead = log.wasRead
+            logIsAbsent = log.isAbsent
             lines = log.lines
             truncated = log.truncated
             said = log.said
             // What is printed is what the envelope carries, line for line.
             for line in lines { emit(line) }
-            if wasRead {
+            // A log that is not there says nothing of the file beside it,
+            // so that one is asked for as well.
+            if wasRead || logIsAbsent {
                 let read = Self.markedTail(
                     await shell.run(
                         ClusterProvisioner.sshRemoteArgv(
@@ -1633,13 +1639,32 @@ public struct ClusterCLIRunner: Sendable {
             }
         }
         var message: String
+        // What the answer is, where it is not the two files read whole.
+        var state = ClusterLifecycleState.ready
+        var retryAfter: Int?
+        // What the queue showed of the job, where it was read.
+        var queueState: String?
+        var queueReason: String?
+        // A file that could not be read leaves the answer short of what was
+        // asked for, and it may be late: `degraded`, with an interval. A
+        // file that is not there is not that. It was read as one that could
+        // not be read, so a job that never began to run, and wrote neither
+        // file, was answered `degraded` with an interval on every repeat.
         if wasRead {
             message = "tailed \(lines.count) line(s) of controller job \(jobID)"
             if truncated {
                 message += " (the last \(limit); earlier lines are in the file at logPath)"
             }
             if let errorFile {
-                if !errorFile.wasRead {
+                if errorFile.isAbsent {
+                    // A job that writes both streams to one file (one
+                    // started by hand with another script) has no error
+                    // file, and a repeat does not find one.
+                    message += "; it has no error file (the file at errorLogPath is "
+                        + "not there)"
+                } else if !errorFile.wasRead {
+                    state = .degraded
+                    retryAfter = 15
                     message += "; its error file could not be read (exit "
                         + "\(errorFile.exitCode))"
                     if !errorFile.said.isEmpty { message += ": \(errorFile.said)" }
@@ -1653,18 +1678,62 @@ public struct ClusterCLIRunner: Sendable {
                     }
                 }
             }
+        } else if logIsAbsent {
+            // The log is not there. What the error file holds is carried,
+            // and the queue is read once for whether the job may yet write.
+            var neitherIsThere = false
+            var errorFileWasUnread = false
+            if let errorFile, errorFile.wasRead {
+                message = "the output file of controller job \(jobID) is not there"
+                if errorFile.lines.isEmpty {
+                    message += ", and its error file is empty"
+                } else {
+                    message += "; read \(errorFile.lines.count) line(s) of its error file"
+                    if errorFile.truncated {
+                        message += " (the last \(limit); earlier lines are in the file "
+                            + "at errorLogPath)"
+                    }
+                }
+            } else if let errorFile, !errorFile.isAbsent {
+                errorFileWasUnread = true
+                message = "the output file of controller job \(jobID) is not there, and "
+                    + "its error file could not be read (exit \(errorFile.exitCode))"
+                if !errorFile.said.isEmpty { message += ": \(errorFile.said)" }
+            } else {
+                neitherIsThere = true
+                message = "neither the output file nor the error file of controller job "
+                    + "\(jobID) is there"
+            }
+            if errorFileWasUnread {
+                state = .degraded
+                retryAfter = 15
+            } else {
+                let recorded = operationStore.lastController(forSite: site.id)
+                let read = await operations.controllerQueueReadingAndReason(
+                    site: site.profile, configuration: configuration(invocation, site: site),
+                    jobID: jobID)
+                let absence = Self.answerForAnAbsentLog(
+                    read.reading, reason: read.reason,
+                    history: recorded?.jobID == jobID ? recorded : nil, now: now(),
+                    neitherIsThere: neitherIsThere)
+                message += absence.words
+                state = absence.state
+                retryAfter = absence.retryAfter
+                queueState = absence.queueState
+                queueReason = absence.queueState == nil ? nil : read.reason
+            }
         } else {
             // Why, in the command's own words.
+            state = .degraded
+            retryAfter = 15
             message = "could not read the controller log (exit \(result.exitCode))"
             if !said.isEmpty { message += ": \(said)" }
         }
-        // Both files are the answer. One that could not be read leaves it
-        // short of what was asked for, with the lines of the other.
-        let isWhole = wasRead && (errorFile?.wasRead ?? true)
         var envelope = self.envelope(
-            invocation, site: site,
-            state: isWhole ? .ready : .degraded, message: message)
+            invocation, site: site, state: state, message: message)
         envelope.schedulerJobID = jobID
+        envelope.schedulerState = queueState
+        envelope.schedulerReason = queueReason
         envelope.logPath = path
         envelope.command = argv
         if wasRead, !invocation.follow {
@@ -1683,8 +1752,75 @@ public struct ClusterCLIRunner: Sendable {
                 envelope.errorLogTruncated = errorFile.truncated
             }
         }
-        if !isWhole { envelope.retryAfterSeconds = 15 }
+        envelope.retryAfterSeconds = retryAfter
         return envelope
+    }
+
+    /// The rest of the answer of `cluster controller logs` for a job whose
+    /// log is not there: what the queue shows of the job, what the answer's
+    /// state is, and whether a repeat can find more.
+    ///
+    /// A job that is waiting or running has yet to write, so the answer is
+    /// a wait (`pending`, with an interval). A job that has ended, or that
+    /// the queue does not show, writes no more: the answer is the whole of
+    /// what there is (`ready`, with no interval), so nothing repeats the
+    /// command for a file that will not come. Where the queue could not be
+    /// read, or does not yet show a job recorded seconds ago
+    /// (`leavingANewJobUnjudged`), which of those it is is not known, and
+    /// the answer is `degraded`, with an interval.
+    static func answerForAnAbsentLog(
+        _ reading: ClusterProvisioningOperations.ControllerQueueReading, reason: String?,
+        history: ClusterControllerHistory?, now: Date, neitherIsThere: Bool
+    ) -> (words: String, state: ClusterLifecycleState, retryAfter: Int?, queueState: String?)
+    {
+        let because = reason.map { " (\($0))" } ?? ""
+        // Said only where neither file is there: a job that wrote one file
+        // did begin to run.
+        let neverRan = neitherIsThere
+            ? ". A job that ended before it began to run writes neither file" : ""
+        switch reading {
+        case .live(let word) where word == "PENDING" || word == "CONFIGURING":
+            return (
+                ". The queue shows the job as \(word)\(because): it has not begun to run, "
+                    + "and it writes these files once it does",
+                .pending, 30, word
+            )
+        case .live(let word), .ending(let word):
+            return (
+                ". The queue shows the job as \(word)\(because): it is still there, and "
+                    + "a file it has yet to write may appear",
+                .pending, 30, word
+            )
+        case .ended(let word):
+            return (
+                ". The queue shows the job as \(word)\(because): it has ended, and a "
+                    + "repeat of this command finds no more" + neverRan,
+                .ready, nil, word
+            )
+        case .absent:
+            if case .unknown(let why) = ClusterProvisioningOperations.leavingANewJobUnjudged(
+                .absent, history: history, now: now)
+            {
+                return ("; \(why)", .degraded, 15, nil)
+            }
+            return (
+                ". The queue does not show the job: it is neither waiting nor running, "
+                    + "and a repeat of this command finds no more" + neverRan,
+                .ready, nil, nil
+            )
+        case .unread:
+            return (
+                ". The queue could not be read, so whether the job has begun to run is "
+                    + "not known",
+                .degraded, 15, nil
+            )
+        case .notApplicable:
+            return (
+                ". This site keeps no controller job in a queue, so there is nothing "
+                    + "to ask about the job",
+                .ready, nil, nil
+            )
+        }
     }
 
     /// The line the text output prints above the error file's lines.
@@ -1702,11 +1838,20 @@ public struct ClusterCLIRunner: Sendable {
         /// What the command said, where it did not give the file.
         var said: String
         var exitCode: Int32
+        /// Whether the site answered that the file is not there
+        /// (`logAbsentMarker`). Such a file was not read, and it is not one
+        /// that could not be read.
+        var isAbsent = false
     }
 
     /// What one run of `markedTailCommand` for `limit + 1` lines gave.
     static func markedTail(_ result: ClusterShellResult, limit: Int) -> MarkedTail {
         let marked = logLines(betweenMarkersIn: result.lines)
+        if result.succeeded, marked != nil, saysTheFileIsAbsent(result.lines) {
+            return MarkedTail(
+                wasRead: false, lines: [], truncated: false, said: "",
+                exitCode: result.exitCode, isAbsent: true)
+        }
         let wasRead = result.succeeded && marked != nil
         var lines = wasRead ? (marked ?? []) : []
         // `tail` says which file it could not open, between the markers.
@@ -1742,6 +1887,28 @@ public struct ClusterCLIRunner: Sendable {
     /// it is not a line of the log.
     static let logLinePrefix = "STEERLAB_LOG_LINE|"
 
+    /// The line the site prints between the two markers, with no prefix,
+    /// where the file is not there. A line of a log that holds this text
+    /// carries the prefix, so it is not taken for this.
+    static let logAbsentMarker = "STEERLAB_CONTROLLER_LOG_ABSENT"
+
+    /// Whether what the marked command printed says that the file is not
+    /// there: the absent marker, on a line of its own, between the two
+    /// markers.
+    static func saysTheFileIsAbsent(_ output: [String]) -> Bool {
+        guard let begin = output.firstIndex(of: logBeginMarker),
+            let end = output[(begin + 1)...].lastIndex(of: logEndMarker)
+        else { return false }
+        return output[(begin + 1)..<end].contains(logAbsentMarker)
+    }
+
+    /// The folder that holds the file at `path`, for the test of whether
+    /// the file is there.
+    static func folder(of path: String) -> String {
+        let folder = (path as NSString).deletingLastPathComponent
+        return folder.isEmpty ? "." : folder
+    }
+
     /// The command that prints the last `lines` lines of the log at `path`
     /// between the two markers, each with the prefix, and ends with `tail`'s
     /// own exit code. It is one line, and it is handed to `sh -c`, so the
@@ -1756,9 +1923,22 @@ public struct ClusterCLIRunner: Sendable {
     /// of its own, so that it starts a line even where the log does not end
     /// with one. The line that newline may leave has no prefix, so it is
     /// not the log's, and a blank line that is the log's has one.
+    ///
+    /// A file that is not there is told from one that cannot be read by the
+    /// shell's own test, and not by what `tail` says of it, which is in the
+    /// site's language: the command prints the absent marker between the
+    /// two markers and ends with zero. That is said only where the folder
+    /// that would hold the file can be searched, or is not there either. A
+    /// file in a folder this account may not search, and a link that points
+    /// nowhere, go to `tail`, which says why it cannot open them.
     static func markedTailCommand(path: String, lines: Int) -> String {
         let file = ClusterEnvironmentFileComparison.remotePathWord(path)
-        return "printf '\\n\(logBeginMarker)\\n'; exec 4>&1; "
+        let folder = ClusterEnvironmentFileComparison.remotePathWord(Self.folder(of: path))
+        return "printf '\\n\(logBeginMarker)\\n'; "
+            + "if [ ! -e \(file) ] && [ ! -L \(file) ] "
+            + "&& { [ ! -e \(folder) ] || [ -x \(folder) ]; }; then "
+            + "printf '\(logAbsentMarker)\\n\\n\(logEndMarker)\\n'; exit 0; fi; "
+            + "exec 4>&1; "
             + "s=$( { { tail -n \(lines) \(file) 2>&1; echo $? >&3; } "
             + "| sed 's/^/\(logLinePrefix)/' >&4; } 3>&1 ); exec 4>&-; "
             + "printf '\\n\(logEndMarker)\\n'; exit ${s:-1}"

@@ -93,6 +93,16 @@ func controllerLogAnswer(_ log: [String], endsWithNewline: Bool = true) -> [Stri
         + [ClusterCLIRunner.logEndMarker]
 }
 
+/// What `cluster controller logs` reads from a site for a file that is not
+/// there: the absent marker between the two markers, as the marked command
+/// prints it, with the exit code zero.
+func controllerFileAbsentAnswer() -> [String] {
+    [
+        "", ClusterCLIRunner.logBeginMarker, ClusterCLIRunner.logAbsentMarker, "",
+        ClusterCLIRunner.logEndMarker,
+    ]
+}
+
 /// A log stream that delivers its lines and ends, counting how often it ran.
 final class CountingLogStreamer: ClusterLogStreamer, @unchecked Sendable {
     // @unchecked Sendable: the count is read after the one call returns.
