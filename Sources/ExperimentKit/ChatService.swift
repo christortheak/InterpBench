@@ -274,6 +274,97 @@ public final class ChatService {
             }
         }
     }
+    /// The loaded agent's own declared thinking level
+    /// (`ModelVariantArtifact.declaredReasoningEffort`), kept beside the
+    /// thinking switch: set where an agent's settings are copied into the
+    /// controls, cleared where the agent is. nil with no agent loaded, and
+    /// for an agent whose file carries only the switch. One for each kind of
+    /// workspace, because each loads its own agent: a level loaded in the
+    /// local workspace never rides a send to a server, or the reverse.
+    private var localAgentReasoningEffort: ReasoningEffort? {
+        didSet {
+            if !isServerWorkspace {
+                resetChatIfEffortMoved(
+                    from: oldValue, to: localAgentReasoningEffort)
+            }
+        }
+    }
+    private var serverAgentReasoningEffort: ReasoningEffort? {
+        didSet {
+            if isServerWorkspace {
+                resetChatIfEffortMoved(
+                    from: oldValue, to: serverAgentReasoningEffort)
+            }
+        }
+    }
+
+    /// The loaded agent's declared thinking level in the active workspace.
+    public var agentReasoningEffort: ReasoningEffort? {
+        isServerWorkspace ? serverAgentReasoningEffort : localAgentReasoningEffort
+    }
+
+    /// The effort this chat renders at. The thinking switch keeps its
+    /// meaning: off is off. On means "think at the loaded agent's own
+    /// level": the agent's declared level when it has one, and otherwise the
+    /// switch's own meaning, the template's default effort
+    /// (`ReasoningEffort.playground`). So an agent that declares `low` chats
+    /// at `low`, the level a study runs it at, and not at the default.
+    public var chatReasoningEffort: ReasoningEffort {
+        ReasoningEffort.playground(
+            thinkingEnabled: qwenThinkingEnabled, agentLevel: agentReasoningEffort)
+    }
+
+    /// The level an agent saved from these controls states: the loaded
+    /// agent's own while thinking is switched on, else none (the switch is
+    /// written alone). `ReasoningEffort.playgroundLevel`.
+    public var chatStatedReasoningEffort: ReasoningEffort? {
+        ReasoningEffort.playgroundLevel(
+            thinkingEnabled: qwenThinkingEnabled, agentLevel: agentReasoningEffort)
+    }
+
+    /// The chat template's extra variables for this chat's effort: what the
+    /// local chat session renders every turn with. The study's own renderer
+    /// (`PromptRendering.thinkingContext`).
+    var chatTemplateContext: [String: any Sendable]? {
+        PromptRendering.thinkingContext(
+            modelID: selectedModelID, effort: chatReasoningEffort)
+    }
+
+    /// The thinking switch's help text. With a loaded agent that declares a
+    /// level that thinks, it also says, in words, what switching it on means.
+    public var thinkingSwitchHelp: String {
+        Self.thinkingSwitchHelp(agentLevel: agentReasoningEffort)
+    }
+
+    public nonisolated static func thinkingSwitchHelp(
+        agentLevel: ReasoningEffort?
+    ) -> String {
+        let base = "a Qwen-only chat-template option; studies default to "
+            + "no-think. Toggling this resets the chat, because the "
+            + "rendered prompt format changes"
+        guard let agentLevel, agentLevel.isOn else { return base }
+        let level = agentLevel == .on
+            ? "the template's default level"
+            : "the level '\(agentLevel.rawValue)'"
+        return base + ". The loaded agent declares its own thinking level: "
+            + "switched on, this chat thinks at \(level), as the agent does "
+            + "in a study"
+    }
+
+    /// A loaded agent's level changes the rendered prompt format exactly as
+    /// the thinking switch does, so the chat resets when it moves the effort
+    /// (it does not when thinking is switched off, where no level applies).
+    private func resetChatIfEffortMoved(
+        from old: ReasoningEffort?, to new: ReasoningEffort?
+    ) {
+        let before = ReasoningEffort.playground(
+            thinkingEnabled: qwenThinkingEnabled, agentLevel: old)
+        let after = ReasoningEffort.playground(
+            thinkingEnabled: qwenThinkingEnabled, agentLevel: new)
+        if before != after {
+            resetChat()
+        }
+    }
     public var promptMode: ExperimentManifest.PromptMode = .chatAssistant {
         didSet {
             if oldValue != promptMode {
@@ -921,6 +1012,9 @@ public final class ChatService {
                 await applyRemoteVariantToSteering(path: nil)
             } else {
                 selectedSteeringVariantID = nil
+                // The agent's level leaves with the agent: the thinking
+                // switch then means what it means with no agent loaded.
+                localAgentReasoningEffort = nil
             }
         case .server(let path):
             await applyRemoteVariantToSteering(path: path)
@@ -1738,7 +1832,9 @@ public final class ChatService {
                 + "(α values are literal α·v coefficients)"
     }
 
-    private func applyModelVariantControls(_ record: ModelVariantRecord) {
+    /// Internal rather than private so a unit test can load an agent's
+    /// settings into the local controls without loading its model.
+    func applyModelVariantControls(_ record: ModelVariantRecord) {
         let artifact = record.artifact
         guard (artifact.interventionPolicies ?? []).isEmpty else {
             errorMessage = InterventionPolicyLibrary.executionHint
@@ -1751,6 +1847,9 @@ public final class ChatService {
         alphaInNormUnits = artifact.alphaInNormUnits
         promptMode = ExperimentManifest.PromptMode(rawValue: artifact.promptMode) ?? .chatAssistant
         qwenThinkingEnabled = artifact.qwenThinkingEnabled
+        // The level beside the switch: with thinking on, the chat renders at
+        // the agent's own level, as a study does (`chatReasoningEffort`).
+        localAgentReasoningEffort = artifact.declaredReasoningEffort
         temperature = artifact.temperature
         if let systemPrompt = artifact.systemPrompt {
             self.systemPrompt = systemPrompt
@@ -1835,6 +1934,11 @@ public final class ChatService {
         // exclusive selector identities.
         selectedServerLocalDefinitionID = nil
         seededServerControlState = nil
+        // The previous agent's level leaves with it; a newly selected one's
+        // is set when its spec seeds the controls. With a spec that cannot
+        // be read, sends still run the stored agent by path, which the
+        // server renders at the agent's own level.
+        serverAgentReasoningEffort = nil
         lastServerVariantProvenance = nil
         guard let path, !path.isEmpty else { return }
         guard let client = cluster.client else {
@@ -1938,6 +2042,9 @@ public final class ChatService {
         alphaInNormUnits = artifact.alphaInNormUnits
         promptMode = ExperimentManifest.PromptMode(rawValue: artifact.promptMode) ?? .chatAssistant
         qwenThinkingEnabled = artifact.qwenThinkingEnabled
+        // The level beside the switch, so a spec composed from these
+        // controls states it and the seeded snapshot below includes it.
+        serverAgentReasoningEffort = artifact.declaredReasoningEffort
         temperature = artifact.temperature
         if let systemPrompt = artifact.systemPrompt {
             self.systemPrompt = systemPrompt
@@ -2092,6 +2199,7 @@ public final class ChatService {
             neutralPCBasisLabel: serverNeutralPCBasisLabel,
             promptMode: promptMode.rawValue,
             qwenThinkingEnabled: qwenThinkingEnabled,
+            agentReasoningEffort: serverAgentReasoningEffort,
             temperature: temperature,
             systemPrompt: systemPrompt)
     }
@@ -2294,6 +2402,7 @@ public final class ChatService {
             !fineTuning.variants.contains(where: { $0.id == selectedSteeringVariantID })
         {
             self.selectedSteeringVariantID = nil
+            localAgentReasoningEffort = nil
         }
         if let selectedRuntimeAdapterID,
             !compatibleAdapters.contains(where: { $0.id == selectedRuntimeAdapterID })
@@ -2746,7 +2855,7 @@ public final class ChatService {
                     // Inline variant spec composed from the live controls: the
                     // server acquires the spec's base model itself.
                     || (selectedRemoteModelID != nil
-                        && serverControlState().hasInterventions))
+                        && serverControlState().needsVariantSpec))
         guard !prompt.isEmpty, canSend, !isGenerating else { return }
         // Chat-template pre-flight: refuse a send whose user turn the active
         // model's template could not render (e.g. consecutive user turns
@@ -3128,7 +3237,7 @@ public final class ChatService {
         case .server:
             guard cluster.client != nil else { return "invalid server URL" }
             guard serverHasLoadedModel || selectedRemoteVariantPath != nil
-                || (selectedRemoteModelID != nil && serverControlState().hasInterventions)
+                || (selectedRemoteModelID != nil && serverControlState().needsVariantSpec)
             else { return "load a server model or select a server agent first" }
             return nil
         }
@@ -3289,7 +3398,8 @@ public final class ChatService {
                 turns: turns,
                 modelID: loadedModelID,
                 systemPrompt: nilIfEmpty(systemPrompt),
-                qwenThinkingEnabled: qwenThinkingEnabled)
+                qwenThinkingEnabled: qwenThinkingEnabled,
+                reasoningEffort: chatReasoningEffort)
 
             var activeAdapter: LoRAContainer?
             defer {
@@ -3918,7 +4028,8 @@ public final class ChatService {
                     injections: try currentInjections(),
                     promptMode: .rawCompletion,
                     systemPrompt: nilIfEmpty(systemPrompt),
-                    qwenThinkingEnabled: qwenThinkingEnabled
+                    qwenThinkingEnabled: qwenThinkingEnabled,
+                    reasoningEffort: chatReasoningEffort
                 ) { [weak self] output in
                     await MainActor.run {
                         guard let self, let last = self.transcript.indices.last else { return }
@@ -3943,7 +4054,8 @@ public final class ChatService {
                         injections: try currentInjections(),
                         promptMode: .chatAssistant,
                         systemPrompt: nilIfEmpty(systemPrompt),
-                        qwenThinkingEnabled: qwenThinkingEnabled
+                        qwenThinkingEnabled: qwenThinkingEnabled,
+                        reasoningEffort: chatReasoningEffort
                     ) { [weak self] output in
                         await MainActor.run {
                             guard let self, let last = self.transcript.indices.last else { return }
@@ -3976,7 +4088,8 @@ public final class ChatService {
                     modelID: selectedModelID,
                     promptMode: .chatAssistant,
                     systemPrompt: nilIfEmpty(systemPrompt),
-                    qwenThinkingEnabled: qwenThinkingEnabled)
+                    qwenThinkingEnabled: qwenThinkingEnabled,
+                    reasoningEffort: chatReasoningEffort)
                 try await ExperimentTasks.validateContextBudget(
                     container,
                     modelID: selectedModelID,
@@ -4647,8 +4760,10 @@ public final class ChatService {
             history: history,
             generateParameters: GenerateParameters(
                 temperature: Float(temperature), prefillStepSize: 32768),
-            additionalContext: ExperimentTasks.qwenContext(
-                modelID: selectedModelID, qwenThinkingEnabled: qwenThinkingEnabled))
+            // The thinking switch, at the loaded agent's own level when it
+            // declares one (`chatReasoningEffort`); with no such agent this
+            // is the switch's context, as before.
+            additionalContext: chatTemplateContext)
     }
 }
 

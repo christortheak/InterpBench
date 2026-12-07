@@ -216,6 +216,19 @@ public enum VariantRobustness {
         return (report, directory)
     }
 
+    /// The effort the local check's coherence generations are rendered at:
+    /// the agent's own, by the one reading a study uses
+    /// (`ModelVariantArtifact.resolvedReasoningEffort`): its declared level,
+    /// else its thinking switch's meaning. An agent that is off, at xhigh, or
+    /// carries only the switch renders exactly as it did when only the
+    /// switch was passed. The capability battery is not rendered at this: a
+    /// battery is armed by `CapabilityBattery.resolveArming`.
+    static func coherenceReasoningEffort(
+        for variant: ModelVariantArtifact
+    ) -> ReasoningEffort {
+        variant.resolvedReasoningEffort
+    }
+
     /// nil = cancelled between units of work (see `run`).
     static func evaluate(
         variant: ModelVariantArtifact,
@@ -260,6 +273,10 @@ public enum VariantRobustness {
         let promptMode = ExperimentManifest.PromptMode(rawValue: variant.promptMode) ?? .chatAssistant
         let systemPrompt = variant.systemPrompt
         let qwenThinking = variant.qwenThinkingEnabled
+        // The coherence generations run under the agent's own prompt
+        // settings, so they think at the agent's own level too, on both
+        // sides of the comparison, as an agent arm does in a study.
+        let coherenceEffort = coherenceReasoningEffort(for: variant)
         let injections = try ExperimentTasks.injections(for: variant)
         // The battery's arming, not the VARIANT's: a format-2 battery is read
         // under its own declared context on BOTH sides of the comparison, so
@@ -322,7 +339,8 @@ public enum VariantRobustness {
                 injections: [],
                 promptMode: promptMode,
                 systemPrompt: systemPrompt,
-                qwenThinkingEnabled: qwenThinking
+                qwenThinkingEnabled: qwenThinking,
+                reasoningEffort: coherenceEffort
             ) { output in
                 await progress?(
                     .outputChunk(
@@ -384,7 +402,8 @@ public enum VariantRobustness {
                     injections: injections,
                     promptMode: promptMode,
                     systemPrompt: systemPrompt,
-                    qwenThinkingEnabled: qwenThinking
+                    qwenThinkingEnabled: qwenThinking,
+                    reasoningEffort: coherenceEffort
                 ) { output in
                     await progress?(
                         .outputChunk(

@@ -14,6 +14,7 @@
     }
   },
   "synthetic": {
+    "effort-level": "NOT from any model. A hand-written template that writes the reasoning_effort and enable_thinking it was rendered with as the first line of the prompt, so a test can read from the rendered text which thinking level reached the template. It proves a playground chat with an agent that declares a level renders at that level, and not at the template's default.",
     "prefix-mismatch": "NOT from any model. A hand-written adversarial template whose generation header (<|im_start|>bot) and rendered assistant turn (<|im_start|>assistant) deliberately disagree, so the prompt-only render is not a token prefix of the completed one. It proves the trainer refuses (FineTuneTrainingError.promptRenderNotPrefix) instead of masking a wrong span.",
     "tokenizer.json": "Shared synthetic byte-level BPE tokenizer: the 256 GPT-2 byte-encoder characters as single-byte tokens with an empty merge list, plus the two families' turn markers as added special tokens. Encoding is therefore one token per byte - deterministic, invertible, and independent of any real vocabulary - so the fixtures test the TEMPLATE and the mask, never a particular BPE. Real vocabularies are covered by cachedSnapshotAgreesWithThePinnedFixture, which runs against the actual cached models when they are present."
   },

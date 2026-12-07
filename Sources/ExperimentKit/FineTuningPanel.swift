@@ -1499,7 +1499,11 @@ public final class FineTuningPanel {
             promptMode: host.promptMode.rawValue,
             qwenThinkingEnabled: host.qwenThinkingEnabled,
             temperature: host.temperature,
-            systemPrompt: host.systemPrompt)
+            systemPrompt: host.systemPrompt,
+            // The loaded agent's level, while thinking is switched on, so an
+            // agent loaded at `low` and saved again stays `low`; with none
+            // to state, the switch alone, as before.
+            reasoningEffort: host.chatStatedReasoningEffort)
 
         do {
             let record = try ModelVariantStore.save(variant)
