@@ -423,6 +423,43 @@ import Testing
         #expect(clean.noteLines.isEmpty)
     }
 
+    /// A run that wrote its records and its report and recorded a failure is
+    /// never "the newest completed run": with no run named, the export reads
+    /// the older completed one, as a bare analyze does. Named, the failed run
+    /// is exported, and the answer says it is failed, in the Python client's
+    /// own sentence (review, December 2026).
+    @Test func aFailedRunIsNeverTheDefaultAndIsSaidToBeFailedWhenNamed() async throws {
+        let python = try testPython()
+        let root = try temporaryWorkspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try writeAnalyzedRun(in: root)
+        let failed = "20261005T000000000-exp-tone-study-run"
+        try FileManager.default.copyItem(
+            at: root.appending(path: "runs/\(Self.runName)"),
+            to: root.appending(path: "runs/\(failed)"))
+        try Data(#"{"status": "failed", "error": "boom"}"#.utf8).write(
+            to: root.appending(path: "runs/\(failed)/run-status.json"))
+
+        let newest = try await ResultsExport.export(
+            workspaceRoot: root, study: Self.study, client: .commandLine, python: python,
+            source: payloadSource)
+        #expect(newest.run == "runs/\(Self.runName)")
+        #expect(newest.noteLines.isEmpty)
+
+        let named = try await ResultsExport.export(
+            workspaceRoot: root, study: Self.study, run: "runs/\(failed)",
+            client: .commandLine, python: python, source: payloadSource)
+        let note = "This run is marked failed, so it is not a completed run."
+        #expect(named.run == "runs/\(failed)")
+        #expect(named.response["runStatus"] == .string("failed"))
+        #expect(named.noteLines == [note])
+        #expect(named.summaryLines.last == "  note: " + note)
+        #expect(named.message.contains(" " + note + " Nothing under runs/ was changed"))
+        let methods = try String(
+            contentsOf: named.directory.appending(component: "methods.md"), encoding: .utf8)
+        #expect(methods.contains("from one run that is marked failed, not a completed run."))
+    }
+
     @Test func anAnswerIsReadIntoAnOutcomeOrARefusal() throws {
         let outcome = try ResultsExport.outcome(
             from: .object([

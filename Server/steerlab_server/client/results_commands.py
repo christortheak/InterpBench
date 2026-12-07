@@ -60,6 +60,8 @@ def summary_lines(result):
         lines.append(f"  {entry['file']}" + (f"  ({entry['rows']} rows)" if 'rows' in entry else ''))
     for entry in result['notAvailable']:
         lines.append(f"  not available: {entry['what']} ({entry['why']})")
+    if result.get('runStatusNote'):
+        lines.append('  note: ' + result['runStatusNote'])
     if result.get('freezeForced'):
         lines.append('  note: this study was frozen with force; methods.md says so.')
     return lines
@@ -69,6 +71,8 @@ def message(result):
     text = f"Results exported to {result['exportDirectory']}."
     if result['notAvailable']:
         text += ' Not available: ' + ', '.join(entry['what'] for entry in result['notAvailable']) + '.'
+    if result.get('runStatusNote'):
+        text += ' ' + result['runStatusNote']
     return text + ' Nothing under runs/ was changed, and no statistic was recalculated.'
 
 

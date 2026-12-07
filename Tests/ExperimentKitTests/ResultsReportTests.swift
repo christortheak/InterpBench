@@ -276,6 +276,20 @@ import Testing
         #expect(written.page.path == "/tmp/reports/s/r/report.html")
         #expect(written.analysis == nil && written.changed && written.freezeForced)
         #expect(written.message.contains("Not available: the bootstrap settings."))
+        // A named run that is not completed: the answer's own sentence is
+        // repeated, so the page's message never reads as a completed run's.
+        let note = "This run is marked failed, so it is not a completed run."
+        let failed = try ResultsReport.written(
+            from: .object([
+                "written": .bool(true), "htmlPath": .string("/tmp/reports/s/f/report.html"),
+                "run": .string("runs/f"), "changed": .bool(true),
+                "runStatus": .string("failed"), "runStatusNote": .string(note),
+            ]))
+        #expect(
+            failed.message
+                == "The results page was written to /tmp/reports/s/f/report.html. " + note
+                + " Nothing under runs/ was changed, and no statistic was recalculated.")
+        #expect(!written.message.contains("not a completed run"))
         #expect(
             throws: ResultsExport.Refusal(
                 code: "noCompletedRun", reason: "No run yet.", repairAction: "Run the study.",

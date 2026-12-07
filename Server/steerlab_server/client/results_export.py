@@ -91,6 +91,8 @@ def _steps(client, study):
             "analyzeRun": f"steerlab-cli experiment analyze {study} --run runs/{{run}}",
             "evaluate": f"steerlab-cli experiment evaluate {study}",
             "export": f"steerlab-cli results export {study}",
+            # One named run, as it stands; "{run}" is its directory name.
+            "exportRun": f"steerlab-cli results export {study} --run runs/{{run}}",
             "newest": "Leave --run out to export the newest completed run.",
             "destination": "Name a new or empty folder with --out, or leave --out "
                            f"out to write under {EXPORTS_DIRECTORY}/.",
@@ -103,6 +105,8 @@ def _steps(client, study):
             "analyzeRun": "Analyze the run",
             "evaluate": "Evaluate the run with the study's judges",
             "export": "choose Export Results again",
+            "exportRun": "select it in the study's results, then choose Export "
+                         "Results again",
             "newest": "Select a completed run in the study's results, or export "
                       "the newest completed run.",
             "destination": "Choose a new or empty folder.",
@@ -114,6 +118,7 @@ def _steps(client, study):
         "analyzeRun": f"steerlab run {study} --runner <url> --verb analyze --source runs/{{run}}",
         "evaluate": f"steerlab run {study} --runner <url> --verb evaluate",
         "export": f"steerlab results export {study}",
+        "exportRun": f"steerlab results export {study} --run runs/{{run}}",
         "newest": "Leave --run out to export the newest completed run.",
         "destination": "Name a new or empty folder with --out, or leave --out "
                        f"out to write under {EXPORTS_DIRECTORY}/.",
@@ -241,11 +246,50 @@ def _missing_run_files(directory):
             if not os.path.isfile(os.path.join(directory, name))]
 
 
+def _run_status(directory):
+    """The run's state now, by the one rule an analysis uses to choose its
+    source (``source_snapshot.status``): ``completed``, or why it is not
+    (``failed``, ``unreadable`` for a torn status file, and so on). Its
+    records and its report being present do not make a run completed: a run
+    can write both and record a failure."""
+    from ..experiment import source_snapshot
+    return source_snapshot.status(directory)
+
+
+def run_status_note(state):
+    """What every reader of an export is told about a run that is not
+    completed, or None for a completed one. Such a run is exported only when
+    it is named. The words for each status are the ones an analysis uses
+    (``source_snapshot.status_words``)."""
+    from ..experiment import source_snapshot
+    if state is None or state == source_snapshot.COMPLETED:
+        return None
+    return (f"This run is {source_snapshot.status_words(state)}, so it is not a "
+            "completed run.")
+
+
+def run_status_answer(context):
+    """The run's state as a command's answer carries it: ``runStatus``
+    always, and ``runStatusNote`` (the sentence a person is shown) only for a
+    run that is not completed."""
+    answer = {"runStatus": context.get("runStatus")}
+    note = run_status_note(context.get("runStatus"))
+    if note:
+        answer["runStatusNote"] = note
+    return answer
+
+
 def _study_runs(root, study):
-    """(completed, unfinished) run directory names of a study, newest first."""
+    """A study's run directory names, newest first, in three lists:
+    ``completed``, by the rule a bare analyze uses to choose its source, so
+    both read the same run; ``stopped``, each with its status, for a run that
+    holds its records and its report and is not completed (marked failed, or
+    with a status file that cannot be read); and ``unfinished``, for a run
+    without one of those files."""
+    from ..experiment import source_snapshot
     runs_root = _runs_root(root)
     pattern = _run_pattern(study)
-    completed, unfinished = [], []
+    completed, stopped, unfinished = [], [], []
     for name in _directories(runs_root):
         if not pattern.search(name):
             continue
@@ -253,8 +297,15 @@ def _study_runs(root, study):
         owner = _experiment_of(directory)
         if owner is not None and owner != study:
             continue
-        (unfinished if _missing_run_files(directory) else completed).append(name)
-    return completed, unfinished
+        if _missing_run_files(directory):
+            unfinished.append(name)
+            continue
+        state = _run_status(directory)
+        if state == source_snapshot.COMPLETED:
+            completed.append(name)
+        else:
+            stopped.append((name, state))
+    return completed, stopped, unfinished
 
 
 def _analysis_source(directory):
@@ -356,10 +407,10 @@ def _select_run(root, study, run, steps, client):
     """The run directory name to export, or a refusal that says why not."""
     runs_root = _runs_root(root)
     if run is None:
-        completed, unfinished = _study_runs(root, study)
+        completed, stopped, unfinished = _study_runs(root, study)
         if completed:
             return completed[0]
-        if not unfinished and not _study_exists(root, study):
+        if not unfinished and not stopped and not _study_exists(root, study):
             raise ResultsExportRefusal(
                 f"There is no study named '{study}' in this workspace, and no "
                 "run of one.", code=NOT_FOUND_CODE, state="notFound",
@@ -373,11 +424,24 @@ def _select_run(root, study, run, steps, client):
                        "writes report.json when it completes, and "
                        f"{'these have' if count != 1 else 'this one has'} "
                        "none.")
+        repair = (f"{steps['run']}, then {steps['export']}. A run that "
+                  "finished on other hardware has to be brought into "
+                  "this workspace before it can be exported.")
+        if stopped:
+            # Never the default, and never refused when it is named: a
+            # researcher may want a failed run's evidence, said to be that.
+            from ..experiment import source_snapshot
+            count = len(stopped)
+            name, state = stopped[0]
+            reason += (
+                f" {count} runs of it wrote their reports and are not completed "
+                f"runs: the newest, {name}, is " if count != 1 else
+                " 1 run of it wrote its report and is not a completed run: "
+                f"{name} is ") + source_snapshot.status_words(state) + "."
+            repair += (" To export that run as it stands, "
+                       + steps["exportRun"].replace("{run}", name) + ".")
         raise ResultsExportRefusal(
-            reason, code=NO_COMPLETED_RUN_CODE,
-            repair_action=f"{steps['run']}, then {steps['export']}. A run that "
-                          "finished on other hardware has to be brought into "
-                          "this workspace before it can be exported.")
+            reason, code=NO_COMPLETED_RUN_CODE, repair_action=repair)
 
     candidates = [run] if os.path.isabs(run) else [
         os.path.join(root, run), os.path.join(runs_root, run)]
@@ -1788,10 +1852,19 @@ def _methods(context):
         missing.append({"what": what, "why": why})
         return f"not available ({why})"
 
+    # A run that is not completed is exported only when it is named, and is
+    # never called completed: its status is said here, first.
+    run_note = run_status_note(context.get("runStatus"))
+    built_from = "completed run"
+    if run_note:
+        from ..experiment import source_snapshot
+        built_from = (f"run that is {source_snapshot.status_words(context['runStatus'])}, "
+                      "not a completed run")
+
     say(f"# Methods summary: {study}")
     say()
     say(f"Written by SteerLab {context['version']} on {context['date']} from one "
-        "completed run. Every statement below is taken from files that the run, "
+        f"{built_from}. Every statement below is taken from files that the run, "
         "its analysis, and its evaluation stored. Nothing was recalculated. Where "
         "a fact was not stored, this summary says it is not available. Adapt the "
         "wording for your own paper, and check it against your own records.")
@@ -1810,8 +1883,12 @@ def _methods(context):
         notices.append("The capability battery was not applied to "
                        + _and(exempt) + ".")
     if notices:
-        say("**Read this first.** " + " ".join(notices) + " The section \"Freeze "
-            "status and identifying hashes\" below gives the details.")
+        notices.append("The section \"Freeze status and identifying hashes\" below "
+                       "gives the details.")
+    if run_note:
+        notices.insert(0, run_note)
+    if notices:
+        say("**Read this first.** " + " ".join(notices))
         say()
 
     # -- sources
@@ -2477,6 +2554,11 @@ def _collect(root, study, run_name, steps, now):
     sources = _Sources(root)
     missing = []
 
+    # The run's state, read BEFORE its records, as an analysis reads it: a
+    # run that completes between the two reads is then said to be unfinished,
+    # never completed over records that were not all there.
+    run_state = _run_status(run_directory)
+
     # The run.
     loaded = _load_generations(os.path.join(run_directory, "generations.jsonl"), sources)
     report = sources.json(os.path.join(run_directory, "report.json"), "run") or {}
@@ -2647,6 +2729,7 @@ def _collect(root, study, run_name, steps, now):
     from .. import __version__
     context = {
         "study": study, "runName": run_name, "runStudy": _experiment_of(run_directory),
+        "runStatus": run_state,
         "snapshot": snapshot, "config": config, "report": report, "loaded": loaded,
         "missing": missing, "version": __version__, "date": now.strftime("%Y-%m-%d"),
         "conversations": len(conversations),
@@ -2736,6 +2819,10 @@ def export_results(root, study, *, run=None, out=None, client=PYTHON_CLIENT, now
         "exporter": f"steerlab {__version__}",
         "engine": config.get("substrate"),
         "run": "runs/" + run_name,
+        # Additive: the run's state when it was exported, by the rule an
+        # analysis uses to choose its source. Anything but "completed" is a
+        # run that was named.
+        "runStatus": context["runStatus"],
         "analysis": analysis_label,
         # Additive: which records of the run the copied analysis read, compared
         # with the run as it stands (source_snapshot); null with no analysis.
@@ -2775,6 +2862,7 @@ def export_results(root, study, *, run=None, out=None, client=PYTHON_CLIENT, now
         "study": study,
         "exportDirectory": target,
         "run": "runs/" + run_name,
+        **run_status_answer(context),
         "analysis": analysis_label,
         "evaluations": manifest["evaluations"],
         "engine": manifest["engine"],

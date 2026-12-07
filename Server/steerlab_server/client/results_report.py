@@ -50,6 +50,7 @@ def write_report(root, study, *, run=None, out=None, client=results_export.PYTHO
     return {
         'study': study,
         'run': 'runs/' + stored['runName'],
+        **results_export.run_status_answer(context),
         'analysis': context['analysisLabel'],
         'evaluations': {kind: ('runs/' + name if name else None) for kind, name in stored['names'].items()},
         'headline': study_results.headline_of(stored).as_payload(),
@@ -67,6 +68,8 @@ def message(result):
             'The results page was already up to date at ') + result['htmlPath'] + '.'
     if result['notAvailable']:
         text += ' Not available: ' + ', '.join(entry['what'] for entry in result['notAvailable']) + '.'
+    if result.get('runStatusNote'):
+        text += ' ' + result['runStatusNote']
     return text + ' Nothing under runs/ was changed, and no statistic was recalculated.'
 
 
@@ -79,6 +82,8 @@ def summary_lines(result):
         lines.append(f"  headline outcome: {headline['outcome']}, {headline['chosenBy']}")
     for entry in result['notAvailable']:
         lines.append(f"  not available: {entry['what']} ({entry['why']})")
+    if result.get('runStatusNote'):
+        lines.append('  note: ' + result['runStatusNote'])
     if result.get('freezeForced'):
         lines.append('  note: this study was frozen with force; the page says so first.')
     lines.append('  Open the file in a web browser. It is one self-contained page you can send as it is.')

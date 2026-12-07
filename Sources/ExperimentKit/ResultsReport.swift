@@ -49,6 +49,11 @@ public enum ResultsReport {
             if !notAvailable.isEmpty {
                 text += " Not available: " + notAvailable.map(\.what).joined(separator: ", ") + "."
             }
+            // A run that is not completed is shown only when it is named,
+            // and the answer's own sentence says what it is.
+            if case .string(let note) = response["runStatusNote"], !note.isEmpty {
+                text += " " + note
+            }
             return text + " Nothing under runs/ was changed, and no statistic was recalculated."
         }
 
