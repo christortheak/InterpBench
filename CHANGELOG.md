@@ -109,14 +109,23 @@ migration that rewrites frozen bytes.
     of a study that has a numbered run folder, read the newest completed
     run with a plain name and never a numbered one. Compare its `sourceRun`
     with the run the export names.
-  - Not changed: the stamp is compared as text, and the two engines spell
-    it differently (`20261004T…` on the Python engine, `2026-10-04T…Z` on
-    the Mac). In a workspace that holds runs of one study from both engines,
-    "newest" follows the spelling and not the time: a Python-engine run
-    always stands above a Mac run of the same year. Name the run with
-    `--run` there. The folders of other stages (analyses, evaluations,
-    validations, and sweeps) and a split job's merged runs are still
-    ordered as text.
+  - A stamp is compared as its time, whichever engine wrote it. The two
+    engines spell the stamp differently (`20261004T…` on the Python engine,
+    `2026-10-04T…Z` on the Mac), and it was compared as text, so in a
+    workspace that holds runs of one study from both engines every
+    Python-engine run stood above every Mac run of the same year: a
+    Python-engine run from January read as newer than a Mac run from
+    December. Both spellings are now read as the UTC time they say. No
+    folder is renamed, and a workspace whose runs all come from one engine
+    is ordered as it was. The Mac app's results list orders every stage's
+    folders the same way.
+  - Reading earlier work in a workspace with runs from both engines: an
+    analysis or an export made with no run named may have read a
+    Python-engine run where a Mac run was newer. An analysis records the run
+    it read as `sourceRun`, and an export names its run.
+  - Not changed: on the Python side, the folders of other stages (analyses,
+    evaluations, validations, and sweeps) and a split job's merged runs are
+    still ordered as text.
 - **A record of a raw-completion turn says `on` or `off` for thinking,
   never a level.** An agent may use raw completion, which bypasses the
   model's chat template. All a raw completion can say about thinking is a
