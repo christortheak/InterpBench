@@ -5159,6 +5159,32 @@ private struct JobLogEvent: Decodable {
     var line: String
 }
 
+/// The Keychain as `ClusterConnectionStore` reaches it: three calls. The app
+/// hands the store this Mac's Keychain (`system`); a test hands it a store of
+/// its own, so that no test reads, writes, or deletes an item that belongs to
+/// the person running the suite.
+public struct ClusterTokenKeychain: Sendable {
+    public var load: @Sendable (_ key: String) -> String?
+    public var save: @Sendable (_ token: String, _ key: String) throws -> Void
+    public var delete: @Sendable (_ key: String) -> Void
+
+    public init(
+        load: @escaping @Sendable (_ key: String) -> String?,
+        save: @escaping @Sendable (_ token: String, _ key: String) throws -> Void,
+        delete: @escaping @Sendable (_ key: String) -> Void
+    ) {
+        self.load = load
+        self.save = save
+        self.delete = delete
+    }
+
+    /// This Mac's Keychain, through `ClusterTokenStore`.
+    public static let system = ClusterTokenKeychain(
+        load: { ClusterTokenStore.load(key: $0) },
+        save: { try ClusterTokenStore.save($0, key: $1) },
+        delete: { ClusterTokenStore.delete(key: $0) })
+}
+
 public enum ClusterTokenStore {
     /// Stable per-server account key (host:port) so distinct servers keep
     /// distinct tokens and the app + Experiments panel share one entry.

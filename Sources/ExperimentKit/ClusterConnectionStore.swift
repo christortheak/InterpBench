@@ -286,13 +286,64 @@ public final class ClusterConnectionStore {
     /// (which workspace is active, per-site toggles, recent serving roots).
     public let siteRegistry: ClusterSiteRepository
 
+    /// The Keychain this store keeps tokens in: this Mac's in the app, and a
+    /// store of its own in a test, so that no test reads, writes, or deletes
+    /// an item of the person who runs the suite.
+    private let keychain: ClusterTokenKeychain
+
+    /// A token save that the Keychain refused, by token key. An entry stays
+    /// until a save or a clear under the same key goes through, or the last
+    /// site that uses the key is removed.
+    private(set) var tokenSaveFailures: [String: TokenSaveFailure] = [:]
+
+    /// What is kept of a refused save: the site's name and the Keychain's
+    /// status number. Never the token.
+    struct TokenSaveFailure: Equatable, Sendable {
+        var siteName: String?
+        var status: Int?
+    }
+
+    /// The refused save of the ACTIVE server's token as a sentence, or nil
+    /// where its last save or clear went through.
+    ///
+    /// A refused save used to be dropped (`try?`): the connection answered
+    /// "connected" on the token held in memory, and the token was gone the
+    /// next time the site was selected or the app was opened, with nothing
+    /// said in between. The connection's own `status` is unchanged, since the
+    /// connection did succeed; this is said beside it.
+    public var tokenSaveFailure: String? {
+        guard let failure = tokenSaveFailures[tokenKey] else { return nil }
+        let held = !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return Self.tokenSaveFailureSentence(failure, inUse: held)
+    }
+
+    /// The sentence for a refused save. It names the site and the Keychain's
+    /// status, and says what follows only where that is known: a token held
+    /// in memory is in use until `activeWorkspace` changes (which empties
+    /// it) or the app quits, and `connect()` saves again each time it
+    /// succeeds.
+    nonisolated static func tokenSaveFailureSentence(
+        _ failure: TokenSaveFailure, inUse: Bool
+    ) -> String {
+        let name = failure.siteName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let what = name.isEmpty ? "the server token" : "the token for \(name)"
+        let status = failure.status.map { " (Keychain status \($0))" } ?? ""
+        return "This Mac's Keychain refused to keep \(what)\(status), so it is not stored."
+            + (inUse
+                ? " It is in use until another site is selected or SteerLab quits, "
+                    + "and Connect tries the save again."
+                : "")
+    }
+
     public init(
         defaults: UserDefaults = .standard,
-        siteRegistry: ClusterSiteRepository = ClusterSiteRepository()
+        siteRegistry: ClusterSiteRepository = ClusterSiteRepository(),
+        keychain: ClusterTokenKeychain = .system
     ) {
         var seededFromLegacyPreference = false
         self.defaults = defaults
         self.siteRegistry = siteRegistry
+        self.keychain = keychain
         // Absorb the legacy stores (this app's UserDefaults registry and the
         // CLI's old cluster-sites.json) at most once per machine, loudly.
         let migration = try? siteRegistry.migrateLegacyStoresIfNeeded()
@@ -487,7 +538,8 @@ public final class ClusterConnectionStore {
         if activeWorkspace == .server(id) { activeWorkspace = .local }
         let key = Self.tokenKey(forEntry: entry)
         if !servers.contains(where: { Self.tokenKey(forEntry: $0) == key }) {
-            ClusterTokenStore.delete(key: key)
+            keychain.delete(key)
+            if tokenSaveFailures[key] != nil { tokenSaveFailures[key] = nil }
         }
     }
 
@@ -1029,33 +1081,58 @@ public final class ClusterConnectionStore {
     /// in-memory field (called before connecting so the user needn't retype it).
     public func loadStoredToken() {
         if token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-            let stored = ClusterTokenStore.load(key: tokenKey)
+            let stored = keychain.load(tokenKey)
         {
             token = stored
         }
     }
 
     /// Persist (or clear) the current bearer token in the Keychain.
-    public func persistToken() {
+    ///
+    /// Returns false where the Keychain refused the write. The refusal is
+    /// then `tokenSaveFailure`, which the connection menu, the health card,
+    /// and the server popover show. Clearing always returns true.
+    @discardableResult
+    public func persistToken() -> Bool {
+        keep(token, key: tokenKey, siteName: activeServer?.name)
+    }
+
+    /// Save or clear one token, and keep or end the record of a refusal.
+    private func keep(_ token: String, key: String, siteName: String?) -> Bool {
         let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
-            ClusterTokenStore.delete(key: tokenKey)
-        } else {
-            try? ClusterTokenStore.save(trimmed, key: tokenKey)
+        do {
+            if trimmed.isEmpty {
+                keychain.delete(key)
+            } else {
+                try keychain.save(trimmed, key)
+            }
+            // Written only where there is something to end: every successful
+            // connect comes through here, and an assignment that changes
+            // nothing would still redraw whatever reads the store.
+            if tokenSaveFailures[key] != nil { tokenSaveFailures[key] = nil }
+            return true
+        } catch {
+            var status: Int?
+            if case ClusterClient.ClientError.badResponse(let code, _) = error, code != 0 {
+                status = code
+            }
+            let failure = TokenSaveFailure(siteName: siteName, status: status)
+            if tokenSaveFailures[key] != failure { tokenSaveFailures[key] = failure }
+            return false
         }
     }
 
     /// Stored Keychain token for an arbitrary saved server (the add/edit
     /// popover edits entries that may not be active).
     public func storedToken(for entry: ServerEntry) -> String? {
-        ClusterTokenStore.load(key: Self.tokenKey(forEntry: entry))
+        keychain.load(Self.tokenKey(forEntry: entry))
     }
 
     /// Stored Hugging Face token for a saved site (Keychain). The DURABLE
     /// home is the cluster's `$HF_HOME/token` — this Mac-side copy only makes
     /// re-installs and rotation possible without re-pasting.
     public func storedHFToken(for entry: ServerEntry) -> String? {
-        ClusterTokenStore.load(key: Self.tokenKey(forEntry: entry) + ".hf")
+        keychain.load(Self.tokenKey(forEntry: entry) + ".hf")
     }
 
     /// Save (or clear, when empty) the Hugging Face token for a saved site.
@@ -1069,11 +1146,11 @@ public final class ClusterConnectionStore {
         let key = Self.tokenKey(forEntry: entry) + ".hf"
         let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
-            ClusterTokenStore.delete(key: key)
+            keychain.delete(key)
             return true
         }
         do {
-            try ClusterTokenStore.save(trimmed, key: key)
+            try keychain.save(trimmed, key)
             return true
         } catch {
             return false
@@ -1081,17 +1158,19 @@ public final class ClusterConnectionStore {
     }
 
     /// Save (or clear, when empty) a token for an arbitrary saved server.
-    public func setStoredToken(_ token: String, for entry: ServerEntry) {
-        let key = Self.tokenKey(forEntry: entry)
+    ///
+    /// Returns false where the Keychain refused the write; the refusal is
+    /// kept under the entry's token key (`tokenSaveFailure` once the entry is
+    /// the active one). The token is still handed to the active connection:
+    /// it works now, and what failed is keeping it.
+    @discardableResult
+    public func setStoredToken(_ token: String, for entry: ServerEntry) -> Bool {
         let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
-            ClusterTokenStore.delete(key: key)
-        } else {
-            try? ClusterTokenStore.save(trimmed, key: key)
-        }
+        let kept = keep(trimmed, key: Self.tokenKey(forEntry: entry), siteName: entry.name)
         if activeWorkspace == .server(entry.id) {
             self.token = trimmed
         }
+        return kept
     }
 
     /// The status every connection surface shows during a build-script

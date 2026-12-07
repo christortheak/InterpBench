@@ -86,7 +86,9 @@ struct ClusterSiteRegistryTests {
             UserDefaults(suiteName: "steerlab.tests.registry.app-writes"))
         defaults.removePersistentDomain(
             forName: "steerlab.tests.registry.app-writes")
-        let store = ClusterConnectionStore(defaults: defaults, siteRegistry: repository)
+        let store = ClusterConnectionStore(
+            defaults: defaults, siteRegistry: repository,
+            keychain: MemoryTokenKeychain().keychain)
 
         let entry = store.addSite(
             sshProfile(named: "Site A", host: "me@cluster.example.edu"))
@@ -115,7 +117,8 @@ struct ClusterSiteRegistryTests {
         defaults.removePersistentDomain(
             forName: "steerlab.tests.registry.cli-writes")
         let store = ClusterConnectionStore(
-            defaults: defaults, siteRegistry: registry(in: home))
+            defaults: defaults, siteRegistry: registry(in: home),
+            keychain: MemoryTokenKeychain().keychain)
         #expect(store.servers.map(\.siteID) == ["site-b"])
         #expect(store.servers.first?.name == "Site B")
 
@@ -271,7 +274,9 @@ struct ClusterSiteRegistryTests {
             UserDefaults(suiteName: "steerlab.tests.registry.no-op"))
         defaults.removePersistentDomain(forName: "steerlab.tests.registry.no-op")
         let repository = registry(in: home)
-        let store = ClusterConnectionStore(defaults: defaults, siteRegistry: repository)
+        let store = ClusterConnectionStore(
+            defaults: defaults, siteRegistry: repository,
+            keychain: MemoryTokenKeychain().keychain)
         let entry = store.addSite(
             sshProfile(named: "Site A", host: "me@cluster.example.edu"))
         let before = snapshot(repository)
@@ -385,7 +390,8 @@ struct ClusterSiteRegistryTests {
             forName: "steerlab.tests.registry.migrate-app")
         let store = ClusterConnectionStore(
             defaults: defaults,
-            siteRegistry: registry(in: home, legacyRegistryData: { payload }))
+            siteRegistry: registry(in: home, legacyRegistryData: { payload }),
+            keychain: MemoryTokenKeychain().keychain)
         #expect(store.servers.map(\.siteID) == ["site-a"])
         let summary = try #require(store.siteMigrationSummary)
         #expect(summary.contains("site-a"))
@@ -522,7 +528,9 @@ struct ClusterSiteRegistryTests {
         defaults.removePersistentDomain(
             forName: "steerlab.tests.registry.app-loginless")
         let repository = registry(in: home)
-        let store = ClusterConnectionStore(defaults: defaults, siteRegistry: repository)
+        let store = ClusterConnectionStore(
+            defaults: defaults, siteRegistry: repository,
+            keychain: MemoryTokenKeychain().keychain)
         let loginless = try sshProfile(
             named: "Site A", host: "cluster.example.edu").encoded()
 
@@ -553,7 +561,9 @@ struct ClusterSiteRegistryTests {
             UserDefaults(suiteName: "steerlab.tests.registry.remove"))
         defaults.removePersistentDomain(forName: "steerlab.tests.registry.remove")
         let repository = registry(in: home)
-        let store = ClusterConnectionStore(defaults: defaults, siteRegistry: repository)
+        let store = ClusterConnectionStore(
+            defaults: defaults, siteRegistry: repository,
+            keychain: MemoryTokenKeychain().keychain)
         let entry = store.addSite(
             sshProfile(named: "Site A", host: "me@cluster.example.edu"))
         _ = try repository.noteConnection(

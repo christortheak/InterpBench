@@ -1050,7 +1050,10 @@ struct ClusterSetupWizard: View {
             guard let capabilities = cluster.capabilities else {
                 throw WizardGlueError.connect(cluster.status ?? "no capabilities answer")
             }
-            return ClusterProvisioner.capabilitySummary(capabilities)
+            let summary = ClusterProvisioner.capabilitySummary(capabilities)
+            // A token the Keychain refused works for this connection and is
+            // not there for the next one: the step's own answer says so.
+            return cluster.tokenSaveFailure.map { "\(summary) · \($0)" } ?? summary
         }
     }
 }

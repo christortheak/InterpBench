@@ -202,6 +202,11 @@ struct ClusterConnectionDot: View {
     private var connectionSection: some View {
         Section(titleLine) {
             Text(stateLine)
+            if let failure = cluster.tokenSaveFailure {
+                // A menu line has room for the fact; the whole sentence is
+                // its hover text, and a row of the site's health card.
+                Text("Token not saved to the Keychain").help(failure)
+            }
             if cluster.activeSite?.isSSHTransport == true {
                 Button("Authenticate…") { authenticate() }
                     .help(

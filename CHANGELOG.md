@@ -81,6 +81,20 @@ migration that rewrites frozen bytes.
     sentence, as every other refusal with no code already was there. Before,
     the Python client called it a token problem and the Mac reported a bare
     failure (`verbFailed`).
+- **The Mac app says when its Keychain refuses a server token.** The app
+  saved a token with the error dropped. Where the Keychain refused the
+  write, the app answered "connected" on the token it held in memory, and
+  the token was gone the next time the site was selected or the app was
+  opened, with nothing said in between. Now the connection menu carries the
+  line "Token not saved to the Keychain", and the site's health card, the
+  server popover, and the Connect step of the setup wizard carry the
+  sentence, with the Keychain's status number and never the token. The
+  connection's own state is unchanged, since the connection did succeed.
+  The report ends when a save or a clear of that site's token goes through,
+  and each Connect that succeeds tries the save again. The tests hand the
+  app's store a Keychain in memory, so no test reads, writes, or deletes an
+  item in the Keychain of the person who runs them; a refusal by the real
+  Keychain was not exercised.
 
 ## [0.9.25] — 2026-12-06
 

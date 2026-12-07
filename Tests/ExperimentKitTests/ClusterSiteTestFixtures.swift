@@ -26,6 +26,51 @@ func temporarySiteRegistry(
         legacyRegistryData: legacyRegistryData)
 }
 
+/// A Keychain that is a dictionary in this process.
+///
+/// The store's own `ClusterTokenStore` calls go to the login Keychain of
+/// whoever runs the suite, under keys a test picks (`127.0.0.1:8080` is a
+/// key a person may really have). So every store a test builds is handed one
+/// of these: a test's save, read, and delete touch nothing outside it. A
+/// save can be told to fail, with the status the Keychain would give.
+final class MemoryTokenKeychain: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String: String] = [:]
+    private var refusal: Int?
+    private var removed: [String] = []
+
+    /// What a store is handed.
+    var keychain: ClusterTokenKeychain {
+        ClusterTokenKeychain(
+            load: { [self] key in lock.withLock { items[key] } },
+            save: { [self] token, key in
+                try lock.withLock {
+                    if let refusal {
+                        throw ClusterClient.ClientError.badResponse(
+                            refusal, "could not save token")
+                    }
+                    items[key] = token
+                }
+            },
+            delete: { [self] key in
+                lock.withLock {
+                    items[key] = nil
+                    removed.append(key)
+                }
+            })
+    }
+
+    /// Every save from now on fails with this status; nil lets saves through.
+    func refuseSaves(status: Int?) { lock.withLock { refusal = status } }
+
+    func item(_ key: String) -> String? { lock.withLock { items[key] } }
+
+    func seed(_ token: String, key: String) { lock.withLock { items[key] = token } }
+
+    /// The keys a delete was asked for, in order.
+    var deletes: [String] { lock.withLock { removed } }
+}
+
 /// A `ClusterConnectionStore` whose site registry is a temp directory that
 /// TRAVELS WITH ITS DEFAULTS SUITE — so a second store built from the same
 /// suite is a relaunch of the same app (it re-reads the same registry), and a
@@ -33,8 +78,14 @@ func temporarySiteRegistry(
 ///
 /// The legacy-migration source is that same suite, which is how the tests that
 /// seed `SteerLabClusterServers` still exercise the migration.
+///
+/// Its Keychain is in memory (`MemoryTokenKeychain`), a new and empty one for
+/// each store unless the test hands one in.
 @MainActor
-func clusterStore(defaults: UserDefaults) -> ClusterConnectionStore {
+func clusterStore(
+    defaults: UserDefaults,
+    keychain: ClusterTokenKeychain = MemoryTokenKeychain().keychain
+) -> ClusterConnectionStore {
     let key = "SteerLabTestSitesHome"
     let home: URL
     if let path = defaults.string(forKey: key) {
@@ -51,7 +102,8 @@ func clusterStore(defaults: UserDefaults) -> ClusterConnectionStore {
         defaults: defaults,
         siteRegistry: ClusterSiteRepository(
             directory: home.appending(component: "cluster-sites"),
-            legacyRegistryData: { legacyPayload }))
+            legacyRegistryData: { legacyPayload }),
+        keychain: keychain)
 }
 
 /// A complete, FICTIONAL cluster site for tests that need a rich SSH profile.

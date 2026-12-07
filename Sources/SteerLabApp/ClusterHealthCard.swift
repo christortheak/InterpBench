@@ -19,6 +19,11 @@ struct ClusterHealthCard: View {
     var body: some View {
         Section("Cluster health — \(cluster.substrateLabel)") {
             connectionRow
+            if let failure = cluster.tokenSaveFailure {
+                // The connection is as the row above says. What failed is
+                // keeping the token, which no other row would show.
+                Text(failure).font(.caption).foregroundStyle(.orange).textSelection(.enabled)
+            }
             if let capabilities = cluster.capabilities {
                 LabeledContent("Running controller", value: capabilities.runningEngineVersion ?? "Build not reported")
                     .font(.caption).textSelection(.enabled)

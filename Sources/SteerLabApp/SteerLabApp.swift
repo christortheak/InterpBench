@@ -799,6 +799,13 @@ private struct ServerEditorView: View {
                     .textSelection(.enabled)
                     .frame(maxWidth: 300, alignment: .leading)
             }
+            if isActiveServer, let failure = cluster.tokenSaveFailure {
+                Text(failure)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: 300, alignment: .leading)
+            }
         }
         .padding(12)
         .frame(minWidth: 320)

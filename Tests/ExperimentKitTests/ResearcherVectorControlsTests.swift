@@ -7,7 +7,8 @@ import Testing
         let suite = "experience-controls-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let service = ChatService(cluster: ClusterConnectionStore(defaults: defaults))
+        let service = ChatService(cluster: ClusterConnectionStore(
+            defaults: defaults, keychain: MemoryTokenKeychain().keychain))
         service.slots = [.init(), .init()]
         let first = service.slots[0].id, second = service.slots[1].id
         service.steeringEnabled = false
