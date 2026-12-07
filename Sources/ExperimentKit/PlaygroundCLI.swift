@@ -1789,7 +1789,9 @@ enum PlaygroundCLI {
                 temperature: temperature ?? variant.temperature,
                 promptMode: try promptMode(arguments) ?? variant.promptMode,
                 systemPrompt: arguments.value("--system") ?? variant.systemPrompt,
-                thinking: variant.qwenThinkingEnabled)
+                // The one reading of an agent's thinking: its declared
+                // level, else the legacy boolean's meaning.
+                thinking: variant.resolvedReasoningEffort.isOn)
         }
 
         // Cells given by hand, or nothing: an inline spec on the same route.
