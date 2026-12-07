@@ -123,9 +123,9 @@ migration that rewrites frozen bytes.
     analysis or an export made with no run named may have read a
     Python-engine run where a Mac run was newer. An analysis records the run
     it read as `sourceRun`, and an export names its run.
-  - Not changed: on the Python side, the folders of other stages (analyses,
-    evaluations, validations, and sweeps) and a split job's merged runs are
-    still ordered as text.
+  - Not changed: where a command picks the newest analysis, evaluation,
+    validation, or sweep of a study, or a split job's merged runs, the
+    folders are still ordered as text.
 - **A record of a raw-completion turn says `on` or `off` for thinking,
   never a level.** An agent may use raw completion, which bypasses the
   model's chat template. All a raw completion can say about thinking is a
