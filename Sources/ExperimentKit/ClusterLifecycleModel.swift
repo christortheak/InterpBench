@@ -1196,7 +1196,10 @@ public enum ClusterLifecycleError: Error, LocalizedError, Equatable {
     /// live controller, so it is not recorded. Adopting an unverified job id
     /// would poison every later reconciliation: inspection would believe a
     /// controller exists and the planner would never start the real one.
-    case controllerAdoptionUnverified(jobID: String, reason: String)
+    /// `atTheEndpoint`: the scheduler and the host record vouch for the
+    /// job, and what answers through the forward is what refused it.
+    case controllerAdoptionUnverified(
+        jobID: String, reason: String, atTheEndpoint: Bool = false)
     /// A registry write would leave an ssh destination with NO `user@` half
     /// while the site is known to log in as `expectedUser` (open-issues §17).
     ///
@@ -1289,7 +1292,7 @@ public enum ClusterLifecycleError: Error, LocalizedError, Equatable {
             "no reviewed bootstrap plan for this site — run the dry run first"
         case .storeUnwritable(let detail):
             "the cluster operation store is not writable: \(detail)"
-        case .controllerAdoptionUnverified(let jobID, let reason):
+        case .controllerAdoptionUnverified(let jobID, let reason, _):
             "controller job \(jobID) could not be verified as this site's live "
                 + "controller (\(reason)) — it was NOT recorded"
         case .sshLoginDropped(let siteID, let host, let expectedUser, let source):

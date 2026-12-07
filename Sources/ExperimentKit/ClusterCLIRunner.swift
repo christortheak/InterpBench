@@ -159,9 +159,13 @@ public struct ClusterCLIRunner: Sendable {
             return ClusterCLIOutcome(envelope: try await dispatch(invocation, emit: emit))
         } catch let error as ClusterLifecycleError {
             var repairAction = Self.repairAction(for: error)
-            // `environmentFileChanged`'s repair is a command to run as
-            // written, so it names this site rather than `<id>`.
-            if case .environmentFileChanged = error, let siteID = invocation.siteReference {
+            // Two repairs are a command to run as written, so they name this
+            // site rather than `<id>`: `environmentFileChanged`'s, and that
+            // of an adoption refused for what answers at the endpoint.
+            var namesTheSite = false
+            if case .environmentFileChanged = error { namesTheSite = true }
+            if case .controllerAdoptionUnverified(_, _, true) = error { namesTheSite = true }
+            if namesTheSite, let siteID = invocation.siteReference {
                 repairAction = repairAction.replacingOccurrences(of: "<id>", with: siteID)
             }
             return ClusterCLIOutcome(
@@ -225,9 +229,18 @@ public struct ClusterCLIRunner: Sendable {
             "remove those keys from the profile JSON — credentials belong in "
                 + "the Keychain (`cluster connect` imports the bearer token) "
                 + "and connection state is per machine"
-        case .controllerAdoptionUnverified(_, _):
-            "confirm the job id with `squeue` on the cluster, or start a fresh "
-                + "controller with `cluster controller start --site <id>`"
+        case .controllerAdoptionUnverified(_, _, let atTheEndpoint):
+            // The job is not what was refused where the scheduler and the
+            // host record vouch for it: the place to look is the forward.
+            atTheEndpoint
+                ? "The scheduler and the host record vouch for the job. What answers "
+                    + "through this Mac's forward is what was refused: `steerlab-cli "
+                    + "cluster status --site <id>` shows the `tunnel` and `serverHTTP` "
+                    + "layers. Find what answers on the forward's port, and adopt the job "
+                    + "again once this site's server answers there, or once the forward "
+                    + "is closed"
+                : "confirm the job id with `squeue` on the cluster, or start a fresh "
+                    + "controller with `cluster controller start --site <id>`"
         case .sshLoginDropped(let siteID, let host, let expectedUser, _):
             "set the profile's transport.ssh.host to "
                 + "'\(expectedUser)@\(host)' and import it again "
@@ -2332,7 +2345,8 @@ public struct ClusterCLIRunner: Sendable {
             // believe in a controller that does not exist.
             throw ClusterLifecycleError.controllerAdoptionUnverified(
                 jobID: outcome.jobID,
-                reason: outcome.refusalReason ?? "verification failed")
+                reason: outcome.refusalReason ?? "verification failed",
+                atTheEndpoint: outcome.refusedAtTheEndpoint)
         }
         let written = record(
             site: site, target: .controllerRunning, step: .controllerStart,

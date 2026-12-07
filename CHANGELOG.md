@@ -149,6 +149,26 @@ migration that rewrites frozen bytes.
     first, and the other site's server can then still be adopted. A listener
     that no SteerLab record names is still adopted where a SteerLab server
     answers through it. None of this was run against a real SSH session.
+- **`cluster controller adopt` says where to look when the endpoint is what
+  refused.** Where a forward is up and what answers through it is not this
+  site's server, the adoption is refused. The reason said "the endpoint
+  answered with a different identity", also of the engine's own 503 (this
+  site's server, saying that a setting is not configured), and the repair
+  said to confirm the job id or to start another controller, though the
+  scheduler and the host record had vouched for the job. The reason is now
+  "what answers at the endpoint is not this site's server in working
+  order", with what answered, and the repair names `cluster status` for the
+  `tunnel` and `serverHTTP` layers. The state, the exit code, and the code
+  are unchanged, and so is every other refusal of the verb. The reference
+  lists the answers that refuse, which now include one that is not HTTP, a
+  redirect, and a request to sign in.
+- Tests added for behaviour of the 0.9.25 cluster verbs that no test held:
+  the three-second cap on the pause before a site is read a second time, a
+  second reading that goes on to the next step, a failure made from the
+  second reading and not the first, the words about a queue that may not
+  show a job yet (a controller job's, and not said of a bootstrap), the
+  choice among several other sites' forward records, and the two spellings
+  of a path under `/tmp` and `/etc`. No command's answer changed.
 
 ## [0.9.25] — 2026-12-06
 

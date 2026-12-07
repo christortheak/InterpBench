@@ -6210,6 +6210,11 @@ struct ClusterCLIRunnerTests {
             invocation(absent, .controllerAdopt, jobID: "9999"))
         #expect(gone.envelope.error?.code == "controllerAdoptionUnverified")
         #expect(gone.exitCode == 70)
+        // The job is what was refused: the repair is about the job.
+        #expect(
+            gone.envelope.error?.repairAction
+                == "confirm the job id with `squeue` on the cluster, or start a fresh "
+                + "controller with `cluster controller start --site <id>`")
         // Nothing was recorded — a poisoned id would break every later
         // reconciliation.
         #expect(absent.operationStore.lastControllerJobID(forSite: "test-cluster") == nil)
@@ -6269,9 +6274,36 @@ struct ClusterCLIRunnerTests {
         #expect(
             other.outcome.envelope.error?.reason
                 == "controller job 4242 could not be verified as this site's live "
-                + "controller (the endpoint answered with a different identity (HTTP 404: "
-                + "Not Found)) — it was NOT recorded")
+                + "controller (what answers at the endpoint is not this site's server in "
+                + "working order (HTTP 404: Not Found)) — it was NOT recorded")
+        // The scheduler and the host record vouch for the job, so the repair
+        // is where to look: the forward, and not the job. It used to say to
+        // confirm the job id, or to start another controller.
+        let lookAtTheForward = "The scheduler and the host record vouch for the job. "
+            + "What answers through this Mac's forward is what was refused: "
+            + "`steerlab-cli cluster status --site test-cluster` shows the `tunnel` and "
+            + "`serverHTTP` layers. Find what answers on the forward's port, and adopt "
+            + "the job again once this site's server answers there, or once the forward "
+            + "is closed"
+        #expect(other.outcome.envelope.error?.repairAction == lookAtTheForward)
         #expect(other.recorded == nil)
+        // The engine's own 503 names a setting that is not configured. That
+        // is this site's server, and it is not in working order: the words
+        // used to call it "a different identity".
+        let unconfigured = try await adopt(
+            "adopt-unconfigured",
+            sorted(
+                ClusterClient.ClientError.badResponse(
+                    503, #"{"detail": "STEERLAB_MODEL_ROOT is not configured"}"#)))
+        #expect(unconfigured.outcome.exitCode == 70)
+        #expect(
+            unconfigured.outcome.envelope.error?.reason
+                == "controller job 4242 could not be verified as this site's live "
+                + "controller (what answers at the endpoint is not this site's server in "
+                + "working order (HTTP 503: STEERLAB_MODEL_ROOT is not configured)) — it "
+                + "was NOT recorded")
+        #expect(unconfigured.outcome.envelope.error?.repairAction == lookAtTheForward)
+        #expect(unconfigured.recorded == nil)
         // A 2xx that is not the engine's description is the same answer.
         let page = try await adopt(
             "adopt-a-page",

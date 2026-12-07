@@ -1045,6 +1045,48 @@ struct ClusterTunnelControllerTests {
         }
     }
 
+    /// Of several records of other sites that name the port, one whose SSH
+    /// master is alive is given: it is the likelier holder, and a record
+    /// whose master is not alive cannot be what listens. They are asked in
+    /// the order of their keys. Where none is alive the first is given, as
+    /// one that is not what listens.
+    @Test func ofSeveralOtherSitesRecordsOneWhoseMasterIsAliveIsGiven() async {
+        func two() -> MemoryForwardStore {
+            let store = MemoryForwardStore()
+            store.records["ssh://a.example.edu:8080"] = othersForward(
+                host: "a.example.edu", targetHost: "node1")
+            store.records["ssh://b.example.edu:8080"] = othersForward(
+                host: "b.example.edu", targetHost: "node2")
+            return store
+        }
+
+        let runner = ControllerStubRunner(busy: [8718])
+        await runner.setDeadMasters(["a.example.edu"])
+        let observed = await makeController(runner: runner, store: two())
+            .observe(site: site(), persistedPort: 8718, targetHost: "c4-15")
+        #expect(
+            observed
+                == .conflicted(
+                    localPort: 8718,
+                    reason: "another site's forward: this command line's forward to "
+                        + "node2:8080 through b.example.edu, whose SSH session is alive"))
+        #expect(
+            await runner.recordedRunCalls()
+                == [
+                    Self.listenerCheck, Self.masterCheck("a.example.edu"),
+                    Self.masterCheck("b.example.edu"),
+                ])
+
+        let dead = ControllerStubRunner(busy: [8718])
+        await dead.setDeadMasters(["a.example.edu", "b.example.edu"])
+        let outcome = await makeController(runner: dead, probe: Self.silent, store: two())
+            .open(site: site(), targetHost: "c4-15", persistedPort: 8718)
+        #expect(
+            outcome.message.contains(
+                "this command line's forward to node1:8080 through a.example.edu, whose "
+                    + "SSH session is not alive"))
+    }
+
     /// The other site's record is believed as every record is: where the SSH
     /// master for its host is alive, and where it does not lead to this
     /// site's server. Where it is not believed, what answers is adopted, as

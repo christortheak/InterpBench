@@ -316,7 +316,8 @@ public actor ClusterLifecycleCoordinator {
                         // is not one costs a person's look, so the site is
                         // read once more, after a short pause, before the
                         // failure is given.
-                        let pause = lateViewPause
+                        let pause = Self.lateViewPause(
+                            pollDelay: operations.bootstrapPollDelay)
                         if pause > .zero { try? await Task.sleep(for: pause) }
                         observed = await observe(site: currentSite)
                         plan = ClusterLifecyclePlanner.plan(
@@ -716,10 +717,11 @@ public actor ClusterLifecycleCoordinator {
     static let longestLateViewPause = Duration.seconds(3)
 
     /// How long to wait before that second reading: the cadence the
-    /// operations already poll a job at, and three seconds at most. The
-    /// cadence is the one pause this lifecycle has, and tests set it to zero.
-    private var lateViewPause: Duration {
-        min(operations.bootstrapPollDelay, Self.longestLateViewPause)
+    /// operations already poll a job at (`pollDelay`), and three seconds at
+    /// most. The cadence is the one pause this lifecycle has, and tests set
+    /// it to zero.
+    static func lateViewPause(pollDelay: Duration) -> Duration {
+        min(pollDelay, longestLateViewPause)
     }
 
     /// The same sequence, for a step whose every run spends a job: a failure,

@@ -855,6 +855,10 @@ public struct ClusterControllerAdoptionOutcome: Sendable, Equatable {
     /// is up yet — which is not a failure, just nothing to prove there.
     public var serverHTTP: ClusterServerHTTPObservation?
     public var outcome: ClusterOperationOutcome
+    /// The scheduler and the host record vouch for the job, and the refusal
+    /// is for what answers at the endpoint. The repair is then to look
+    /// there, and not at the job.
+    public var refusedAtTheEndpoint: Bool = false
 }
 
 /// What the token import did. There is no case that carries the token.
@@ -3835,11 +3839,14 @@ public struct ClusterProvisioningOperations: Sendable {
         case .notApplicable:
             return "this site's topology publishes no serverd.host record"
         }
-        // If something IS answering on the endpoint, it must be the right
-        // something — an identity mismatch means the port belongs to another
-        // server, and adopting would attach this site to it.
+        // If something IS answering on the endpoint, it must be this site's
+        // server in working order. What is not is another server, to which
+        // adopting would attach this site, or this site's own server saying
+        // that it is not configured (the engine's 503). The words cover
+        // both: they used to say "a different identity" of either.
         if case .identityMismatch(let reason) = serverHTTP {
-            return "the endpoint answered with a different identity (\(reason))"
+            return "what answers at the endpoint is not this site's server in working "
+                + "order (\(reason))"
         }
         return nil
     }
@@ -3888,7 +3895,10 @@ public struct ClusterProvisioningOperations: Sendable {
             outcome: ClusterOperationOutcome(
                 succeeded: refusal == nil,
                 message: refusal ?? "controller job \(trimmed) verified — "
-                    + "\(controller.summary), host \(daemonHost.summary)"))
+                    + "\(controller.summary), host \(daemonHost.summary)"),
+            refusedAtTheEndpoint: refusal != nil
+                && Self.controllerAdoptionRefusal(
+                    controller: controller, daemonHost: daemonHost, serverHTTP: nil) == nil)
     }
 
     /// The daemon-host read command — the TUNNEL's own remote-read

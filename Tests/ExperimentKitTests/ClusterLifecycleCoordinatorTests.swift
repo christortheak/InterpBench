@@ -1821,6 +1821,22 @@ struct ClusterLifecycleCoordinatorTests {
                 == "nothing to name")
     }
 
+    /// A path under each folder that macOS links into `/private` (`/var`,
+    /// `/tmp`, and `/etc`) is found in its other spelling too, whichever of
+    /// the two the list holds. Only `/var` was tested.
+    @Test func aPathUnderALinkedFolderIsNamedInEitherSpelling() {
+        for root in ["/var", "/tmp", "/etc"] {
+            let short = "\(root)/steerlab-naming-test/site-runtime.json"
+            for (listed, said) in [(short, "/private" + short), ("/private" + short, short)] {
+                #expect(
+                    ClusterLifecycleCoordinator.namingByLastComponent(
+                        "not writable: \(said): no room", files: [URL(filePath: listed)])
+                        == "not writable: site-runtime.json: no room",
+                    "\(listed), said as \(said)")
+            }
+        }
+    }
+
     /// The same for a real file, whose path the system spells two ways: as
     /// it is written (on this Mac a temporary folder is under `/var`) and as
     /// the system resolves it (under `/private/var`). An error may give
@@ -2511,6 +2527,32 @@ struct ClusterLifecycleCoordinatorTests {
         }
         #expect(runs.count == 1)
 
+        // A site with no bootstrapped environment has, as a rule, no
+        // controller either, and its queue shows none. The words about a
+        // queue that may not show a job yet are for a controller job this
+        // invocation submitted, and are not said of a bootstrap: the answer
+        // is the one above, word for word. (The two cases above run with a
+        // controller in the queue, where the words are said of no step, so
+        // they did not hold this.)
+        let bare = try makeHarness("again-bootstrap-no-controller", bootstrapTarget: .sshHost)
+        await scriptHealthySite(bare)
+        await bare.shell.on("squeue", exit: 0, lines: [])
+        await bare.shell.on("serverd.host", exit: 1)
+        await bare.shell.on("STEERLAB_PREFIX", exit: 1)
+        await bare.shell.on("STEERLAB_RENDERED_ENV_EOF", exit: 0)
+        await bare.shell.on(
+            "bootstrap.sh", exit: 0,
+            lines: [#"{"ok":true,"steps":{"condaDetect":"ok"},"envFile":"/e","prefix":"/p"}"#])
+        await bare.shell.on(
+            "--dry-run", exit: 0,
+            lines: [#"{"ok":true,"steps":{"condaDetect":"planned"},"envFile":"/e","prefix":"/p"}"#])
+        let onBare = try await bare.coordinator.ensure(
+            siteReference: "test-cluster", target: .bootstrapped, permissions: [.bootstrap])
+        #expect(onBare.message == onHost.message)
+        #expect(onBare.failure?.repairAction == onHost.failure?.repairAction)
+        #expect(onBare.failure?.code == "bootstrapApplyFailed")
+        #expect(!onBare.message.contains("may not show"))
+
         // A job this invocation did not submit, followed to its ok verdict:
         // the failure still says whose result it is.
         let earlier = try makeHarness("again-bootstrap-followed")
@@ -2700,6 +2742,33 @@ struct ClusterLifecycleCoordinatorTests {
         // The words are for a job the queue does not show. One it shows as
         // ended has left, and that is what its answer says.
         #expect(!failed.message.contains("may not show"))
+
+        // The queue does not show the job at the first reading after the
+        // submission, and shows it ended at the second. The failure is made
+        // from the second reading: it says how the job ended, with the
+        // repair of a job the queue shows, and it is not the answer for a
+        // job the queue does not show.
+        let late = try makeHarness("again-controller-ended-at-the-second-reading")
+        await scriptHealthySite(late)
+        await late.shell.on("serverd.host", exit: 1)
+        await late.shell.on("squeue") { earlier in
+            guard let submitted = earlier.lastIndex(where: { $0.contains("&& sbatch ") }),
+                earlier[(submitted + 1)...].contains(where: { $0.contains("squeue") })
+            else { return ClusterShellResult(exitCode: 0, lines: []) }
+            return ClusterShellResult(exitCode: 0, lines: ["FAILED|NonZeroExitCode"])
+        }
+        await late.shell.on("&& sbatch ", exit: 0, lines: ["Submitted batch job 5151"])
+        let endedLate = try await late.coordinator.ensure(
+            siteReference: "test-cluster", target: .connected, permissions: .allMutations)
+        try expectFailedAfterAReportedSuccess(
+            endedLate, late, step: .controllerStart, code: "controllerStartFailed",
+            message: "the controllerStart step ran in this invocation and reported success "
+                + "(controller job 5151), and the plan made after it asks for the same "
+                + "step again: " + Self.endedBeforeServing("5151", "FAILED"),
+            repair: repair)
+        #expect(!endedLate.message.contains("the queue does not show"))
+        #expect(await late.shell.callCount(containing: "&& sbatch ") == 1)
+        #expect(await Self.queueReadsAfterTheSubmission(late) == 2)
 
         // Earlier in the same invocation the bootstrap step followed a job
         // this invocation did not submit, and the ladder went on. That
@@ -3282,6 +3351,18 @@ struct ClusterLifecycleCoordinatorTests {
     // wrote. Where the second reading shows what the step did, the
     // invocation goes on as the plan says.
 
+    /// The pause before the second reading is the cadence the operations
+    /// poll a job at, and three seconds at most. The operations ship with a
+    /// cadence of 15 seconds, so the pause a person waits is three.
+    @Test func thePauseBeforeTheSecondReadingIsThreeSecondsAtMost() {
+        typealias Coordinator = ClusterLifecycleCoordinator
+        #expect(Coordinator.longestLateViewPause == .seconds(3))
+        #expect(Coordinator.lateViewPause(pollDelay: .seconds(15)) == .seconds(3))
+        #expect(Coordinator.lateViewPause(pollDelay: .seconds(3)) == .seconds(3))
+        #expect(Coordinator.lateViewPause(pollDelay: .seconds(1)) == .seconds(1))
+        #expect(Coordinator.lateViewPause(pollDelay: .zero) == .zero)
+    }
+
     /// How many times the queue was read after the controller job was
     /// submitted.
     private static func queueReadsAfterTheSubmission(_ harness: Harness) async -> Int {
@@ -3332,7 +3413,22 @@ struct ClusterLifecycleCoordinatorTests {
     /// the second. That is not a failure: the rung is reached, and one job
     /// was submitted.
     @Test func anEnvironmentThatSourcesAtTheSecondReadingIsNotAFailure() async throws {
-        let harness = try makeHarness("late-bootstrap")
+        try await anEnvironmentThatSourcesLate(target: .bootstrapped, reached: "bootstrapped")
+    }
+
+    /// The same where a step is left after the bootstrap: the validation.
+    /// The second reading shows the environment, so the plan's next step is
+    /// no longer the bootstrap, and the invocation goes on and runs it. A
+    /// second reading that went on only where nothing was left would fail
+    /// here, and passed at `bootstrapped`.
+    @Test func aSecondReadingThatShowsTheStepsResultGoesOnToTheNextStep() async throws {
+        try await anEnvironmentThatSourcesLate(target: .validated, reached: "validated")
+    }
+
+    private func anEnvironmentThatSourcesLate(
+        target: ClusterLifecycleTarget, reached: String
+    ) async throws {
+        let harness = try makeHarness("late-bootstrap-\(reached)")
         await scriptUnbootstrappedSite(harness)
         await harness.shell.on("STEERLAB_PREFIX") { earlier in
             guard let ended = earlier.lastIndex(where: { $0.contains("--status") }),
@@ -3358,17 +3454,21 @@ struct ClusterLifecycleCoordinatorTests {
             lines: [#"{"ok":true,"steps":{"condaDetect":"planned"},"envFile":"/e","prefix":"/p"}"#])
 
         let result = try await harness.coordinator.ensure(
-            siteReference: "test-cluster", target: .bootstrapped, permissions: [.bootstrap])
+            siteReference: "test-cluster", target: target, permissions: [.bootstrap])
         #expect(result.failure == nil)
         #expect(result.state == .ready)
         #expect(result.exitCode == 0)
-        #expect(result.message.hasPrefix("Test Cluster is bootstrapped"))
+        #expect(result.message.hasPrefix("Test Cluster is \(reached)"))
         #expect(await submitCount(harness) == 1)
         let record = try #require(
             harness.operationStore.records(forSite: "test-cluster")
                 .first { $0.operationID == result.operationID })
         #expect(record.failureCode == nil)
         #expect(record.steps.first { $0.step == .bootstrapApply }?.status == .succeeded)
+        if target == .validated {
+            #expect(record.steps.first { $0.step == .validate }?.status == .succeeded)
+            #expect(await harness.shell.callCount(containing: "profile validate") == 1)
+        }
     }
 
     // MARK: An endpoint that did not prove its identity
@@ -3733,12 +3833,15 @@ struct ClusterLifecycleCoordinatorTests {
             .joined()
     }
 
-    /// The engine's own detail is tested for the token the probe sent and for
-    /// the shape of a credential, and not for a `NAME=` whose name looks like
-    /// a secret: the engine names its own settings there to say what to set.
-    /// Its 403 for a peer that is not on loopback names
-    /// `STEERLAB_AUTH_MODE=none`, and used to be answered as a bare "HTTP
-    /// 403". A body that is not the engine's own keeps all three tests.
+    /// The engine's own detail is tested for the token the probe sent, for
+    /// the shape of a credential, and for a `NAME=` whose name looks like a
+    /// secret. The third test passes over one kind of name there: a setting
+    /// of the engine's own that is not a secret's
+    /// (`HTTPClusterEndpointProbe.isAnEngineSettingThatIsNotASecret`), since
+    /// the engine names its settings to say what to set. Its 403 for a peer
+    /// that is not on loopback names `STEERLAB_AUTH_MODE=none`, and used to
+    /// be answered as a bare "HTTP 403". A body that is not the engine's own
+    /// keeps all three tests for every name.
     @Test func theEnginesOwnDetailIsQuotedWhereItNamesASetting() throws {
         typealias Probe = HTTPClusterEndpointProbe
         func refused(_ code: Int, _ body: String, token: String? = nil) -> String? {

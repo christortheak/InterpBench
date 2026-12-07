@@ -4598,10 +4598,17 @@ Adoption is verified, never taken on trust. It refuses (`failed`, exit 70, code
 - the scheduler could not be read at all;
 - the job is RUNNING but has published no current `serverd.host`;
 - a forward is already up and what answers through it is not this site's
-  server: any HTTP status that is neither a refusal (401, 403) nor a wait
-  (408, 429, 502, 504, and a 503 that is not the engine's own), and a 2xx that
-  is not the engine's description. The reason says what answered. Before
-  0.9.25 this refusal was never reached, and the job was recorded.
+  server in working order: any HTTP status that is neither a refusal (401,
+  403) nor a wait (408, 429, 502, 504, and a 503 that is not the engine's
+  own), a 2xx that is not the engine's description, an answer that is not
+  HTTP, a redirect that does not end or leads nowhere, and an answer that
+  asks for a sign-in. The engine's own 503, which names a setting that is
+  not configured, is one of these: the server is this site's, and it is not
+  in working order. The reason says what answered. The scheduler and the
+  host record vouch for the job in this case, so the repair is where to
+  look: `cluster status` for the `tunnel` and `serverHTTP` layers, and not
+  the job id (after 0.9.25). Before 0.9.25 this refusal was never reached,
+  and the job was recorded.
 
 A queued job is adoptable — recording it is exactly what stops a later `ensure`
 submitting a second one.
