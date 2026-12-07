@@ -323,15 +323,27 @@ def _find_analysis(root, study, run_name):
     return found[0] if found else None
 
 
+#: Which analysis of a run an export copies, by its snapshot verdict
+#: (``source_snapshot``'s states, spelled here so this module imports no
+#: engine module when it is loaded): a real match first; then one whose stamp
+#: says completed and could not be compared, which is unverified and is said
+#: to be; then one that records no snapshot. Anything else (an earlier or
+#: unfinished state of the run) comes last.
+ANALYSIS_PREFERENCE = (("matches",), ("notCompared",),
+                       ("notRecorded", "notRecordedRunContinued"))
+
+
 def _find_analysis_and_snapshot(root, study, run_name):
     """(analysis directory name, snapshot verdict) for the analysis of
     ``run_name`` an export copies, or None.
 
     A name alone cannot tell an analysis of the finished run from one made
     while it was paused (source_snapshot), so the newest analysis whose
-    snapshot MATCHES the run as it stands wins; then the newest that records
-    no snapshot (made before the stamp existed, never assumed to match);
-    then the newest at all, whose verdict the export states."""
+    snapshot MATCHES the run as it stands wins; then the newest whose stamp
+    says completed when the run's records could not be read to compare (not
+    called a match); then the newest that records no snapshot (made before
+    the stamp existed, never assumed to match); then the newest at all, whose
+    verdict the export states."""
     from ..experiment import source_snapshot
     runs_root = _runs_root(root)
     pattern = _analysis_pattern(study)
@@ -349,8 +361,7 @@ def _find_analysis_and_snapshot(root, study, run_name):
                 continued = source_snapshot.was_continued(run_dir)
             candidates.append((name, source_snapshot.verdict(
                 source_snapshot.read_stamp(directory), now, continued=continued)))
-    for wanted in ((source_snapshot.MATCHES,),
-                   (source_snapshot.NOT_RECORDED, source_snapshot.NOT_RECORDED_RUN_CONTINUED)):
+    for wanted in ANALYSIS_PREFERENCE:
         for name, verdict in candidates:
             if verdict["state"] in wanted:
                 return name, verdict
@@ -2625,10 +2636,15 @@ def _collect(root, study, run_name, steps, now):
             # An analysis of an earlier snapshot of this run (a checkpoint's,
             # before the run was continued) is copied as it is, and said so:
             # in the flags, beside the effects, and as what is not available.
+            # One that could not be compared with the run's records is said
+            # to be that in the same places, and is not a fault of the
+            # analysis: nothing is listed as missing, and no re-analysis is
+            # asked for.
             from ..experiment import source_snapshot
             snapshot_line = source_snapshot.sentence(snapshot_verdict or {}, run_name)
             if snapshot_line:
                 analysis_flags["sourceSnapshot"] = snapshot_verdict
+            if snapshot_line and snapshot_verdict["state"] in source_snapshot.NOTEWORTHY:
                 missing.append({
                     "what": "effects over the run's current records",
                     "why": snapshot_line,

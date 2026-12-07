@@ -1,5 +1,5 @@
 {
-  "about": "Hand-authored contract for which records of its source run an analysis read (source-snapshot.json). It states the INTENDED answers and is never regenerated from an engine: the record count, size, and SHA-256 of a generations.jsonl's bytes (hashes computed with the system shasum); a source run's status; and each comparison of an analysis's stamp with its run as it stands, with the sentence a reader is told. Two suites read it: Server/tests/test_source_snapshot.py and Tests/ExperimentKitTests/SourceSnapshotTests.swift.",
+  "about": "Hand-authored contract for which records of its source run an analysis read (source-snapshot.json). It states the INTENDED answers and is never regenerated from an engine: the record count, size, and SHA-256 of a generations.jsonl's bytes (hashes computed with the system shasum); a source run's status; and each comparison of an analysis's stamp with its run as it stands, with the sentence a reader is told (and, where a case gives one, the whole verdict: its keys and values). Three suites read it: Server/tests/test_source_snapshot.py, Tests/ExperimentKitTests/SourceSnapshotTests.swift, and results-explorer/test/sourceSnapshot.test.ts.",
   "describe": [
     {
       "label": "two records with a final newline",
@@ -37,7 +37,21 @@
       "stamp": {"schemaVersion": 1, "sourceRun": "R", "status": "completed", "records": 8, "generationsBytes": 800, "generationsSHA256": "b8"},
       "now": {"records": 8, "generationsBytes": 800, "generationsSHA256": "b8"},
       "continued": false,
-      "expected": {"state": "matches", "sentence": null}
+      "expected": {"state": "matches", "sentence": null, "verdict": {"state": "matches", "analyzedRecords": 8, "analyzedStatus": "completed", "runRecords": 8}}
+    },
+    {
+      "label": "an analysis of a completed run, the run not readable now (a remote page has only the stamp): nothing was compared, so it is not called a match",
+      "stamp": {"schemaVersion": 1, "sourceRun": "R", "status": "completed", "records": 8, "generationsBytes": 800, "generationsSHA256": "b8"},
+      "now": null,
+      "continued": false,
+      "expected": {"state": "notCompared", "sentence": "This analysis read 8 records of run R and recorded the run as completed. The run's records could not be read here, so nothing was compared.", "verdict": {"state": "notCompared", "analyzedRecords": 8, "analyzedStatus": "completed"}}
+    },
+    {
+      "label": "an analysis of a completed run that was paused and continued, the run not readable now: still not compared",
+      "stamp": {"schemaVersion": 1, "sourceRun": "R", "status": "completed", "records": 8, "generationsBytes": 800, "generationsSHA256": "b8"},
+      "now": null,
+      "continued": true,
+      "expected": {"state": "notCompared", "sentence": "This analysis read 8 records of run R and recorded the run as completed. The run's records could not be read here, so nothing was compared.", "verdict": {"state": "notCompared", "analyzedRecords": 8, "analyzedStatus": "completed"}}
     },
     {
       "label": "a checkpoint's analysis, after the run was continued to completion",

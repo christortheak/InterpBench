@@ -17,13 +17,17 @@ hold the repair:
   analysis gives 3 over four pairs, which the export then copies;
 * an export with no run named reads the run a bare analyze reads (one rule
   for "completed"), and a named run that is not completed is exported and
-  said to be what it is, never completed.
+  said to be what it is, never completed;
+* a completed stamp beside a run whose records cannot be read is not compared,
+  which is said, and is never called a match; nothing that went ahead before
+  refuses because of it.
 
 All data is synthetic; the analysis, status, settlement, and export owners are
 the real ones. No model runs.
 """
 
 import csv
+import html
 import io
 import json
 import os
@@ -82,6 +86,25 @@ def test_verdicts_and_sentences_match_the_cross_engine_contract(case):
     found = source_snapshot.verdict(case["stamp"], case["now"], continued=case["continued"])
     assert found["state"] == case["expected"]["state"]
     assert source_snapshot.sentence(found, "R") == case["expected"]["sentence"]
+    if "verdict" in case["expected"]:
+        assert found == case["expected"]["verdict"]
+
+
+def test_a_comparison_that_was_not_made_is_never_a_match_and_never_a_warning():
+    """The stamp says completed and the run's records cannot be read where the
+    comparison is made (a remote view holds only the stamp): its own state,
+    said in its own sentence, and not among the warnings."""
+    stamp = dict(_fixture()["verdicts"][0]["stamp"])
+    found = source_snapshot.verdict(stamp, None, continued=False)
+    assert found["state"] == source_snapshot.NOT_COMPARED == "notCompared"
+    assert found["state"] != source_snapshot.MATCHES
+    assert source_snapshot.NOT_COMPARED not in source_snapshot.NOTEWORTHY
+    # An unfinished stamp still speaks for itself when the run cannot be read.
+    assert source_snapshot.verdict({**stamp, "status": "failed"}, None, continued=False)[
+        "state"] == source_snapshot.UNFINISHED_SOURCE
+    # And a readable run is compared as before.
+    now = {"records": 8, "generationsBytes": 800, "generationsSHA256": stamp["generationsSHA256"]}
+    assert source_snapshot.verdict(stamp, now, continued=False)["state"] == source_snapshot.MATCHES
 
 
 def test_a_stamp_missing_a_key_or_of_the_wrong_type_is_not_read(tmp_path):
@@ -545,3 +568,69 @@ def test_with_several_runs_that_are_not_completed_the_refusal_names_the_newest(r
     assert refusal.value.repair_action.endswith(
         " To export that run as it stands, steerlab results export "
         f"{STUDY} --run runs/{NEWER}.")
+
+
+# --- a comparison that could not be made ---------------------------------------
+#
+# Review finding (December 2026): a completed stamp beside a run whose
+# records could not be read was called a match, a comparison that did not
+# happen. It is its own state now. Nothing that went ahead before refuses.
+
+
+def _three_analyses_of_one_run(root):
+    """A run with, newest first by name: a checkpoint's analysis, a legacy
+    analysis that records no snapshot, and the completed run's analysis."""
+    manifest, manifest_hash = _study(root)
+    directory = _parked_run(root, manifest, manifest_hash)
+    early = tasks.analyze(STUDY, root=str(root), source_run=directory, log=lambda _: None)
+    _continue(directory, manifest_hash)
+    final = tasks.analyze(STUDY, root=str(root), log=lambda _: None)
+    legacy = tasks.analyze(STUDY, root=str(root), log=lambda _: None)
+    os.remove(os.path.join(legacy, source_snapshot.STAMP_FILE))
+    runs = os.path.dirname(final)
+    names = {}
+    for label, made, stamp in (("final", final, "20990101"), ("legacy", legacy, "20990102"),
+                               ("early", early, "20990103")):
+        names[label] = f"{stamp}T000000000-exp-{STUDY}-analyze"
+        os.rename(made, os.path.join(runs, names[label]))
+    return names
+
+
+def test_analyses_are_ranked_match_then_not_compared_then_not_recorded_then_the_rest(root, monkeypatch):
+    assert results_export.ANALYSIS_PREFERENCE == (
+        ("matches",), ("notCompared",), ("notRecorded", "notRecordedRunContinued")) == (
+        (source_snapshot.MATCHES,), (source_snapshot.NOT_COMPARED,),
+        (source_snapshot.NOT_RECORDED, source_snapshot.NOT_RECORDED_RUN_CONTINUED))
+    names = _three_analyses_of_one_run(root)
+    # The run's records can be read: the completed run's analysis is a match.
+    found = results_export._find_analysis_and_snapshot(str(root), STUDY, RUN)
+    assert (found[0], found[1]["state"]) == (names["final"], "matches")
+
+    # They cannot be read: the same analysis is still preferred to a legacy
+    # one and to a checkpoint's, and is said to be not compared.
+    monkeypatch.setattr(source_snapshot, "current", lambda run_dir: None)
+    found = results_export._find_analysis_and_snapshot(str(root), STUDY, RUN)
+    assert found == (names["final"], {
+        "state": "notCompared", "analyzedRecords": 8, "analyzedStatus": "completed"})
+
+
+def test_an_export_that_could_not_compare_goes_ahead_and_says_so(root, monkeypatch):
+    names = _three_analyses_of_one_run(root)
+    monkeypatch.setattr(source_snapshot, "current", lambda run_dir: None)
+    sentence = (f"This analysis read 8 records of run {RUN} and recorded the run as completed. "
+                "The run's records could not be read here, so nothing was compared.")
+
+    exported = results_export.export_results(str(root), STUDY)  # not refused
+    assert exported["analysis"] == "runs/" + names["final"]
+    assert json.loads(_exported_text(exported, "manifest.json"))["analysisSourceSnapshot"] == {
+        "state": "notCompared", "analyzedRecords": 8, "analyzedStatus": "completed"}
+    assert "- Source records: " + sentence in _exported_text(exported, "methods.md")
+    page = _exported_text(exported, "report.html")
+    first = page.index("Read this first")
+    assert html.escape(sentence) + (" The headline and effects on this page come from that "
+                                    "analysis.") in page[first:page.index("</div>", first)]
+    # Unverified is not a fault of the analysis: nothing is said to be
+    # missing, and no re-analysis is asked for.
+    assert not [entry for entry in exported["notAvailable"]
+                if entry["what"] == "effects over the run's current records"]
+    assert "Re-analyze" not in _exported_text(exported, "methods.md")

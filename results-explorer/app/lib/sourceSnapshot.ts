@@ -32,7 +32,15 @@ export type SnapshotStamp = {
 
 export type SnapshotDescription = { records: number; generationsBytes: number; generationsSHA256: string };
 
-export type SnapshotState = "matches" | "notRecorded" | "unfinishedSource" | "changed" | "notRecordedRunContinued";
+/// "matches" and "notRecorded" say nothing to a reader. "notCompared" has a
+/// sentence and is not a warning: the stamp says completed, and the run's
+/// records are not here to read, so nothing was compared. It is unverified,
+/// never a match and never a fault of the analysis.
+export type SnapshotState = "matches" | "notRecorded" | "notCompared" | "unfinishedSource" | "changed" | "notRecordedRunContinued";
+
+/// The warnings: the analysis read an earlier or unfinished state of its run,
+/// or may have (the engines' NOTEWORTHY).
+const NOTEWORTHY: SnapshotState[] = ["unfinishedSource", "changed", "notRecordedRunContinued"];
 
 export type SnapshotVerdict = {
   state: SnapshotState;
@@ -61,9 +69,14 @@ export const snapshotVerdict = (stamp: SnapshotStamp | null, now: SnapshotDescri
   const found: SnapshotVerdict = { state: "matches", analyzedRecords: stamp.records, analyzedStatus: stamp.status };
   if (now) found.runRecords = now.records;
   if (stamp.status !== COMPLETED) return { ...found, state: "unfinishedSource" };
-  if (now && now.generationsSHA256 !== stamp.generationsSHA256) return { ...found, state: "changed" };
+  if (!now) return { ...found, state: "notCompared" };
+  if (now.generationsSHA256 !== stamp.generationsSHA256) return { ...found, state: "changed" };
   return found;
 };
+
+/// Whether a verdict is a warning, said before the numbers. A comparison that
+/// could not be made is not one.
+export const snapshotWarns = (found: SnapshotVerdict): boolean => NOTEWORTHY.includes(found.state);
 
 const statusWords = (state: string): string => ({
   checkpointed: "paused at a checkpoint",
@@ -73,9 +86,13 @@ const statusWords = (state: string): string => ({
   noCompletionReport: "without a completion report",
 } as Record<string, string>)[state] ?? `not complete (status: ${state})`;
 
-/// What a reader is told, or null when there is nothing to say.
+/// What a reader is told, or null when there is nothing to say. Only a
+/// warning's sentence (`snapshotWarns`) is a warning.
 export const snapshotSentence = (found: SnapshotVerdict, run: string): string | null => {
   const analyzed = found.analyzedRecords ?? "None";
+  if (found.state === "notCompared") {
+    return `This analysis read ${analyzed} records of run ${run} and recorded the run as ${found.analyzedStatus ?? "None"}. The run's records could not be read here, so nothing was compared.`;
+  }
   if (found.state === "unfinishedSource") {
     const held = found.runRecords !== undefined && found.runRecords !== found.analyzedRecords ? `, and the run now holds ${found.runRecords}` : "";
     return `This analysis read run ${run} while it was ${statusWords(found.analyzedStatus ?? "None")}, with ${analyzed} records${held}. Re-analyze the run for effects over all its records.`;

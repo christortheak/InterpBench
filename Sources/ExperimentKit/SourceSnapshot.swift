@@ -156,9 +156,22 @@ public enum SourceSnapshot {
 
     // MARK: - The comparison
 
+    /// `matches` and `notRecorded` say nothing to a reader. `notCompared` has
+    /// a sentence and is not a warning: the stamp says completed, and the
+    /// run's records could not be read where the comparison was made (a
+    /// remote page holds only the stamp), so nothing was compared. It is
+    /// unverified, never a match (review, December 2026) and never a fault
+    /// of the analysis.
     public enum State: String, Sendable, Equatable {
-        case matches, notRecorded, unfinishedSource, changed, notRecordedRunContinued
+        case matches, notRecorded, notCompared, unfinishedSource, changed,
+            notRecordedRunContinued
     }
+
+    /// The warnings: the analysis read an earlier or unfinished state of its
+    /// run, or may have (server twin: `source_snapshot.NOTEWORTHY`).
+    public static let noteworthy: Set<State> = [
+        .unfinishedSource, .changed, .notRecordedRunContinued,
+    ]
 
     public struct Verdict: Sendable, Equatable {
         public var state: State
@@ -169,6 +182,8 @@ public enum SourceSnapshot {
 
     /// The comparison of an analysis's stamp with its run as it stands. Pure,
     /// so both engines answer the shared fixture's cases from the same inputs.
+    /// `now` is nil when the run's records cannot be read: only the stamp
+    /// speaks then, and a completed stamp is `notCompared`.
     public static func verdict(stamp: Stamp?, now: Description?, continued: Bool) -> Verdict {
         guard let stamp else {
             return Verdict(state: continued ? .notRecordedRunContinued : .notRecorded)
@@ -178,8 +193,10 @@ public enum SourceSnapshot {
             runRecords: now?.records)
         if stamp.status != completed {
             found.state = .unfinishedSource
-        } else if let now, now.generationsSHA256 != stamp.generationsSHA256 {
-            found.state = .changed
+        } else if let now {
+            if now.generationsSHA256 != stamp.generationsSHA256 { found.state = .changed }
+        } else {
+            found.state = .notCompared
         }
         return found
     }
@@ -197,7 +214,10 @@ public enum SourceSnapshot {
     /// first-study checklist): the stamp's status, and the size of the run's
     /// records now. They only grow, so a size that moved means records were
     /// added; nothing is hashed. With no stamp, only a run that was paused and
-    /// continued is in doubt (`notRecordedRunContinued`).
+    /// continued is in doubt (`notRecordedRunContinued`). When the run's
+    /// records cannot be sized, nothing is compared (`notCompared`), and the
+    /// analysis is counted as it was before that state had a name: an absent
+    /// file is not a reason for the checklist to stop counting it.
     public static func coversTheRun(analysisDirectory: URL, runDirectory: URL) -> Bool {
         guard let stamp = read(analysisDirectory: analysisDirectory) else {
             return !wasContinued(runDirectory)
@@ -222,10 +242,16 @@ public enum SourceSnapshot {
         }
     }
 
-    /// What a reader is told, or nil when there is nothing to say.
+    /// What a reader is told, or nil when there is nothing to say. Only a
+    /// `noteworthy` state's sentence is a warning; `notCompared` says what the
+    /// stamp records and that nothing was compared.
     public static func sentence(_ found: Verdict, run: String) -> String? {
         let analyzed = found.analyzedRecords.map(String.init) ?? "None"
         switch found.state {
+        case .notCompared:
+            return "This analysis read \(analyzed) records of run \(run) and recorded "
+                + "the run as \(found.analyzedStatus ?? "None"). The run's records could "
+                + "not be read here, so nothing was compared."
         case .unfinishedSource:
             var held = ""
             if let now = found.runRecords, now != found.analyzedRecords {

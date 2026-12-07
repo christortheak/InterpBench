@@ -43,6 +43,14 @@ struct SourceSnapshotTests {
         struct Outcome: Decodable {
             let state: String
             let sentence: String?
+            /// The whole verdict, where a case states it: its keys and values.
+            let verdict: Found?
+        }
+        struct Found: Decodable {
+            let state: String
+            let analyzedRecords: Int?
+            let analyzedStatus: String?
+            let runRecords: Int?
         }
         let describe: [DescribeCase]
         let status: [StatusCase]
@@ -102,7 +110,83 @@ struct SourceSnapshotTests {
             let found = SourceSnapshot.verdict(stamp: item.stamp, now: now, continued: item.continued)
             #expect(found.state.rawValue == item.expected.state, "\(item.label)")
             #expect(SourceSnapshot.sentence(found, run: "R") == item.expected.sentence, "\(item.label)")
+            if let whole = item.expected.verdict {
+                #expect(
+                    found
+                        == SourceSnapshot.Verdict(
+                            state: try #require(SourceSnapshot.State(rawValue: whole.state)),
+                            analyzedRecords: whole.analyzedRecords,
+                            analyzedStatus: whole.analyzedStatus, runRecords: whole.runRecords),
+                    "\(item.label)")
+            }
         }
+    }
+
+    /// A stamp that says completed, beside a run whose records cannot be read
+    /// where the comparison is made, is not a match: nothing was compared
+    /// (review, December 2026). It is not a warning either.
+    @Test func aComparisonThatWasNotMadeIsNeverAMatchAndNeverAWarning() throws {
+        let stamp = SourceSnapshot.Stamp(
+            schemaVersion: 1, sourceRun: "R", status: SourceSnapshot.completed, records: 8,
+            generationsBytes: 800, generationsSHA256: "b8")
+        let found = SourceSnapshot.verdict(stamp: stamp, now: nil, continued: false)
+        #expect(found.state.rawValue == "notCompared")
+        #expect(found.state != .matches)
+        #expect(!SourceSnapshot.noteworthy.contains(found.state))
+        #expect(
+            SourceSnapshot.noteworthy == [.unfinishedSource, .changed, .notRecordedRunContinued])
+        // An unfinished stamp still speaks for itself, and a readable run is
+        // compared as before.
+        var failed = stamp
+        failed.status = "failed"
+        #expect(
+            SourceSnapshot.verdict(stamp: failed, now: nil, continued: false).state
+                == .unfinishedSource)
+        let now = SourceSnapshot.Description(
+            records: 8, generationsBytes: 800, generationsSHA256: "b8")
+        #expect(SourceSnapshot.verdict(stamp: stamp, now: now, continued: false).state == .matches)
+    }
+
+    /// The Results page's notice is a warning that the analysis read an
+    /// earlier state of its run. A remote page holds only the stamp, so a
+    /// completed one cannot be compared there: no warning is shown, as
+    /// before, and nothing on the page calls it a match.
+    @Test func aRemotePageDoesNotWarnAboutAComparisonItCouldNotMake() throws {
+        var artifacts = RunResults.ArtifactBytes()
+        artifacts.assign(
+            name: "effect-sizes.csv",
+            data: Data("endpoint,condition,n,deltaMean\nwordCount,formal,2,6.0\n".utf8))
+        let stamp = SourceSnapshot.Stamp(
+            schemaVersion: 1, sourceRun: "20261004T000000000-exp-tone-run",
+            status: SourceSnapshot.completed, records: 8, generationsBytes: 800,
+            generationsSHA256: String(repeating: "b", count: 64))
+        artifacts.assign(name: SourceSnapshot.stampFile, data: try JSONEncoder().encode(stamp))
+        let model = RunResults.remoteModel(
+            runID: "20261004T010000000-exp-tone-analyze", artifacts: artifacts)
+        #expect(model.sourceSnapshotNotice == nil)
+        #expect(
+            SourceSnapshot.verdict(stamp: stamp, now: nil, continued: false).state == .notCompared)
+    }
+
+    /// The first-study checklist counts an analysis whose stamp says completed
+    /// when the run's records cannot be sized, as it did before: an absent
+    /// file is not a reason to stop counting it.
+    @Test func anAnalysisWhoseRunCannotBeSizedStillCountsOnTheChecklist() throws {
+        let root = try temporary("checklist")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let analysis = root.appending(components: "runs", "20261004T010000000-exp-tone-analyze")
+        try FileManager.default.createDirectory(at: analysis, withIntermediateDirectories: true)
+        let stamp = SourceSnapshot.Stamp(
+            schemaVersion: 1, sourceRun: "20261004T000000000-exp-tone-run",
+            status: SourceSnapshot.completed, records: 8, generationsBytes: 800,
+            generationsSHA256: String(repeating: "b", count: 64))
+        try JSONEncoder().encode(stamp).write(
+            to: analysis.appending(component: SourceSnapshot.stampFile))
+        let absent = root.appending(components: "runs", stamp.sourceRun)
+        #expect(SourceSnapshot.coversTheRun(analysisDirectory: analysis, runDirectory: absent))
+        #expect(
+            SourceSnapshot.compare(analysisDirectory: analysis, runDirectory: absent).state
+                == .notCompared)
     }
 
     // MARK: - The Results page
