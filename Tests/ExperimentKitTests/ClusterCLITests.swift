@@ -3252,7 +3252,10 @@ struct ClusterCLIRunnerTests {
                 #expect(awaited?.message.contains("(\(scripted.why))") == true, "\(name)")
                 #expect(
                     awaited?.repairAction
-                        == "Repeat the command: it asks the accounting again. "
+                        == "Repeat `steerlab-cli cluster ensure --site test-cluster`: "
+                        + "it asks the accounting again. The wait is counted from the "
+                        + "first `ensure`, `connect`, or `controller stop` that recorded "
+                        + "the job as ended, so a verb that only reads does not end it. "
                         + "`steerlab-cli cluster controller start --site test-cluster`, "
                         + "which a person types, starts a controller without waiting.",
                     "\(name)")

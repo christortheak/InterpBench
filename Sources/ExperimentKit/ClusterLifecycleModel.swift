@@ -851,7 +851,10 @@ public struct ClusterObservedState: Sendable, Equatable {
                         + "show yet how long it ran (\(reason)). How long it ran decides "
                         + "whether a new job may follow it, so `cluster ensure` and "
                         + "`cluster connect` submit none yet",
-                    repairAction: "Repeat the command: it asks the accounting again. "
+                    repairAction: "Repeat `steerlab-cli cluster ensure --site \(siteID)`: "
+                        + "it asks the accounting again. The wait is counted from the "
+                        + "first `ensure`, `connect`, or `controller stop` that recorded "
+                        + "the job as ended, so a verb that only reads does not end it. "
                         + "`steerlab-cli cluster controller start --site \(siteID)`, which "
                         + "a person types, starts a controller without waiting."))
         }

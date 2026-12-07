@@ -3293,6 +3293,15 @@ struct ClusterProvisioningOperationsTests {
         #expect(
             read(["4242||12"])
                 == .awaited(reason: "the accounting's row for the job gives no state"))
+        // The same row twice is one answer here as well: a job that the
+        // accounting lists twice as pending is waited for, and not read as
+        // rows that disagree, after which a new job could follow at once.
+        #expect(
+            read(["4242|PENDING|0", "4242|PENDING|0"])
+                == .awaited(reason: "the accounting shows the job as PENDING"))
+        #expect(
+            read(["4242|RUNNING|12", " 4242 | running by 1000 | 12 "])
+                == .awaited(reason: "the accounting shows the job as RUNNING"))
 
         // An answer that could not be read.
         func unreadable(_ reading: Reading) -> String? {
@@ -3308,6 +3317,11 @@ struct ClusterProvisioningOperationsTests {
         let disagree = "the accounting gave more than one row for the job, and they do "
             + "not agree"
         #expect(unreadable(read(["4242|CANCELLED|40", "4242|CANCELLED|41"])) == disagree)
+        #expect(unreadable(read(["4242|PENDING|0", "4242|PENDING|5"])) == disagree)
+        #expect(unreadable(read(["4242|PENDING|0", "4242|RUNNING|0"])) == disagree)
+        #expect(
+            unreadable(read(["4242|CANCELLED|soon", "4242|CANCELLED|soon"]))
+                == "the accounting's row for the job gives no whole number of seconds")
         #expect(unreadable(read(["4242|CANCELLED|40", "4242|RUNNING|41"])) == disagree)
         #expect(unreadable(read(["4242|CANCELLED|40", "4242|CANCELLED|"])) == disagree)
         #expect(unreadable(read(["4242|PENDING|0", "4242|RUNNING|4"])) == disagree)
@@ -3651,9 +3665,12 @@ struct ClusterProvisioningOperationsTests {
                 + "submit none yet")
         #expect(
             waiting[0].repairAction
-                == "Repeat the command: it asks the accounting again. `steerlab-cli "
-                + "cluster controller start --site test-cluster`, which a person types, "
-                + "starts a controller without waiting.")
+                == "Repeat `steerlab-cli cluster ensure --site test-cluster`: it asks "
+                + "the accounting again. The wait is counted from the first `ensure`, "
+                + "`connect`, or `controller stop` that recorded the job as ended, so a "
+                + "verb that only reads does not end it. `steerlab-cli cluster "
+                + "controller start --site test-cluster`, which a person types, starts "
+                + "a controller without waiting.")
 
         // The observation carries them among its advisories.
         var observed = ClusterObservedState(siteID: "test-cluster", siteName: "Test Cluster")

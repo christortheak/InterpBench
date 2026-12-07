@@ -27,7 +27,8 @@ migration that rewrites frozen bytes.
     The answer carries it as `controllerRunSeconds`, and the message says
     it: "controller job 5151 ended (CANCELLED) after running for 40 seconds
     without having been seen serving; …". `ensure` and `connect` record the
-    run time with how the job ended, so it is asked for once.
+    run time with how the job ended, so once one of them has read it, it is
+    not asked for again.
   - A job that ran for five minutes or more is read as before, and a new job
     may follow it. So is a job whose run time could not be read (the command
     fails, or its answer cannot be read): the answer then carries the

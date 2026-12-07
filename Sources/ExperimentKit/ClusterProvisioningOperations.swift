@@ -3310,7 +3310,7 @@ public struct ClusterProvisioningOperations: Sendable {
     ///
     /// - A row whose state is an end (`CANCELLED by 1000` is the
     ///   accounting's way of saying who), with a whole number of seconds:
-    ///   that is how long the job ran. The same row twice is one answer.
+    ///   that is how long the job ran.
     /// - No row for the job, or one row whose state is not an end
     ///   (`PENDING`, `RUNNING`): the accounting is behind the queue, which
     ///   showed the job as ended. Its figure is not one to judge by yet
@@ -3319,7 +3319,9 @@ public struct ClusterProvisioningOperations: Sendable {
     /// - Rows that do not agree, or a row with no whole number of seconds:
     ///   an answer that could not be read.
     ///
-    /// Neither of the last two is taken for a short run.
+    /// The same row twice is one answer, whatever it says: two rows count as
+    /// one where their state word and their seconds are the same. Neither of
+    /// the last two readings is taken for a short run.
     static func parseControllerRunTime(
         exitCode: Int32, lines: [String], jobID: String
     ) -> ClusterControllerRunTime.Reading {
@@ -3330,12 +3332,14 @@ public struct ClusterProvisioningOperations: Sendable {
         var notEnded: [String] = []
         var rows = 0
         var unread = false
+        var seen: Set<String> = []
         for line in lines {
             let fields = line.split(separator: "|", omittingEmptySubsequences: false)
                 .map { $0.trimmingCharacters(in: .whitespaces) }
             guard fields.count == 3, fields[0] == jobID else { continue }
-            rows += 1
             let state = fields[1].split(separator: " ").first.map { $0.uppercased() } ?? ""
+            guard seen.insert(state + "|" + fields[2]).inserted else { continue }
+            rows += 1
             guard endStates.contains(state) else {
                 notEnded.append(
                     state.isEmpty
