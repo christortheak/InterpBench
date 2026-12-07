@@ -149,7 +149,9 @@ extension ExperimentTasks {
         var agentPlaygroundTemperature: Double? = nil
         /// The reasoning effort the agent of a variant condition ran at
         /// (cross-engine key, 2026-11-08, public issue #16): its declared
-        /// level, else its thinking switch's meaning. nil ⇒ key omitted, so
+        /// level, else its thinking switch's meaning. A raw completion can
+        /// only switch thinking on or off, so there the value is `on` or
+        /// `off` whatever level the agent declares. nil ⇒ key omitted, so
         /// every non-agent record's bytes are unchanged.
         var agentReasoningEffort: String? = nil
         // Science-layer prompt metadata, carried verbatim from the task item
@@ -316,7 +318,8 @@ extension ExperimentTasks {
         var factors: [String: String]? = nil
         /// The reasoning effort the agent of a variant condition rendered at
         /// (cross-engine key, FR6-B round 2; the server stamps it on choice
-        /// records too). nil ⇒ key omitted, so non-agent records are unchanged.
+        /// records too): `on` or `off` for a raw completion, which carries no
+        /// level. nil ⇒ key omitted, so non-agent records are unchanged.
         var agentReasoningEffort: String? = nil
     }
 

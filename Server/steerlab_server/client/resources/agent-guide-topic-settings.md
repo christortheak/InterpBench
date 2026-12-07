@@ -97,7 +97,13 @@ own effort is off may still declare a reasoning budget when an attached agent
 arm, or an agent cast in one of its panel's seats, thinks. Each response of an
 agent arm stamps `agentReasoningEffort`, and each panel turn its
 `reasoningEffort`: the level that reached the chat template (a level the
-template ignores is stamped `on`). `verify` names each attached agent arm that
+template ignores is stamped `on`). An agent whose prompt mode is raw
+completion does not go through the chat template: all that reaches the model
+is a switch that turns thinking on or off, so a level it declares (`low`,
+`medium`, `high`, or `xhigh`) runs as plain `on`, its records are stamped `on`
+or `off` and never a level, and `verify` says so with an `agentLevelRunsAsOn`
+note, never a refusal. The level the agent declares stays in its file, which
+an agent arm's records, and a panel's seat, name by path and hash. `verify` names each attached agent arm that
 breaks a rule, so freeze refuses it: a level the template does not accept, a
 file whose fields disagree, more than one adapter, an agent that thinks beside
 an answer-token instrument, a commit other than the study's, or a vector

@@ -297,20 +297,39 @@ def made_with_phrase(made_with: str | None) -> str:
 # --- what reached the renderer --------------------------------------------------
 
 
-def rendered_effort(effort: str, model_id: str, capabilities=None) -> str:
-    """The effort a template actually renders for ``effort`` under this
-    capability record, by :func:`prompt_render.thinking_template_kwargs`'s
-    own rule: ``off`` when the template has no thinking switch, ``on`` for a
-    level the template ignores (or, with a probed record, does not read), and
-    the level itself otherwise. What a record stamps, so no record says
-    ``medium`` for a turn that rendered as plain ``on``. A level the template
-    REJECTS never renders here (``thinking_template_kwargs`` raises before a
-    record exists); the Mac renders it as ``on``, and its twin stamps that.
+def rendered_effort(effort: str, model_id: str, capabilities=None, *,
+                    prompt_mode: str) -> str:
+    """The effort the model's input actually carries for ``effort``, by the
+    rule of the renderer that produced that input. What a record stamps, so
+    no record names a level the input never carried.
+
+    ``prompt_mode`` is the mode the prompt was RENDERED with (the agent's
+    own, or a chat request's override), and it is required: each mode has its
+    own renderer, and a stamp read from the wrong one names an input the
+    model never saw.
+
+    - Raw completion (:func:`prompt_render.render`'s ``rawCompletion``
+      branch) bypasses the chat template. On a model whose template has a
+      thinking switch it appends the soft switch, `` /no_think`` for ``off``
+      and `` /think`` for every other effort; on a model without one it
+      appends nothing. A level cannot be said there, so the stamp is ``off``
+      or ``on`` and never a level.
+    - The chat template, by :func:`prompt_render.thinking_template_kwargs`'s
+      own rule: ``off`` when the template has no thinking switch, ``on`` for
+      a level the template ignores (or, with a probed record, does not
+      read), and the level itself otherwise. A level the template REJECTS
+      never renders here (``thinking_template_kwargs`` raises before a record
+      exists); the Mac renders it as ``on``, and its twin stamps that.
+
+    The level the agent DECLARED is not lost with a raw stamp: it stays in
+    the agent file, which a study record names by path and hash.
     Swift twin: ``ModelVariantArtifact.renderedReasoningEffort``."""
     from . import model_capabilities as mc
     record = prompt_render.capabilities_for(model_id, capabilities=capabilities)
     if not record.has_thinking_switch or effort == prompt_render.REASONING_OFF:
         return prompt_render.REASONING_OFF
+    if prompt_mode == prompt_render.RAW_COMPLETION:
+        return prompt_render.REASONING_ON
     if effort == prompt_render.REASONING_ON:
         return effort
     verdict = record.effort_verdict(effort)
@@ -641,19 +660,9 @@ def scenario_seat_findings(scenario, *, root: str | None, study_model_id: str = 
     own root (``api.submissions``). Each finding names the seat by its ID,
     the key ``panel compile`` casts by; the sentence names it as the panel
     does. Swift twin: ``ModelVariantArtifact.scenarioSeatFindings``."""
-    from . import model_capabilities as mc, paths
+    from . import model_capabilities as mc
     out: list[tuple[str, str, str]] = []
-    for agent in scenario.agents:
-        if not agent.variant_artifact_path:
-            continue
-        try:
-            with open(paths.resolve_artifact(agent.variant_artifact_path, root),
-                      encoding="utf-8") as handle:
-                artifact = json.load(handle)
-        except (OSError, ValueError):
-            continue
-        if not isinstance(artifact, dict):
-            continue
+    for agent, artifact in _cast_agent_files(scenario, root):
         model = str(artifact.get("baseModelID") or agent.base_model_id or study_model_id)
         revision = artifact.get("baseRevision")
         revision = revision if isinstance(revision, str) and revision.strip() else study_revision
@@ -665,21 +674,38 @@ def scenario_seat_findings(scenario, *, root: str | None, study_model_id: str = 
     return out
 
 
-def manifest_seat_findings(manifest, root: str | None) -> list[tuple[str, str, str]]:
-    """:func:`scenario_seat_findings` for the panel a panel study pins, read
-    from its workspace ``root``; [] for any other study, for a panel that
+def _cast_agent_files(scenario, root: str | None):
+    """Each seat of ``scenario`` cast with an agent file, with that file as
+    it is on disk in ``root``, as ``(seat, artifact)``. A file that cannot be
+    read as an agent is passed over: the run refuses it by name."""
+    from . import paths
+    for agent in scenario.agents:
+        if not agent.variant_artifact_path:
+            continue
+        try:
+            with open(paths.resolve_artifact(agent.variant_artifact_path, root),
+                      encoding="utf-8") as handle:
+                artifact = json.load(handle)
+        except (OSError, ValueError):
+            continue
+        if isinstance(artifact, dict):
+            yield agent, artifact
+
+
+def _pinned_panel(manifest, root: str | None):
+    """The panel a panel study pins, read from its workspace ``root``, as
+    ``(scenario, workspace)``; None for any other study, for a panel that
     cannot be read here, and for a file whose bytes are not the pinned panel
     (``multiAgentScenarioHash``): verify and the run refuse those
-    themselves, and a stale copy at the same path must never refuse a study
-    for seats it does not have. Swift twin:
-    ``ModelVariantArtifact.manifestSeatFindings``."""
+    themselves, and a stale copy at the same path must never speak for seats
+    the study does not have."""
     if manifest.study_kind != "multiAgent":
-        return []
+        return None
     import hashlib
     from . import multi_agent, paths
     spath = manifest.raw.get("multiAgentScenarioPath")
     if not isinstance(spath, str) or not spath:
-        return []
+        return None
     base = paths.project_root() if root is None else root
     if not os.path.isabs(spath):
         spath = os.path.join(base, spath)
@@ -688,11 +714,25 @@ def manifest_seat_findings(manifest, root: str | None) -> list[tuple[str, str, s
         if isinstance(pinned, str) and pinned:
             with open(spath, "rb") as handle:
                 if hashlib.sha256(handle.read()).hexdigest() != pinned:
-                    return []
+                    return None
         scenario, _ = multi_agent.load_scenario(spath)
     except (OSError, ValueError, KeyError, TypeError, AttributeError,
             multi_agent.ScenarioError):
+        return None
+    return scenario, base
+
+
+def manifest_seat_findings(manifest, root: str | None) -> list[tuple[str, str, str]]:
+    """:func:`scenario_seat_findings` for the panel a panel study pins, read
+    from its workspace ``root``; [] for any other study, for a panel that
+    cannot be read here, and for a file whose bytes are not the pinned panel
+    (:func:`_pinned_panel`): a stale copy at the same path must never refuse
+    a study for seats it does not have. Swift twin:
+    ``ModelVariantArtifact.manifestSeatFindings``."""
+    panel = _pinned_panel(manifest, root)
+    if panel is None:
         return []
+    scenario, base = panel
     return scenario_seat_findings(
         scenario, root=base, study_model_id=manifest.model_id,
         study_revision=manifest.model_revision, frozen=manifest.status != "draft")
@@ -747,6 +787,49 @@ def manifest_arm_notes(manifest) -> list[str]:
         if note:
             notes.append(note)
     return notes
+
+
+def raw_completion_level_note(label: str, artifact: dict) -> str | None:
+    """What ``verify`` says of an agent that uses raw completion and declares
+    a thinking LEVEL (``low``, ``medium``, ``high``, ``xhigh``), or None.
+
+    A raw completion bypasses the chat template, and all it can say about
+    thinking is the soft switch appended to the text
+    (:func:`prompt_render.render`), so every level reaches the model as plain
+    ``on`` and the agent's records say ``on`` (:func:`rendered_effort`). An
+    advisory, never a refusal: the agent runs, and thinks. Read from the
+    agent's own two settings and nothing else: ``on``, ``off``, and the
+    legacy thinking switch alone declare no level, and a level on a model
+    whose template has no thinking switch is refused by its own rule
+    (:func:`variant_effort_violations`). Advisory code
+    ``agentLevelRunsAsOn``. Swift twin:
+    ``ModelVariantArtifact.rawCompletionLevelNote``, the same sentence."""
+    level = artifact.get(prompt_render.REASONING_EFFORT_KEY)
+    if (artifact.get("promptMode") != prompt_render.RAW_COMPLETION
+            or not isinstance(level, str) or level not in prompt_render.REASONING_LEVELS):
+        return None
+    return (f"{label}: this agent uses raw completion, which can only switch thinking "
+            f"on or off, so its level {level} runs as on, and its records say on.")
+
+
+def manifest_raw_completion_level_notes(manifest, root: str | None) -> list[str]:
+    """:func:`raw_completion_level_note` over every agent a study runs: each
+    attached agent arm, or, for a panel study, each seat its pinned panel
+    casts with an agent file (read from the workspace ``root``, as
+    :func:`manifest_seat_findings` reads them). Swift twin:
+    ``ModelVariantArtifact.manifestRawCompletionLevelNotes``."""
+    if manifest.study_kind == "multiAgent":
+        panel = _pinned_panel(manifest, root)
+        if panel is None:
+            return []
+        scenario, base = panel
+        labelled = [(f"seat '{agent.name}'", artifact)
+                    for agent, artifact in _cast_agent_files(scenario, base)]
+    else:
+        labelled = [(f"agent arm '{name}'", artifact)
+                    for name, artifact in _inline_arms(manifest)]
+    return [note for note in (raw_completion_level_note(label, artifact)
+                              for label, artifact in labelled) if note]
 
 
 def arm_problems_repair(manifest, findings, *, frozen: bool, authoring,

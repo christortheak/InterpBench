@@ -3033,7 +3033,9 @@ that wrote the turn names itself when the turn is done, with the build it
 started from, and is recorded as `engine.generatedBy` (on a cluster, the GPU
 session's worker). `sampling.reasoningEffort` is the reasoning effort the
 engine says the turn was rendered at: an agent's own level, as the model's
-template reads it. An engine from before 0.9.25 says neither, and the record
+template reads it, or, for a turn rendered in raw completion
+(`sampling.promptMode`), `on` or `off`, because a raw completion can only
+switch thinking on or off. An engine from before 0.9.25 says neither, and the record
 then leaves both out. `--temperature` defaults to `0`. A turn sampled above `0` says that
 it cannot be generated again exactly, because the engine's route takes no
 seed.

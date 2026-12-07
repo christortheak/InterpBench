@@ -2325,6 +2325,12 @@ def _experiment(invocation: Invocation) -> CLIResult:
             for note in _agent_identity.manifest_arm_notes(manifest):
                 sys.stderr.write(f"ADVISORY: {note}\n")
                 advisories.append(_advisory("agentRevisionNotChecked", note))
+            # An agent in raw completion that declares a thinking level runs
+            # as plain on, and its records say on: said, not refused. Swift
+            # twin: the Mac `experiment verify`.
+            for note in _agent_identity.manifest_raw_completion_level_notes(manifest, None):
+                sys.stderr.write(f"ADVISORY: {note}\n")
+                advisories.append(_advisory("agentLevelRunsAsOn", note))
             # A study that measures the baseline agent alone verifies, and
             # says what it is. Swift twin: the Mac `experiment verify`.
             from .experiment import manifest as _manifest_module

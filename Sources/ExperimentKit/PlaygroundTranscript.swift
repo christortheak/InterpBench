@@ -211,7 +211,9 @@ public struct PlaygroundTranscript: Codable, Sendable, Equatable {
             /// The reasoning effort the turn was rendered at, as the engine
             /// said when the turn was done: an agent's own level as the
             /// model's template reads it (`off`, `on`, `low`, `medium`,
-            /// `high`, or `xhigh`). Nil where the engine did not say.
+            /// `high`, or `xhigh`), or `on` or `off` for a turn rendered in
+            /// raw completion, which carries no level. Nil where the engine
+            /// did not say.
             public var reasoningEffort: String?
             /// False at a temperature above zero: the route takes no seed, so
             /// such a turn cannot be generated again exactly.

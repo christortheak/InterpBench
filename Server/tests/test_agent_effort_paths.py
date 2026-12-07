@@ -444,9 +444,11 @@ def test_the_named_effort_is_the_one_the_template_renders():
     """As a study's ``agentReasoningEffort`` stamp does: a level on a template with no thinking
     switch is ``off``, since nothing of it reaches the prompt."""
     model = effort_llama()
-    assert variant_chat.effective_reasoning_effort(model, agent('low')) == 'low'
+    # A request that names no prompt mode: the turn renders in the agent's own, the chat template.
+    request = chat_request('text')
+    assert variant_chat.effective_reasoning_effort(model, agent('low'), request) == 'low'
     model.tokenizer.chat_template = "{% for m in messages %}{{ m['role'] }} {{ m['content'] }} {% endfor %}assistant"
-    assert variant_chat.effective_reasoning_effort(model, agent('low')) == 'off'
+    assert variant_chat.effective_reasoning_effort(model, agent('low'), request) == 'off'
     # A test double with no tokenizer answers from the model id, as every other reader does.
     double = SimpleNamespace(model_id='org/model', revision=None)
-    assert variant_chat.effective_reasoning_effort(double, agent('legacyTrue')) == 'off'
+    assert variant_chat.effective_reasoning_effort(double, agent('legacyTrue'), request) == 'off'

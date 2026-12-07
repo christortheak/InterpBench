@@ -4892,10 +4892,14 @@ public enum ExperimentTasks {
                             promptIndex: index + 1,
                             prompt: prompt,
                             choice: choice,
+                            // The effort this arm's input carried, in the
+                            // mode the arm rendered it with (`promptMode`
+                            // above, the one the instrument was handed).
                             agentReasoningEffort: condition.variant.map {
                                 ModelVariantArtifact.renderedReasoningEffort(
                                     $0.resolvedReasoningEffort,
-                                    modelID: pinnedManifest.modelID).rawValue })
+                                    modelID: pinnedManifest.modelID,
+                                    promptMode: promptMode).rawValue })
                         reportChoiceReadouts.append(
                             ReportChoiceReadout(
                                 condition: condition.name,
@@ -5034,10 +5038,17 @@ public enum ExperimentTasks {
                                 variantArtifactPath: condition.artifactPath,
                                 variantArtifactHash: condition.artifactHash,
                                 agentPlaygroundTemperature: condition.variant?.temperature,
+                                // The effort this arm's input carried, in
+                                // the mode the arm rendered it with
+                                // (`promptMode` above, the one generation
+                                // was handed): a raw completion can only
+                                // switch thinking on or off, so a level
+                                // there is recorded as on.
                                 agentReasoningEffort:
                                     condition.variant.map { ModelVariantArtifact.renderedReasoningEffort(
                                         $0.resolvedReasoningEffort,
-                                        modelID: pinnedManifest.modelID).rawValue },
+                                        modelID: pinnedManifest.modelID,
+                                        promptMode: promptMode).rawValue },
                                 readerScores: readerScores,
                                 numericParser: numericParser,
                                 finishReason: generation.finishReason)

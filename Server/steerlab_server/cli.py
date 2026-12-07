@@ -2477,6 +2477,11 @@ def _experiment(args: list[str]):
             for note in _agent_identity.manifest_arm_notes(manifest):
                 sys.stderr.write(f"ADVISORY: {note}\n")
                 verified_advisories.append(advisory("agentRevisionNotChecked", note))
+            # An agent in raw completion that declares a thinking level runs
+            # as plain on, and its records say on: said, not refused.
+            for note in _agent_identity.manifest_raw_completion_level_notes(manifest, root):
+                sys.stderr.write(f"ADVISORY: {note}\n")
+                verified_advisories.append(advisory("agentLevelRunsAsOn", note))
             return CLIResult(
                 message="OK — all pinned inputs verified",
                 state="okWithAdvisories" if verified_advisories else "ready",

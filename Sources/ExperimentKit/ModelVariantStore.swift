@@ -957,17 +957,36 @@ extension ModelVariantArtifact {
 
     // MARK: - What reached the renderer
 
-    /// The effort a template actually renders for `effort` under this
-    /// record, by `PromptRendering.thinkingContext`'s own rule: off when the
-    /// template has no thinking switch, on for a level it ignores or rejects
-    /// (or, with a probed record, does not read), else the level. What a
-    /// record stamps. Server twin: `agent_identity.rendered_effort` (where a
-    /// rejected level never renders at all).
+    /// The effort the model's input actually carries for `effort`, by the
+    /// rule of the renderer that produced that input. What a record stamps,
+    /// so no record names a level the input never carried.
+    ///
+    /// `promptMode` is the mode the prompt was RENDERED with, and it has no
+    /// default: each mode has its own renderer, and a stamp read from the
+    /// wrong one names an input the model never saw.
+    ///
+    /// - Raw completion (`PromptRendering.rawCompletionText`) bypasses the
+    ///   chat template. On a model whose template has a thinking switch it
+    ///   appends the soft switch, ` /no_think` for off and ` /think` for
+    ///   every other effort; on a model without one it appends nothing. A
+    ///   level cannot be said there, so the stamp is off or on, never a
+    ///   level.
+    /// - The chat template, by `PromptRendering.thinkingContext`'s own rule:
+    ///   off when the template has no thinking switch, on for a level it
+    ///   ignores or rejects (or, with a probed record, does not read), else
+    ///   the level.
+    ///
+    /// The level the agent DECLARED is not lost with a raw stamp: it stays
+    /// in the agent file, which a study record names by path and hash.
+    /// Server twin: `agent_identity.rendered_effort` (where a rejected level
+    /// never renders at all).
     public static func renderedReasoningEffort(
-        _ effort: ReasoningEffort, modelID: String, capabilities: ModelCapabilities? = nil
+        _ effort: ReasoningEffort, modelID: String,
+        promptMode: ExperimentManifest.PromptMode, capabilities: ModelCapabilities? = nil
     ) -> ReasoningEffort {
         let record = PromptRendering.capabilities(for: modelID, explicit: capabilities)
         guard record.hasThinkingSwitch, effort.isOn else { return .off }
+        if promptMode == .rawCompletion { return .on }
         guard effort.isLevel else { return effort }
         let verdict = record.effortVerdict(effort.rawValue)
         if verdict == .ignored || verdict == .rejected
@@ -1089,6 +1108,48 @@ extension ModelVariantArtifact {
         }
     }
 
+    /// What `verify` says of an agent that uses raw completion and declares
+    /// a thinking LEVEL (low, medium, high, xhigh), or nil (advisory
+    /// `agentLevelRunsAsOn`).
+    ///
+    /// A raw completion bypasses the chat template, and all it can say about
+    /// thinking is the soft switch appended to the text
+    /// (`PromptRendering.rawCompletionText`), so every level reaches the
+    /// model as plain on and the agent's records say on
+    /// (`renderedReasoningEffort`). An advisory, never a refusal: the agent
+    /// runs, and thinks. Read from the agent's own two settings and nothing
+    /// else: on, off, and the legacy thinking switch alone declare no level,
+    /// and a level on a model whose template has no thinking switch is
+    /// refused by its own rule (`effortViolations`). Server twin:
+    /// `agent_identity.raw_completion_level_note`, the same sentence.
+    public func rawCompletionLevelNote(label: String) -> String? {
+        guard promptMode == ExperimentManifest.PromptMode.rawCompletion.rawValue,
+            let level = declaredReasoningEffort, level.isLevel
+        else { return nil }
+        return "\(label): this agent uses raw completion, which can only switch thinking "
+            + "on or off, so its level \(level.rawValue) runs as on, and its records say on."
+    }
+
+    /// `rawCompletionLevelNote` over every agent a study runs: each attached
+    /// agent arm, or, for a panel study, each seat its pinned panel casts
+    /// with an agent file (read from `workspaceRoot`, as
+    /// `manifestSeatFindings` reads them). Server twin:
+    /// `agent_identity.manifest_raw_completion_level_notes`.
+    public static func manifestRawCompletionLevelNotes(
+        _ manifest: ExperimentManifest, workspaceRoot: URL
+    ) -> [String] {
+        guard manifest.studyKind != .multiAgent else {
+            guard let scenario = pinnedPanel(manifest, workspaceRoot: workspaceRoot)
+            else { return [] }
+            return castAgentFiles(scenario, workspaceRoot: workspaceRoot).compactMap {
+                $0.artifact.rawCompletionLevelNote(label: "seat '\($0.seat.name)'")
+            }
+        }
+        return manifest.variantConditions.filter { $0.fromPromotion == nil }.compactMap {
+            $0.artifact.rawCompletionLevelNote(label: "agent arm '\($0.name)'")
+        }
+    }
+
     // MARK: - What each broken rule needs
 
     /// What a broken rule's repair is: make the agent again and attach it in
@@ -1126,13 +1187,8 @@ extension ModelVariantArtifact {
         _ scenario: MultiAgentScenario, studyModelID: String = "",
         studyRevision: String? = nil, frozen: Bool = false, workspaceRoot: URL
     ) -> [ArmFinding] {
-        scenario.agents.flatMap { seat -> [ArmFinding] in
-            guard let path = seat.variantArtifactPath else { return [] }
-            let url = path.hasPrefix("/")
-                ? URL(fileURLWithPath: path) : workspaceRoot.appending(path: path)
-            guard let data = try? Data(contentsOf: url),
-                let artifact = try? JSONDecoder().decode(ModelVariantArtifact.self, from: data)
-            else { return [] }
+        castAgentFiles(scenario, workspaceRoot: workspaceRoot).flatMap {
+            (seat, artifact) -> [ArmFinding] in
             let model = !artifact.baseModelID.isEmpty ? artifact.baseModelID
                 : (!seat.baseModelID.isEmpty ? seat.baseModelID : studyModelID)
             let revision = artifact.baseRevision.flatMap {
@@ -1149,27 +1205,54 @@ extension ModelVariantArtifact {
         }
     }
 
+    /// Each seat of `scenario` cast with an agent file, with that file as it
+    /// is on disk under `workspaceRoot`. A file that cannot be read as an
+    /// agent is passed over: the run refuses it by name.
+    private static func castAgentFiles(
+        _ scenario: MultiAgentScenario, workspaceRoot: URL
+    ) -> [(seat: MultiAgentScenario.Agent, artifact: ModelVariantArtifact)] {
+        scenario.agents.compactMap { seat in
+            guard let path = seat.variantArtifactPath else { return nil }
+            let url = path.hasPrefix("/")
+                ? URL(fileURLWithPath: path) : workspaceRoot.appending(path: path)
+            guard let data = try? Data(contentsOf: url),
+                let artifact = try? JSONDecoder().decode(ModelVariantArtifact.self, from: data)
+            else { return nil }
+            return (seat, artifact)
+        }
+    }
+
+    /// The panel a panel study pins, read from `workspaceRoot`; nil for any
+    /// other study, for a panel that cannot be read here, and for a file
+    /// whose bytes are not the pinned panel (`multiAgentScenarioHash`):
+    /// verify and the run refuse those themselves, and a stale copy at the
+    /// same path must never speak for seats the study does not have.
+    private static func pinnedPanel(
+        _ manifest: ExperimentManifest, workspaceRoot: URL
+    ) -> MultiAgentScenario? {
+        guard manifest.studyKind == .multiAgent,
+            let path = manifest.multiAgentScenarioPath, !path.isEmpty,
+            let data = try? Data(contentsOf: ExperimentStore.resolveProjectPath(
+                path, root: workspaceRoot))
+        else { return nil }
+        if let pinned = manifest.multiAgentScenarioHash, !pinned.isEmpty,
+            SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() != pinned
+        {
+            return nil
+        }
+        return try? JSONDecoder().decode(MultiAgentScenario.self, from: data)
+    }
+
     /// `scenarioSeatFindings` for the panel a panel study pins, read from
     /// `workspaceRoot`; [] for any other study, for a panel that cannot be
     /// read here, and for a file whose bytes are not the pinned panel
-    /// (`multiAgentScenarioHash`): verify and the run refuse those
-    /// themselves, and a stale copy at the same path must never refuse a
+    /// (`pinnedPanel`): a stale copy at the same path must never refuse a
     /// study for seats it does not have. Server twin:
     /// `agent_identity.manifest_seat_findings`.
     public static func manifestSeatFindings(
         _ manifest: ExperimentManifest, workspaceRoot: URL
     ) -> [ArmFinding] {
-        guard manifest.studyKind == .multiAgent,
-            let path = manifest.multiAgentScenarioPath, !path.isEmpty,
-            let data = try? Data(contentsOf: ExperimentStore.resolveProjectPath(
-                path, root: workspaceRoot))
-        else { return [] }
-        if let pinned = manifest.multiAgentScenarioHash, !pinned.isEmpty,
-            SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() != pinned
-        {
-            return []
-        }
-        guard let scenario = try? JSONDecoder().decode(MultiAgentScenario.self, from: data)
+        guard let scenario = pinnedPanel(manifest, workspaceRoot: workspaceRoot)
         else { return [] }
         return scenarioSeatFindings(
             scenario, studyModelID: manifest.modelID, studyRevision: manifest.modelRevision,

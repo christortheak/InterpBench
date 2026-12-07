@@ -5267,7 +5267,8 @@ struct ServerSentEvent: Decodable {
     var generatedBy: GeneratingProcess?
     /// On the final `done` event of a variant chat: the reasoning effort
     /// the turn was rendered at, as the model's template reads the agent's
-    /// level. Absent on engines before 0.9.25.
+    /// level, or `on` or `off` for a turn rendered in raw completion, which
+    /// carries no level. Absent on engines before 0.9.25.
     var reasoningEffort: String?
 }
 

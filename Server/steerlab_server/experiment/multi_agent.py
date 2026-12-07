@@ -1946,15 +1946,19 @@ def run_scenario(model, scenario: Scenario, *, run_dir: str,
                 reasoning_kwargs = {"reasoning_effort": effort}
             else:
                 reasoning_kwargs = {}
-            # The level that actually reached the renderer, read through the
-            # record the renderer itself uses (the loaded tokenizer's
-            # template): a level the template ignores renders as plain
-            # ``on``, and a template without a thinking switch renders none.
+            # The level that actually reached the model's input, read through
+            # the record the renderer itself uses (the loaded tokenizer's
+            # template) and for the mode this seat's turn renders with (the
+            # one ``generate`` is handed below): a level the template ignores
+            # renders as plain ``on``, a template without a thinking switch
+            # renders none, and a seat in raw completion, which bypasses the
+            # template, can only be switched on or off.
             rendered_level = agent_identity.rendered_effort(
                 effort, active_model.model_id, prompt_render.capabilities_for(
                     active_model.model_id,
                     tokenizer=getattr(active_model, "tokenizer", None),
-                    revision=getattr(active_model, "revision", None)))
+                    revision=getattr(active_model, "revision", None)),
+                prompt_mode=prompt_mode)
             # A turn played as thinking (split, and budgeted when the study
             # declares a budget) never records ``off``: when no level could
             # reach a thinking switch it records ``on``, the vocabulary

@@ -631,11 +631,15 @@ def effective_variant_condition(vc, manifest, model, root, *,
             repair=(vocabulary.authoring(
                         vocabulary.set_instruments("<name>", "sampledText"))
                     + "; or re-promote the agent with thinking disabled"))
+    # The mode this arm renders every prompt with: the agent's own. Read once,
+    # so the effort stamp below reads the renderer the arm's prompts go
+    # through and no other.
+    prompt_mode = variant.prompt_mode
     return EffectiveCondition(
         name=vc.name,
         injections=model_variant.variant_injections(variant, **({'allow_policies': True} if variant.intervention_policies else {})),
         intervention_state=_variant_intervention_state(vc, variant),
-        prompt_mode=variant.prompt_mode,
+        prompt_mode=prompt_mode,
         system_prompt=system_prompt_mod.compose(
             variant.system_prompt, manifest.system_prompt),
         qwen_thinking_enabled=thinking,
@@ -666,10 +670,14 @@ def effective_variant_condition(vc, manifest, model, root, *,
         # agent ran at, stamped on every record of the arm. Absent on records
         # from an engine that predates it and on every non-agent arm, whose
         # bytes are unchanged.
-        # The stamp is the level that REACHES the renderer, read through the
-        # record the renderer itself uses (the loaded tokenizer's template):
-        # a level the template ignores renders as plain `on`, and the record
-        # says so rather than repeating the agent's declaration.
+        # The stamp is the level that REACHES the model's input, read through
+        # the record the renderer itself uses (the loaded tokenizer's
+        # template) and by the rule of the renderer this arm's mode selects:
+        # a level the template ignores renders as plain `on`, and so does
+        # every level of an arm in raw completion, which bypasses the
+        # template and can only switch thinking on or off. The record says
+        # so rather than repeating the agent's declaration, which stays in
+        # the agent file the two keys above name.
         provenance={"variantArtifactPath": vc.artifact_path,
                     "variantArtifactHash": vc.artifact_hash,
                     "agentPlaygroundTemperature": variant.temperature,
@@ -678,7 +686,8 @@ def effective_variant_condition(vc, manifest, model, root, *,
                         prompt_render.capabilities_for(
                             manifest.model_id,
                             tokenizer=getattr(model, "tokenizer", None),
-                            revision=manifest.model_revision))},
+                            revision=manifest.model_revision),
+                        prompt_mode=prompt_mode)},
         variant=variant)
 
 

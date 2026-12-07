@@ -492,9 +492,11 @@ import Testing
         #expect(PromptRendering.thinkingContext(
             modelID: Self.qwen, effort: .low, capabilities: rejecting)?["reasoning_effort"] == nil)
         #expect(ModelVariantArtifact.renderedReasoningEffort(
-            .low, modelID: Self.qwen, capabilities: rejecting) == .on)
+            .low, modelID: Self.qwen, promptMode: .chatAssistant,
+            capabilities: rejecting) == .on)
         #expect(ModelVariantArtifact.renderedReasoningEffort(
-            .medium, modelID: Self.qwen, capabilities: rejecting) == .medium)
+            .medium, modelID: Self.qwen, promptMode: .chatAssistant,
+            capabilities: rejecting) == .medium)
     }
 
     /// A panel loads each seat at its own revision, so a seat agent made for
