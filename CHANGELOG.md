@@ -12,6 +12,8 @@ migration that rewrites frozen bytes.
 
 ## [Unreleased]
 
+## [0.9.25] — 2026-12-07
+
 - **The playground from the command line (`steerlab-cli playground`).** The
   app's playground can now be driven from a terminal or by an agent: start a
   GPU session, load a model, steer it, and converse. The verbs are `start`,
@@ -279,8 +281,8 @@ migration that rewrites frozen bytes.
   - A job that `cluster controller stop` ended from this Mac is not asked
     about. That includes a job that the queue did not show, or that could
     not be read, before the stop, and that it shows as `CANCELLED` after
-    it: the stop is recorded for such a job (0.9.25 recorded only how it
-    ended). `cluster controller start` still submits because it was typed,
+    it: the stop is recorded for such a job. `cluster controller start`
+    still submits because it was typed,
     and does not ask the accounting.
   - What this holds back that is not at fault: a controller that was
     preempted, lost its node, or was cancelled on the site within five
@@ -411,15 +413,13 @@ migration that rewrites frozen bytes.
   of the verb. The reference
   lists the answers that refuse, which now include one that is not HTTP, a
   redirect, and a request to sign in.
-- Tests added for behaviour of the 0.9.25 cluster verbs that no test held:
+- Tests added for behaviour of this release's cluster verbs that no test held:
   the three-second cap on the pause before a site is read a second time, a
   second reading that goes on to the next step, a failure made from the
   second reading and not the first, the words about a queue that may not
   show a job yet (a controller job's, and not said of a bootstrap), the
   choice among several other sites' forward records, and the two spellings
   of a path under `/tmp` and `/etc`. No command's answer changed.
-
-## [0.9.25] — 2026-12-06
 
 - **An engine's refusal of a managed request reads as the engine wrote it.**
   The engine's science routes (`/api/science/…`) stage, plan, and submit a
