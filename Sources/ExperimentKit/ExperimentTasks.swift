@@ -1829,6 +1829,12 @@ public enum ExperimentTasks {
     /// (`studyUserInput`): the transcript IS the prompt once rendered, so the
     /// injector gate and the context budget see the full rendered token
     /// count, and the transcript's own system turn replaces `systemPrompt`.
+    ///
+    /// `reasoningEffort` is the level the prompt is rendered at, handed to
+    /// `generateMeasured` as a study's arm hands it over: nil (every caller
+    /// with only a thinking switch) leaves `qwenThinkingEnabled` to decide,
+    /// the call it always was. A caller that runs an agent passes the
+    /// agent's level, so the agent is rendered here as a study renders it.
     static func generate(
         _ container: ModelContainer, prompt: String, modelID: String, maxTokens: Int,
         temperature: Double = 0,
@@ -1837,6 +1843,7 @@ public enum ExperimentTasks {
         systemPrompt: String? = nil,
         qwenThinkingEnabled: Bool = false,
         transcript: [TranscriptTurn]? = nil,
+        reasoningEffort: ReasoningEffort? = nil,
         onChunk: GenerationChunkHandler? = nil
     ) async throws -> String {
         try await generateMeasured(
@@ -1844,6 +1851,7 @@ public enum ExperimentTasks {
             temperature: temperature, injections: injections,
             promptMode: promptMode, systemPrompt: systemPrompt,
             qwenThinkingEnabled: qwenThinkingEnabled, transcript: transcript,
+            reasoningEffort: reasoningEffort,
             onChunk: onChunk
         ).text
     }
@@ -2120,7 +2128,8 @@ public enum ExperimentTasks {
         modelID: String,
         promptMode: ExperimentManifest.PromptMode,
         systemPrompt: String? = nil,
-        qwenThinkingEnabled: Bool = false
+        qwenThinkingEnabled: Bool = false,
+        reasoningEffort: ReasoningEffort? = nil
     ) async throws -> Int {
         let input = try await container.prepare(
             input: userInput(
@@ -2128,7 +2137,8 @@ public enum ExperimentTasks {
                 modelID: modelID,
                 promptMode: promptMode,
                 systemPrompt: systemPrompt,
-                qwenThinkingEnabled: qwenThinkingEnabled))
+                qwenThinkingEnabled: qwenThinkingEnabled,
+                reasoningEffort: reasoningEffort))
         return input.text.tokens.size
     }
 
@@ -2668,12 +2678,17 @@ public enum ExperimentTasks {
     ///   be continued);
     /// - byte-parity with the Python engine is pinned by the
     ///   `chat_prefill_continue` golden fixtures for both families.
+    ///
+    /// `reasoningEffort` is the level the template is rendered at, resolved
+    /// as `userInput` resolves it: nil leaves `qwenThinkingEnabled` to
+    /// decide, the render it always was.
     public static func continuationRender(
         tokenizer: any Tokenizers.Tokenizer,
         turns: [ChatTurn],
         modelID: String,
         systemPrompt: String?,
-        qwenThinkingEnabled: Bool
+        qwenThinkingEnabled: Bool,
+        reasoningEffort: ReasoningEffort? = nil
     ) throws -> ContinuationRender {
         var messages = chatHistoryMessages(
             turns: turns, modelID: modelID, systemPrompt: systemPrompt)
@@ -2700,8 +2715,10 @@ public enum ExperimentTasks {
             truncation: false,
             maxLength: nil,
             tools: nil,
-            additionalContext: qwenContext(
-                modelID: modelID, qwenThinkingEnabled: qwenThinkingEnabled))
+            additionalContext: PromptRendering.thinkingContext(
+                modelID: modelID,
+                effort: ReasoningEffort.resolve(
+                    reasoningEffort, qwenThinkingEnabled: qwenThinkingEnabled)))
         let rendered = tokenizer.decode(tokens: taggedIDs, skipSpecialTokens: false)
         guard tokenizer.encode(text: rendered, addSpecialTokens: false) == taggedIDs else {
             throw ExperimentError(

@@ -1973,10 +1973,7 @@ struct ChatView: View {
 
         Toggle("Qwen thinking mode", isOn: $service.qwenThinkingEnabled)
             .disabled(!service.selectedModelID.lowercased().contains("qwen"))
-            .help(
-                "a Qwen-only chat-template option; studies default to "
-                    + "no-think. Toggling this resets the chat, because the "
-                    + "rendered prompt format changes")
+            .help(service.thinkingSwitchHelp)
 
         Button("Refresh artifacts") {
             if isServerWorkspace {

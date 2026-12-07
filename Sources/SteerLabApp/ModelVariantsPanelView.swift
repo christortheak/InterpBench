@@ -1871,7 +1871,11 @@ struct ModelVariantsPanelView: View {
             promptMode: service.promptMode.rawValue,
             qwenThinkingEnabled: service.qwenThinkingEnabled,
             temperature: service.temperature,
-            systemPrompt: service.systemPrompt)
+            systemPrompt: service.systemPrompt,
+            // The loaded agent's level, while thinking is switched on: the
+            // draft then opens at that level and saves it. With none to
+            // state, the switch alone, as before.
+            reasoningEffort: service.chatStatedReasoningEffort)
     }
 
     private func adapterID(for ref: ModelVariantArtifact.AdapterRef?) -> String? {

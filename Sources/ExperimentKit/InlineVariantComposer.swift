@@ -76,6 +76,14 @@ public enum InlineVariantComposer {
         public var neutralPCBasisLabel: String?
         public var promptMode: String
         public var qwenThinkingEnabled: Bool
+        /// The seeded agent's own declared thinking level (its file's
+        /// `reasoningEffort`), carried beside the thinking switch the way the
+        /// neutral basis is carried: not editable in chat, so a composed spec
+        /// does not drop it. nil with no agent seeded, and for an agent whose
+        /// file carries only the switch. It changes only when an agent is
+        /// seeded or cleared, so a level that came from the agent and is
+        /// unchanged is never an edit; switching thinking off is.
+        public var agentReasoningEffort: ReasoningEffort?
         public var temperature: Double
         public var systemPrompt: String
 
@@ -89,6 +97,7 @@ public enum InlineVariantComposer {
             neutralPCBasisLabel: String? = nil,
             promptMode: String,
             qwenThinkingEnabled: Bool = false,
+            agentReasoningEffort: ReasoningEffort? = nil,
             temperature: Double = 0,
             systemPrompt: String = ""
         ) {
@@ -101,12 +110,33 @@ public enum InlineVariantComposer {
             self.neutralPCBasisLabel = neutralPCBasisLabel
             self.promptMode = promptMode
             self.qwenThinkingEnabled = qwenThinkingEnabled
+            self.agentReasoningEffort = agentReasoningEffort
             self.temperature = temperature
             self.systemPrompt = systemPrompt
         }
 
-        /// Anything that makes a plain generate insufficient.
+        /// Steering vectors or adapters to arm.
         public var hasInterventions: Bool { !slots.isEmpty || !adapters.isEmpty }
+
+        /// The level a spec composed from these controls states: the seeded
+        /// agent's own, while the thinking switch is on
+        /// (`ReasoningEffort.playgroundLevel`). nil writes the switch alone.
+        public var statedReasoningEffort: ReasoningEffort? {
+            ReasoningEffort.playgroundLevel(
+                thinkingEnabled: qwenThinkingEnabled, agentLevel: agentReasoningEffort)
+        }
+
+        /// Anything that makes a plain generate insufficient: interventions,
+        /// or a thinking level the plain wire cannot say. That wire carries
+        /// only the thinking switch, which means the template's default
+        /// effort, so a seeded agent that declares another level (and has
+        /// nothing else to arm) is sent as a spec, or it would chat at the
+        /// default rather than at its own level.
+        public var needsVariantSpec: Bool {
+            if hasInterventions { return true }
+            guard let stated = statedReasoningEffort else { return false }
+            return stated != ReasoningEffort.legacyThinking
+        }
     }
 
     /// One steering box as the chat holds it, BEFORE catalog resolution —
@@ -255,7 +285,9 @@ public enum InlineVariantComposer {
         case storedVariant
         /// Edited seed, or controls built from scratch → inline spec.
         case inlineVariant
-        /// No variant and no interventions → plain `/api/generate/stream`.
+        /// No variant, no interventions, and no thinking level beyond what
+        /// the thinking switch says (`ControlState.needsVariantSpec`) →
+        /// plain `/api/generate/stream`.
         case plainGenerate
     }
 
@@ -272,7 +304,7 @@ public enum InlineVariantComposer {
             if let seeded, seeded != current { return .inlineVariant }
             return .storedVariant
         }
-        return current.hasInterventions ? .inlineVariant : .plainGenerate
+        return current.needsVariantSpec ? .inlineVariant : .plainGenerate
     }
 
     /// Compose the inline spec. Field-for-field the `variant` object of the
@@ -309,7 +341,12 @@ public enum InlineVariantComposer {
             promptMode: state.promptMode,
             qwenThinkingEnabled: state.qwenThinkingEnabled,
             temperature: state.temperature,
-            systemPrompt: state.systemPrompt)
+            systemPrompt: state.systemPrompt,
+            // The seeded agent's level, while thinking is switched on: the
+            // file then states the level with the switch as its shadow. With
+            // none to state the switch is written alone, the bytes every
+            // spec had before agents declared a level.
+            reasoningEffort: state.statedReasoningEffort)
     }
 
     /// A server-workspace "Save Variant": the composed spec IS the saved

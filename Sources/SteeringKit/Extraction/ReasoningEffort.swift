@@ -63,6 +63,38 @@ public enum ReasoningEffort: String, CaseIterable, Codable, Sendable, Hashable {
         declared ?? legacy(qwenThinkingEnabled: qwenThinkingEnabled)
     }
 
+    // MARK: - The playground's thinking switch
+
+    /// The level a playground chat states beside its thinking switch: the
+    /// loaded agent's own declared level, while the switch is on and that
+    /// level is one that thinks. Otherwise none, and the switch alone
+    /// answers, as it did before agents declared a level: switched off, no
+    /// level applies; with no agent loaded, or an agent whose file carries
+    /// only the switch, there is no level to state.
+    ///
+    /// This is also what an agent saved from the playground writes as its
+    /// `reasoningEffort`, so an agent loaded at `low` and saved again stays
+    /// `low`, and one saved with the switch off is off in both fields.
+    public static func playgroundLevel(
+        thinkingEnabled: Bool, agentLevel: ReasoningEffort?
+    ) -> ReasoningEffort? {
+        guard thinkingEnabled, let agentLevel, agentLevel.isOn else { return nil }
+        return agentLevel
+    }
+
+    /// The effort a playground chat renders at: off when the thinking switch
+    /// is off; the loaded agent's own level when the switch is on and the
+    /// agent declares one that thinks; else the switch's own meaning (the
+    /// template's default effort). The level is `playgroundLevel`, and what
+    /// it means is `resolve`, the reading every renderer applies.
+    public static func playground(
+        thinkingEnabled: Bool, agentLevel: ReasoningEffort?
+    ) -> ReasoningEffort {
+        resolve(
+            playgroundLevel(thinkingEnabled: thinkingEnabled, agentLevel: agentLevel),
+            qwenThinkingEnabled: thinkingEnabled)
+    }
+
     // MARK: - The manifest keys
 
     /// Manifest / protocol key of the effort. Server twin:

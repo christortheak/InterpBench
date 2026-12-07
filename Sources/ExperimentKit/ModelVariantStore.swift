@@ -684,8 +684,17 @@ extension ModelVariantArtifact {
     /// backed by an agent reads it where the panel runtime resolves the
     /// seat's thinking. Server twin: `agent_identity.variant_reasoning_effort`.
     public var resolvedReasoningEffort: ReasoningEffort {
-        reasoningEffort.flatMap(ReasoningEffort.init(rawValue:))
+        declaredReasoningEffort
             ?? ReasoningEffort.legacy(qwenThinkingEnabled: qwenThinkingEnabled)
+    }
+
+    /// The level this agent's file states, in the study's vocabulary; nil
+    /// for a file that carries only the thinking switch. The first half of
+    /// `resolvedReasoningEffort`, for a caller that must tell a stated level
+    /// from the switch's meaning (the playground, which keeps a loaded
+    /// agent's stated level beside its own thinking switch).
+    public var declaredReasoningEffort: ReasoningEffort? {
+        reasoningEffort.flatMap(ReasoningEffort.init(rawValue:))
     }
 
     /// The template rule a study's `set-sampling --reasoning-effort` applies,
