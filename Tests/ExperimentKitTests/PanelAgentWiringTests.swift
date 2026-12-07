@@ -97,7 +97,7 @@ import Testing
             #expect(alone.effort == .medium && alone.budget == nil)
             let budgeted = try MultiAgentRunner.turnReasoning(
                 for: seat, modelID: Self.qwen, revision: Self.revision,
-                studyEffort: .off, studyBudget: 300)
+                promptMode: .chatAssistant, studyEffort: .off, studyBudget: 300)
             #expect(budgeted.effort == .medium && budgeted.budget == 300)
             #expect(budgeted.recorded == .medium)
             // On a template with no thinking switch no level reaches one. No
@@ -106,13 +106,13 @@ import Testing
             // records off: it records `on`, not the agent's declaration.
             let unrendered = try MultiAgentRunner.turnReasoning(
                 for: seat, modelID: Self.plain, revision: Self.revision,
-                studyEffort: .off, studyBudget: 300)
+                promptMode: .chatAssistant, studyEffort: .off, studyBudget: 300)
             #expect(unrendered.effort == .medium && unrendered.budget == 300)
             #expect(unrendered.recorded == .on)
             // The bare seat follows the study, and gets no budget when off.
             let bare = try MultiAgentRunner.turnReasoning(
                 for: scenario().agents[1], modelID: Self.qwen, revision: Self.revision,
-                studyEffort: .off, studyBudget: 300)
+                promptMode: .chatAssistant, studyEffort: .off, studyBudget: 300)
             #expect(bare.effort == .off && bare.budget == nil && bare.recorded == .off)
         }
     }

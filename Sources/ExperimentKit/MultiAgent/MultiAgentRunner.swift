@@ -318,11 +318,14 @@ public enum MultiAgentRunner {
                     try runtimeSettings(for: speaker.spec, stripInterventions: stripInterventions)
                 // Whether and how hard this seat thinks is its occupant's; the
                 // budget is the study's; the level recorded is the one the
-                // template renders (`turnReasoning`). Its temperature is the
-                // study's unless the panel's design declares one for the seat.
+                // turn's input carries, in the mode the turn renders with
+                // (`turnReasoning`, handed the `promptMode` generation is
+                // handed below). Its temperature is the study's unless the
+                // panel's design declares one for the seat.
                 let reasoning = try turnReasoning(
                     for: speaker.spec, modelID: modelID,
                     revision: variant?.baseRevision ?? defaultRevision,
+                    promptMode: promptMode,
                     studyEffort: studyEffort, studyBudget: studyReasoningBudget)
                 let (effort, reasoningBudget) = (reasoning.effort, reasoning.budget)
                 let (turnTemperature, temperatureSource) = seatTemperature(
@@ -1584,12 +1587,17 @@ public enum MultiAgentRunner {
     /// budget, when an exact-revision probe says the template has no thinking
     /// switch (`templateThinks`, N3 — only a probe clears a seat that asks to
     /// think); and the level the turn records, which is what that effort
-    /// renders as on the template (`renderedReasoningEffort`, issue #16: a
-    /// level it ignores renders as plain `on`, and a template without a
-    /// thinking switch renders none). Server twin: the reasoning lines of
-    /// `multi_agent.run_scenario`, which stamp `rendered_effort`.
+    /// reaches the model's input as in the mode the seat's turn renders with
+    /// (`renderedReasoningEffort`, issue #16: a level the template ignores
+    /// renders as plain `on`, a template without a thinking switch renders
+    /// none, and a seat in raw completion, which bypasses the template, can
+    /// only be switched on or off). `promptMode` is the seat's, as
+    /// `runtimeSettings` resolved it for the generation. Server twin: the
+    /// reasoning lines of `multi_agent.run_scenario`, which stamp
+    /// `rendered_effort`.
     static func turnReasoning(
         for agent: MultiAgentScenario.Agent, modelID: String, revision: String?,
+        promptMode: ExperimentManifest.PromptMode,
         studyEffort: ReasoningEffort?, studyBudget: Int?
     ) throws -> (effort: ReasoningEffort, budget: Int?, recorded: ReasoningEffort) {
         var (effort, budget) = try seatReasoning(
@@ -1599,10 +1607,12 @@ public enum MultiAgentRunner {
         }
         // Read through the record the renderer itself reads
         // (`PromptRendering.capabilities(for:)`: the one registered at load,
-        // else the id heuristic), so the stamp says what reached the
-        // template. A turn played as thinking never records off: when no
-        // level could reach a thinking switch it records `on`.
-        let rendered = ModelVariantArtifact.renderedReasoningEffort(effort, modelID: modelID)
+        // else the id heuristic) and by the rule of the renderer the seat's
+        // mode selects, so the stamp says what reached the model's input. A
+        // turn played as thinking never records off: when no level could
+        // reach a thinking switch it records `on`.
+        let rendered = ModelVariantArtifact.renderedReasoningEffort(
+            effort, modelID: modelID, promptMode: promptMode)
         return (effort, budget, effort.isOn && !rendered.isOn ? .on : rendered)
     }
 

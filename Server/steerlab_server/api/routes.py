@@ -4785,7 +4785,8 @@ def build_router(state: ServiceState) -> APIRouter:
         # What the ``done`` event says about the turn beyond its text, known
         # only once the model is in hand: ``reasoningEffort``, the effort the
         # agent's prompt was rendered at, read from the model that generated
-        # (the field the synchronous route's body carries).
+        # and for the prompt mode this request renders with (the field the
+        # synchronous route's body carries).
         turn: dict = {}
         if require_loaded:
             _refuse_controller_resident_load()
@@ -4808,7 +4809,7 @@ def build_router(state: ServiceState) -> APIRouter:
                     resolved_model_id = active_model.model_id
                     used_slot.update(slot)
                     turn["reasoningEffort"] = variant_chat.effective_reasoning_effort(
-                        active_model, variant)
+                        active_model, variant, request)
                     yield from variant_chat.stream_with_variant(
                         active_model, variant, request, should_stop=stop)
 
@@ -4854,7 +4855,7 @@ def build_router(state: ServiceState) -> APIRouter:
                     yield {"status": f"model {active_model.model_id} ready — "
                                      "generating"}
                 turn["reasoningEffort"] = variant_chat.effective_reasoning_effort(
-                    active_model, variant)
+                    active_model, variant, request)
                 yield from variant_chat.stream_with_variant(
                     active_model, variant, request, should_stop=stop)
 

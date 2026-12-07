@@ -587,9 +587,10 @@ struct StudyAgentCreationTests {
     }
 
     @Test func aRecordStampsWhatReachedTheRenderer() {
-        #expect(ModelVariantArtifact.renderedReasoningEffort(.xhigh, modelID: Self.model) == .off)
         #expect(ModelVariantArtifact.renderedReasoningEffort(
-            .medium, modelID: "Qwen/Qwen3.8-27B") == .medium)
+            .xhigh, modelID: Self.model, promptMode: .chatAssistant) == .off)
+        #expect(ModelVariantArtifact.renderedReasoningEffort(
+            .medium, modelID: "Qwen/Qwen3.8-27B", promptMode: .chatAssistant) == .medium)
         let qwen = ModelCapabilities.heuristicView(modelID: "Qwen/Qwen3.8-27B", revision: nil)
         let ignoring = ModelCapabilities(
             modelID: qwen.modelID, revision: nil, source: .probe, systemRole: qwen.systemRole,
@@ -599,7 +600,8 @@ struct StudyAgentCreationTests {
             thinkTokens: qwen.thinkTokens, architecture: nil, templateSha256: nil,
             tokenizerConfigSha256: nil)
         #expect(ModelVariantArtifact.renderedReasoningEffort(
-            .medium, modelID: "Qwen/Qwen3.8-27B", capabilities: ignoring) == .on)
+            .medium, modelID: "Qwen/Qwen3.8-27B", promptMode: .chatAssistant,
+            capabilities: ignoring) == .on)
     }
 
     @Test func anOffStudyMayDeclareABudgetForItsThinkingAgents() throws {

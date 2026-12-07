@@ -236,6 +236,14 @@ ADVISORY_CODES: tuple[str, ...] = (
     # differ are refused instead. The detail is ``agent_identity.revision_note``
     # (Swift twin ``ModelVariantArtifact.revisionNote``), byte for byte.
     "agentRevisionNotChecked",
+    # An agent a study runs (an attached arm, or the agent a panel seat is
+    # cast with) uses raw completion and declares a thinking LEVEL. A raw
+    # completion bypasses the chat template and can only switch thinking on
+    # or off, so the level runs as plain on and the agent's records say on.
+    # Said at `verify`, never a refusal. Named for what happens; the detail
+    # is ``agent_identity.raw_completion_level_note`` (Swift twin
+    # ``ModelVariantArtifact.rawCompletionLevelNote``), byte for byte.
+    "agentLevelRunsAsOn",
 )
 
 

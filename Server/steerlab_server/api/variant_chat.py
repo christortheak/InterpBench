@@ -134,20 +134,36 @@ def thinking_kwargs(variant: model_variant.ModelVariant) -> dict:
                 effort, None, agent_backed=True)}
 
 
-def effective_reasoning_effort(model, variant: model_variant.ModelVariant) -> str:
+def effective_prompt_mode(variant: model_variant.ModelVariant,
+                          request: VariantChatRequest) -> str:
+    """The prompt mode one chat turn renders with: the request's when it
+    names one, else the agent's own. The ONE reading, for both chat owners
+    (what generation is handed) and for the effort the answer names
+    (:func:`effective_reasoning_effort`), so the answer can never describe a
+    renderer the turn did not go through."""
+    return request.prompt_mode or variant.prompt_mode
+
+
+def effective_reasoning_effort(model, variant: model_variant.ModelVariant,
+                               request: VariantChatRequest) -> str:
     """The effort a chat turn with this agent on this model is rendered at:
     what the answer names as ``reasoningEffort``.
 
-    The agent's level as the loaded model's own chat template renders it
+    The agent's level as the turn's own renderer carries it
     (``agent_identity.rendered_effort``, the rule behind a study record's
-    ``agentReasoningEffort``): ``off`` on a template with no thinking switch,
-    ``on`` for a level the template ignores, and the level itself otherwise.
-    A legacy boolean-only agent names ``xhigh`` or ``off``."""
+    ``agentReasoningEffort``), in the mode this turn renders with
+    (:func:`effective_prompt_mode`: a request can override the agent's).
+    Through the chat template: ``off`` on a template with no thinking
+    switch, ``on`` for a level the template ignores, and the level itself
+    otherwise; a legacy boolean-only agent names ``xhigh`` or ``off``. In raw
+    completion, which bypasses the template and can only switch thinking on
+    or off: ``on`` or ``off``, never a level."""
     return agent_identity.rendered_effort(
         agent_identity.variant_reasoning_effort(variant), model.model_id,
         prompt_render.capabilities_for(
             model.model_id, tokenizer=getattr(model, "tokenizer", None),
-            revision=getattr(model, "revision", None)))
+            revision=getattr(model, "revision", None)),
+        prompt_mode=effective_prompt_mode(variant, request))
 
 
 def _require_messages_for_continuation(request: VariantChatRequest) -> None:
@@ -168,7 +184,7 @@ def generate_with_variant(model, variant: model_variant.ModelVariant,
             max_tokens=request.max_tokens or 512,
             temperature=variant.temperature if request.temperature is None else request.temperature,
             injections=injections,
-            prompt_mode=request.prompt_mode or variant.prompt_mode,
+            prompt_mode=effective_prompt_mode(variant, request),
             system_prompt=(request.system_prompt if request.system_prompt is not None
                            else variant.system_prompt),
             on_chunk=on_chunk,
@@ -192,9 +208,9 @@ def generate_with_variant(model, variant: model_variant.ModelVariant,
         "variant": variant.to_dict(),
         "stripInterventions": request.strip_interventions,
         "prompt": prompt,
-        # The effort this turn was rendered at (the stream's final event
-        # carries the same field).
-        "reasoningEffort": effective_reasoning_effort(model, variant),
+        # The effort this turn was rendered at, in the mode it rendered with
+        # (the stream's final event carries the same field).
+        "reasoningEffort": effective_reasoning_effort(model, variant, request),
     }
     if policy is not None: result['interventionDecisions'] = policy.result(policy_ids)
     # Provenance in the response record: which transcript turns were
@@ -277,7 +293,7 @@ def stream_with_variant(model, variant: model_variant.ModelVariant,
             max_tokens=request.max_tokens or 512,
             temperature=variant.temperature if request.temperature is None else request.temperature,
             injections=injections,
-            prompt_mode=request.prompt_mode or variant.prompt_mode,
+            prompt_mode=effective_prompt_mode(variant, request),
             system_prompt=(request.system_prompt if request.system_prompt is not None
                            else variant.system_prompt),
             should_stop=should_stop,

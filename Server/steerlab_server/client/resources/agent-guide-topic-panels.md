@@ -37,7 +37,9 @@ ordinary study's baseline does). A seat thinks only when its model's chat
 template can. A level the older switch cannot say (`on`, `low`, `medium`,
 `high`) reaches the template even when the study declares no budget, and each
 turn's `reasoningEffort` is the level the template rendered (a level it
-ignores is recorded `on`). A turn played as thinking never records `off`: a
+ignores is recorded `on`). A seat whose agent uses raw completion does not go
+through the template, so a level it declares runs, and is recorded, as plain
+`on` (`verify` says so: `workspace guide settings`). A turn played as thinking never records `off`: a
 seat that asks to think and that no probe of its template has cleared is
 split, and budgeted when the study declares a budget, and records `on` when
 no level reached a thinking switch. The reasoning

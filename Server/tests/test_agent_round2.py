@@ -205,9 +205,15 @@ def test_an_ignored_level_is_refused_by_the_workspace_record(tmp_path):
     assert any("ignores reasoning_effort" in v for v in manifest.verify(str(tmp_path)))
     # And if such an agent ever ran, its records would say what rendered.
     capabilities = mc.resolve(QWEN, REVISION, str(tmp_path))
-    assert agent_identity.rendered_effort("medium", QWEN, capabilities) == "on"
-    assert agent_identity.rendered_effort("medium", MODEL) == "off"
-    assert agent_identity.rendered_effort("medium", QWEN) == "medium"
+    chat, raw = prompt_render.CHAT_ASSISTANT, prompt_render.RAW_COMPLETION
+    assert agent_identity.rendered_effort("medium", QWEN, capabilities, prompt_mode=chat) == "on"
+    assert agent_identity.rendered_effort("medium", MODEL, prompt_mode=chat) == "off"
+    assert agent_identity.rendered_effort("medium", QWEN, prompt_mode=chat) == "medium"
+    # In raw completion the template is bypassed: a level is the soft switch,
+    # on, where the model has a thinking switch, and nothing where it has none.
+    assert agent_identity.rendered_effort("medium", QWEN, capabilities, prompt_mode=raw) == "on"
+    assert agent_identity.rendered_effort("medium", QWEN, prompt_mode=raw) == "on"
+    assert agent_identity.rendered_effort("medium", MODEL, prompt_mode=raw) == "off"
 
 
 def test_a_record_stamps_what_reached_the_renderer(tmp_path):

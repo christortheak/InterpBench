@@ -130,7 +130,7 @@ import Testing
             "storedChoicesReadDifferently", "validationOverlapsExtraction",
             "unfinishedSourceAnalyzed", "seedSettingNotUsed", "clientUpdateAvailable",
             "baselineOnlyStudy", "refusedWhenRun", "seatTemperatureChangesNothing",
-            "agentRevisionNotChecked",
+            "agentRevisionNotChecked", "agentLevelRunsAsOn",
         ]
         #expect(CLIAdvisory.vocabulary == serverLiteral)
     }
