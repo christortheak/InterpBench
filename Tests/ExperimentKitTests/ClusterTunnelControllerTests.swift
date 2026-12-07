@@ -16,12 +16,20 @@ private actor ControllerStubRunner: TunnelProcessRunner {
     private var forwardExit: Int32 = 0
     /// The hosts whose SSH master answers `-O check` as not alive.
     private var deadMasters: Set<String> = []
+    /// The process id a host's SSH master gives in its answer to `-O check`.
+    /// A host that is not here answers without one.
+    private var masterProcessIDs: [String: Int] = [:]
+    /// The process ids `lsof` shows listening on a port. A port that is not
+    /// here shows none, and whose it is is then read from the records alone.
+    private var listeners: [Int: Set<Int>] = [:]
     private(set) var runCalls: [[String]] = []
 
     init(busy: Set<Int> = []) { busyPorts = busy }
 
     func setBusyPorts(_ ports: Set<Int>) { busyPorts = ports }
     func setDeadMasters(_ hosts: Set<String>) { deadMasters = hosts }
+    func setMasterProcessIDs(_ processIDs: [String: Int]) { masterProcessIDs = processIDs }
+    func setListeners(_ processIDs: Set<Int>, on port: Int) { listeners[port] = processIDs }
     func setForwardExit(_ code: Int32) { forwardExit = code }
     func setCancel(exit: Int32, stderr: String = "", freesPorts: Bool) {
         cancelExit = exit
@@ -35,6 +43,18 @@ private actor ControllerStubRunner: TunnelProcessRunner {
 
     func run(_ executablePath: String, arguments: [String]) async -> TunnelProcessResult {
         runCalls.append([executablePath] + arguments)
+        if executablePath == "/usr/sbin/lsof" {
+            // As `lsof -Fp` prints: a process line and a descriptor line for
+            // each listener, and exit 1 where nothing listens.
+            let port = arguments.compactMap {
+                $0.hasPrefix("-iTCP:") ? Int($0.dropFirst("-iTCP:".count)) : nil
+            }.first
+            let shown = port.flatMap { listeners[$0] } ?? []
+            return TunnelProcessResult(
+                exitCode: shown.isEmpty ? 1 : 0,
+                standardOutput: shown.sorted().map { "p\($0)\nf7\n" }.joined(),
+                standardError: "")
+        }
         if arguments.contains("-O"), arguments.contains("cancel") {
             if cancelExit == 0, cancelFreesPorts { busyPorts = [] }
             return TunnelProcessResult(
@@ -51,6 +71,14 @@ private actor ControllerStubRunner: TunnelProcessRunner {
             return TunnelProcessResult(
                 exitCode: 255, standardOutput: "",
                 standardError: "Control socket connect: No such file or directory")
+        }
+        if arguments.contains("-O"), arguments.contains("check"),
+            let host = arguments.last, let processID = masterProcessIDs[host]
+        {
+            // ssh answers on standard error, with a carriage return.
+            return TunnelProcessResult(
+                exitCode: 0, standardOutput: "",
+                standardError: "Master running (pid=\(processID))\r\n")
         }
         return TunnelProcessResult(exitCode: 0, standardOutput: "", standardError: "")
     }
@@ -535,6 +563,11 @@ struct ClusterTunnelControllerTests {
         ["/usr/bin/ssh", "-o", "ControlPath=~/.ssh/steerlab-cm-%C", "-O", "check", host]
     }
 
+    /// The whole `lsof` for what listens on the port: asked once, before any
+    /// master, where a record that is not this site's names the port.
+    private static let listenerCheck =
+        ["/usr/sbin/lsof", "-nP", "-iTCP:8718", "-sTCP:LISTEN", "-Fp"]
+
     /// A master that is not alive cannot hold the app's forward. The check is
     /// `ssh -O check` on the record's host, which asks the control socket on
     /// this Mac, and it is the only command that is run.
@@ -556,8 +589,13 @@ struct ClusterTunnelControllerTests {
             #expect(outcome.appForward == nil)
             #expect(outcome.message == Self.noRecordNames)
             // Nothing but the check was run: the whole command, with the
-            // control path, for the record's host.
-            #expect(await runner.recordedRunCalls() == [Self.masterCheck(held.host)])
+            // control path, for the record's host. A record through another
+            // host is one that could be another site's forward, so what
+            // listens is asked first, and shows nothing here.
+            #expect(
+                await runner.recordedRunCalls()
+                    == (held.host == "login.test" ? [] : [Self.listenerCheck])
+                    + [Self.masterCheck(held.host)])
         }
 
         // The same record with its master alive is believed, after the same
@@ -605,7 +643,9 @@ struct ClusterTunnelControllerTests {
             appForwards: [appForward(host: "other.example.edu", targetHost: "localhost")]
         ).open(site: site(), targetHost: "c4-15", persistedPort: 8718)
         #expect(neither.appForward == nil)
-        #expect(await shared.recordedRunCalls() == [Self.masterCheck("other.example.edu")])
+        #expect(
+            await shared.recordedRunCalls()
+                == [Self.listenerCheck, Self.masterCheck("other.example.edu")])
     }
 
     /// Another site's command-line record names the port, and its own SSH
@@ -637,10 +677,17 @@ struct ClusterTunnelControllerTests {
         #expect(outcome.observation == .conflicted(localPort: 8718, reason: message))
         // An account name is not part of where the forward points.
         #expect(!outcome.message.contains("someone"))
-        // One check, of the other site's master. The app's host is not asked.
+        // What listens, which shows nothing here, and then two checks.
+        // The other site's master, and the app's: the app's record leads to
+        // this site's server, so the port is not read as another site's on
+        // the other record alone. Nothing answers through it, though, and
+        // that answer still passes the app's record over.
         #expect(
             await runner.recordedRunCalls()
-                == [Self.masterCheck("someone@other.example.edu")])
+                == [
+                    Self.listenerCheck, Self.masterCheck("someone@other.example.edu"),
+                    Self.masterCheck("login.test"),
+                ])
         // The other site's record is left as it is.
         #expect(store.records["ssh://other.example.edu:8080"]?.localPort == 8718)
 
@@ -680,7 +727,10 @@ struct ClusterTunnelControllerTests {
         #expect(believed.appForward == .awaitsItsServer)
         #expect(
             await runner.recordedRunCalls()
-                == [Self.masterCheck("other.example.edu"), Self.masterCheck("login.test")])
+                == [
+                    Self.listenerCheck, Self.masterCheck("other.example.edu"),
+                    Self.masterCheck("login.test"),
+                ])
 
         // No app record: the listener is one no forward accounts for.
         let alone = ControllerStubRunner(busy: [8718])
@@ -926,9 +976,14 @@ struct ClusterTunnelControllerTests {
         + "to node7:8080 through other.example.edu, whose SSH session is alive"
     private static let notAdopted = ", and this site's server is at c4-15:8080 through "
         + "login.test. The forward was not adopted for this site, and was left as it is."
-    private static let closeTheOther = " `steerlab-cli cluster tunnel close` for the site "
-        + "that forward serves closes it and frees the port, and a repeat then opens "
-        + "this site's own forward."
+    /// 8718 is not this site's own port (`preferredLocalPort`, 8762 for
+    /// this host), so the site that forgets the port is this one.
+    private static let thisSiteForgetsThePort = " `steerlab-cli cluster disconnect` for "
+        + "this site clears the port it remembers, and a repeat then opens this site's "
+        + "own forward on another port. The other forward stays as it is."
+    private static let theOtherSiteForgetsThePort = "`steerlab-cli cluster disconnect` "
+        + "for the site that forward serves closes it and clears the port that site "
+        + "remembers, and a repeat then opens this site's own forward."
     private static let adopted =
         "adopted the existing forward on 127.0.0.1:8718 (server identity verified)"
 
@@ -970,19 +1025,21 @@ struct ClusterTunnelControllerTests {
             let reason = "127.0.0.1:8718 is held by \(Self.othersSaid). \(how)"
                 + Self.notAdopted
             #expect(outcome.observation == .conflicted(localPort: 8718, reason: reason), "\(how)")
-            #expect(outcome.message == reason + Self.closeTheOther, "\(how)")
+            #expect(outcome.message == reason + Self.thisSiteForgetsThePort, "\(how)")
             #expect(outcome.forwardIdentity == nil)
             #expect(!outcome.changed)
             #expect(outcome.appForward == nil)
             #expect(outcome.notThisSitesServer == nil)
             // An account name is not part of where a forward points.
             #expect(!outcome.message.contains("someone"))
-            // One command, the check of the other site's master. Nothing is
-            // cancelled and nothing is installed, and no record is written
-            // for this site.
+            // What listens, which shows nothing here, and the check of the
+            // other site's master. Nothing is cancelled and nothing is
+            // installed, and no record is written for this site.
             #expect(
                 await runner.recordedRunCalls()
-                    == [Self.masterCheck("someone@other.example.edu")], "\(how)")
+                    == [Self.listenerCheck, Self.masterCheck("someone@other.example.edu")],
+                "\(how)")
+            #expect(outcome.heldByAnotherSitesForward)
             #expect(store.records[Self.identity] == nil)
             #expect(store.records[Self.othersKey] == othersForward())
         }
@@ -1039,10 +1096,297 @@ struct ClusterTunnelControllerTests {
         }
     }
 
+    /// Another site's record names the port with its master alive, and so
+    /// does a record of the app's that leads to this site's server. The other
+    /// site's record can be a leftover (nothing clears one when its forward
+    /// goes) whose master is alive again, while what listens is the app's
+    /// forward for this site: the peer case, which is adopted as it always
+    /// was. Where the app's record cannot be believed, or points at another
+    /// node, the other site's record stands. (By the records alone: `lsof`
+    /// shows nothing in this test.)
+    @Test func theAppsForwardToThisSitesServerStandsBeforeAnotherSitesRecord() async {
+        func withOther() -> MemoryForwardStore {
+            let store = MemoryForwardStore()
+            store.records[Self.othersKey] = othersForward()
+            return store
+        }
+
+        let runner = ControllerStubRunner(busy: [8718])
+        let controller = makeController(
+            runner: runner, store: withOther(),
+            appForwards: [appForward(targetHost: "c4-15")])
+        #expect(
+            await controller.observe(site: site(), persistedPort: 8718, targetHost: "c4-15")
+                == .up(localPort: 8718))
+        let adopted = await controller.open(
+            site: site(), targetHost: "c4-15", persistedPort: 8718)
+        #expect(adopted.observation == .up(localPort: 8718))
+        #expect(adopted.message == Self.adopted)
+        #expect(!adopted.heldByAnotherSitesForward)
+
+        // The app's master is not alive: its record holds nothing.
+        let dead = ControllerStubRunner(busy: [8718])
+        await dead.setDeadMasters(["login.test"])
+        let unbelieved = await makeController(
+            runner: dead, store: withOther(),
+            appForwards: [appForward(targetHost: "c4-15")]
+        ).open(site: site(), targetHost: "c4-15", persistedPort: 8718)
+        #expect(
+            unbelieved.message
+                == "127.0.0.1:8718 is held by \(Self.othersSaid). A SteerLab server answers "
+                + "through it" + Self.notAdopted + Self.thisSiteForgetsThePort)
+
+        // The app's forward points at another node of this site's host: it
+        // does not lead to this site's server, and its host is not asked.
+        let elsewhere = ControllerStubRunner(busy: [8718])
+        let other = await makeController(
+            runner: elsewhere, store: withOther(),
+            appForwards: [appForward(targetHost: "c4-11")]
+        ).open(site: site(), targetHost: "c4-15", persistedPort: 8718)
+        #expect(other.observation != .up(localPort: 8718))
+        #expect(
+            await elsewhere.recordedRunCalls()
+                == [Self.listenerCheck, Self.masterCheck("someone@other.example.edu")])
+    }
+
+    // MARK: The process that listens
+    //
+    // Nothing clears a forward record when its forward goes. So this site's
+    // own record and another site's can both name the port with both SSH
+    // sessions alive: this site opened the port, its session lapsed, the
+    // other site opened its forward on the freed port, and this site was
+    // signed in to again. The records cannot say which forward is there. The
+    // process that listens can: a forward SteerLab opens is held by the SSH
+    // session for its host, and `ssh -O check` gives that session's process
+    // id.
+
+    private static let ownSession = 501
+    private static let othersSession = 502
+    private static let othersListens = "another site's forward: this command line's "
+        + "forward to node7:8080 through other.example.edu, whose SSH session is what "
+        + "listens on the port"
+
+    /// A runner whose two sessions are alive, with their process ids, and
+    /// `listening` on the port.
+    private func twoSessions(listening: Set<Int>) async -> ControllerStubRunner {
+        let runner = ControllerStubRunner(busy: [8718])
+        await runner.setMasterProcessIDs([
+            "login.test": Self.ownSession, "someone@other.example.edu": Self.othersSession,
+        ])
+        await runner.setListeners(listening, on: 8718)
+        return runner
+    }
+
+    /// Both records name the port, and both sessions are alive.
+    private func bothRecords() -> MemoryForwardStore {
+        let store = MemoryForwardStore()
+        store.records[Self.identity] = ClusterTunnel.ForwardRecord(
+            host: "login.test", proxyJump: nil, localPort: 8718, targetHost: "c4-15",
+            remotePort: 8080)
+        store.records[Self.othersKey] = othersForward()
+        return store
+    }
+
+    /// The other site's session is what listens: this site's own record is
+    /// the leftover, and the port is the other site's. It was read as this
+    /// site's on the own record alone, the other site's server was adopted,
+    /// and the next reading showed it this site's token.
+    @Test func thisSitesLeftoverRecordDoesNotMakeAnotherSitesForwardThisSites() async {
+        for node in ["c4-15", nil] {
+            let observed = await makeController(
+                runner: await twoSessions(listening: [Self.othersSession]),
+                store: bothRecords()
+            ).observe(site: site(), persistedPort: 8718, targetHost: node)
+            #expect(
+                observed == .conflicted(localPort: 8718, reason: Self.othersListens),
+                "\(node ?? "no node")")
+        }
+
+        let runner = await twoSessions(listening: [Self.othersSession])
+        let store = bothRecords()
+        let outcome = await makeController(runner: runner, store: store)
+            .open(site: site(), targetHost: "c4-15", persistedPort: 8718)
+        let reason = "127.0.0.1:8718 is held by \(Self.othersListens). A SteerLab server "
+            + "answers through it" + Self.notAdopted
+        #expect(outcome.observation == .conflicted(localPort: 8718, reason: reason))
+        #expect(outcome.message == reason + Self.thisSiteForgetsThePort)
+        #expect(outcome.heldByAnotherSitesForward)
+        #expect(outcome.forwardIdentity == nil)
+        // What listens, this site's own session, and the other site's.
+        // Nothing is cancelled or installed, and both records stay.
+        #expect(
+            await runner.recordedRunCalls()
+                == [
+                    Self.listenerCheck, Self.masterCheck("login.test"),
+                    Self.masterCheck("someone@other.example.edu"),
+                ])
+        #expect(store.records[Self.identity]?.localPort == 8718)
+        #expect(store.records[Self.othersKey] == othersForward())
+    }
+
+    /// This site's own session is what listens: the other site's record is
+    /// the leftover, and the forward is adopted. The other site's session
+    /// is not asked.
+    @Test func thisSitesSessionThatListensMakesTheForwardThisSites() async {
+        let runner = await twoSessions(listening: [Self.ownSession])
+        let controller = makeController(runner: runner, store: bothRecords())
+        #expect(
+            await controller.observe(site: site(), persistedPort: 8718, targetHost: "c4-15")
+                == .up(localPort: 8718))
+        #expect(
+            await runner.recordedRunCalls()
+                == [Self.listenerCheck, Self.masterCheck("login.test")])
+        let outcome = await controller.open(
+            site: site(), targetHost: "c4-15", persistedPort: 8718)
+        #expect(outcome.observation == .up(localPort: 8718))
+        #expect(outcome.message == Self.adopted)
+
+        // The app's forward for this site, which this site's session holds,
+        // beside another site's leftover record whose session is alive. The
+        // other site's session is not asked.
+        let peer = await twoSessions(listening: [Self.ownSession])
+        let store = MemoryForwardStore()
+        store.records[Self.othersKey] = othersForward()
+        let adopted = await makeController(
+            runner: peer, store: store, appForwards: [appForward(targetHost: "c4-15")]
+        ).open(site: site(), targetHost: "c4-15", persistedPort: 8718)
+        #expect(adopted.message == Self.adopted)
+        #expect(
+            await peer.recordedRunCalls()
+                == [Self.listenerCheck, Self.masterCheck("login.test")])
+    }
+
+    /// The process settles it against a record of the app's as well: the
+    /// other site's session listens, so the app's record that leads here is
+    /// the leftover. And a record of the app's through another host whose
+    /// session listens is the forward on the port, though another record of
+    /// the app's goes through this site's own host. By the records alone
+    /// that pair is not read as another site's.
+    @Test func theProcessThatListensOutranksWhatTheAppsRecordsSay() async {
+        let store = MemoryForwardStore()
+        store.records[Self.othersKey] = othersForward()
+        let observed = await makeController(
+            runner: await twoSessions(listening: [Self.othersSession]), store: store,
+            appForwards: [appForward(targetHost: "c4-15")]
+        ).observe(site: site(), persistedPort: 8718, targetHost: "c4-15")
+        #expect(observed == .conflicted(localPort: 8718, reason: Self.othersListens))
+
+        let apps = [
+            appForward(targetHost: "c4-11"),
+            appForward(host: "someone@other.example.edu", targetHost: "localhost"),
+        ]
+        let said = "the Mac app's forward, which serves another site: it points at "
+            + "localhost:8080 through other.example.edu"
+        let theirs = await makeController(
+            runner: await twoSessions(listening: [Self.othersSession]),
+            store: MemoryForwardStore(), appForwards: apps
+        ).open(site: site(), targetHost: "c4-15", persistedPort: 8718)
+        #expect(
+            theirs.message
+                == "127.0.0.1:8718 is held by \(said). A SteerLab server answers through "
+                + "it" + Self.notAdopted)
+        #expect(theirs.appForward == .servesAnotherSite)
+        #expect(!theirs.heldByAnotherSitesForward)
+
+        // The same pair where this site's session listens: adopted.
+        let ours = await makeController(
+            runner: await twoSessions(listening: [Self.ownSession]),
+            store: MemoryForwardStore(), appForwards: apps
+        ).open(site: site(), targetHost: "c4-15", persistedPort: 8718)
+        #expect(ours.message == Self.adopted)
+    }
+
+    /// Where the process does not settle it, the records do, as before: what
+    /// listens is no session a record names (a forward typed by hand, say),
+    /// a session's answer gives no process id, or `lsof` shows nothing.
+    @Test func whereNoRecordedSessionListensTheRecordsAreRead() async {
+        // Neither session is what listens. This site's own record, with its
+        // session alive, stands first by the records.
+        let neither = await twoSessions(listening: [999])
+        let ours = await makeController(runner: neither, store: bothRecords())
+            .open(site: site(), targetHost: "c4-15", persistedPort: 8718)
+        #expect(ours.message == Self.adopted)
+
+        // The same with no record of this site's: the other site's record,
+        // whose session is alive, is believed, and said as the records say.
+        let store = MemoryForwardStore()
+        store.records[Self.othersKey] = othersForward()
+        let theirs = await makeController(
+            runner: await twoSessions(listening: [999]), store: store
+        ).observe(site: site(), persistedPort: 8718, targetHost: "c4-15")
+        #expect(theirs == .conflicted(localPort: 8718, reason: Self.othersSaid))
+
+        // The other site's session listens, and its answer gives no process
+        // id: it is not known to listen, and the records are read.
+        let unread = ControllerStubRunner(busy: [8718])
+        await unread.setMasterProcessIDs(["login.test": Self.ownSession])
+        await unread.setListeners([Self.othersSession], on: 8718)
+        let byTheRecords = await makeController(runner: unread, store: bothRecords())
+            .open(site: site(), targetHost: "c4-15", persistedPort: 8718)
+        #expect(byTheRecords.message == Self.adopted)
+    }
+
+    /// What frees the port depends on whose own port it is. Each SSH site
+    /// has one (a hash of its host, 8762 for this site), and two sites stop
+    /// meeting on a port once the one that is not on its own port forgets
+    /// it. On this site's own port, that is the other site.
+    @Test func whatFreesThePortIsTheSiteThatIsNotOnItsOwnPortForgettingIt() async throws {
+        let own = try #require(site().preferredLocalPort)
+        #expect(own == 8762)
+        func open(listening: Set<Int>) async -> ClusterTunnelOpenOutcome {
+            let runner = ControllerStubRunner(busy: [own])
+            await runner.setMasterProcessIDs([
+                "login.test": Self.ownSession,
+                "someone@other.example.edu": Self.othersSession,
+            ])
+            await runner.setListeners(listening, on: own)
+            let store = MemoryForwardStore()
+            var others = othersForward()
+            others.localPort = own
+            store.records[Self.othersKey] = others
+            return await makeController(runner: runner, store: store)
+                .open(site: site(), targetHost: "c4-15", persistedPort: own)
+        }
+
+        // The other site's session is what listens: its `disconnect` closes
+        // the forward, and the sentence says so outright.
+        let proved = await open(listening: [Self.othersSession])
+        #expect(
+            proved.message
+                == "127.0.0.1:8762 is held by \(Self.othersListens). A SteerLab server "
+                + "answers through it" + Self.notAdopted + " " + Self.theOtherSiteForgetsThePort)
+        // The records are all that says so: the sentence says where it
+        // holds.
+        let recorded = await open(listening: [])
+        #expect(
+            recorded.message
+                == "127.0.0.1:8762 is held by \(Self.othersSaid). A SteerLab server answers "
+                + "through it" + Self.notAdopted
+                + " Where that forward is what holds the port, "
+                + Self.theOtherSiteForgetsThePort)
+    }
+
+    /// The process id is read from ssh's own answer, and the listeners from
+    /// `lsof`'s process lines.
+    @Test func theSessionsProcessIDIsReadFromItsAnswer() {
+        typealias Controller = SSHClusterTunnelController
+        #expect(Controller.masterProcessID(inAnswer: "Master running (pid=4242)\r\n") == 4242)
+        #expect(Controller.masterProcessID(inAnswer: "\nMaster running (pid=7)") == 7)
+        #expect(Controller.masterProcessID(inAnswer: "") == nil)
+        #expect(
+            Controller.masterProcessID(
+                inAnswer: "Control socket connect(/tmp/cm): No such file or directory") == nil)
+        #expect(Controller.lsofExecutablePath == "/usr/sbin/lsof")
+        #expect(
+            Controller.listenerArguments(port: 8718)
+                == ["-nP", "-iTCP:8718", "-sTCP:LISTEN", "-Fp"])
+    }
+
     /// This site's own record names the port as well. With its master alive
     /// the forward is this command line's as far as the records say, and it
     /// is adopted. With its master not alive the record is a leftover, and
-    /// the other site's stands.
+    /// the other site's stands. (By the records alone: `lsof` shows nothing
+    /// in this test. Where it shows what listens, that settles it.)
     @Test func thisSitesOwnLiveRecordOutranksAnotherSites() async {
         func both() -> MemoryForwardStore {
             let store = MemoryForwardStore()
@@ -1058,8 +1402,11 @@ struct ClusterTunnelControllerTests {
             .open(site: site(), targetHost: "c4-15", persistedPort: 8718)
         #expect(ours.observation == .up(localPort: 8718))
         #expect(ours.message == Self.adopted)
-        // One check, of this site's own master. The other's is not asked.
-        #expect(await alive.recordedRunCalls() == [Self.masterCheck("login.test")])
+        // What listens, and one check, of this site's own master. The
+        // other's is not asked.
+        #expect(
+            await alive.recordedRunCalls()
+                == [Self.listenerCheck, Self.masterCheck("login.test")])
 
         let leftover = ControllerStubRunner(busy: [8718])
         await leftover.setDeadMasters(["login.test"])
@@ -1069,7 +1416,7 @@ struct ClusterTunnelControllerTests {
         #expect(
             theirs.message
                 == "127.0.0.1:8718 is held by \(Self.othersSaid). A SteerLab server answers "
-                + "through it" + Self.notAdopted + Self.closeTheOther)
+                + "through it" + Self.notAdopted + Self.thisSiteForgetsThePort)
         #expect(await leftover.calls(containing: "cancel").isEmpty)
         #expect(await leftover.calls(containing: "forward").isEmpty)
         // This site's leftover record is not this step's to remove.
@@ -1112,7 +1459,9 @@ struct ClusterTunnelControllerTests {
 
         // A record of the app's through this site's own host is not another
         // site's, wherever it points, and beside one the port is not read as
-        // another site's. What answers is adopted, with no command run.
+        // another site's by the records. What answers is adopted. Alone, no
+        // command is run. Beside a record through another host, what listens
+        // is asked, and shows nothing here.
         for records in [
             [appForward(targetHost: "c4-11")],
             others + [appForward(targetHost: "c4-11")],
@@ -1122,7 +1471,10 @@ struct ClusterTunnelControllerTests {
                 runner: quiet, store: MemoryForwardStore(), appForwards: records
             ).open(site: site(), targetHost: "c4-15", persistedPort: 8718)
             #expect(same.message == Self.adopted, "\(records.count)")
-            #expect(await quiet.recordedRunCalls().isEmpty, "\(records.count)")
+            #expect(
+                await quiet.recordedRunCalls()
+                    == (records.count == 1 ? [] : [Self.listenerCheck]),
+                "\(records.count)")
         }
     }
 

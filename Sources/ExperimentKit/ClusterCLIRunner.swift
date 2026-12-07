@@ -2443,7 +2443,10 @@ public struct ClusterCLIRunner: Sendable {
             envelope.endpoint = ClusterSiteProfile.localhostBaseURL(port: port)
                 .absoluteString
         }
-        if !isUp { envelope.retryAfterSeconds = 15 }
+        // A port that another site's forward holds stays held however
+        // long a caller waits: the message says what frees it, and there is
+        // no interval.
+        if !isUp, !outcome.heldByAnotherSitesForward { envelope.retryAfterSeconds = 15 }
         if isUp, let answered = outcome.notThisSitesServer {
             // The forward is up, so the state stays `ready`. What answers
             // behind it is not this site's server, and the forward was left
@@ -2491,8 +2494,29 @@ public struct ClusterCLIRunner: Sendable {
             envelope.endpoint = ClusterSiteProfile.localhostBaseURL(port: port)
                 .absoluteString
         }
-        if state == .degraded { envelope.retryAfterSeconds = 15 }
+        // A forward that died is opened again by a repeat of `ensure`. A
+        // port that another site's forward holds (the one way an
+        // observation reads `conflicted`) stays held however long a caller
+        // waits, so it has no interval.
+        if case .stale = observation { envelope.retryAfterSeconds = 15 }
         return envelope
+    }
+
+    /// What `tunnel close` and `disconnect` say of a port that another
+    /// site's forward holds, where the cancel of this site's own forward
+    /// removed nothing: this site had no forward there to close. Nil for
+    /// every other observation.
+    ///
+    /// The cancel is still tried first. It names this site's exact forward
+    /// on this site's own SSH session, so it removes nothing of another
+    /// site's, and it closes this site's forward where the reading of whose
+    /// the port is was wrong.
+    private static func nothingOfThisSitesToClose(
+        _ observation: ClusterTunnelObservation
+    ) -> String? {
+        guard case .conflicted(let port, let reason) = observation else { return nil }
+        return "no forward of its own on 127.0.0.1:\(port) to close: the port is held "
+            + "by \(reason), and that forward was left as it is"
     }
 
     private func tunnelClose(
@@ -2514,6 +2538,13 @@ public struct ClusterCLIRunner: Sendable {
         if let closeError = await tunnel.close(
             site: site.profile, localPort: port, targetHost: targetHost ?? "localhost")
         {
+            if let nothing = Self.nothingOfThisSitesToClose(observation) {
+                var envelope = self.envelope(
+                    invocation, site: site, state: .ready,
+                    message: "\(site.displayName) has \(nothing)")
+                envelope.layers = [.init(layer: "tunnel", state: observation.summary)]
+                return envelope
+            }
             // A cancel that did not verifiably remove the listener is a
             // failure to report, never a success to log (§7.7): the live bug
             // was a "closed" claim over a forward that kept listening.
@@ -2570,6 +2601,16 @@ public struct ClusterCLIRunner: Sendable {
         // is the LAST thing to keep routing requests at.
         _ = try? repository.noteConnection(
             siteID: site.id, endpoint: nil, serverBuild: nil, now: now())
+        if closeError != nil, let nothing = Self.nothingOfThisSitesToClose(observation) {
+            // The port this site remembered is another site's forward's.
+            // Forgetting it is the whole of this disconnect, and the site's
+            // next forward opens on the site's own port.
+            return envelope(
+                invocation, site: site, state: .ready,
+                message: "cleared \(site.displayName)'s registered endpoint (the "
+                    + "Keychain token is untouched). The site had \(nothing)",
+                changed: true)
+        }
         if let closeError {
             var failure = self.envelope(
                 invocation, site: site, state: .degraded,

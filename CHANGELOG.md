@@ -76,11 +76,14 @@ migration that rewrites frozen bytes.
     the answer came with, and its repair where it names one. A 401 is
     unchanged. On the science and lens-library routes a 403 that names a
     code was already reported under the engine's own code, and still is.
-  - `lens-push` and `lens-status` on both clients: a 403 that names no code
-    is `lensLibraryRefused` (`refused`, exit 65) with the answer's own
-    sentence, as every other refusal with no code already was there. Before,
-    the Python client called it a token problem and the Mac reported a bare
-    failure (`verbFailed`).
+  - `lens-push` and `lens-status` on both clients: a 403 from a
+    lens-library route that names no code is `lensLibraryRefused`
+    (`refused`, exit 65) with the answer's own sentence, as every other
+    refusal with no code already was there. Before, the Python client called
+    it a token problem and the Mac reported a bare failure (`verbFailed`).
+    Both verbs ask the engine to describe itself first. A 403 to that
+    request is `runnerRefused` on the Python client, and on the Mac it is
+    still the bare failure.
 - **The Mac app says when its Keychain refuses a server token.** The app
   saved a token with the error dropped. Where the Keychain refused the
   write, the app answered "connected" on the token it held in memory, and
@@ -104,24 +107,44 @@ migration that rewrites frozen bytes.
   forward, the next reading asked through it with this site's token, and
   the other site's server was registered as this site's.
   - Before a listening port is read as this site's forward, the forward
-    records that name it are read. A port that another site's command-line
-    record names (with its SSH master alive, and not leading to this site's
-    server), or that only records of the Mac app's through another host
-    name, is `conflicted`, with whose forward it is. This site's own record
-    with its master alive still stands first. A site that is used alone runs
-    no added command.
+    records that name it are read, and where a record that is not this
+    site's names it, the process that listens (`lsof`). A forward SteerLab
+    opens is held by the SSH session for its host, and `ssh -O check` gives
+    that session's process id, so the record whose session listens is the
+    record of the forward that is there. That settles it where this site's
+    own leftover record and another site's both name the port with both
+    sessions alive. A port whose listener is another site's session (not
+    leading to this site's server), or the session of a record of the Mac
+    app's through another host, is `conflicted`, with whose forward it is.
+  - Where the process does not settle it, the records alone are read: a
+    port that another site's command-line record names (with its SSH master
+    alive, and not leading to this site's server), or that only records of
+    the Mac app's through another host name, one with its master alive, is
+    `conflicted`. This site's own record with its master alive stands first
+    there, and so does a record of the app's that leads to this site's
+    server. A site that is used alone runs no added command.
   - No endpoint is taken from such a port: `status` reads the server as
     `unreachable`, `controller adopt` verifies by the queue alone, and a
     `remote` verb given `--site` answers `siteNotConnected` (13).
   - Where a server answers through it, `ensure` and `connect` answer
     `failed` (70, `tunnelOpenFailed`) and `tunnel open` answers `degraded`
     (13), with where that forward points, where this site's server is, and
-    what frees the port: `cluster tunnel close` for the other site, or
-    Disconnect in the Mac app. The forward is left as it is.
-  - Not settled by this: while one site's forward holds a port that two
-    sites remember, the other is not opened on another port. A listener
+    what frees the port: `cluster disconnect` for the site that is not on
+    its own port (each SSH site has one, a hash of its host), or Disconnect
+    in the Mac app. The forward is left as it is. `tunnel open` and `tunnel
+    status` give no `retryAfterSeconds` for such a port, since waiting
+    changes nothing.
+  - `cluster tunnel close` and `cluster disconnect` for a site whose
+    remembered port another site's forward holds answer `ready`: the site
+    has no forward of its own there, and the answer says whose forward
+    holds the port. `disconnect` clears the registered endpoint as before.
+  - Not settled by this: the site's own forward is not opened on another
+    port in the same invocation, and two sites whose own ports are the same
+    cannot be connected at once. Where the process that listens cannot be
+    read, this site's own leftover record with its master alive still stands
+    first, and the other site's server can then still be adopted. A listener
     that no SteerLab record names is still adopted where a SteerLab server
-    answers through it.
+    answers through it. None of this was run against a real SSH session.
 
 ## [0.9.25] — 2026-12-06
 

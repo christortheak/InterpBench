@@ -32,6 +32,11 @@ public struct ClusterTunnelOpenOutcome: Sendable, Equatable {
     /// forward that is up, and a caller that reports the forward alone says
     /// this beside it.
     public var notThisSitesServer: String?
+    /// The port is held by another site's command-line forward, a server
+    /// answers through it, and the forward was not adopted. Waiting changes
+    /// nothing, and the message says what frees the port. False for every
+    /// other outcome.
+    public var heldByAnotherSitesForward: Bool
 
     /// What the Mac app's own forward record says of a listener that did not
     /// answer as a SteerLab server, and that no command-line record names.
@@ -87,7 +92,7 @@ public struct ClusterTunnelOpenOutcome: Sendable, Equatable {
         observation: ClusterTunnelObservation, message: String,
         forwardIdentity: String? = nil, changed: Bool = false,
         commandExitCode: Int32? = nil, appForward: AppForward? = nil,
-        notThisSitesServer: String? = nil
+        notThisSitesServer: String? = nil, heldByAnotherSitesForward: Bool = false
     ) {
         self.observation = observation
         self.message = message
@@ -96,6 +101,7 @@ public struct ClusterTunnelOpenOutcome: Sendable, Equatable {
         self.commandExitCode = commandExitCode
         self.appForward = appForward
         self.notThisSitesServer = notThisSitesServer
+        self.heldByAnotherSitesForward = heldByAnotherSitesForward
     }
 }
 
@@ -323,21 +329,24 @@ public struct SSHClusterTunnelController: ClusterTunnelControlling {
     public func observe(
         site: ClusterSiteProfile, persistedPort: Int?, targetHost: String?
     ) async -> ClusterTunnelObservation {
-        var masters: [String: Bool] = [:]
+        var masters: [String: Master] = [:]
         return await examine(
             site: site, persistedPort: persistedPort, targetHost: targetHost,
             known: &masters
         ).observation
     }
 
-    /// A forward that holds this site's remembered port and that the records
-    /// say is another site's.
+    /// A forward that holds this site's remembered port and that is another
+    /// site's.
     private enum ForeignHolder: Equatable {
-        /// Another site's command-line record names the port, the SSH master
-        /// for its host is alive, and it does not lead to this site's server.
-        case anotherSite(ClusterTunnel.ForwardRecord)
-        /// Every record of the Mac app's that names the port goes through
-        /// another site's host, and this is the first whose master is alive.
+        /// Another site's command-line record names the port, and it does
+        /// not lead to this site's server. `listens` is whether the SSH
+        /// session for its host is the process that listens on the port.
+        /// Where that is not known, the session is alive, and the records
+        /// are all that says whose the forward is.
+        case anotherSite(ClusterTunnel.ForwardRecord, listens: Bool)
+        /// A record of the Mac app's names the port and goes through
+        /// another site's host.
         case app(ClusterTunnel.ForwardRecord)
     }
 
@@ -353,54 +362,127 @@ public struct SSHClusterTunnelController: ClusterTunnelControlling {
             && (targetHost == nil || forward.targetHost == targetHost)
     }
 
-    /// The forward on `port` where the records say that it is another
-    /// site's, or nil.
+    /// The forward on `port` where it is another site's, or nil.
     ///
     /// A listening port says nothing about where it leads, and two SSH sites
     /// that take turns can come to remember the same local port: the second
     /// opens its forward on the port the first one's closed forward left
     /// free. A SteerLab server answers through such a forward, and it is the
     /// other site's. So before the port is read as this site's forward, the
-    /// records that name it are read.
+    /// records that name it are read, and then the process that listens.
     ///
-    /// - No other site's command-line record names the port, and no record
-    ///   of the app's that goes through another host does: nil, with no
-    ///   command run. This is every site that is used alone.
+    /// No other site's command-line record names the port, and no record of
+    /// the app's that goes through another host does: nil, with no command
+    /// run. This is every site that is used alone.
+    ///
+    /// Otherwise, first by the process that listens (`listeners`). A forward
+    /// that SteerLab opens is held by the SSH session for its host, and `ssh
+    /// -O check` gives that session's process id. So a record whose session
+    /// is a process that listens on the port is the record of the forward
+    /// there. Nothing clears a record when its forward goes, so two records
+    /// can name one port with both sessions alive (this site's own, left
+    /// from an earlier forward, and the other site's, whose forward took the
+    /// port since), and only the process tells them apart. In order:
+    ///
+    /// 1. This site's own record, whose session listens: nil.
+    /// 2. A record of the app's that leads to this site's server, whose
+    ///    session listens: nil. That forward is one to adopt.
+    /// 3. Another site's record, whose session listens: that forward, unless
+    ///    it leads to this site's server (a second profile of one server).
+    /// 4. A record of the app's through another host, whose session
+    ///    listens: that forward.
+    ///
+    /// Where no record's session is known to listen (`lsof` showed nothing,
+    /// a session's answer gave no process id, or what listens is none of
+    /// them), the records alone are read (`foreignHolderByTheRecords`).
+    ///
+    /// The commands are `lsof`, once, and `ssh -O check`, once for each
+    /// host. Both read this Mac and make no connection.
+    private func foreignHolder(
+        site: ClusterSiteProfile, port: Int, targetHost: String?,
+        known: inout [String: Master]
+    ) async -> ForeignHolder? {
+        guard case .ssh(let host, _, _, _) = site.transport else { return nil }
+        let siteHost = Self.named(host).lowercased()
+        let identity = site.registryIdentity
+        let others = forwards.allRecords()
+            .filter { $0.key != identity && $0.value.localPort == port }
+            .sorted { $0.key < $1.key }
+            .map(\.value)
+        let apps = appForwards.appForwards().filter { $0.localPort == port }
+        let appsElsewhere = apps.filter { Self.named($0.host).lowercased() != siteHost }
+        guard !others.isEmpty || !appsElsewhere.isEmpty else { return nil }
+        let own = identity.flatMap { forwards.record(forSite: $0) }
+            .flatMap { $0.localPort == port ? $0 : nil }
+
+        let listening = await listeners(port: port)
+        if !listening.isEmpty {
+            if let own, await listens(own.host, among: listening, known: &known) {
+                return nil
+            }
+            for record in apps
+            where Self.leadsHere(record, site: site, targetHost: targetHost) {
+                if await listens(record.host, among: listening, known: &known) {
+                    return nil
+                }
+            }
+            for other in others {
+                if await listens(other.host, among: listening, known: &known) {
+                    return Self.leadsHere(other, site: site, targetHost: targetHost)
+                        ? nil : .anotherSite(other, listens: true)
+                }
+            }
+            for record in appsElsewhere {
+                if await listens(record.host, among: listening, known: &known) {
+                    return .app(record)
+                }
+            }
+        }
+        // The records alone read a record of the app's as another site's
+        // only where every one that names the port goes through another
+        // host, as they did before the process was asked.
+        return await foreignHolderByTheRecords(
+            site: site, port: port, targetHost: targetHost, own: own,
+            othersName: !others.isEmpty, apps: apps,
+            appsElsewhere: appsElsewhere.count == apps.count ? appsElsewhere : [],
+            known: &known)
+    }
+
+    /// The same question by the records alone, where the process that
+    /// listens did not settle it.
+    ///
     /// - This site's own record names the port and its SSH master is alive:
     ///   nil. The forward is this command line's as far as the records say.
     /// - Another site's command-line record names it, with its master
     ///   alive, and does not lead to this site's server: that forward.
+    ///   Unless a record of the app's names the port, leads to this site's
+    ///   server, and has its master alive. The other site's record can be a
+    ///   leftover whose master is alive again, while what listens is the
+    ///   app's forward for this site, which is one to adopt.
     /// - Otherwise, every record of the app's that names the port goes
     ///   through another host, and one of them has its master alive: that
     ///   forward. A record of the app's through this site's own host is not
     ///   one of these, wherever it points: what answers through it is
     ///   adopted, as before.
-    ///
-    /// The only commands are `ssh -O check`, once for each host.
-    private func foreignHolder(
+    private func foreignHolderByTheRecords(
         site: ClusterSiteProfile, port: Int, targetHost: String?,
-        known: inout [String: Bool]
+        own: ClusterTunnel.ForwardRecord?, othersName: Bool,
+        apps: [ClusterTunnel.ForwardRecord],
+        appsElsewhere: [ClusterTunnel.ForwardRecord], known: inout [String: Master]
     ) async -> ForeignHolder? {
-        guard case .ssh(let host, _, _, _) = site.transport else { return nil }
-        let siteHost = Self.named(host).lowercased()
-        let identity = site.registryIdentity
-        let othersName = forwards.allRecords()
-            .contains { $0.key != identity && $0.value.localPort == port }
-        let apps = appForwards.appForwards().filter { $0.localPort == port }
-        let appsElsewhere = apps.allSatisfy {
-            Self.named($0.host).lowercased() != siteHost
-        } ? apps : []
         guard othersName || !appsElsewhere.isEmpty else { return nil }
-        if let identity, let own = forwards.record(forSite: identity),
-            own.localPort == port, await masterIsAlive(host: own.host, known: &known)
-        {
-            return nil
-        }
+        if let own, await masterIsAlive(host: own.host, known: &known) { return nil }
         if let other = await anotherSitesForward(site: site, port: port, known: &known),
             other.masterIsAlive
         {
-            return Self.leadsHere(other.record, site: site, targetHost: targetHost)
-                ? nil : .anotherSite(other.record)
+            if Self.leadsHere(other.record, site: site, targetHost: targetHost) {
+                return nil
+            }
+            for record in apps
+            where Self.leadsHere(record, site: site, targetHost: targetHost) {
+                if await masterIsAlive(host: record.host, known: &known) { return nil }
+            }
+            return .anotherSite(other.record, listens: false)
         }
         for record in appsElsewhere {
             if await masterIsAlive(host: record.host, known: &known) {
@@ -410,13 +492,47 @@ public struct SSHClusterTunnelController: ClusterTunnelControlling {
         return nil
     }
 
+    /// The processes that listen on `port` on this Mac, by process id:
+    /// `lsof`, which reads this Mac's own table and makes no connection.
+    /// Empty where it cannot be run or shows none (it does not show a
+    /// listener of another account's).
+    private func listeners(port: Int) async -> Set<Int> {
+        let result = await runner.run(
+            Self.lsofExecutablePath, arguments: Self.listenerArguments(port: port))
+        guard result.exitCode == 0 else { return [] }
+        return Set(
+            result.standardOutput.split(whereSeparator: \.isNewline).compactMap {
+                $0.first == "p" ? Int($0.dropFirst()) : nil
+            })
+    }
+
+    static let lsofExecutablePath = "/usr/sbin/lsof"
+
+    /// `lsof` for what listens on a TCP port: one `p<process id>` line for
+    /// each process (`-Fp`), with no name lookups (`-nP`).
+    static func listenerArguments(port: Int) -> [String] {
+        ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-Fp"]
+    }
+
+    /// Whether the SSH session for `host` is one of the processes that
+    /// listen on the port (`listening`). False where the session is not
+    /// alive, or its answer gave no process id.
+    private func listens(
+        _ host: String, among listening: Set<Int>, known: inout [String: Master]
+    ) async -> Bool {
+        guard let processID = await master(host: host, known: &known).processID
+        else { return false }
+        return listening.contains(processID)
+    }
+
     /// What an observation says of such a forward.
     private static func said(_ holder: ForeignHolder) -> String {
         switch holder {
-        case .anotherSite(let record):
+        case .anotherSite(let record, let listens):
             "another site's forward: this command line's forward to "
                 + "\(record.targetHost):\(record.remotePort) through "
-                + "\(named(record.host)), whose SSH session is alive"
+                + "\(named(record.host)), whose SSH session is "
+                + (listens ? "what listens on the port" : "alive")
         case .app(let record):
             "the Mac app's forward, which serves another site: it points at "
                 + "\(record.targetHost):\(record.remotePort) through \(named(record.host))"
@@ -442,12 +558,13 @@ public struct SSHClusterTunnelController: ClusterTunnelControlling {
             + "this site's server is at \(here). The forward was not adopted for this "
             + "site, and was left as it is."
         switch holder {
-        case .anotherSite:
+        case .anotherSite(_, let listens):
             return ClusterTunnelOpenOutcome(
                 observation: .conflicted(localPort: port, reason: message),
-                message: message + " `steerlab-cli cluster tunnel close` for the site "
-                    + "that forward serves closes it and frees the port, and a repeat "
-                    + "then opens this site's own forward.")
+                message: message
+                    + whatFreesThePort(
+                        isThisSitesOwn: site.preferredLocalPort == port, listens: listens),
+                heldByAnotherSitesForward: true)
         case .app:
             return ClusterTunnelOpenOutcome(
                 observation: .conflicted(localPort: port, reason: message),
@@ -455,12 +572,39 @@ public struct SSHClusterTunnelController: ClusterTunnelControlling {
         }
     }
 
-    /// The observation, and the forward that holds the port where the
-    /// records say it is another site's. `known` is the answers to `ssh -O
-    /// check` so far, which `open` goes on using.
+    /// What frees a port that another site's command-line forward holds:
+    /// the end of `notAdopted`'s message.
+    ///
+    /// Each SSH site has a port of its own (`preferredLocalPort`, a hash of
+    /// its host), and comes to remember another only by opening its forward
+    /// on one. Two sites stop meeting on a port once the one that is not on
+    /// its own port forgets it, and `cluster disconnect` is the verb that
+    /// clears the port a site remembers. `cluster tunnel close` alone leaves
+    /// it remembered, and the two would change places.
+    ///
+    /// - The port is not this site's own: this site forgets it. Nothing is
+    ///   done to the other forward.
+    /// - The port is this site's own: the other site forgets it, which
+    ///   closes its forward. Where the records are all that says the forward
+    ///   is that site's (`listens` false), the sentence says so.
+    private static func whatFreesThePort(isThisSitesOwn: Bool, listens: Bool) -> String {
+        guard isThisSitesOwn else {
+            return " `steerlab-cli cluster disconnect` for this site clears the port it "
+                + "remembers, and a repeat then opens this site's own forward on "
+                + "another port. The other forward stays as it is."
+        }
+        return (listens ? " " : " Where that forward is what holds the port, ")
+            + "`steerlab-cli cluster disconnect` for the site that forward serves closes "
+            + "it and clears the port that site remembers, and a repeat then opens this "
+            + "site's own forward."
+    }
+
+    /// The observation, and the forward that holds the port where it is
+    /// another site's. `known` is the answers to `ssh -O check` so far, which
+    /// `open` goes on using.
     private func examine(
         site: ClusterSiteProfile, persistedPort: Int?, targetHost: String?,
-        known: inout [String: Bool]
+        known: inout [String: Master]
     ) async -> (observation: ClusterTunnelObservation, holder: ForeignHolder?) {
         guard site.isSSHTransport else { return (.notApplicable, nil) }
         guard let persistedPort else { return (.absent, nil) }
@@ -492,9 +636,10 @@ public struct SSHClusterTunnelController: ClusterTunnelControlling {
                 nil
             )
         }
-        // A forward that the records say is another site's is not read as
-        // this site's: no endpoint is derived from it, so nothing is asked
-        // through it with this site's token, and `open` does not adopt it.
+        // A forward that is another site's, by the process that listens
+        // or by the records, is not read as this site's: no endpoint is
+        // derived from it, so nothing is asked through it with this site's
+        // token, and `open` does not adopt it.
         if let holder = await foreignHolder(
             site: site, port: persistedPort, targetHost: targetHost, known: &known)
         {
@@ -537,25 +682,48 @@ public struct SSHClusterTunnelController: ClusterTunnelControlling {
             ?? "an answer that is not this site's server"
     }
 
-    /// Whether the SSH master for `host` is alive: `ssh -O check`, which asks
-    /// the control socket on this Mac and makes no connection. The app's
-    /// tunnel asks the same question the same way.
-    private func masterIsAlive(host: String) async -> Bool {
-        let host = host.trimmingCharacters(in: .whitespacesAndNewlines)
+    /// What `ssh -O check` said of the SSH master for a host: whether it is
+    /// alive, and its process id where the answer gave one.
+    private struct Master: Equatable {
+        var alive: Bool
+        var processID: Int?
+    }
+
+    /// The SSH master for `host`: `ssh -O check`, which asks the control
+    /// socket on this Mac and makes no connection. The app's tunnel asks
+    /// whether its master is alive the same way.
+    private func master(host: String) async -> Master {
         let result = await runner.run(
             ClusterTunnel.sshExecutablePath,
             arguments: ClusterTunnel.controlOptions + ["-O", "check", host])
-        return result.exitCode == 0
+        guard result.exitCode == 0 else { return Master(alive: false, processID: nil) }
+        return Master(
+            alive: true,
+            processID: Self.masterProcessID(
+                inAnswer: result.standardError + "\n" + result.standardOutput))
     }
 
-    /// The same question, asked once for each host in one `open`, however
-    /// many records name the host. `known` is what has been answered so far.
-    private func masterIsAlive(host: String, known: inout [String: Bool]) async -> Bool {
+    /// The process id in ssh's answer to `-O check`, which is "Master
+    /// running (pid=1234)". Nil where the answer does not have that form.
+    static func masterProcessID(inAnswer answer: String) -> Int? {
+        guard let found = answer.range(of: #"pid=[0-9]+"#, options: .regularExpression)
+        else { return nil }
+        return Int(answer[found].dropFirst("pid=".count))
+    }
+
+    /// The same, asked once for each host in one `open`, however many
+    /// records name the host. `known` is what has been answered so far.
+    private func master(host: String, known: inout [String: Master]) async -> Master {
         let host = host.trimmingCharacters(in: .whitespacesAndNewlines)
         if let answered = known[host] { return answered }
-        let alive = await masterIsAlive(host: host)
-        known[host] = alive
-        return alive
+        let answer = await master(host: host)
+        known[host] = answer
+        return answer
+    }
+
+    /// Whether the SSH master for `host` is alive.
+    private func masterIsAlive(host: String, known: inout [String: Master]) async -> Bool {
+        await master(host: host, known: &known).alive
     }
 
     /// Another site's command-line record that names `port`, and whether the
@@ -567,7 +735,7 @@ public struct SSHClusterTunnelController: ClusterTunnelControlling {
     /// likelier holder of the port. One whose master is not alive cannot be
     /// what listens. Of several, one whose master is alive is given first.
     private func anotherSitesForward(
-        site: ClusterSiteProfile, port: Int, known: inout [String: Bool]
+        site: ClusterSiteProfile, port: Int, known: inout [String: Master]
     ) async -> (record: ClusterTunnel.ForwardRecord, masterIsAlive: Bool)? {
         let identity = site.registryIdentity
         let others = forwards.allRecords()
@@ -593,7 +761,7 @@ public struct SSHClusterTunnelController: ClusterTunnelControlling {
     /// listener better.) The check is the only command this runs, once for
     /// each host.
     private func believedAppForwards(
-        port: Int, known: inout [String: Bool]
+        port: Int, known: inout [String: Master]
     ) async -> [ClusterTunnel.ForwardRecord] {
         var believed: [ClusterTunnel.ForwardRecord] = []
         for record in appForwards.appForwards() where record.localPort == port {
@@ -619,7 +787,7 @@ public struct SSHClusterTunnelController: ClusterTunnelControlling {
     /// no case is the forward cancelled or another opened over it.
     private func appForwardOutcome(
         site: ClusterSiteProfile, targetHost: String, port: Int,
-        probe: ClusterEndpointProbeResult, known: inout [String: Bool]
+        probe: ClusterEndpointProbeResult, known: inout [String: Master]
     ) async -> ClusterTunnelOpenOutcome? {
         guard case .ssh(let host, _, let remotePort, _) = site.transport else { return nil }
         let held = await believedAppForwards(port: port, known: &known)
@@ -677,7 +845,7 @@ public struct SSHClusterTunnelController: ClusterTunnelControlling {
         if let persistedPort {
             // The answers to `ssh -O check` are kept for the whole of this
             // open, so a host is asked once however often it is named.
-            var masters: [String: Bool] = [:]
+            var masters: [String: Master] = [:]
             let (observation, holder) = await examine(
                 site: site, persistedPort: persistedPort, targetHost: targetHost,
                 known: &masters)

@@ -128,6 +128,8 @@ private final class FakeCLITunnel: ClusterTunnelControlling, @unchecked Sendable
     private(set) var closeCount = 0
     /// What `open` answers when the forward cannot be opened. Nil: it opens.
     var cannotOpen: ClusterTunnelOpenOutcome?
+    /// What `close` answers when the listener is still there. Nil: it closes.
+    var cannotClose: String?
 
     init(observation: ClusterTunnelObservation = .absent) {
         self.observation = observation
@@ -153,6 +155,7 @@ private final class FakeCLITunnel: ClusterTunnelControlling, @unchecked Sendable
         site: ClusterSiteProfile, localPort: Int, targetHost: String
     ) async -> String? {
         closeCount += 1
+        if let cannotClose { return cannotClose }
         observation = .absent
         return nil
     }
@@ -2414,12 +2417,12 @@ struct ClusterCLIRunnerTests {
         let message = "127.0.0.1:8712 is held by \(others). A SteerLab server answers "
             + "through it, and this site's server is at c4-12:8080 through login.test. "
             + "The forward was not adopted for this site, and was left as it is."
-        let close = " `steerlab-cli cluster tunnel close` for the site that forward serves "
-            + "closes it and frees the port, and a repeat then opens this site's own "
-            + "forward."
+        let close = " `steerlab-cli cluster disconnect` for this site clears the port it "
+            + "remembers, and a repeat then opens this site's own forward on another "
+            + "port. The other forward stays as it is."
         harness.tunnel.cannotOpen = ClusterTunnelOpenOutcome(
             observation: .conflicted(localPort: 8712, reason: message),
-            message: message + close)
+            message: message + close, heldByAnotherSitesForward: true)
         let connected = await harness.runner.run(invocation(harness, .connect))
         try expectFailedStep(
             connected, harness, step: "tunnelOpen", code: "tunnelOpenFailed",
@@ -2431,6 +2434,93 @@ struct ClusterCLIRunnerTests {
                 + "again. A repeat before the cause is corrected fails the same way.")
         // Nothing was registered, and the token the Keychain holds is as it was.
         #expect(try harness.repository.site(id: "test-cluster")?.lastEndpoint == nil)
+
+        // `tunnel open` and `tunnel status` say the same of the port, with
+        // no interval: the port stays held however long a caller waits.
+        let opened = await harness.runner.run(invocation(harness, .tunnelOpen))
+        #expect(opened.exitCode == 13)
+        #expect(opened.envelope.state == ClusterLifecycleState.degraded.rawValue)
+        #expect(opened.envelope.message == message + close)
+        #expect(opened.envelope.retryAfterSeconds == nil)
+        let read = await harness.runner.run(invocation(harness, .tunnelStatus))
+        #expect(read.exitCode == 13)
+        #expect(read.envelope.message == "tunnel: conflicted (8712: \(others))")
+        #expect(read.envelope.retryAfterSeconds == nil)
+        // Any other forward that could not be opened keeps its interval.
+        harness.tunnel.cannotOpen = ClusterTunnelOpenOutcome(
+            observation: .conflicted(localPort: 8712, reason: "no free local port"),
+            message: "no free local port")
+        let other = await harness.runner.run(invocation(harness, .tunnelOpen))
+        #expect(other.exitCode == 13)
+        #expect(other.envelope.retryAfterSeconds == 15)
+    }
+
+    /// `tunnel close` and `disconnect` for a site whose remembered port
+    /// another site's forward holds. The cancel names this site's own
+    /// forward, so it removes nothing, and the answer used to be "was not
+    /// removed", `degraded`, with an interval, and no word of whose the
+    /// forward is. The site has no forward of its own there: that is the
+    /// answer, and `disconnect` clears the port the site remembers.
+    @Test func aPortAnotherSitesForwardHoldsLeavesNothingOfThisSitesToClose() async throws {
+        let others = "another site's forward: this command line's forward to node7:8080 "
+            + "through other.example.edu, whose SSH session is what listens on the port"
+        let nothing = "no forward of its own on 127.0.0.1:8712 to close: the port is held "
+            + "by \(others), and that forward was left as it is"
+        let notRemoved = "the forward on 127.0.0.1:8712 was not removed: ssh -O cancel "
+            + "exited 255"
+        func held(_ name: String) async throws -> Harness {
+            let harness = try makeHarness(
+                name, storedToken: Self.secretToken,
+                tunnel: .conflicted(localPort: 8712, reason: others))
+            await scriptHealthySite(harness)
+            try seedControllerJob(harness)
+            harness.tunnel.cannotClose = notRemoved
+            return harness
+        }
+
+        let closing = try await held("close-held-by-another-site")
+        let closed = await closing.runner.run(invocation(closing, .tunnelClose))
+        #expect(closed.exitCode == 0)
+        #expect(closed.envelope.state == ClusterLifecycleState.ready.rawValue)
+        #expect(closed.envelope.message == "Test Cluster has \(nothing)")
+        #expect(!closed.envelope.changed)
+        #expect(closed.envelope.retryAfterSeconds == nil)
+        #expect(
+            closed.envelope.layers?.first { $0.layer == "tunnel" }?.state
+                == "conflicted (8712: \(others))")
+        // The cancel was still tried: it names this site's own forward.
+        #expect(closing.tunnel.closeCount == 1)
+
+        let leaving = try await held("disconnect-held-by-another-site")
+        _ = try leaving.repository.noteConnection(
+            siteID: "test-cluster", endpoint: "http://127.0.0.1:8712",
+            serverBuild: "steerlab-server 0.1.0", now: Date(timeIntervalSince1970: 950))
+        let left = await leaving.runner.run(invocation(leaving, .disconnect))
+        #expect(left.exitCode == 0)
+        #expect(left.envelope.state == ClusterLifecycleState.ready.rawValue)
+        #expect(
+            left.envelope.message
+                == "cleared Test Cluster's registered endpoint (the Keychain token is "
+                + "untouched). The site had \(nothing)")
+        #expect(left.envelope.changed)
+        #expect(left.envelope.retryAfterSeconds == nil)
+        #expect(try leaving.repository.site(id: "test-cluster")?.lastEndpoint == nil)
+
+        // A forward of this site's own that the cancel did not remove is
+        // the failure it was, for both verbs.
+        for verb in [ClusterCLIVerb.tunnelClose, .disconnect] {
+            let own = try makeHarness(
+                "own-forward-not-removed-\(verb == .disconnect ? "disconnect" : "close")",
+                storedToken: Self.secretToken,
+                tunnel: .up(localPort: 8712))
+            await scriptHealthySite(own)
+            try seedControllerJob(own)
+            own.tunnel.cannotClose = notRemoved
+            let failed = await own.runner.run(invocation(own, verb))
+            #expect(failed.exitCode == 13, "\(verb)")
+            #expect(failed.envelope.message.hasSuffix(notRemoved), "\(verb)")
+            #expect(failed.envelope.retryAfterSeconds == 15, "\(verb)")
+        }
     }
 
     /// `cluster tunnel open` for a forward it left as it is, because what
