@@ -12,162 +12,6 @@ migration that rewrites frozen bytes.
 
 ## [Unreleased]
 
-- **The Mac app's connection menu says what the engine on this Mac is doing,
-  and can stop it.** A researcher started the Python engine on this Mac from
-  the app. The toolbar read "Connected", the menu under it still offered
-  "Connect", and nothing in the menu stopped the engine.
-  - **Stop appears for an engine the setup started.** Choosing This Mac,
-    full capabilities starts the engine from its setup sheet, and until now
-    the connection menu only knew about an engine started from its own Start
-    item or found running when the app opened. It read "not running" beside
-    a live engine and offered Start. The menu now picks the engine up as
-    soon as its setup settles, by the same identity checks it uses at launch,
-    and offers Stop the Engine on This Mac. The setup sheet has a Stop Engine
-    button too, beside Restart Engine. A look taken while an engine is still
-    starting, before it listens on its port, no longer removes the file that
-    lets Stop find it. Where the process that file names is alive and its
-    port answers, and it is not this workspace's engine (another program, or
-    a SteerLab server of another workspace), the menu says so, where it used
-    to read "not running". Otherwise a port held by another program still
-    reads "not running" until Start is pressed.
-  - **A connected server offers Reconnect.** For a server reached by its
-    address, which the engine on this Mac is, the menu's connect item now
-    reads Reconnect once the server has answered. It asks the server for its
-    capabilities, models, and agents again. An SSH site is unchanged: it
-    offers Disconnect while its tunnel is open.
-  - **Stopping the engine ends the connection to it.** The toolbar used to go
-    on reading "Connected" to an engine that had been stopped, because
-    nothing asks a server reached by its address whether it is still there.
-    It now reads "Not Connected", the menu says the engine is stopped, and
-    the app stays on the engine so that starting it again reconnects. That
-    holds for an entry saved as `localhost` as much as one saved as
-    `127.0.0.1`. The same happens when an engine this app started or picked
-    up ends on its own, a crash or a stop from Terminal: the menu notices
-    within a few seconds, where it used to show a running engine and a Stop
-    item until the app was reopened. An engine the app never picked up is
-    not watched.
-  - **Restart Engine reconnects.** After a restart from the setup sheet the
-    app connects to the new engine without a second click.
-  - **Start looks before it starts.** With the menu reading "not running",
-    Start was pressed against the engine that was already up, and the answer
-    was a failed start: the port was in use. Start now picks up an engine
-    that is already running for the workspace and starts nothing. It then
-    connects to it, unless the app is on another site: that site stays the
-    active one, and the status says to pick the engine in the Site menu.
-  - **A status line is short, and the whole sentence can be read.** A menu
-    cuts a wide line in the middle, so a long status showed its first words,
-    an ellipsis, and its last, with no way to read the rest. Each status line
-    now says what it describes (`Connection:`, `Engine:`, `Setup:`) and
-    keeps as many of the sentence's leading clauses as fit, or is cut at a
-    word, marked `…` when there is more. The whole sentence is the line's
-    hover text, and the engine sheet shows the engine process's sentence in
-    full.
-  - **The engine's log is one click away.** A status that said "details in
-    the Activity pane" did not say that only some sections show that pane.
-    The menu has Show the Engine's Log, which opens the Compute section, and
-    the sentences that report how the engine ended name that section. The log
-    holds what an engine printed since this app started it. An engine that
-    was already running when the app opened has printed nothing here.
-  - **One section when the engine is the connection.** Connected to the
-    engine on this Mac, the menu had a section named for the entry's address
-    ("localhost") and another named This Mac, full capabilities, and nothing
-    said they were one engine. They are now one section under the second
-    name, when the entry is the engine these controls manage, at its port.
-    Connected to another machine, or to another server on this Mac, the menu
-    keeps the two.
-  - The engine's saved entry is named "Python engine on this Mac" whichever
-    way it came up. An entry an earlier build saved under another name keeps
-    it.
-- **An analysis and an export read the same newest run when two runs were
-  made in one millisecond.** A run folder is named
-  `<stamp>-exp-<study>-run`, and the writer adds `-2`, `-3`, and so on when
-  that name is taken in the same millisecond. With no run named, the Python
-  engine's `experiment analyze` admitted only the plain name, `results
-  export` and the Mac admitted the numbered names too, and every reader
-  sorted the names as text, which puts `-run-10` below `-run-2`. So for two
-  completed runs of one study made in one millisecond, the analysis read the
-  first and the export read the second, and the two gave different results.
-  One rule now says which folder names are a study's runs and orders them,
-  on both engines: newest by stamp, then by the number as a number, with the
-  plain name counting as 1.
-  - The rule answers for `experiment analyze`, `experiment evaluate`, and
-    `experiment rescore-style` with no `--run`, for `results export`,
-    `results report`, and `results check-choices`, for the Mac app's results
-    list (whose first run the page selects, exports, and hands to the paired
-    judge), and for the folder a Mac task reports after writing one.
-  - A folder whose own files name another study is not read for this one.
-    The export and the Mac already checked that. The Python engine's
-    analysis did not, so a run of a study named `warm-exp-tone` could be
-    analyzed as a run of `tone`.
-  - As before: with no completed run, an analysis reads the newest run that
-    holds records (on the Mac, records and a report) and says so, and an
-    export refuses, naming the `--run` command where a run wrote its report
-    and is not completed. Also as before, the Mac
-    reads a run folder only when its `experiment.json` names the study, and
-    the Python engine also reads one whose files name no study.
-  - Reading earlier work: an analysis records the run it read as
-    `sourceRun`. An analysis made by the Python engine with no source named,
-    of a study that has a numbered run folder, read the newest completed
-    run with a plain name and never a numbered one. Compare its `sourceRun`
-    with the run the export names.
-  - A stamp is compared as its time, whichever engine wrote it. The two
-    engines spell the stamp differently (`20261004T…` on the Python engine,
-    `2026-10-04T…Z` on the Mac), and it was compared as text, so in a
-    workspace that holds runs of one study from both engines every
-    Python-engine run stood above every Mac run of the same year: a
-    Python-engine run from January read as newer than a Mac run from
-    December. Both spellings are now read as the UTC time they say. No
-    folder is renamed, and a workspace whose runs were all named by one
-    engine is ordered as it was. The Mac app's results list orders every stage's
-    folders the same way.
-  - Reading earlier work in a workspace with runs from both engines: an
-    analysis or an export made with no run named may have read a
-    Python-engine run where a Mac run was newer. An analysis records the run
-    it read as `sourceRun`, and an export names its run.
-  - Not changed: other pickers of a newest folder still order the names as
-    text, among them the newest analysis, evaluation, validation, or sweep
-    of a study, a split job's merged runs, extraction artifacts, promoted
-    agents, the Home checklist's newest completed run, and the server's run
-    catalog.
-- **A record of a raw-completion turn says `on` or `off` for thinking,
-  never a level.** An agent may use raw completion, which bypasses the
-  model's chat template. All a raw completion can say about thinking is a
-  switch appended to the text (` /think` or ` /no_think`), so an agent that
-  declares `low` and one that declares `high` send the model the same
-  input. Their records still said `low` and `high`: the stamp was read by
-  the chat template's rule whatever the mode. The stamp now follows the
-  renderer the turn went through. In raw completion it is `on`, or `off`
-  for an agent with thinking off and for a model with no thinking switch.
-  Through the chat template it is what it was.
-  - This is `agentReasoningEffort` on a study record, `reasoningEffort` on a
-    panel turn, on the chat route's answer, and on its last stream event,
-    and so `sampling.reasoningEffort` in a playground transcript. A chat
-    request that names a prompt mode of its own is stamped by the mode the
-    request used.
-  - `experiment verify` says so before the run, on both command lines
-    (advisory `agentLevelRunsAsOn`): "this agent uses raw completion, which
-    can only switch thinking on or off, so its level high runs as on, and
-    its records say on." It names the arm, or the panel seat. It is an
-    advisory, and the study runs.
-  - The level the agent declares is not lost. It stays in the agent file,
-    which a study record names by path and hash.
-  - Reading earlier records: a study record whose `promptMode` is
-    `rawCompletion` and whose `agentReasoningEffort` is `low`, `medium`,
-    `high`, or `xhigh` ran as `on`. Arms that differ only in that level,
-    under raw completion, received the same input, and a difference between
-    them is not an effect of the level.
-  - Not changed: a panel turn played as thinking never records `off`. Where
-    the model has no thinking switch to carry it, the turn records `on`, in
-    raw completion as through the chat template.
-- **The repair for a refused download names the workspace for `--local`.**
-  `steerlab-cli playground load --local` without `--allow-download` exits
-  `11` and gives the command to run with the flag added. That command kept
-  `--local` and dropped the workspace, so run from another folder, or with
-  `STEERLAB_WORKSPACE` naming another study, it asked a different engine, or
-  none. The repair command now carries `--workspace <folder>`, quoted for the
-  shell. A site or a URL names its own engine, and those commands are
-  unchanged.
-
 ## [0.9.25] — 2026-12-07
 
 - **The playground from the command line (`steerlab-cli playground`).** The
@@ -278,6 +122,14 @@ migration that rewrites frozen bytes.
     the engine's route. The `steerlab` Python client has no `playground`
     family. A workstation's memory is not checked before a load (a cluster
     session's GPU is).
+- **The repair for a refused download names the workspace for `--local`.**
+  `steerlab-cli playground load --local` without `--allow-download` exits
+  `11` and gives the command to run with the flag added. That command kept
+  `--local` and dropped the workspace, so run from another folder, or with
+  `STEERLAB_WORKSPACE` naming another study, it asked a different engine, or
+  none. The repair command now carries `--workspace <folder>`, quoted for the
+  shell. A site or a URL names its own engine, and those commands are
+  unchanged.
 - **The engine can be told to generate only with a model that is already
   loaded.** `POST /api/variant/generate/stream` takes `requireLoaded: true`.
   With it the engine uses a copy of the model that is loaded (at the revision
@@ -357,6 +209,57 @@ migration that rewrites frozen bytes.
     the refusal names the newest one and its status, and the repair ends
     with the command that exports it by name. Before, that run was exported
     as the default.
+- **An analysis and an export read the same newest run when two runs were
+  made in one millisecond.** A run folder is named
+  `<stamp>-exp-<study>-run`, and the writer adds `-2`, `-3`, and so on when
+  that name is taken in the same millisecond. With no run named, the Python
+  engine's `experiment analyze` admitted only the plain name, `results
+  export` and the Mac admitted the numbered names too, and every reader
+  sorted the names as text, which puts `-run-10` below `-run-2`. So for two
+  completed runs of one study made in one millisecond, the analysis read the
+  first and the export read the second, and the two gave different results.
+  One rule now says which folder names are a study's runs and orders them,
+  on both engines: newest by stamp, then by the number as a number, with the
+  plain name counting as 1.
+  - The rule answers for `experiment analyze`, `experiment evaluate`, and
+    `experiment rescore-style` with no `--run`, for `results export`,
+    `results report`, and `results check-choices`, for the Mac app's results
+    list (whose first run the page selects, exports, and hands to the paired
+    judge), and for the folder a Mac task reports after writing one.
+  - A folder whose own files name another study is not read for this one.
+    The export and the Mac already checked that. The Python engine's
+    analysis did not, so a run of a study named `warm-exp-tone` could be
+    analyzed as a run of `tone`.
+  - As before: with no completed run, an analysis reads the newest run that
+    holds records (on the Mac, records and a report) and says so, and an
+    export refuses, naming the `--run` command where a run wrote its report
+    and is not completed. Also as before, the Mac
+    reads a run folder only when its `experiment.json` names the study, and
+    the Python engine also reads one whose files name no study.
+  - Reading earlier work: an analysis records the run it read as
+    `sourceRun`. An analysis made by the Python engine with no source named,
+    of a study that has a numbered run folder, read the newest completed
+    run with a plain name and never a numbered one. Compare its `sourceRun`
+    with the run the export names.
+  - A stamp is compared as its time, whichever engine wrote it. The two
+    engines spell the stamp differently (`20261004T…` on the Python engine,
+    `2026-10-04T…Z` on the Mac), and it was compared as text, so in a
+    workspace that holds runs of one study from both engines every
+    Python-engine run stood above every Mac run of the same year: a
+    Python-engine run from January read as newer than a Mac run from
+    December. Both spellings are now read as the UTC time they say. No
+    folder is renamed, and a workspace whose runs were all named by one
+    engine is ordered as it was. The Mac app's results list orders every stage's
+    folders the same way.
+  - Reading earlier work in a workspace with runs from both engines: an
+    analysis or an export made with no run named may have read a
+    Python-engine run where a Mac run was newer. An analysis records the run
+    it read as `sourceRun`, and an export names its run.
+  - Not changed: other pickers of a newest folder still order the names as
+    text, among them the newest analysis, evaluation, validation, or sweep
+    of a study, a split job's merged runs, extraction artifacts, promoted
+    agents, the Home checklist's newest completed run, and the server's run
+    catalog.
 - **An agent's reasoning effort is read one way by a study, by chat, and by
   the span check.** An agent may declare a reasoning level (`low`, `medium`,
   `high`) beside its thinking switch. A study rendered the agent at that
@@ -395,6 +298,36 @@ migration that rewrites frozen bytes.
     other prompt. Start a new run of the study and do not continue that one:
     a run whose span record differs from what the engine resolves now is
     refused.
+- **A record of a raw-completion turn says `on` or `off` for thinking,
+  never a level.** An agent may use raw completion, which bypasses the
+  model's chat template. All a raw completion can say about thinking is a
+  switch appended to the text (` /think` or ` /no_think`), so an agent that
+  declares `low` and one that declares `high` send the model the same
+  input. Their records still said `low` and `high`: the stamp was read by
+  the chat template's rule whatever the mode. The stamp now follows the
+  renderer the turn went through. In raw completion it is `on`, or `off`
+  for an agent with thinking off and for a model with no thinking switch.
+  Through the chat template it is what it was.
+  - This is `agentReasoningEffort` on a study record, `reasoningEffort` on a
+    panel turn, on the chat route's answer, and on its last stream event,
+    and so `sampling.reasoningEffort` in a playground transcript. A chat
+    request that names a prompt mode of its own is stamped by the mode the
+    request used.
+  - `experiment verify` says so before the run, on both command lines
+    (advisory `agentLevelRunsAsOn`): "this agent uses raw completion, which
+    can only switch thinking on or off, so its level high runs as on, and
+    its records say on." It names the arm, or the panel seat. It is an
+    advisory, and the study runs.
+  - The level the agent declares is not lost. It stays in the agent file,
+    which a study record names by path and hash.
+  - Reading earlier records: a study record whose `promptMode` is
+    `rawCompletion` and whose `agentReasoningEffort` is `low`, `medium`,
+    `high`, or `xhigh` ran as `on`. Arms that differ only in that level,
+    under raw completion, received the same input, and a difference between
+    them is not an effect of the level.
+  - Not changed: a panel turn played as thinking never records `off`. Where
+    the model has no thinking switch to carry it, the turn records `on`, in
+    raw completion as through the chat template.
 - **An analysis that could not be compared with its run is not called a
   match.** Each analysis records which of its run's records it read. A
   reader that held that record and could not read the run's records (a page
@@ -498,6 +431,72 @@ migration that rewrites frozen bytes.
   hand the app's store a Keychain in memory, so no test reads, writes, or
   deletes an item in the Keychain of the person who runs them; a refusal by
   the real Keychain was not exercised.
+- **The Mac app's connection menu says what the engine on this Mac is doing,
+  and can stop it.** A researcher started the Python engine on this Mac from
+  the app. The toolbar read "Connected", the menu under it still offered
+  "Connect", and nothing in the menu stopped the engine.
+  - **Stop appears for an engine the setup started.** Choosing This Mac,
+    full capabilities starts the engine from its setup sheet, and until now
+    the connection menu only knew about an engine started from its own Start
+    item or found running when the app opened. It read "not running" beside
+    a live engine and offered Start. The menu now picks the engine up as
+    soon as its setup settles, by the same identity checks it uses at launch,
+    and offers Stop the Engine on This Mac. The setup sheet has a Stop Engine
+    button too, beside Restart Engine. A look taken while an engine is still
+    starting, before it listens on its port, no longer removes the file that
+    lets Stop find it. Where the process that file names is alive and its
+    port answers, and it is not this workspace's engine (another program, or
+    a SteerLab server of another workspace), the menu says so, where it used
+    to read "not running". Otherwise a port held by another program still
+    reads "not running" until Start is pressed.
+  - **A connected server offers Reconnect.** For a server reached by its
+    address, which the engine on this Mac is, the menu's connect item now
+    reads Reconnect once the server has answered. It asks the server for its
+    capabilities, models, and agents again. An SSH site is unchanged: it
+    offers Disconnect while its tunnel is open.
+  - **Stopping the engine ends the connection to it.** The toolbar used to go
+    on reading "Connected" to an engine that had been stopped, because
+    nothing asks a server reached by its address whether it is still there.
+    It now reads "Not Connected", the menu says the engine is stopped, and
+    the app stays on the engine so that starting it again reconnects. That
+    holds for an entry saved as `localhost` as much as one saved as
+    `127.0.0.1`. The same happens when an engine this app started or picked
+    up ends on its own, a crash or a stop from Terminal: the menu notices
+    within a few seconds, where it used to show a running engine and a Stop
+    item until the app was reopened. An engine the app never picked up is
+    not watched.
+  - **Restart Engine reconnects.** After a restart from the setup sheet the
+    app connects to the new engine without a second click.
+  - **Start looks before it starts.** With the menu reading "not running",
+    Start was pressed against the engine that was already up, and the answer
+    was a failed start: the port was in use. Start now picks up an engine
+    that is already running for the workspace and starts nothing. It then
+    connects to it, unless the app is on another site: that site stays the
+    active one, and the status says to pick the engine in the Site menu.
+  - **A status line is short, and the whole sentence can be read.** A menu
+    cuts a wide line in the middle, so a long status showed its first words,
+    an ellipsis, and its last, with no way to read the rest. Each status line
+    now says what it describes (`Connection:`, `Engine:`, `Setup:`) and
+    keeps as many of the sentence's leading clauses as fit, or is cut at a
+    word, marked `…` when there is more. The whole sentence is the line's
+    hover text, and the engine sheet shows the engine process's sentence in
+    full.
+  - **The engine's log is one click away.** A status that said "details in
+    the Activity pane" did not say that only some sections show that pane.
+    The menu has Show the Engine's Log, which opens the Compute section, and
+    the sentences that report how the engine ended name that section. The log
+    holds what an engine printed since this app started it. An engine that
+    was already running when the app opened has printed nothing here.
+  - **One section when the engine is the connection.** Connected to the
+    engine on this Mac, the menu had a section named for the entry's address
+    ("localhost") and another named This Mac, full capabilities, and nothing
+    said they were one engine. They are now one section under the second
+    name, when the entry is the engine these controls manage, at its port.
+    Connected to another machine, or to another server on this Mac, the menu
+    keeps the two.
+  - The engine's saved entry is named "Python engine on this Mac" whichever
+    way it came up. An entry an earlier build saved under another name keeps
+    it.
 - **A forward that is another site's is not adopted, and nothing is asked
   through it with this site's token.** Two SSH sites that are used in turn
   can come to remember the same local port, because the second opens its
