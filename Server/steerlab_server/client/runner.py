@@ -877,7 +877,13 @@ class RunnerClient:
             return
         status = response.status_code
         detail = self._detail_of(response)
-        if status in (401, 403):
+        # Only a 401 is about the token: it is the one status the engine
+        # answers a missing or wrong bearer token with. A 403 is what
+        # answered declining for another reason (a role this runner does not
+        # serve, a peer that is not on its machine, a cross-origin request,
+        # a gateway in front of it), so it is a refusal, below, with the
+        # sentence it came with, and no talk of a token.
+        if status == 401:
             raise RunnerHTTPError(
                 status, detail, url=url, code="runnerUnauthorized",
                 state="blocked",
@@ -966,20 +972,17 @@ class RunnerClient:
         """Status handling for the lens-library routes alone. A refusal there
         is reported as the engine gave it: its code, its sentence, and its
         repair, as the Mac reports it (``ClusterClient.lensLibraryRefusal``).
-        That is every 4xx but 401, and a 403 only when its body names a
-        ``code`` (the engine's own "HTTP transfer is not permitted" is one);
-        a 403 with no code, and every 401, are about the token. What the
-        engine leaves out is filled with one sentence and one repair, the
-        same on both clients. Everything else is this adapter's usual
-        handling."""
+        That is every 4xx but 401. A 403 is a refusal like the rest, with a
+        ``code`` (the engine's own "HTTP transfer is not permitted" names
+        one) or without. Only a 401 is about the token. What the engine
+        leaves out is filled with one sentence and one repair, the same on
+        both clients. Everything else is this adapter's usual handling."""
         status = response.status_code
         if status < 400:
             return
         if status == 401 or status >= 500:
             self._raise_for_status(response, url=url)
         code, sentence, repair = self._refusal_of(response)
-        if status == 403 and not code:
-            self._raise_for_status(response, url=url)
         from . import lens_transfer
         raise RunnerRefusal(
             sentence or lens_transfer.refusal_fallback_reason(status),
@@ -1007,8 +1010,9 @@ class RunnerClient:
 
         The engine's code is the envelope's code, as on a lens-library route
         (``_raise_for_lens_library``). A coded 403 is among these (the role
-        gate's ``workbench_required``, say): it is the engine declining, and
-        not the token problem a 403 with no code is taken for. Swift twin:
+        gate's ``workbench_required``, say): it is the engine declining. A
+        403 that names no code is a refusal as well (``runnerRefused``), and
+        not a token problem, which only a 401 is. Swift twin:
         ``ClusterClient.relayingEngineRefusal``.
 
         Every other answer is this adapter's usual handling, unchanged: a

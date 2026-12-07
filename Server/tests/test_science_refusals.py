@@ -84,6 +84,28 @@ def usual(status, body, path):
     return expected.value
 
 
+def test_only_a_401_is_about_the_token():
+    """The engine answers a missing or wrong token with a 401 and nothing
+    else. A 403, with a code or without, is what answered declining for
+    another reason: this adapter's general handling reports it as a refusal,
+    with the repair the answer gave where it gave one, and never with the
+    token's repair."""
+    path = '/api/jobs'
+    repair = 'Author in the client workspace or connect a workbench service.'
+    coded = json.dumps({'detail': {'code': 'workbench_required', 'message': 'This runner does not serve that.',
+                                   'repairAction': repair}})
+    for body, given in ((json.dumps({'detail': 'cross-origin API request refused'}), None), ('Forbidden', None),
+                        (coded, repair)):
+        error = usual(403, body, path)
+        assert (error.code, error.state, error.status) == ('runnerRefused', 'refused', 403), body
+        assert 'token' not in error.repair_action.lower(), body
+        if given:
+            assert error.repair_action == given
+    error = usual(401, json.dumps({'detail': 'missing or invalid bearer token'}), path)
+    assert (error.code, error.state, error.status) == ('runnerUnauthorized', 'blocked', 401)
+    assert '--token-file' in error.repair_action
+
+
 def test_the_fixture_names_every_science_call_this_client_makes():
     assert sorted(PATHS) == sorted(CALLS)
     assert all(path.startswith('/api/science/') for path in PATHS.values())
@@ -280,11 +302,11 @@ def test_the_command_line_reports_the_engines_refusal_as_refused_with_its_code_s
 
 @pytest.mark.parametrize('verb', VERBS)
 def test_the_command_line_reports_every_other_answer_as_it_did(verb, wire, capsys, tmp_path):
-    """A refusal that names no code is still `runnerRefused` (65); a 401 and
-    a 403 with no code are still about the token; a failure is still a
-    failure (70). Each keeps the state, and so the exit code, it had."""
+    """A refusal that names no code is still `runnerRefused` (65), and a 403
+    with no code is one of those: only a 401 is about the token. A failure is
+    still a failure (70)."""
     lines = command_lines(tmp_path)
-    expected = {401: ('runnerUnauthorized', 'blocked'), 403: ('runnerUnauthorized', 'blocked'),
+    expected = {401: ('runnerUnauthorized', 'blocked'), 403: ('runnerRefused', 'refused'),
                 404: ('notFound', 'notFound'), 409: ('runnerRefused', 'refused'),
                 422: ('runnerRefused', 'refused'), 500: ('runnerFailed', 'failed'),
                 503: ('runnerUnavailable', 'degraded')}

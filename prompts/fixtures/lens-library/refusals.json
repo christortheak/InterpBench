@@ -134,19 +134,25 @@
       "repairAction": "Copy the file with the site's transfer tool, then run lens-push with --adopt."
     },
     {
-      "note": "a 403 that names no code is about the token",
+      "note": "a 403 that names no code is a refusal in the engine's own sentence, not a missing token",
       "status": 403,
-      "body": "{\"detail\": \"Forbidden\"}",
-      "engineRefusal": false
+      "body": "{\"detail\": \"cross-origin API request refused\"}",
+      "engineRefusal": true,
+      "code": "lensLibraryRefused",
+      "reason": "cross-origin API request refused",
+      "repairAction": "The engine named no repair. If its reason does not say what to change, look in the engine's log for this request."
     },
     {
-      "note": "a 403 that is not JSON is about the token",
+      "note": "a 403 that is not JSON is its own sentence, not a missing token",
       "status": 403,
       "body": "Forbidden",
-      "engineRefusal": false
+      "engineRefusal": true,
+      "code": "lensLibraryRefused",
+      "reason": "Forbidden",
+      "repairAction": "The engine named no repair. If its reason does not say what to change, look in the engine's log for this request."
     },
     {
-      "note": "every 401 is about the token, whatever its body",
+      "note": "a 401, and only a 401, is about the token, whatever its body",
       "status": 401,
       "body": "{\"detail\": {\"code\": \"unauthorized\", \"message\": \"A token is required.\"}}",
       "engineRefusal": false

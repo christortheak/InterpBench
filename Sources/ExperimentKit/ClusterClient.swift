@@ -5964,16 +5964,16 @@ extension ClusterClient {
     }
 
     /// The engine's own refusal on a lens-library route, or nil when the
-    /// answer is not one. A refusal is every 4xx but 401, and a 403 only
-    /// when its body names a `code` (the engine's own "HTTP transfer is not
-    /// permitted" is one); a 403 with no code, and every 401, are about the
+    /// answer is not one. A refusal is every 4xx but 401. A 403 is a refusal
+    /// like the rest, with a `code` (the engine's own "HTTP transfer is not
+    /// permitted" names one) or without: the engine answers a missing or
+    /// wrong token with a 401 and nothing else, so only a 401 is about the
     /// token. What the engine leaves out is filled with one sentence and one
     /// repair, the same on both clients. Python twin:
     /// `RunnerClient._raise_for_lens_library`.
     static func lensLibraryRefusal(status: Int, data: Data) -> LensLibrary.Refusal? {
         guard (400..<500).contains(status), status != 401 else { return nil }
         let detail = refusalDetail(data)
-        if status == 403, detail.code == nil { return nil }
         return LensLibrary.Refusal(
             code: detail.code ?? LensLibrary.refusalFallbackCode,
             reason: detail.message ?? LensLibrary.refusalFallbackReason(status: status),

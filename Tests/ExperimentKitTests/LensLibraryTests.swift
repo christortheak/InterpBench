@@ -757,25 +757,58 @@ import Testing
         }
     }
 
-    /// A 401, and a 403 that names no code, are about the token: never an
-    /// interruption, and never the engine's refusal.
-    @Test(arguments: [401, 403])
-    func aTokenProblemOnAPartIsSaidAsThatAndIsNotAnInterruption(_ status: Int) async throws {
+    /// A 401 is about the token: never an interruption, and never the
+    /// engine's refusal.
+    @Test func aTokenProblemOnAPartIsSaidAsThatAndIsNotAnInterruption() async throws {
         let lens = try Lens()
         defer { lens.remove() }
         let site = Site()
         // A long body (a proxy's page, say): no more of it is shown than of a refusal's.
-        let page = #"{"detail": "Forbidden"}"# + String(repeating: " ", count: 3 * LensLibrary.refusalTextLimit)
-        site.trouble["part"] = .answer(status, Data(page.utf8))
+        let page = #"{"detail": "Unauthorized"}"# + String(repeating: " ", count: 3 * LensLibrary.refusalTextLimit)
+        site.trouble["part"] = .answer(401, Data(page.utf8))
+        var stopped = false
         do {
             _ = try await LensLibraryRemote.push(
                 Self.lensID, client: site.client(), root: lens.root, bridge: Bridge(lens).run)
             Issue.record("a part the server will not take must stop the push")
         } catch let error as ClusterClient.ClientError {
             guard case .badResponse(let code, let text) = error else { Issue.record("\(error)"); return }
-            #expect(code == status && text.hasPrefix(#"{"detail": "Forbidden"}"#))
+            #expect(code == 401 && text.hasPrefix(#"{"detail": "Unauthorized"}"#))
             #expect(text.unicodeScalars.count == LensLibrary.refusalTextLimit)
+            stopped = true
         }
+        #expect(stopped)
+        #expect(site.sent("POST", containing: "complete").isEmpty && site.registered.isEmpty)
+    }
+
+    /// The engine answers a missing or wrong token with a 401 and nothing
+    /// else. A 403 that names no code is what answered declining for another
+    /// reason: a refusal in its own sentence, with no talk of a token, and
+    /// not an interruption. Python twin:
+    /// `test_a_403_that_names_no_code_on_a_part_is_a_refusal_and_not_a_missing_token`.
+    @Test(arguments: [
+        (#"{"detail": "cross-origin API request refused"}"#, "cross-origin API request refused"),
+        ("Forbidden", "Forbidden"),
+    ])
+    func a403ThatNamesNoCodeOnAPartIsARefusalAndNotAMissingToken(_ body: String, _ sentence: String) async throws {
+        let lens = try Lens()
+        defer { lens.remove() }
+        let site = Site()
+        site.trouble["part"] = .answer(403, Data(body.utf8))
+        var refused = false
+        do {
+            _ = try await LensLibraryRemote.push(
+                Self.lensID, client: site.client(), root: lens.root, bridge: Bridge(lens).run)
+            Issue.record("a part the server will not take must stop the push")
+        } catch let refusal as LensLibrary.Refusal {
+            #expect(refusal.code == LensLibrary.refusalFallbackCode && refusal.state == .refused)
+            #expect(refusal.reason == sentence)
+            #expect(refusal.repairAction == LensLibrary.refusalFallbackRepair)
+            #expect(!refusal.reason.contains("token") && !refusal.repairAction.contains("token"))
+            #expect(!refusal.reason.contains("interrupted"))
+            refused = true
+        }
+        #expect(refused)
         #expect(site.sent("POST", containing: "complete").isEmpty && site.registered.isEmpty)
     }
 

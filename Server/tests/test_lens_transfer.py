@@ -460,18 +460,40 @@ def test_any_call_of_a_push_that_gets_no_answer_says_to_run_it_again(tmp_path, c
         assert result['alreadyHeld'] is True and not site.sent('PUT', '/parts/') and not site.sent('POST', 'begin|adopt')
 
 
-@pytest.mark.parametrize('answer', [(401, {'detail': 'Unauthorized'}), (403, {'detail': 'Forbidden'}), (403, 'Forbidden')])
-def test_a_token_problem_on_a_part_is_said_as_that_and_is_not_an_interruption(tmp_path, answer):
+def test_a_token_problem_on_a_part_is_said_as_that_and_is_not_an_interruption(tmp_path):
+    """A 401 is the one answer that is about the token."""
+    root, lens_id = make_lens(tmp_path)
+    site = Site(part_max=100)
+    site.fail['part'] = (401, {'detail': 'Unauthorized'})
+    with site.client() as client, pytest.raises(runner_api.RunnerError) as caught:
+        lens_transfer.push(client, root, lens_id)
+    error = caught.value
+    assert isinstance(error, runner_api.RunnerHTTPError) and error.status == 401
+    assert (error.code, error.state) == ('runnerUnauthorized', 'blocked')
+    assert error.code != FIXTURE['interrupted']['code'] and 'interrupted' not in error.reason
+    assert 'token' in error.repair_action and error.repair_action != FIXTURE['interrupted']['repairAction']
+    assert not site.sent('POST', 'complete|register')
+
+
+@pytest.mark.parametrize('answer, sentence', [
+    ((403, {'detail': 'cross-origin API request refused'}), 'cross-origin API request refused'),
+    ((403, 'Forbidden'), 'Forbidden')])
+def test_a_403_that_names_no_code_on_a_part_is_a_refusal_and_not_a_missing_token(tmp_path, answer, sentence):
+    """The engine answers a missing or wrong token with a 401 and nothing
+    else. A 403 is what answered declining for another reason, so it is said
+    in its own sentence, with no talk of a token, and is not an interruption."""
     root, lens_id = make_lens(tmp_path)
     site = Site(part_max=100)
     site.fail['part'] = answer
     with site.client() as client, pytest.raises(runner_api.RunnerError) as caught:
         lens_transfer.push(client, root, lens_id)
     error = caught.value
-    assert isinstance(error, runner_api.RunnerHTTPError) and error.status == answer[0]
-    assert (error.code, error.state) == ('runnerUnauthorized', 'blocked')
+    assert type(error) is runner_api.RunnerRefusal and error.state == 'refused'
+    assert (error.code, error.reason) == (FIXTURE['refusalFallback']['code'], sentence)
+    assert error.repair_action == FIXTURE['refusalFallback']['repairAction']
+    assert error.detail['status'] == 403
+    assert 'token' not in error.reason and 'token' not in error.repair_action
     assert error.code != FIXTURE['interrupted']['code'] and 'interrupted' not in error.reason
-    assert 'token' in error.repair_action and error.repair_action != FIXTURE['interrupted']['repairAction']
     assert not site.sent('POST', 'complete|register')
 
 
@@ -527,7 +549,7 @@ def test_a_refusal_body_is_read_the_same_way_on_both_clients():
         fallback['code'], fallback['reason'], fallback['repairAction'], fallback['textLimit']) and limit == 2000
     # Every case that leaves something out is one the fallbacks fill.
     assert sum(case.get('reason') == lens_transfer.refusal_fallback_reason(case['status']) for case in cases) == 3
-    assert sum(case.get('repairAction') == fallback['repairAction'] for case in cases) == 7
+    assert sum(case.get('repairAction') == fallback['repairAction'] for case in cases) == 9
 
 
 def test_only_the_calls_that_hash_a_whole_file_wait_an_hour(tmp_path):
@@ -761,8 +783,8 @@ def test_the_command_line_pushes_and_reports(tmp_path, wire, capsys):
 
 
 def test_a_lens_library_refusal_is_reported_as_the_engine_gave_it(tmp_path, wire, capsys):
-    """Its code, its sentence, and its repair, for every 4xx but 401 and 403:
-    what the Mac reports too."""
+    """Its code, its sentence, and its repair, for every 4xx but 401: what
+    the Mac reports too."""
     root, lens_id = make_lens(tmp_path)
     sha = lens_transfer.lens_record(root, lens_id)['convertedSHA256']
 
@@ -804,11 +826,17 @@ def test_a_lens_library_refusal_is_reported_as_the_engine_gave_it(tmp_path, wire
             converted(root, lens_id).read_bytes()[:8]).hexdigest()}, str(converted(root, lens_id)))
     assert (caught.value.code, caught.value.reason) == ('lensLibraryRefused', 'the body is too large')
     assert 'lens-push' not in caught.value.repair_action and 'smaller bundle' not in caught.value.repair_action
-    # 401 and 403 keep this client's own handling: the token's.
+    # A 401 keeps this client's own handling: the token's.
     with answering(httpx.Response(401, json={'detail': 'no token'})) as client, \
             pytest.raises(runner_api.RunnerHTTPError) as caught:
         client.lens_library_status(sha)
     assert caught.value.code == 'runnerUnauthorized'
+    # A 403 does not: it is a refusal, in the sentence it came with.
+    with answering(httpx.Response(403, json={'detail': 'non-loopback Host header refused'})) as client, \
+            pytest.raises(runner_api.RunnerRefusal) as caught:
+        client.lens_library_status(sha)
+    assert (caught.value.code, caught.value.reason) == ('lensLibraryRefused', 'non-loopback Host header refused')
+    assert 'token' not in caught.value.repair_action
     # Other routes are untouched: a 413 there has the old sentence, with no lens advice.
     with answering(httpx.Response(413, json={'detail': 'too large'})) as client, \
             pytest.raises(runner_api.RunnerHTTPError) as caught:

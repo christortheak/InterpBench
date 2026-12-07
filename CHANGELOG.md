@@ -65,6 +65,22 @@ migration that rewrites frozen bytes.
   controller jobs, stops nothing, and changes no exit code. A job is seen
   serving only by `ensure` or `connect` run on this Mac as far as the
   server, or by `controller adopt` of a job that serves.
+- **A 403 is not answered as a token problem by the Python client, or on a
+  lens-library route by either client.** The engine answers a missing or
+  wrong token with a 401 and nothing else. A 403 is what answered declining
+  for another reason: a role the runner does not serve, a caller that is not
+  on its machine, a cross-origin request, a gateway in front of it.
+  - `steerlab` (every `--runner` verb): a 403 was `runnerUnauthorized`
+    (`blocked`, exit 64), with a repair about `--token-file` that could not
+    help. It is now `runnerRefused` (`refused`, exit 65), with the sentence
+    the answer came with, and its repair where it names one. A 401 is
+    unchanged. On the science and lens-library routes a 403 that names a
+    code was already reported under the engine's own code, and still is.
+  - `lens-push` and `lens-status` on both clients: a 403 that names no code
+    is `lensLibraryRefused` (`refused`, exit 65) with the answer's own
+    sentence, as every other refusal with no code already was there. Before,
+    the Python client called it a token problem and the Mac reported a bare
+    failure (`verbFailed`).
 
 ## [0.9.25] — 2026-12-06
 

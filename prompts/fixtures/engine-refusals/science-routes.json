@@ -203,13 +203,13 @@
       "engineRefusal": false
     },
     {
-      "note": "a 403 that names no code is about the token",
+      "note": "a 403 that names no code is a refusal that names no code, not a missing token",
       "status": 403,
-      "body": "{\"detail\": \"invalid token\"}",
+      "body": "{\"detail\": \"cross-origin API request refused\"}",
       "engineRefusal": false
     },
     {
-      "note": "every 401 is about the token, whatever its body",
+      "note": "a 401, and only a 401, is about the token, whatever its body",
       "status": 401,
       "body": "{\"detail\": {\"code\": \"scientificExecutionRefused\", \"reason\": \"The staged inputs changed.\", \"repairAction\": \"Review the plan again.\"}}",
       "engineRefusal": false
