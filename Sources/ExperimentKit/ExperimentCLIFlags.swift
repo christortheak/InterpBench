@@ -263,6 +263,10 @@ public enum ExperimentCLIParser {
     /// Flags every `remote` verb shares — the site-resolution preamble.
     private static let remoteConnection: Set<String> = ["--site", "--url", "--token"]
     private static let modelPreparationConnection: Set<String> = ["--site", "--url"]
+    /// Where a playground's engine is: a saved cluster site, or a workbench
+    /// engine by address. `--local` (this Mac's Python engine) is the third
+    /// way, a flag with no value. No token is ever typed.
+    private static let playgroundConnection: Set<String> = ["--site", "--url"]
 
     /// Python twin: `science_commands.LENS_REFERENCE_PURPOSE`.
     static let lensReferencePurpose =
@@ -399,6 +403,62 @@ public enum ExperimentCLIParser {
             purpose: "Create a concept from two row-aligned chat-format JSONL files, keeping each pair's assistant replies as its positive and negative stimuli; optionally hold out pairs as its validation set.",
             valueFlags: ["--positive", "--negative", "--validation-pairs", "--seed"],
             requiredFlags: ["--positive", "--negative"]),
+
+        // playground — the app's playground from the command line (public
+        // issue #23). Exploratory: nothing these verbs write is evidence.
+        .init(
+            namespace: "playground", verb: "start",
+            purpose: "Report the engine a playground will use. On a cluster, start a GPU session for it; a session spends allocation, so it starts only with --allow-gpu-session.",
+            booleanFlags: ["--local", "--allow-gpu-session"],
+            valueFlags: playgroundConnection.union([
+                "--gres", "--partition", "--walltime", "--idle-minutes", "--memory", "--cpus",
+            ])),
+        .init(
+            namespace: "playground", verb: "status",
+            purpose: "Say whether the GPU session is queued, starting, or ready, how long it may still sit idle, and which models are loaded.",
+            booleanFlags: ["--local"], valueFlags: playgroundConnection),
+        .init(
+            namespace: "playground", verb: "stop",
+            purpose: "End the GPU session. On an engine with no sessions, unload its models and leave it running.",
+            booleanFlags: ["--local"], valueFlags: playgroundConnection),
+        .init(
+            namespace: "playground", verb: "load", positional: "<model>",
+            purpose: "Load a model for the playground. A model that cannot fit the session's GPU is refused first, and a load that would download the model, or that may, runs only with --allow-download.",
+            booleanFlags: ["--local", "--allow-download"],
+            valueFlags: playgroundConnection.union(["--revision", "--dtype"])),
+        .init(
+            namespace: "playground", verb: "unload", positional: "[<model>]",
+            purpose: "Unload one model, or every idle model when none is named.",
+            booleanFlags: ["--local"], valueFlags: playgroundConnection),
+        .init(
+            namespace: "playground", verb: "say",
+            purpose: "Generate one turn with a model that is already loaded, and record it in a transcript: with --text, answer a new user turn; with --continue, continue the last assistant turn from where it stops. Steer with a stored agent, with cells given by hand, or not at all. It never loads a model. Exploratory; strengths are free.",
+            booleanFlags: ["--local", "--continue", "--thinking"],
+            valueFlags: playgroundConnection.union([
+                "--transcript", "--text", "--text-file", "--agent", "--vector", "--layer",
+                "--strength", "--mode", "--centering", "--band-width", "--model",
+                "--revision", "--system", "--temperature", "--max-tokens", "--prompt-mode",
+            ]),
+            requiredFlags: ["--transcript"]),
+        .init(
+            namespace: "playground", verb: "seed",
+            purpose: "Add a turn to a transcript without generating. An assistant turn added this way is marked seeded.",
+            valueFlags: ["--transcript", "--role", "--text", "--text-file", "--model"],
+            requiredFlags: ["--transcript", "--role"]),
+        .init(
+            namespace: "playground", verb: "edit",
+            purpose: "Change a turn's text. The turn is marked edited, and a generated turn keeps its first version.",
+            valueFlags: ["--transcript", "--turn", "--text", "--text-file"],
+            requiredFlags: ["--transcript", "--turn"]),
+        .init(
+            namespace: "playground", verb: "branch",
+            purpose: "Write a new transcript that ends at a turn of this one and names where it came from. The original is never changed.",
+            valueFlags: ["--transcript", "--from", "--to"],
+            requiredFlags: ["--transcript", "--from", "--to"]),
+        .init(
+            namespace: "playground", verb: "show",
+            purpose: "Print a transcript's turns with their numbers and marks, and check every turn against its digest.",
+            valueFlags: ["--transcript"], requiredFlags: ["--transcript"]),
 
         .init(namespace: "agent", verb: "list", purpose: "List discoverable local agent artifacts and their file digests."),
         .init(namespace: "agent", verb: "inspect", positional: "<path>", purpose: "Inspect a workspace agent artifact before attachment."),

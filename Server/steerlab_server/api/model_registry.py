@@ -121,6 +121,27 @@ class ModelSlot:
         }
 
 
+class ModelNotLoaded(Exception):
+    """A request that asked for a model that is ALREADY loaded
+    (``acquire_loaded``) found no ready slot that holds it. Nothing was
+    loaded, and nothing was downloaded."""
+
+    def __init__(self, model_id: str, revision: str | None,
+                 loaded: list[dict]):
+        self.model_id = model_id
+        self.revision = revision
+        self.loaded = loaded
+        wanted = model_id + (f" at revision {revision}" if revision else "")
+        held = ", ".join(
+            entry["modelID"] + (f" at {entry['revision']}"
+                                if entry.get("revision") else "")
+            for entry in loaded) or "no model"
+        super().__init__(
+            f"{wanted} is not loaded on this engine (it holds {held}), and "
+            "this request asked for a loaded model only, so nothing was "
+            "loaded for it")
+
+
 class ModelRegistry:
     """Load/reuse models across devices with conservative eviction.
 
@@ -413,6 +434,75 @@ class ModelRegistry:
         try:
             slot.last_used = time.time()
             yield slot.model
+        finally:
+            slot.last_used = time.time()
+            slot.lock.release()
+
+    def _loaded_slot(self, model_id: str,
+                     revision: str | None) -> ModelSlot | None:
+        """The READY slot a load-nothing request uses (registry lock held by
+        the caller), or None.
+
+        Deliberately wider than ``_matching_slot``: that rule answers "would
+        a LOAD of this identity reuse a slot", so it also compares the dtype
+        the last load asked for and whether the slot was itself requested
+        without a revision. A request that may not load asks a different
+        question, "is this model here": any ready slot of the model answers
+        it, at the pinned revision where the request pins one (the revision
+        the load resolved to, or the one it was asked for, as in
+        ``_slot_is``). Where several qualify, the most recently used one."""
+        ready = [
+            slot for slot in self._slots.values()
+            if not slot.loading and slot.model.model_id == model_id
+            and (revision is None or slot.model.revision == revision
+                 or slot.key[1] == revision)]
+        if not ready:
+            return None
+        return max(ready, key=lambda slot: slot.last_used)
+
+    def _ready_identities(self) -> list[dict]:
+        return [{"modelID": slot.model.model_id,
+                 "revision": slot.model.revision}
+                for slot in self._slots.values() if not slot.loading]
+
+    def loaded(self, model_id: str, revision: str | None = None) -> dict | None:
+        """The snapshot of the ready slot ``acquire_loaded`` would use, or
+        None. Never blocks, never loads."""
+        with self._lock:
+            slot = self._loaded_slot(model_id, revision)
+            return slot.snapshot() if slot is not None else None
+
+    def not_loaded(self, model_id: str,
+                   revision: str | None = None) -> ModelNotLoaded:
+        """The refusal for a request ``loaded`` answered None for, naming
+        what the engine does hold."""
+        with self._lock:
+            return ModelNotLoaded(model_id, revision, self._ready_identities())
+
+    @contextmanager
+    def acquire_loaded(self, model_id: str, revision: str | None = None,
+                       ) -> Iterator[tuple[model_loader.SteeredModel, dict]]:
+        """``acquire`` for a request that must not load: yield the model of
+        a slot that is ready NOW, with that slot's snapshot, or raise
+        ``ModelNotLoaded``. A slot evicted between the look and the lock is
+        not reloaded: the request is refused, as if it had not been there."""
+        with self._lock:
+            slot = self._loaded_slot(model_id, revision)
+            if slot is None:
+                raise ModelNotLoaded(model_id, revision,
+                                     self._ready_identities())
+        slot.lock.acquire()
+        with self._lock:
+            current = (self._slots.get(slot.key) is slot
+                       and slot.model is not None)
+            if not current:
+                slot.lock.release()
+                raise ModelNotLoaded(model_id, revision,
+                                     self._ready_identities())
+            snapshot = slot.snapshot()
+        try:
+            slot.last_used = time.time()
+            yield slot.model, snapshot
         finally:
             slot.last_used = time.time()
             slot.lock.release()

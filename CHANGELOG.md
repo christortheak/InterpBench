@@ -12,6 +12,111 @@ migration that rewrites frozen bytes.
 
 ## [Unreleased]
 
+- **The playground from the command line (`steerlab-cli playground`).** The
+  app's playground can now be driven from a terminal or by an agent: start a
+  GPU session, load a model, steer it, and converse. The verbs are `start`,
+  `status`, `stop`, `load`, `unload`, `say`, `seed`, `edit`, `branch`, and
+  `show`, and they work the same on a cluster site (`--site <id>`), on the
+  Python engine the app runs on this Mac (`--local`), and on any other
+  workbench engine by address (`--url <server>`). A cluster needs a GPU
+  session before a model can load. A workstation's engine loads a model
+  directly, so `playground start` there reports that there is nothing to
+  start.
+  - **It is exploratory, and says so.** A transcript is kept in the
+    workspace's `playground/` folder and nowhere else. It is not a study's
+    evidence, no analysis command reads one, and every answer the family
+    gives carries `exploratory: true`: a refusal, a help page, and a command
+    that could not be read included. A name is judged by where it leads once
+    links are followed, and where `playground` itself is a link that leads
+    elsewhere nothing is kept through it. To carry a setting into a study,
+    use a sweep and `promote`, or `agent create`.
+  - **Steering.** `playground say` steers with a stored agent (`--agent`), or
+    with cells given by hand: `--vector <artifact> --layer <n> --strength <s>`,
+    repeated for more cells. A strength is in residual-norm units. There is no
+    cap, and nothing has to be swept or validated first. `--mode ablate`
+    removes a direction at one layer or, with `--layer all`, at every layer.
+    A vector steers only the model it was extracted from, and `--band-width`
+    takes an odd number of layers.
+  - **What needs approval.** A GPU session spends allocation, so `playground
+    start` starts one only with `--allow-gpu-session`. A model that is not in
+    the engine's cache is downloaded only with `--allow-download`, and an
+    engine that cannot say what is in its cache needs the flag for every
+    load. Without the flag the command exits `11` and names it. `--local`
+    never starts an engine, and uses one only after it has said that it
+    serves this workspace.
+  - **A turn needs a loaded model, and an engine of this release.**
+    `playground say` never loads a model. It sends every turn marked "a
+    loaded model only", and the engine refuses a turn whose model is not
+    loaded (`modelNotLoaded`, exit `65`). An engine that cannot be told so
+    would load, and download, inside the request, so `playground say`
+    refuses it before anything is sent (`engineLacksRequireLoaded`). The
+    engine has to be updated to this release first. The other playground
+    verbs work with an older engine. On a cluster the GPU session's worker
+    keeps the rule, so a session that started before the site's engine was
+    updated is refused too (`sessionLacksRequireLoaded`). A new session runs
+    the engine the site has now. Ending the old one ends it for everything
+    that uses it, the Mac app included, and a new one spends allocation, so
+    the repair is the researcher's to approve. An engine that announces the
+    rule and does not name the loaded copy that wrote a turn did not keep to
+    it, and the turn is not recorded (`engineDidNotNameTheModel`, exit `70`).
+    What a turn's command and its transcript decide on their own is checked
+    before `say` looks for an engine.
+  - **Waiting and failure are states.** A session that is queued or starting
+    answers `pending` (exit `12`), and so does `playground start` while the
+    last session is still ending (`sessionEnding`). A session whose state
+    cannot be read
+    answers `degraded` (exit `13`), and `playground stop` does not end it. A
+    request the engine turns down is `refused` (exit `65`) with the engine's
+    sentence, and an engine that breaks is `failed` (exit `70`). A
+    conversation that no longer fits the context window, and a strength high
+    enough to break the model's output, are refusals. An answer that is cut
+    short leaves the transcript as it was and reports the text that arrived
+    as `partialText`. A transcript that cannot be written is `failed`
+    (`transcriptNotSaved`) on every verb that writes one.
+  - **What a transcript records.** Each generated turn records the model
+    (the revision, precision, and device of the copy the engine says
+    answered), the engine, the steering (each vector with its file digests,
+    layer, and strength), the sampling settings, and a digest of the turns
+    the model saw. A transcript holds what the model saw: a turn a person
+    writes is stored without the whitespace at its two ends, and a model that
+    writes nothing writes no turn (the answer says so and exits `0`). A turn
+    sampled above temperature 0 says that it cannot be generated again
+    exactly, because the engine's route takes no seed.
+  - **Who wrote a turn.** `playground seed` adds a turn without generating,
+    and marks an assistant turn `seeded`. `playground say --continue`
+    continues the last assistant turn and marks it `continued`, and records
+    where the continuation begins in Unicode code points. `playground edit`
+    marks a turn `edited` and keeps a generated turn's first version.
+    `playground branch` copies a transcript up to a turn and never overwrites
+    a file. A turn changed in the file by hand no longer matches its digest,
+    and every verb then refuses the transcript and names `playground edit`.
+  - **Not included.** A side-by-side comparison of two settings, a seed for
+    sampled turns, and a thinking level other than on or off need changes to
+    the engine's route. The `steerlab` Python client has no `playground`
+    family. A workstation's memory is not checked before a load (a cluster
+    session's GPU is).
+- **The engine can be told to generate only with a model that is already
+  loaded.** `POST /api/variant/generate/stream` takes `requireLoaded: true`.
+  With it the engine uses a copy of the model that is loaded (at the revision
+  the request pins, where it pins one) and never loads or downloads one: a
+  model that is not loaded is refused with HTTP `409` and the code
+  `modelNotLoaded`. The stream's last event names the copy that answered
+  (`loadedModel`: its revision, precision, and device). The engine announces
+  the ability as `chat.requireLoaded`. Requests without the flag behave as
+  before. A controller asks its GPU session's worker whether it has the
+  ability before it forwards such a request, and refuses with HTTP `409` and
+  the code `sessionLacksRequireLoaded` where the worker does not announce
+  it (one that started before the engine was updated does not, and would
+  load inside the request). A worker that does not answer the question is
+  the controller's usual `502`, and is not sent the request either.
+- **An error inside an engine's event stream says whether the engine turned
+  the request down.** The error event of the generate, variant-generate, and
+  load streams carries `errorStatus` (`400`, or `409` for a model that is not
+  loaded) where the engine refused the request. A prompt that does not fit
+  the context window, and output that is no longer numbers (most often a
+  steering strength that is too high), are among the refusals. An error
+  without the field is a failure of the engine, as before.
+
 - **A controller job that is ended from outside at startup is not replaced
   on every repeat.** `cluster ensure` and `cluster connect` already submit no
   controller job to replace one that ended on its own before serving. They

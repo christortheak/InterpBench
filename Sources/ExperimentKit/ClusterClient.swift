@@ -256,6 +256,14 @@ public struct ClusterCapabilities: Codable, Sendable {
     /// really be a multi-GB download is confirmed, never silent.
     public var supportsLoadPreflight: Bool { chatFlag("loadPreflight") }
 
+    /// `"chat.requireLoaded"`: `POST /api/variant/generate/stream` honours
+    /// `requireLoaded`, generating with a model that is already loaded or
+    /// refusing (409 `modelNotLoaded`) before the stream begins. Without it
+    /// the route loads the model inside the stream when no slot matches,
+    /// and the loader downloads what is not cached. The command-line
+    /// playground generates only on an engine that announces this.
+    public var supportsRequireLoaded: Bool { chatFlag("requireLoaded") }
+
     /// Study-owned sampling for saved agents
     /// (`"remoteStudy.variantStudySampling"`, 2026-07-21): variant
     /// conditions execute under the study manifest's sampling policy,
@@ -2697,8 +2705,14 @@ public struct ClusterClient: Sendable {
     /// materializes weights — minutes on a cold shared filesystem — and the
     /// terminal `done` event ends the call. No request-timeout ceiling is
     /// needed: heartbeats keep bytes flowing every few seconds.
+    ///
+    /// `readsErrorStatus`: an error inside the stream is thrown under the
+    /// status the engine gave it (`errorStatus`: a refusal, such as a model
+    /// that does not exist or cannot be read with this token), and not
+    /// under the 500 every in-stream error is thrown under otherwise.
     public func streamLoadModel(
         _ model: String, revision: String? = nil, dtype: String = "auto",
+        readsErrorStatus: Bool = false,
         onStatus: (@Sendable (String) async -> Void)? = nil
     ) async throws {
         struct Body: Encodable {
@@ -2718,7 +2732,8 @@ public struct ClusterClient: Sendable {
             guard !payload.isEmpty, let data = payload.data(using: .utf8) else { continue }
             let event = try decoder.decode(ServerSentEvent.self, from: data)
             if let error = event.error {
-                throw ClientError.badResponse(500, error)
+                throw ClientError.badResponse(
+                    readsErrorStatus ? event.errorStatus ?? 500 : 500, error)
             }
             if let status = event.status, let onStatus {
                 await onStatus(status)
@@ -4627,6 +4642,10 @@ public struct ClusterClient: Sendable {
         /// true (older servers reject unknown keys nowhere, but the client
         /// gates on `supportsAssistantPrefillContinuation` anyway).
         var continueFinalMessage: Bool?
+        /// Generate with a model that is already loaded, or be refused.
+        /// Only sent when true, to an engine that announces
+        /// `supportsRequireLoaded`.
+        var requireLoaded: Bool?
     }
 
     /// Non-stream variant generation (`POST /api/variant/generate`): one
@@ -4819,6 +4838,15 @@ public struct ClusterClient: Sendable {
     /// `inline_variant_metadata` under the `variant` key) — surfaced through
     /// `onMetadata` so the client can display the authoritative
     /// stored-vs-inline identity.
+    ///
+    /// `requireLoaded` asks the engine to generate with a model that is
+    /// already loaded, or to refuse (a 409 before the stream begins, thrown
+    /// as `badResponse`). A caller that sends it also reads what the engine
+    /// says of an error inside the stream: where the event carries an
+    /// `errorStatus` (the engine refused the request), that status is the
+    /// one thrown, and not the 500 every in-stream error is thrown under
+    /// otherwise. `onLoadedModel` is given the slot that generated, which
+    /// the `done` event names for such a request.
     public func streamVariantChat(
         selection: VariantChatSelection,
         messages: [ChatWireMessage],
@@ -4828,6 +4856,8 @@ public struct ClusterClient: Sendable {
         systemPrompt: String?,
         stripInterventions: Bool,
         continueFinalMessage: Bool = false,
+        requireLoaded: Bool = false,
+        onLoadedModel: (@Sendable (RemoteLoadedModel) async -> Void)? = nil,
         onMetadata: (@Sendable ([String: JSONValue]) async -> Void)? = nil,
         onStatus: (@Sendable (String) async -> Void)? = nil,
         onChunk: @escaping @Sendable (String) async -> Void
@@ -4837,7 +4867,8 @@ public struct ClusterClient: Sendable {
             messages: messages, maxTokens: maxTokens, temperature: temperature,
             promptMode: promptMode, systemPrompt: systemPrompt,
             stripInterventions: stripInterventions,
-            continueFinalMessage: continueFinalMessage ? true : nil)
+            continueFinalMessage: continueFinalMessage ? true : nil,
+            requireLoaded: requireLoaded ? true : nil)
         switch selection {
         case .stored(let path, let hash):
             body.variantPath = path
@@ -4856,7 +4887,26 @@ public struct ClusterClient: Sendable {
             guard !payload.isEmpty, let data = payload.data(using: .utf8) else { continue }
             let event = try decoder.decode(ServerSentEvent.self, from: data)
             if let error = event.error {
-                throw ClientError.badResponse(500, error)
+                // Under `requireLoaded` the engine gives a status with an
+                // error it reports inside the stream. 409 is its status for
+                // a model that is not loaded: one that was unloaded, or put
+                // out for another, after the request was accepted. Before
+                // the stream the route answers the same thing as a refusal
+                // with a code, and it is thrown in that form here, so that
+                // a caller reads the two alike.
+                if requireLoaded, event.errorStatus == 409 {
+                    let detail: [String: Any] = [
+                        "detail": [
+                            "code": "modelNotLoaded", "reason": error,
+                            "repairAction": "Load the model first.",
+                        ]
+                    ]
+                    let body = (try? JSONSerialization.data(withJSONObject: detail))
+                        .map { String(decoding: $0, as: UTF8.self) }
+                    throw ClientError.badResponse(409, body ?? error)
+                }
+                throw ClientError.badResponse(
+                    requireLoaded ? event.errorStatus ?? 500 : 500, error)
             }
             if let status = event.status, let onStatus {
                 await onStatus(status)
@@ -4866,6 +4916,9 @@ public struct ClusterClient: Sendable {
             }
             if let metadata = event.variant, let onMetadata {
                 await onMetadata(metadata)
+            }
+            if let slot = event.loadedModel, let onLoadedModel {
+                await onLoadedModel(slot)
             }
             if event.done == true { return }
         }
@@ -5153,6 +5206,14 @@ struct ServerSentEvent: Decodable {
     /// Variant-provenance stamp on the final `done` event of a variant chat
     /// (stored: path/hash identity; inline: `{"source": "inline"}`, no path).
     var variant: [String: JSONValue]?
+    /// Beside `error`: the status the plain route would have answered with,
+    /// where the engine refused the request (a 4xx) and did not fail at it.
+    /// Absent on a failure, and on engines that do not announce
+    /// `chat.requireLoaded`.
+    var errorStatus: Int?
+    /// On the final `done` event of a variant chat sent with
+    /// `requireLoaded`: the slot that generated.
+    var loadedModel: RemoteLoadedModel?
 }
 
 private struct JobLogEvent: Decodable {

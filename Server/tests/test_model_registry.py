@@ -270,3 +270,137 @@ def test_revisionless_request_does_not_reuse_explicit_old_revision(monkeypatch):
     reg.get_or_load("model/a", revision=None)
 
     assert calls == ["old", None]
+
+
+def _registry_with(monkeypatch, loads, max_loaded="3"):
+    from steerlab_server.api import model_registry
+
+    monkeypatch.setattr(model_registry.model_loader, "available_devices", lambda: ["cpu"])
+    monkeypatch.setenv("STEERLAB_MAX_LOADED_MODELS", max_loaded)
+
+    def fake_load(model_id, revision=None, dtype="auto", device=None):
+        loads.append((model_id, revision, dtype))
+        return _fake_model(model_id, revision, device)
+
+    monkeypatch.setattr(model_registry.model_loader, "load", fake_load)
+    return ModelRegistry()
+
+
+def test_acquire_loaded_never_loads(monkeypatch):
+    # A request that asked for a loaded model only is refused where the
+    # model is not there. `acquire` would have loaded it (and the loader
+    # downloads what is not cached).
+    from steerlab_server.api.model_registry import ModelNotLoaded
+
+    loads = []
+    reg = _registry_with(monkeypatch, loads)
+    with pytest.raises(ModelNotLoaded, match="model/a is not loaded"):
+        with reg.acquire_loaded("model/a"):
+            pass
+    assert reg.loaded("model/a") is None
+    assert loads == []
+
+    reg.get_or_load("model/b")
+    with pytest.raises(ModelNotLoaded, match="it holds model/b"):
+        with reg.acquire_loaded("model/a"):
+            pass
+    assert loads == [("model/b", None, "auto")]
+
+
+def test_acquire_loaded_uses_the_slot_however_it_was_loaded(monkeypatch):
+    # The three ways `acquire` misses a model that IS loaded, and loads it a
+    # second time: the slot was loaded at a named revision and the request
+    # names none; the request names the revision the load resolved to; the
+    # engine's last load asked for another dtype.
+    loads = []
+    reg = _registry_with(monkeypatch, loads)
+    reg.get_or_load("model/a", revision="abc", dtype="bfloat16")
+    assert loads == [("model/a", "abc", "bfloat16")]
+
+    with reg.acquire_loaded("model/a") as (model, slot):
+        assert model.model_id == "model/a"
+        assert slot["revision"] == "abc"
+        assert slot["modelID"] == "model/a"
+    with reg.acquire_loaded("model/a", "abc") as (model, _slot):
+        assert model.revision == "abc"
+    assert loads == [("model/a", "abc", "bfloat16")]
+    assert reg.loaded("model/a")["revision"] == "abc"
+
+    # A slot loaded with no revision is found by the revision it resolved to.
+    reg.get_or_load("model/c")
+    with reg.acquire_loaded("model/c", "cached:model/c") as (model, _slot):
+        assert model.model_id == "model/c"
+    assert len(loads) == 2
+
+
+def test_acquire_loaded_refuses_another_revision(monkeypatch):
+    from steerlab_server.api.model_registry import ModelNotLoaded
+
+    loads = []
+    reg = _registry_with(monkeypatch, loads)
+    reg.get_or_load("model/a", revision="abc")
+    with pytest.raises(ModelNotLoaded, match="model/a at revision def is not loaded") as caught:
+        with reg.acquire_loaded("model/a", "def"):
+            pass
+    assert "it holds model/a at abc" in str(caught.value)
+    assert reg.loaded("model/a", "def") is None
+    assert loads == [("model/a", "abc", "auto")]
+
+
+def test_acquire_loaded_does_not_take_a_slot_that_is_still_loading(monkeypatch):
+    from steerlab_server.api import model_registry
+    from steerlab_server.api.model_registry import ModelNotLoaded
+
+    monkeypatch.setattr(model_registry.model_loader, "available_devices", lambda: ["cpu"])
+    started, gate = threading.Event(), threading.Event()
+
+    def slow_load(model_id, revision=None, dtype="auto", device=None):
+        started.set()
+        gate.wait(timeout=10)
+        return _fake_model(model_id, revision, device)
+
+    monkeypatch.setattr(model_registry.model_loader, "load", slow_load)
+    reg = ModelRegistry()
+    loader = threading.Thread(target=lambda: reg.get_or_load("model/a"))
+    loader.start()
+    try:
+        assert started.wait(timeout=10)
+        assert reg.loaded("model/a") is None
+        with pytest.raises(ModelNotLoaded):
+            with reg.acquire_loaded("model/a"):
+                pass
+    finally:
+        gate.set()
+        loader.join(timeout=10)
+    with reg.acquire_loaded("model/a") as (model, _slot):
+        assert model.model_id == "model/a"
+
+
+def test_acquire_loaded_refuses_a_slot_evicted_before_its_lock(monkeypatch):
+    # The slot is found, and is gone by the time its lock is held. `acquire`
+    # loads it again; this path refuses.
+    from steerlab_server.api.model_registry import ModelNotLoaded
+
+    loads = []
+    reg = _registry_with(monkeypatch, loads)
+    slot = reg.get_or_load("model/a")
+    real_acquire = slot.lock.acquire
+
+    class EvictingLock:
+        def acquire(self):
+            reg.unload("model/a")
+            return real_acquire()
+
+        def release(self):
+            return slot.lock_real.release()
+
+        def locked(self):
+            return slot.lock_real.locked()
+
+    slot.lock_real = slot.lock
+    slot.lock = EvictingLock()
+    with pytest.raises(ModelNotLoaded):
+        with reg.acquire_loaded("model/a"):
+            pass
+    assert loads == [("model/a", None, "auto")]
+    assert not slot.lock_real.locked()

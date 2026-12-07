@@ -2265,6 +2265,83 @@ def test_resident_load_refusal_is_session_aware(proxy_controller):
     assert "POST /api/studies/submit" in excinfo.value.detail
 
 
+@pytest.mark.parametrize('announced', [
+    {}, {'chat': {}}, {'chat': {'requireLoaded': False}}, {'chat': 'yes'},
+    {'chat': {'requireLoaded': True}}])
+def test_a_turn_for_a_loaded_model_only_goes_to_a_worker_that_can_keep_that(
+        proxy_controller, monkeypatch, announced):
+    # ``requireLoaded`` promises that no model is loaded for the request. The
+    # controller announces the ability and the WORKER has to keep it. A
+    # worker that started before the engine was updated ignores the key, and
+    # loads (and downloads) inside the stream. So the worker is asked first,
+    # and the request is sent only to one that announces the ability.
+    worker = FastAPI(); received = []
+    @worker.get('/api/capabilities')
+    def capabilities():
+        return announced
+    @worker.post('/api/variant/generate/stream')
+    def generate(body: dict):
+        received.append(body); return {'done': True}
+    monkeypatch.setattr(gpu_session, '_TRANSPORT', httpx.ASGITransport(app=worker))
+    _install_session_records()
+    chat = announced.get('chat')
+    keeps = isinstance(chat, dict) and chat.get('requireLoaded') is True
+    headers = {'Authorization': 'Bearer tok-abc'}
+    with TestClient(app) as client:
+        response = client.post(
+            '/api/variant/generate/stream',
+            json={'variant': {}, 'requireLoaded': True}, headers=headers)
+        assert response.status_code == (200 if keeps else 409)
+        assert len(received) == int(keeps)
+        if not keeps:
+            detail = response.json()['detail']
+            assert detail['code'] == 'sessionLacksRequireLoaded'
+            assert 'was not sent' in detail['reason']
+            assert 'start a new one' in detail['repairAction']
+        # A request that does not carry the key is forwarded as it always
+        # was, and so is one whose key is not a boolean true.
+        for body in ({'variant': {}}, {'variant': {}, 'requireLoaded': 'yes'}):
+            sent = len(received)
+            assert client.post('/api/variant/generate/stream', json=body,
+                               headers=headers).status_code == 200
+            assert len(received) == sent + 1
+
+
+@pytest.mark.parametrize('answer, status, code', [
+    ('text', 409, 'sessionLacksRequireLoaded'), ('list', 409, 'sessionLacksRequireLoaded'),
+    ('failure', 502, None)])
+def test_a_worker_that_does_not_say_what_it_can_do_is_not_sent_the_turn(
+        proxy_controller, monkeypatch, answer, status, code):
+    # An answer that is not JSON, or is not an object, announces nothing: the
+    # turn is not sent, and the refusal is the one for a worker that cannot
+    # keep the promise (not a complaint about an agent definition). A worker
+    # whose capability read fails is the usual 502, and is not sent it either.
+    from fastapi.responses import PlainTextResponse
+    worker = FastAPI(); received = []
+    @worker.get('/api/capabilities')
+    def capabilities():
+        if answer == 'failure':
+            raise HTTPException(status_code=500, detail='the worker stopped')
+        if answer == 'list':
+            return ['chat', 'requireLoaded']
+        return PlainTextResponse('ready')
+    @worker.post('/api/variant/generate/stream')
+    def generate(body: dict):
+        received.append(body); return {'done': True}
+    monkeypatch.setattr(gpu_session, '_TRANSPORT', httpx.ASGITransport(app=worker))
+    _install_session_records()
+    with TestClient(app) as client:
+        response = client.post(
+            '/api/variant/generate/stream', json={'variant': {}, 'requireLoaded': True},
+            headers={'Authorization': 'Bearer tok-abc'})
+    assert response.status_code == status and received == []
+    detail = response.json()['detail']
+    if code:
+        assert detail['code'] == code and 'was not sent' in detail['reason']
+    else:
+        assert detail == gpu_session.WORKER_DOWN_DETAIL
+
+
 @pytest.mark.parametrize('supported', [False, True])
 def test_policy_chat_checks_actual_worker_support_before_forwarding(proxy_controller, monkeypatch, supported):
     worker = FastAPI(); received = []
