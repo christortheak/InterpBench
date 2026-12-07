@@ -104,6 +104,13 @@ struct LocalEngineSetupSheet: View {
                 .foregroundStyle(statusColor)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
+            // The engine process's own sentence, whole. The connection menu
+            // shows it short, and this is where the rest of it is read.
+            Text("Engine process: " + server.statusLine)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
             Text(
                 "This sets up the Python engine on this Mac, which runs every "
                     + "method. Each step checks what is already there before "

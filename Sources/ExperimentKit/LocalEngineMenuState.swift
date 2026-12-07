@@ -6,6 +6,47 @@ import Foundation
 // field report found two that had drifted: "Connect" under a toolbar that
 // said "Connected", and no Stop beside an engine that was running.
 
+/// A status sentence, short enough for a menu.
+///
+/// A menu cuts a line that is too wide in the MIDDLE, so a long status read
+/// as its first words, an ellipsis, and its last words, with the part that
+/// mattered missing and no way to read it. A sentence shown in a menu
+/// arrives short, and marked when there is more; the whole sentence is the
+/// line's hover text and is shown in full in the engine sheet.
+public enum MenuLine {
+    /// Wide enough for the menu's own longest item, with room to spare.
+    public static let limit = 60
+    /// The sentences here join their clauses with a spaced dash.
+    static let clauseBreak = " — "
+    static let more = " …"
+
+    /// `sentence` whole when it fits; otherwise its leading clauses for as
+    /// long as they fit, or its leading words when the first clause alone
+    /// does not, followed by an ellipsis.
+    public static func short(_ sentence: String, limit: Int = MenuLine.limit) -> String {
+        guard sentence.count > limit else { return sentence }
+        let room = limit - more.count
+        var kept = ""
+        for clause in sentence.components(separatedBy: clauseBreak) {
+            let next = kept.isEmpty ? clause : kept + clauseBreak + clause
+            guard next.count <= room else { break }
+            kept = next
+        }
+        if kept.isEmpty {
+            // No clause fits: cut between words.
+            let head = String(sentence.prefix(room + 1))
+            kept = head.lastIndex(of: " ").map { String(head[..<$0]) }
+                ?? String(sentence.prefix(room))
+        }
+        return kept + more
+    }
+
+    /// Whether the menu shows less than the whole sentence.
+    public static func isShortened(_ sentence: String, limit: Int = MenuLine.limit) -> Bool {
+        sentence.count > limit
+    }
+}
+
 /// The one connect control in the connection menu.
 public enum ConnectionMenuAction: Equatable, Sendable {
     /// Open the transport if the site needs one, and ask for capabilities.

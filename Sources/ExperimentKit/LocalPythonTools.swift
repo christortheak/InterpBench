@@ -616,6 +616,19 @@ public final class LocalServerController {
     /// Launches the server; progress streams into `host`'s Activity pane.
     public func start(host: ChatService) {
         guard phase == .idle else { return }
+        // Look first. An engine already up for this workspace — started by
+        // the engine setup, or from Terminal — is picked up, and nothing is
+        // launched: a second server would only be turned away by the port,
+        // and the menu would report a failed start beside a working engine.
+        if case .adopt(let pid, let adoptedPort) = probe.adoption() {
+            adopt(pid: pid, port: adoptedPort, lead: "running at ")
+            // Start was pressed, so the app connects as it does after any
+            // start: this is not an engine merely found running.
+            wasAdopted = false
+            statusLine = "already running at http://127.0.0.1:\(adoptedPort) — "
+                + "nothing was started; Stop terminates it"
+            return
+        }
         // The server serves the current workspace. With none chosen there is
         // nothing to serve — and the root that stands in for "no workspace"
         // must never be handed to a server as a place.
@@ -712,6 +725,10 @@ public final class LocalServerController {
             self.phase = .idle
             self.statusLine = summary
             self.process = nil
+            // The port was taken. If what holds it is this workspace's own
+            // engine, which came up between the look above and the launch,
+            // that is a running engine and not a failed start.
+            if process.terminationStatus == 3 { self.adoptIfRunning() }
             // The script wrote a pidfile for adoption; the server is gone
             // now, so it is stale — cleaned silently.
             LocalServerPidfile.cleanIfStale(workspaceRoot: workspaceRoot)
@@ -767,7 +784,8 @@ public final class LocalServerController {
         case 3:
             return "not started: port \(port) is already in use — if that is a "
                 + "SteerLab server already running, connect to it instead; "
-                + "otherwise stop the other process (details in the Activity pane)"
+                + "otherwise stop the other process (details in the engine's "
+                + "log, in the Activity pane of the Compute section)"
         case 4:
             return "not started: python3 was not found — install the Xcode "
                 + "Command Line Tools or Python from python.org, then try again"
@@ -776,7 +794,8 @@ public final class LocalServerController {
             return "stopped (terminated externally)"
         default:
             return "the server exited unexpectedly (code \(code)) — the last "
-                + "output lines are in the Activity pane"
+                + "output lines are in the engine's log, in the Activity pane "
+                + "of the Compute section"
         }
     }
 }

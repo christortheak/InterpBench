@@ -61,9 +61,22 @@ struct ClusterConnectionDot: View {
 
     var body: some View {
         Menu {
-            connectionSection
-            gpuSessionSection
-            localServerSection
+            if engineIsTheConnection {
+                // Connected to the engine on this Mac: its connection and
+                // the engine are one thing, so they are one section under
+                // one name. As two, the first went by the address
+                // ("localhost") and the second by the compute choice, and
+                // nothing said they were the same engine.
+                Section(ComputeChoice.macFullCapabilities.title) {
+                    connectionRows
+                    engineRows
+                }
+                gpuSessionSection
+            } else {
+                Section(titleLine) { connectionRows }
+                gpuSessionSection
+                Section(ComputeChoice.macFullCapabilities.title) { engineRows }
+            }
             Divider()
             sitePickerSection
             Divider()
@@ -85,7 +98,7 @@ struct ClusterConnectionDot: View {
             }
         }
         .labelStyle(.titleAndIcon)
-        .help("connection — \(titleLine): \(stateLine)")
+        .help("connection — \(connectionName): \(stateLine)")
         .onChange(of: cluster.activeSite, initial: true) { _, newSite in
             tunnel.configure(site: newSite)
         }
@@ -205,35 +218,45 @@ struct ClusterConnectionDot: View {
     // Extracted from `body` so each stays inside the type-checker's comfort
     // zone; the menu is one long list of small controls.
 
+    /// A status sentence as a menu line: said short, because a menu cuts a
+    /// wide line in the middle, with the whole sentence as its hover text.
+    private func statusRow(_ label: String, _ sentence: String) -> some View {
+        Text(label + MenuLine.short(sentence, limit: MenuLine.limit - label.count))
+            .help(sentence)
+    }
+
+    /// The app is on the Python engine on this Mac.
+    private var engineIsTheConnection: Bool {
+        cluster.activeComputeChoice == .macFullCapabilities
+    }
+
     @ViewBuilder
-    private var connectionSection: some View {
-        Section(titleLine) {
-            Text(stateLine)
-            if let failure = cluster.tokenSaveFailure {
-                // A menu line has room for the fact; the whole sentence is
-                // its hover text, and a row of the site's health card.
-                Text("Token not saved to the Keychain").help(failure)
-            }
-            if cluster.activeSite?.isSSHTransport == true {
-                Button("Authenticate…") { authenticate() }
-                    .help(
-                        "opens Terminal with this site's ssh command so you "
-                            + "can complete the interactive login (password / "
-                            + "Duo) — the app never sees the credentials, and "
-                            + "the resulting connection is reused for 8 hours")
-            }
-            if cluster.activeWorkspace != .local {
-                // One control, titled by what it would do now: "Connect"
-                // under a toolbar reading "Connected" was a field report.
-                let action = connectionMenuAction
-                Button(action.title) {
-                    switch action {
-                    case .connect, .reconnect: connect()
-                    case .disconnect: disconnect()
-                    }
+    private var connectionRows: some View {
+        statusRow("Connection: ", stateLine)
+        if let failure = cluster.tokenSaveFailure {
+            // A menu line has room for the fact; the whole sentence is
+            // its hover text, and a row of the site's health card.
+            Text("Token not saved to the Keychain").help(failure)
+        }
+        if cluster.activeSite?.isSSHTransport == true {
+            Button("Authenticate…") { authenticate() }
+                .help(
+                    "opens Terminal with this site's ssh command so you "
+                        + "can complete the interactive login (password / "
+                        + "Duo) — the app never sees the credentials, and "
+                        + "the resulting connection is reused for 8 hours")
+        }
+        if cluster.activeWorkspace != .local {
+            // One control, titled by what it would do now: "Connect"
+            // under a toolbar reading "Connected" was a field report.
+            let action = connectionMenuAction
+            Button(action.title) {
+                switch action {
+                case .connect, .reconnect: connect()
+                case .disconnect: disconnect()
                 }
-                .help(action.help)
             }
+            .help(action.help)
         }
     }
 
@@ -267,64 +290,72 @@ struct ClusterConnectionDot: View {
     // --root). Output streams to the Activity pane; a busy port fails with a
     // sentence, not a traceback.
     @ViewBuilder
-    private var localServerSection: some View {
+    private var engineRows: some View {
         // "This Mac, full capabilities" — the Python engine on this Mac — by
         // the name the Compute menu gives it, so the two menus read as one
         // thing. Choosing it there runs the same setup this section opens.
-        Section(ComputeChoice.macFullCapabilities.title) {
-            Text(localServer.statusLine)
-            // WP3: the setup affordance sits ABOVE the start/stop controls
-            // and answers the question those controls used to fail at —
-            // "there is no Python environment here yet". A step in flight is
-            // a status LINE plus the progress button; a disabled button whose
-            // title promised an action was the audit's finding.
-            Text("Engine on this Mac: " + localEngineLine)
-            if case .running = localEngine.phase {
-                Button("Show Setup Progress…") { compute.showingEngineSetup = true }
-                    .help(
-                        "opens the setup sheet on the step now running — it "
-                            + "carries the step-by-step report and Cancel")
-            } else {
-                Button(localEngineButtonTitle) { compute.showingEngineSetup = true }
-                    .help(
-                        "provisions the local Python engine end to end: "
-                            + "engine source (a code checkout, or the "
-                            + "bundled engine copied to ~/SteerLab/Engine), "
-                            + "a pinned sha256-verified uv and a managed "
-                            + "CPython \(PinnedCPython.minor), a venv "
-                            + "installed from the committed platform lock, "
-                            + "the loopback server, and site qualify. Every "
-                            + "step checks before it acts, so re-running "
-                            + "continues rather than restarting")
-            }
-            switch localServer.phase {
-            case .idle:
-                Button("Start the Engine on This Mac") {
-                    localServer.start(host: service)
-                }
-                // Not while setup, Refresh Engine, or Reinstall Packages is
-                // replacing the engine's files or packages under it.
-                .disabled(localEngine.isBusy)
+        // Each line says what it describes: the running process, and
+        // what is installed for it.
+        statusRow("Engine: ", localServer.statusLine)
+        // WP3: the setup affordance sits ABOVE the start/stop controls
+        // and answers the question those controls used to fail at —
+        // "there is no Python environment here yet". A step in flight is
+        // a status LINE plus the progress button; a disabled button whose
+        // title promised an action was the audit's finding.
+        statusRow("Setup: ", localEngineLine)
+        if case .running = localEngine.phase {
+            Button("Show Setup Progress…") { compute.showingEngineSetup = true }
                 .help(
-                    "runs scripts/start-local-server.sh: creates "
-                        + "Server/.venv.nosync on first use and installs the "
-                        + "full workbench incl. LoRA/PDF/Gemma Scope extras "
-                        + "(many minutes — progress streams in the Activity "
-                        + "pane), then serves the current workspace on "
-                        + "127.0.0.1:\(localServer.port) (loopback only). "
-                        + "Once running, the app connects to it "
-                        + "automatically")
-            case .starting, .running:
-                Button("Stop the Engine on This Mac") { localServer.stop() }
-                    .help(
-                        "terminates the local server process on "
-                            + "127.0.0.1:\(localServer.port); files it has "
-                            + "already written to the workspace stay, and "
-                            + "anything it was computing is lost")
-            case .stopping:
-                Text("stopping…")
-            }
+                    "opens the setup sheet on the step now running — it "
+                        + "carries the step-by-step report and Cancel")
+        } else {
+            Button(localEngineButtonTitle) { compute.showingEngineSetup = true }
+                .help(
+                    "provisions the local Python engine end to end: "
+                        + "engine source (a code checkout, or the "
+                        + "bundled engine copied to ~/SteerLab/Engine), "
+                        + "a pinned sha256-verified uv and a managed "
+                        + "CPython \(PinnedCPython.minor), a venv "
+                        + "installed from the committed platform lock, "
+                        + "the loopback server, and site qualify. Every "
+                        + "step checks before it acts, so re-running "
+                        + "continues rather than restarting")
         }
+        switch localServer.phase {
+        case .idle:
+            Button("Start the Engine on This Mac") {
+                localServer.start(host: service)
+            }
+            // Not while setup, Refresh Engine, or Reinstall Packages is
+            // replacing the engine's files or packages under it.
+            .disabled(localEngine.isBusy)
+            .help(
+                "runs scripts/start-local-server.sh: creates "
+                    + "Server/.venv.nosync on first use and installs the "
+                    + "full workbench incl. LoRA/PDF/Gemma Scope extras "
+                    + "(many minutes — progress streams in the Activity "
+                    + "pane), then serves the current workspace on "
+                    + "127.0.0.1:\(localServer.port) (loopback only). "
+                    + "Once running, the app connects to it "
+                    + "automatically")
+        case .starting, .running:
+            Button("Stop the Engine on This Mac") { localServer.stop() }
+                .help(
+                    "terminates the local server process on "
+                        + "127.0.0.1:\(localServer.port); files it has "
+                        + "already written to the workspace stay, and "
+                        + "anything it was computing is lost")
+        case .stopping:
+            Text("stopping…")
+        }
+        // The engine's output is in the Activity pane, which not every
+        // section shows. A status line that says "details in the log"
+        // has to be one click from the log.
+        Button("Show the Engine’s Log") { compute.showEngineLog() }
+            .help(
+                "opens the Compute section, whose Activity pane holds "
+                    + "the engine's output: its start, each request it "
+                    + "logs, and the reason for a start that failed")
     }
 
     @ViewBuilder
@@ -398,6 +429,12 @@ struct ClusterConnectionDot: View {
         cluster.activeSite?.name ?? ComputeChoice.macQuickStart.title
     }
 
+    /// What the app is connected to, in words: the engine on this Mac goes
+    /// by its name, never by the address its entry happens to be saved under.
+    private var connectionName: String {
+        engineIsTheConnection ? ClusterConnectionStore.thisMacEngineName : titleLine
+    }
+
     /// The engine's one line in the menu. Deliberately short — the sheet is
     /// where the step-by-step report lives.
     private var localEngineLine: String {
@@ -433,10 +470,9 @@ struct ClusterConnectionDot: View {
 
     private var stateLine: String {
         guard case .server = cluster.activeWorkspace, let site = cluster.activeSite else {
-            if localServer.phase != .idle {
-                return "local Python server — \(localServer.statusLine)"
-            }
-            return "no cluster site active"
+            // Quick start runs in this app. The engine below has its own
+            // line, so its status is not repeated here.
+            return "none needed — quick start runs in this app"
         }
         if site.isSSHTransport { return tunnel.state.displayDescription }
         return cluster.status ?? "not connected"

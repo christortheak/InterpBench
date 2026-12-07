@@ -42,6 +42,13 @@ final class ComputeChoiceCoordinator {
     var showingGuide = false
     /// The cluster setup wizard (presented by the connection menu's view).
     var showingClusterWizard = false
+    /// Counts the times the engine's log was asked for. The main window
+    /// watches it and opens the Compute section, whose Activity pane holds
+    /// the log; the toolbar's connection menu sits outside that window's
+    /// own section state, so it asks through here.
+    private(set) var engineLogRequests = 0
+
+    func showEngineLog() { engineLogRequests += 1 }
 
     /// Sheets on screen that present the two sheets above ON themselves
     /// (`HostsComputeSheets`), innermost last. While any is up the main

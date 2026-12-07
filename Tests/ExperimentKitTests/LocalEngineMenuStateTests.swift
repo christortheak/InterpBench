@@ -66,6 +66,57 @@ struct ConnectionMenuActionTests {
     }
 }
 
+/// A menu cuts a long line in the middle, so a sentence shown there has to
+/// arrive short. The whole sentence stays in the line's hover text and in
+/// the engine sheet.
+struct MenuLineTests {
+
+    @Test func aShortSentenceIsShownWhole() {
+        #expect(MenuLine.short("connected") == "connected")
+        let running = "running at http://127.0.0.1:8080 — connected"
+        #expect(MenuLine.short(running) == running)
+    }
+
+    @Test func aLongSentenceKeepsItsLeadingClauseAndSaysThereIsMore() {
+        let whole = LocalServerController.exitSummary(
+            code: 3, wasStopping: false, port: 8080)
+        let short = MenuLine.short(whole)
+        #expect(short == "not started: port 8080 is already in use …")
+        #expect(short.count <= MenuLine.limit)
+        #expect(MenuLine.isShortened(whole))
+        #expect(!MenuLine.isShortened("connected"))
+    }
+
+    @Test func clausesAreKeptWhileTheyFit() {
+        let sentence = "running at http://127.0.0.1:8080 — connected — "
+            + "the workspace it serves is the one this app has open"
+        #expect(MenuLine.short(sentence) == "running at http://127.0.0.1:8080 — connected …")
+    }
+
+    @Test func aSentenceWithNoBreakIsCutAtAWord() {
+        let sentence = "a SteerLab server is alive but its command line does not "
+            + "name port 8080 for this workspace"
+        let short = MenuLine.short(sentence)
+        #expect(short.count <= MenuLine.limit)
+        #expect(short.hasSuffix("…"))
+        #expect(sentence.hasPrefix(short.dropLast(2)))
+        // Cut between words, never inside one.
+        let kept = String(short.dropLast(2))
+        #expect(sentence.dropFirst(kept.count).first == " ")
+    }
+
+    @Test func everySentenceTheEngineCanSayFitsTheMenu() {
+        var sentences = [ClusterConnectionStore.thisMacEngineStoppedStatus]
+        for code: Int32 in [0, 3, 4, 7, 15, 143] {
+            sentences.append(
+                LocalServerController.exitSummary(code: code, wasStopping: false, port: 8080))
+        }
+        for sentence in sentences {
+            #expect(MenuLine.short(sentence).count <= MenuLine.limit, "\(sentence)")
+        }
+    }
+}
+
 /// Whether the app switches to the engine when it comes up.
 struct LocalEngineAutoConnectTests {
     private let engine = UUID()
@@ -233,6 +284,31 @@ struct LocalServerControllerAdoptionTests {
         found.answer = .adopt(pid: second, port: 8095)
         server.adoptIfRunning()
         #expect(server.phase == .running)
+    }
+
+    /// The field report's second half: the menu read "not running", Start
+    /// was pressed, and the start script answered that the port was taken —
+    /// by this workspace's own engine. Start now looks first.
+    @Test func startingWhenThisWorkspacesEngineIsAlreadyUpPicksItUp() async throws {
+        let found = Found()
+        let server = controller(found)
+        let pid = try startStandIn()
+        defer { kill(pid, SIGKILL) }
+        found.answer = .adopt(pid: pid, port: 8097)
+
+        let defaults = try #require(
+            UserDefaults(suiteName: "steerlab.tests.engine-menu.start"))
+        defaults.removePersistentDomain(forName: "steerlab.tests.engine-menu.start")
+        let service = ChatService(cluster: clusterStore(defaults: defaults))
+        server.start(host: service)
+
+        #expect(server.phase == .running)
+        #expect(server.port == 8097)
+        #expect(server.statusLine.contains("already running"))
+        // Start was pressed, so the app connects to it as after any start.
+        #expect(!server.wasAdopted)
+        // Nothing was launched, so nothing was written to the log.
+        #expect(service.activityLogTranscript.isEmpty)
     }
 
     @Test func nothingIsPickedUpWhenNothingIsRunning() {

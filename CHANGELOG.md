@@ -39,9 +39,30 @@ migration that rewrites frozen bytes.
     running engine and a Stop item until the app was reopened.
   - **Restart Engine reconnects.** After a restart from the setup sheet the
     app connects to the new engine without a second click.
+  - **Start looks before it starts.** With the menu reading "not running",
+    Start was pressed against the engine that was already up, and the answer
+    was a failed start: the port was in use. Start now picks up an engine
+    that is already running for the workspace, starts nothing, and connects
+    to it.
+  - **A status line is short, and the whole sentence can be read.** A menu
+    cuts a wide line in the middle, so a long status showed its first words,
+    an ellipsis, and its last, with no way to read the rest. Each status line
+    now says what it describes (`Connection:`, `Engine:`, `Setup:`) and is
+    kept to its leading clause, marked `…` when there is more. The whole
+    sentence is the line's hover text, and the engine sheet shows the engine
+    process's sentence in full.
+  - **The engine's log is one click away.** A status that said "details in
+    the Activity pane" did not say that only some sections show that pane.
+    The menu has Show the Engine's Log, which opens the Compute section, and
+    the sentences name it.
+  - **One section when the engine is the connection.** Connected to the
+    engine on this Mac, the menu had a section named for the entry's address
+    ("localhost") and another named This Mac, full capabilities, and nothing
+    said they were one engine. They are now one section under the second
+    name. Connected to another machine, the menu keeps the two.
   - The engine's saved entry is named "Python engine on this Mac" whichever
-    way it came up. An entry an earlier build saved as "Local Python Server"
-    keeps its name.
+    way it came up. An entry an earlier build saved under another name keeps
+    it.
 
 ## [0.9.25] — 2026-12-07
 

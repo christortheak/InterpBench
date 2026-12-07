@@ -14,6 +14,9 @@ struct ChatView: View {
     /// The selected sidebar section. Launches to Home (design brief: the app
     /// should open on a workspace dashboard, not an empty transcript).
     @State private var section: WorkbenchSection = .home
+    /// For "Show the Engine's Log" in the toolbar's connection menu.
+    @Environment(ComputeChoiceCoordinator.self) private var compute:
+        ComputeChoiceCoordinator?
     /// The Agents section's active region (Library / New Agent /
     /// Optimizations) — owned here so cross-section links can land on a
     /// specific region (e.g. Home's "Optimize" → Agents → Optimizations).
@@ -54,6 +57,10 @@ struct ChatView: View {
         }
         .navigationTitle("SteerLab")
         .navigationSubtitle(subtitle)
+        // The engine's log is in the Activity pane, which Compute shows.
+        .onChange(of: compute?.engineLogRequests) { _, _ in
+            section = .compute
+        }
         // Form's platform-default borderless fields disappear into our light
         // panel backgrounds and often inherit trailing alignment from
         // LabeledContent. Give every ordinary SwiftUI TextField in the
