@@ -3133,16 +3133,196 @@ public struct ClusterProvisioningOperations: Sendable {
         site: ClusterSiteProfile, configuration: ClusterProvisioningConfiguration,
         recordedJobID: String?, history: ClusterControllerHistory?,
         daemonHostPresent: Bool, now: Date
-    ) async -> (controller: ClusterControllerObservation, reason: String?) {
+    ) async -> (
+        controller: ClusterControllerObservation, reason: String?,
+        runTime: ClusterControllerRunTime?
+    ) {
         let (scheduler, reason) = await observeControllerAndReasonInTheQueue(
             site: site, configuration: configuration, recordedJobID: recordedJobID,
             daemonHostPresent: daemonHostPresent)
-        return (
-            Self.reconciledController(
-                scheduler, recordedJobID: recordedJobID, history: history,
-                timeLimit: ClusterEnvironmentRenderer.controllerTimeLimit(site), now: now),
-            reason
-        )
+        let reconciled = Self.reconciledController(
+            scheduler, recordedJobID: recordedJobID, history: history,
+            timeLimit: ClusterEnvironmentRenderer.controllerTimeLimit(site), now: now)
+        // A job that something outside ended, and that was never seen
+        // serving: how long it ran says whether it was ended at startup.
+        // The accounting is asked for that job alone.
+        guard
+            let decides = Self.jobWhoseRunTimeDecides(
+                scheduler, recordedJobID: recordedJobID, history: history)
+        else { return (reconciled, reason, nil) }
+        let runTime = ClusterControllerRunTime(
+            jobID: decides.jobID, endState: decides.state,
+            reading: await controllerRunTime(site: site, jobID: decides.jobID))
+        return (Self.heldBackOverAShortRun(reconciled, runTime: runTime), reason, runTime)
+    }
+
+    // MARK: A job ended from outside, soon after it started
+
+    /// A controller job that ran for less than this, that something outside
+    /// the job ended, and that was never seen serving, is read as one that
+    /// ended before serving. The server needs about this long to start and
+    /// answer; a job ended sooner was ended at startup, and a new job would
+    /// most likely be ended the same way.
+    static let shortRunFloor = 300
+
+    /// The recorded job whose run time decides how it is read, with the
+    /// scheduler's word for how it ended, or nil where the run time decides
+    /// nothing.
+    ///
+    /// `reconciledController` withholds a new submission over a job that
+    /// ended on its own before serving. It leaves a job that something
+    /// outside ended (`CANCELLED`, `TIMEOUT`, `PREEMPTED`, `NODE_FAIL`,
+    /// `BOOT_FAIL`, `DEADLINE`) as the scheduler gave it, because that word
+    /// says nothing about the job itself. Where every controller job is
+    /// ended from outside within moments of starting (a site rule, an
+    /// account limit, a node that fails each job it is given), `cluster
+    /// ensure` under `--allow-controller-start` then submitted one more on
+    /// every repeat.
+    ///
+    /// The run time is asked for only where the records name the job, the
+    /// record that first named it was written by a build that records a
+    /// job's life, no invocation saw it serving, it was not stopped from
+    /// this Mac (a person who stops a job has said why it ended), and:
+    /// - the queue shows that it ended with such a word, or
+    /// - the queue does not show it, and an invocation saw it ended with
+    ///   such a word before the queue forgot it.
+    static func jobWhoseRunTimeDecides(
+        _ scheduler: ClusterControllerObservation, recordedJobID: String?,
+        history: ClusterControllerHistory?
+    ) -> (jobID: String, state: String)? {
+        guard let recordedJobID, let history, history.jobID == recordedJobID,
+            history.isRecordedInFull, !history.wasSeenServing, !history.wasStoppedHere
+        else { return nil }
+        switch scheduler {
+        case .failed(let jobID, let state) where jobID == recordedJobID:
+            return endedOnItsOwnStates.contains(state) ? nil : (jobID, state)
+        case .absent:
+            guard let seen = history.lastSeenEndState, !endedOnItsOwnStates.contains(seen)
+            else { return nil }
+            return (recordedJobID, seen)
+        case .failed, .pending, .running, .present, .endedBeforeServing, .unknown,
+            .notApplicable:
+            return nil
+        }
+    }
+
+    /// The reading of a job in light of how long it ran. A job that ran for
+    /// less than `shortRunFloor` is read as ended before serving, under the
+    /// scheduler's own word for how it ended. A run time that could not be
+    /// read changes nothing: an answer that was not given is not taken for
+    /// a short run, and the observation says that it was not given
+    /// (`ClusterObservedState.controllerAdvisories`).
+    static func heldBackOverAShortRun(
+        _ reconciled: ClusterControllerObservation, runTime: ClusterControllerRunTime
+    ) -> ClusterControllerObservation {
+        guard case .seconds(let seconds) = runTime.reading, seconds < shortRunFloor
+        else { return reconciled }
+        return .endedBeforeServing(jobID: runTime.jobID, state: runTime.endState)
+    }
+
+    /// `sacct -n -X -P -j <job> -o JobID,ElapsedRaw`: the job's own row and
+    /// no step's, as `<job>|<seconds>`. The command is the one the site
+    /// profile declares (`scheduler.slurm.commands.accounting`). Nil where
+    /// the site has no such command, the command is not one executable
+    /// name, or the job's number is not a number.
+    static func controllerRunTimeArgv(site: ClusterSiteProfile, jobID: String) -> [String]? {
+        guard case .slurm(let slurm) = site.scheduler,
+            ClusterProvisioner.isValidSchedulerCommand(slurm.commands.accounting),
+            jobID.range(of: #"\A[0-9]+\z"#, options: .regularExpression) != nil
+        else { return nil }
+        let argv = ClusterProvisioner.sshRemoteArgv(
+            site: site,
+            remoteWords: [
+                slurm.commands.accounting, "-n", "-X", "-P", "-j", jobID, "-o",
+                "JobID,ElapsedRaw",
+            ])
+        return argv.isEmpty ? nil : argv
+    }
+
+    /// The accounting's answer, read. Only a row that names the job and
+    /// gives a whole number of seconds counts, so a line a login script
+    /// prints is passed over. No such row, or rows that give different
+    /// times, is an answer that could not be read: neither is taken for a
+    /// short run.
+    static func parseControllerRunTime(
+        exitCode: Int32, lines: [String], jobID: String
+    ) -> ClusterControllerRunTime.Reading {
+        guard exitCode == 0 else {
+            return .unreadable(reason: "the accounting command exited \(exitCode)")
+        }
+        var seconds: Set<Int> = []
+        for line in lines {
+            let fields = line.split(separator: "|", omittingEmptySubsequences: false)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+            guard fields.count == 2, fields[0] == jobID, let value = Int(fields[1]),
+                value >= 0
+            else { continue }
+            seconds.insert(value)
+        }
+        if seconds.count == 1, let only = seconds.first { return .seconds(only) }
+        return .unreadable(
+            reason: seconds.isEmpty
+                ? "the accounting gave no row for the job"
+                : "the accounting gave more than one run time for the job")
+    }
+
+    /// Ask the site's accounting how long a controller job ran. One short
+    /// command, read once.
+    public func controllerRunTime(
+        site: ClusterSiteProfile, jobID: String
+    ) async -> ClusterControllerRunTime.Reading {
+        guard let argv = Self.controllerRunTimeArgv(site: site, jobID: jobID) else {
+            return .unreadable(
+                reason: "the site profile declares no accounting command that can be run")
+        }
+        let result = await shell.run(argv)
+        return Self.parseControllerRunTime(
+            exitCode: result.exitCode, lines: result.lines, jobID: jobID)
+    }
+
+    // MARK: Controller jobs in a row that were never seen serving
+
+    /// How many of the site's controller jobs in a row, the newest first,
+    /// these records never saw serving. `controllers` is
+    /// `ClusterOperationStore.controllers(forSite:)`, and `newest` is what
+    /// was just observed of its first job.
+    ///
+    /// - The newest job is judged by what was just observed, because the
+    ///   records are written after the look: one that is serving now ends
+    ///   the row at once (the count is 0), and one that is queued, running,
+    ///   still in the queue, or unread is not counted yet.
+    /// - A job that was seen serving ends the row. So does a job about whose
+    ///   life nothing is recorded (one that an older build recorded).
+    /// - A job that was stopped from this Mac is passed over: a person ended
+    ///   it, and it says nothing of the jobs before or after it.
+    ///
+    /// Nil where the site has no controller job, or the records name none.
+    /// "Seen" is the word: only this Mac's `cluster ensure` and `cluster
+    /// connect` see a job serving, so a job that served while neither was
+    /// run is counted.
+    static func controllersNotSeenServingInARow(
+        _ controllers: [ClusterControllerHistory], newest: ClusterControllerObservation,
+        servingNow: Bool
+    ) -> Int? {
+        if case .notApplicable = newest { return nil }
+        guard !controllers.isEmpty else { return nil }
+        var count = 0
+        for (index, job) in controllers.enumerated() {
+            guard job.isRecordedInFull, !job.wasSeenServing else { break }
+            if index == 0 {
+                switch newest {
+                case .running where servingNow:
+                    return 0
+                case .pending, .running, .present, .unknown:
+                    continue
+                case .failed, .absent, .endedBeforeServing, .notApplicable:
+                    break
+                }
+            }
+            if job.wasStoppedHere { continue }
+            count += 1
+        }
+        return count
     }
 
     /// The queue's reason word for a job (`squeue`'s `%r`: `Resources`,

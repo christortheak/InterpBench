@@ -2938,6 +2938,276 @@ struct ClusterCLIRunnerTests {
         #expect(await harness.shell.callCount(containing: "&& sbatch ") == 1)
     }
 
+    /// Records that name controller jobs, one invocation each, as earlier
+    /// invocations left them: the job and when its record was saved.
+    private func seedControllerJobs(
+        _ harness: Harness, _ jobs: [(jobID: String, at: TimeInterval)]
+    ) throws {
+        for job in jobs {
+            var record = ClusterOperationRecord(
+                operationID: "op-seed-\(job.jobID)", siteID: "test-cluster",
+                siteProfileHash: "seed", target: .controllerRunning, state: .pending,
+                startedAt: Date(timeIntervalSince1970: job.at),
+                updatedAt: Date(timeIntervalSince1970: job.at))
+            record.controllerJobID = job.jobID
+            record.recordsControllerLife = true
+            try harness.operationStore.save(record)
+        }
+    }
+
+    /// A controller job that something outside ended (a cancel, a time
+    /// limit, a node that failed) and that was never seen serving. The
+    /// scheduler's word says nothing of the job itself, so how long it ran
+    /// decides. Under five minutes it was ended at startup: `ensure` submits
+    /// nothing over it, as for a job that ended on its own, and the answer
+    /// says how long it ran.
+    @Test func ensureSubmitsNoControllerOverOneThatWasEndedFromOutsideAtStartup()
+        async throws
+    {
+        let harness = try makeHarness("ensure-controller-short-run")
+        await scriptHealthySite(harness, controllerState: "CANCELLED|None")
+        await harness.shell.on("serverd.host", exit: 1)
+        await harness.shell.on("&& sbatch ", exit: 0, lines: ["Submitted batch job 5151"])
+        await harness.shell.on("ElapsedRaw", exit: 0, lines: ["4242|40"])
+        try seedControllerJob(harness)
+        let reason = "controller job 4242 ended (CANCELLED) after running for 40 seconds "
+            + "without having been seen serving; `cluster ensure` and `cluster connect` "
+            + "submit no job to replace it, and a person starts the next one with "
+            + "`cluster controller start`"
+
+        let refused = await harness.runner.run(
+            invocation(harness, .ensure, permissions: .allMutations))
+        #expect(refused.exitCode == 70)
+        #expect(refused.envelope.step == "controllerStart")
+        #expect(refused.envelope.error?.code == "controllerEndedBeforeServing")
+        #expect(
+            refused.envelope.message
+                == reason + " [controller: ended before serving (4242 CANCELLED)]")
+        #expect(
+            refused.envelope.error?.repairAction
+                == Self.withheldRepair(
+                    job: "4242",
+                    again: "steerlab-cli cluster ensure --site test-cluster --target "
+                        + "connected --allow-push --allow-bootstrap "
+                        + "--allow-controller-start"))
+        #expect(refused.envelope.schedulerJobID == "4242")
+        #expect(refused.envelope.schedulerState == "CANCELLED")
+        #expect(refused.envelope.controllerRunSeconds == 40)
+        // One such job is the usual case of a job that has just ended: it is
+        // counted, and nothing more is said of the count.
+        #expect(refused.envelope.controllersNotSeenServingInARow == 1)
+        #expect(refused.envelope.advisoryDetails?.contains { $0.layer == "controller" } != true)
+        #expect(await harness.shell.callCount(containing: "&& sbatch ") == 0)
+        // The accounting was asked about that job, and no other.
+        let asked = await harness.shell.joinedCalls().filter { $0.contains("ElapsedRaw") }
+        #expect(!asked.isEmpty)
+        #expect(asked.allSatisfy { $0.hasSuffix("sacct -n -X -P -j 4242 -o JobID,ElapsedRaw") })
+        let document = try #require(
+            try JSONSerialization.jsonObject(
+                with: Data(try refused.envelope.jsonText().utf8)) as? [String: Any])
+        #expect(document["controllerRunSeconds"] as? Int == 40)
+        #expect(document["controllersNotSeenServingInARow"] as? Int == 1)
+
+        // `cluster status` and `cluster controller status` say the same of
+        // the job, with how long it ran.
+        let status = await harness.runner.run(invocation(harness, .status))
+        #expect(status.exitCode == 70)
+        #expect(status.envelope.message.hasPrefix(reason))
+        #expect(status.envelope.controllerRunSeconds == 40)
+        #expect(
+            status.envelope.layers?.first { $0.layer == "controller" }?.state
+                == "ended before serving (4242 CANCELLED)")
+        let controller = await harness.runner.run(invocation(harness, .controllerStatus))
+        #expect(controller.exitCode == 70)
+        #expect(
+            controller.envelope.message.hasPrefix(
+                "controller: ended before serving (4242 CANCELLED)"))
+        #expect(controller.envelope.controllerRunSeconds == 40)
+        #expect(controller.envelope.controllersNotSeenServingInARow == 1)
+        #expect(controller.envelope.nextAction?.verb == "cluster controller logs")
+
+        // A job that was ended before it started to run says so.
+        await harness.shell.on("ElapsedRaw", exit: 0, lines: ["4242|0"])
+        let unstarted = await harness.runner.run(invocation(harness, .status))
+        #expect(
+            unstarted.envelope.message.hasPrefix(
+                "controller job 4242 ended (CANCELLED) before it started to run without "
+                    + "having been seen serving;"))
+        #expect(unstarted.envelope.controllerRunSeconds == 0)
+
+        // The repair is the same one: a person starts the next job.
+        await harness.shell.on("squeue") { earlier in
+            let submitted = earlier.contains { $0.contains("&& sbatch ") }
+            return ClusterShellResult(
+                exitCode: 0, lines: [submitted ? "PENDING|Resources" : "CANCELLED|None"])
+        }
+        let started = await harness.runner.run(invocation(harness, .controllerStart))
+        #expect(started.envelope.schedulerJobID == "5151")
+        #expect(
+            started.envelope.message.hasSuffix(
+                "; it replaces controller job 4242, which ended before serving"))
+        #expect(await harness.shell.callCount(containing: "&& sbatch ") == 1)
+    }
+
+    /// The same job after a run of five minutes or more is left as the
+    /// scheduler gave it, and a new job may follow it. So is one whose run
+    /// time the accounting did not give: an answer that was not given is not
+    /// taken for a short run, and the answer says that it was not read.
+    @Test func aJobEndedFromOutsideAfterALongRunOrAnUnreadOneMayBeFollowed() async throws {
+        let cases: [(name: String, exit: Int32, lines: [String], seconds: Int?)] = [
+            ("long", 0, ["4242|300"], 300),
+            ("unread", 1, [], nil),
+            ("no-row", 0, ["Welcome to the cluster"], nil),
+        ]
+        for scripted in cases {
+            let name = scripted.name
+            let harness = try makeHarness("ensure-controller-\(name)-run")
+            await scriptHealthySite(harness, controllerState: "CANCELLED|None")
+            await harness.shell.on("serverd.host", exit: 1)
+            await harness.shell.on("&& sbatch ", exit: 0, lines: ["Submitted batch job 5151"])
+            await harness.shell.on("ElapsedRaw", exit: scripted.exit, lines: scripted.lines)
+            await harness.shell.on("squeue") { earlier in
+                let submitted = earlier.contains { $0.contains("&& sbatch ") }
+                return ClusterShellResult(
+                    exitCode: 0, lines: [submitted ? "PENDING|Resources" : "CANCELLED|None"])
+            }
+            try seedControllerJob(harness)
+
+            let status = await harness.runner.run(invocation(harness, .status))
+            #expect(
+                status.envelope.layers?.first { $0.layer == "controller" }?.state
+                    == "failed (4242 CANCELLED)", "\(name)")
+            #expect(status.envelope.controllerRunSeconds == scripted.seconds, "\(name)")
+            let unread = status.envelope.advisoryDetails?.first {
+                $0.code == "controllerRunTimeUnread"
+            }
+            let sentence = status.envelope.advisories?.first {
+                $0.hasPrefix("controllerRunTimeUnread: ")
+            }
+            if scripted.seconds == nil {
+                #expect(unread?.layer == "controller", "\(name)")
+                #expect(unread?.severity == "warning", "\(name)")
+                #expect(
+                    unread?.message.hasPrefix(
+                        "controller job 4242 ended as CANCELLED and was never seen "
+                            + "serving, and how long it ran could not be read from the "
+                            + "site's accounting (") == true, "\(name)")
+                #expect(
+                    unread?.message.contains(
+                        scripted.exit == 0
+                            ? "the accounting gave no row for the job"
+                            : "the accounting command exited 1") == true, "\(name)")
+                #expect(
+                    sentence == unread.map {
+                        "controllerRunTimeUnread: \($0.message). \($0.repairAction ?? "")"
+                    }, "\(name)")
+                // The text output prints the sentence.
+                #expect(
+                    ClusterCLIRenderer.humanText(status.envelope)
+                        .contains("controllerRunTimeUnread: controller job 4242"), "\(name)")
+            } else {
+                #expect(unread == nil, "\(name)")
+                #expect(sentence == nil, "\(name)")
+            }
+
+            let ensured = await harness.runner.run(
+                invocation(harness, .ensure, permissions: .allMutations))
+            #expect(ensured.envelope.error?.code != "controllerEndedBeforeServing", "\(name)")
+            #expect(ensured.envelope.schedulerJobID == "5151", "\(name)")
+            #expect(
+                await harness.shell.callCount(containing: "&& sbatch ") == 1, "\(name)")
+        }
+    }
+
+    /// Controller jobs in a row that this Mac's records never saw serving
+    /// are counted in every answer that reads the controller. At two the
+    /// count is raised as an advisory, with a code. Asked about another job
+    /// by `--job-id`, `controller status` gives no count: the records are
+    /// about the job they name.
+    @Test func controllerJobsInARowThatWereNeverSeenServingAreCountedAndSaid() async throws {
+        let harness = try makeHarness("controllers-in-a-row")
+        await scriptHealthySite(harness, controllerState: "FAILED|NonZeroExitCode")
+        await harness.shell.on("serverd.host", exit: 1)
+        await harness.shell.on("&& sbatch ", exit: 0, lines: ["Submitted batch job 5151"])
+        try seedControllerJobs(harness, [("4141", 800), ("4242", 900)])
+
+        for reading in [
+            invocation(harness, .ensure, permissions: .allMutations),
+            invocation(harness, .status), invocation(harness, .plan),
+            invocation(harness, .controllerStatus),
+        ] {
+            let verb = reading.verb.displayName
+            let answer = await harness.runner.run(reading)
+            #expect(answer.exitCode == 70, "\(verb)")
+            #expect(answer.envelope.controllersNotSeenServingInARow == 2, "\(verb)")
+            let detail = answer.envelope.advisoryDetails?.first {
+                $0.code == "controllersNotSeenServing"
+            }
+            #expect(detail?.layer == "controller", "\(verb)")
+            #expect(detail?.severity == "warning", "\(verb)")
+            #expect(
+                detail?.message.hasPrefix(
+                    "the last 2 controller jobs this Mac recorded for the site were "
+                        + "never seen serving.") == true, "\(verb)")
+            #expect(
+                detail?.repairAction
+                    == "Before another controller is started, a person reads what the "
+                    + "last one wrote: `steerlab-cli cluster controller logs --site "
+                    + "test-cluster`.", "\(verb)")
+            #expect(
+                answer.envelope.advisories?.filter {
+                    $0.hasPrefix("controllersNotSeenServing: the last 2 controller jobs")
+                }.count == 1, "\(verb)")
+            #expect(
+                ClusterCLIRenderer.humanText(answer.envelope)
+                    .contains("controllersNotSeenServing: the last 2 controller jobs"),
+                "\(verb)")
+        }
+        #expect(await harness.shell.callCount(containing: "&& sbatch ") == 0)
+
+        let other = await harness.runner.run(
+            invocation(harness, .controllerStatus, jobID: "777"))
+        #expect(other.envelope.controllersNotSeenServingInARow == nil)
+        #expect(other.envelope.advisoryDetails?.contains { $0.layer == "controller" } != true)
+    }
+
+    /// A job that is seen serving ends the row. The newest job is not
+    /// counted while it runs, the ones before it are, and once `connect`
+    /// has seen the job serving the count is zero in every later answer.
+    @Test func aControllerThatIsSeenServingEndsTheRow() async throws {
+        let harness = try makeHarness(
+            "controllers-row-ends", storedToken: Self.secretToken,
+            tunnel: .up(localPort: 8712))
+        await scriptHealthySite(harness)
+        try seedControllerJobs(harness, [("4040", 700), ("4141", 800), ("4242", 900)])
+
+        // `controller status` does not ask the server, so it cannot see the
+        // job serving: the running job is left out, and the two before it
+        // are counted.
+        let before = await harness.runner.run(invocation(harness, .controllerStatus))
+        #expect(before.exitCode == 0)
+        #expect(before.envelope.controllersNotSeenServingInARow == 2)
+        #expect(
+            before.envelope.advisoryDetails?.map(\.code).contains("controllersNotSeenServing")
+                == true)
+
+        let connected = await harness.runner.run(invocation(harness, .connect))
+        #expect(connected.exitCode == 0)
+        #expect(
+            harness.operationStore.lastController(forSite: "test-cluster")?.wasSeenServing
+                == true)
+
+        for reading in [invocation(harness, .status), invocation(harness, .controllerStatus)] {
+            let after = await harness.runner.run(reading)
+            let verb = reading.verb.displayName
+            #expect(after.exitCode == 0, "\(verb)")
+            #expect(after.envelope.controllersNotSeenServingInARow == 0, "\(verb)")
+            #expect(
+                after.envelope.advisoryDetails?.contains { $0.layer == "controller" } != true,
+                "\(verb)")
+        }
+    }
+
     /// Where another step stands in front of the withheld one, `ensure`
     /// answers for that step: a flag it lacks, or its failure. The verbs
     /// that only report say the same of the site, and do not answer with

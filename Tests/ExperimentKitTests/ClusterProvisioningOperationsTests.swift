@@ -3105,6 +3105,357 @@ struct ClusterProvisioningOperationsTests {
                 == .running(jobID: "4242"))
     }
 
+    // MARK: A job ended from outside, soon after it started
+
+    /// The run time is asked for one kind of job only: one the records name,
+    /// recorded in full, never seen serving, not stopped from this Mac, and
+    /// ended by something outside the job. A job that ended on its own is
+    /// already withheld by its state alone, and a job that is still there
+    /// has not ended.
+    @Test func theRunTimeIsAskedOnlyOfAJobEndedFromOutsideThatNeverServed() {
+        typealias Operations = ClusterProvisioningOperations
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        func history(
+            seenServing: Bool = false, stoppedHere: Bool = false, jobID: String = "77",
+            seenEnded: String? = nil, inFull: Bool = true
+        ) -> ClusterControllerHistory {
+            ClusterControllerHistory(
+                jobID: jobID, recordedAt: now.addingTimeInterval(-60),
+                wasSeenServing: seenServing, wasStoppedHere: stoppedHere,
+                lastSeenEndState: seenEnded, isRecordedInFull: inFull)
+        }
+        func decides(
+            _ scheduler: ClusterControllerObservation, _ history: ClusterControllerHistory?,
+            recorded: String? = "77"
+        ) -> String? {
+            Operations.jobWhoseRunTimeDecides(
+                scheduler, recordedJobID: recorded, history: history
+            ).map { "\($0.jobID) \($0.state)" }
+        }
+        let fromOutside = Operations.endStates.subtracting(Operations.endedOnItsOwnStates)
+        #expect(
+            fromOutside
+                == ["BOOT_FAIL", "CANCELLED", "DEADLINE", "NODE_FAIL", "PREEMPTED", "TIMEOUT"])
+        for state in fromOutside.sorted() {
+            // The queue shows the job ended.
+            #expect(decides(.failed(jobID: "77", state: state), history()) == "77 \(state)")
+            // The queue has forgotten it, and an earlier look saw how it ended.
+            #expect(decides(.absent, history(seenEnded: state)) == "77 \(state)")
+            // What says that the run time decides nothing.
+            let ended = ClusterControllerObservation.failed(jobID: "77", state: state)
+            #expect(decides(ended, history(seenServing: true)) == nil, "\(state)")
+            #expect(decides(ended, history(stoppedHere: true)) == nil, "\(state)")
+            #expect(decides(ended, history(inFull: false)) == nil, "\(state)")
+            #expect(decides(ended, nil) == nil, "\(state)")
+            #expect(decides(ended, history(), recorded: nil) == nil, "\(state)")
+            #expect(decides(ended, history(jobID: "78")) == nil, "\(state)")
+            #expect(decides(.failed(jobID: "78", state: state), history()) == nil, "\(state)")
+        }
+        for state in Operations.endedOnItsOwnStates.sorted() {
+            #expect(decides(.failed(jobID: "77", state: state), history()) == nil, "\(state)")
+            #expect(decides(.absent, history(seenEnded: state)) == nil, "\(state)")
+        }
+        // Not in the queue, and nothing recorded of how it ended.
+        #expect(decides(.absent, history()) == nil)
+        for there: ClusterControllerObservation in [
+            .pending(jobID: "77", reason: "Resources"), .running(jobID: "77"),
+            .present(jobID: "77", state: "SUSPENDED"),
+            .endedBeforeServing(jobID: "77", state: "FAILED"),
+            .unknown(reason: "the queue could not be read"), .notApplicable,
+        ] {
+            #expect(decides(there, history(seenEnded: "CANCELLED")) == nil, "\(there)")
+        }
+    }
+
+    /// Under five minutes is a job that was ended at startup: it is read as
+    /// ended before serving, under the scheduler's own word. Five minutes or
+    /// more, and a run time that could not be read, change nothing.
+    @Test func aJobThatRanForUnderFiveMinutesIsReadAsEndedBeforeServing() {
+        typealias Operations = ClusterProvisioningOperations
+        #expect(Operations.shortRunFloor == 300)
+        let cancelled = ClusterControllerObservation.failed(jobID: "77", state: "CANCELLED")
+        func read(
+            _ reading: ClusterControllerRunTime.Reading,
+            _ reconciled: ClusterControllerObservation? = nil
+        ) -> ClusterControllerObservation {
+            Operations.heldBackOverAShortRun(
+                reconciled ?? cancelled,
+                runTime: ClusterControllerRunTime(
+                    jobID: "77", endState: "CANCELLED", reading: reading))
+        }
+        for seconds in [0, 1, 40, 299] {
+            #expect(
+                read(.seconds(seconds)) == .endedBeforeServing(jobID: "77", state: "CANCELLED"),
+                "\(seconds)")
+            // The queue has forgotten the job: the word is the one an
+            // earlier look saw.
+            #expect(
+                read(.seconds(seconds), .absent)
+                    == .endedBeforeServing(jobID: "77", state: "CANCELLED"), "\(seconds)")
+        }
+        for seconds in [300, 301, 86_400] {
+            #expect(read(.seconds(seconds)) == cancelled, "\(seconds)")
+            #expect(read(.seconds(seconds), .absent) == .absent, "\(seconds)")
+        }
+        // An answer that was not given is not taken for a short run.
+        #expect(read(.unreadable(reason: "the accounting command exited 1")) == cancelled)
+        #expect(read(.unreadable(reason: "no row"), .absent) == .absent)
+    }
+
+    /// The accounting is asked for the job's own row and no step's, by the
+    /// command the site profile declares.
+    @Test func theRunTimeIsAskedOfTheSitesAccountingForTheJobAlone() {
+        typealias Operations = ClusterProvisioningOperations
+        let argv = Operations.controllerRunTimeArgv(site: site(), jobID: "4242")
+        #expect(
+            argv?.last == "sacct -n -X -P -j 4242 -o JobID,ElapsedRaw")
+        #expect(argv?.contains("login.test") == true)
+        // The site's own name for the command is the one that is run.
+        var renamed = site()
+        guard case .slurm(var slurm) = renamed.scheduler else {
+            Issue.record("the test site is a Slurm site")
+            return
+        }
+        slurm.commands.accounting = "sacct-wrap"
+        renamed.scheduler = .slurm(slurm)
+        #expect(
+            Operations.controllerRunTimeArgv(site: renamed, jobID: "4242")?.last?
+                .hasPrefix("sacct-wrap -n ") == true)
+        // A command that is more than one executable name is not run, and a
+        // job id that is not a number is not asked about.
+        slurm.commands.accounting = "sacct; rm -rf x"
+        renamed.scheduler = .slurm(slurm)
+        #expect(Operations.controllerRunTimeArgv(site: renamed, jobID: "4242") == nil)
+        for notANumber in ["", "42 ; ls", "4242_1", "4242.batch", "-1", "٤٢"] {
+            #expect(
+                Operations.controllerRunTimeArgv(site: site(), jobID: notANumber) == nil,
+                "\(notANumber)")
+        }
+    }
+
+    /// Only a row that names the job and gives a whole number of seconds is
+    /// read. No such row, rows that disagree, and a command that failed are
+    /// each an answer that could not be read.
+    @Test func theAccountingsAnswerIsReadOnlyFromTheJobsOwnRow() {
+        typealias Operations = ClusterProvisioningOperations
+        func read(_ lines: [String], exit: Int32 = 0) -> ClusterControllerRunTime.Reading {
+            Operations.parseControllerRunTime(exitCode: exit, lines: lines, jobID: "4242")
+        }
+        #expect(read(["4242|40"]) == .seconds(40))
+        #expect(read(["4242|0"]) == .seconds(0))
+        #expect(read([" 4242 | 3600 "]) == .seconds(3_600))
+        // What a login script prints, another job's row, and a step's row are
+        // passed over.
+        #expect(
+            read(["Welcome to the cluster", "4241|7", "4242.batch|39", "4242|40", ""])
+                == .seconds(40))
+        // The same time twice is one answer.
+        #expect(read(["4242|40", "4242|40"]) == .seconds(40))
+        func unreadable(_ reading: ClusterControllerRunTime.Reading) -> String? {
+            if case .unreadable(let reason) = reading { return reason }
+            return nil
+        }
+        #expect(unreadable(read([])) == "the accounting gave no row for the job")
+        #expect(
+            unreadable(read(["4242|", "4242|soon", "4242|-5", "4242|40|x", "4242"]))
+                == "the accounting gave no row for the job")
+        #expect(
+            unreadable(read(["4242|40", "4242|41"]))
+                == "the accounting gave more than one run time for the job")
+        #expect(
+            unreadable(read(["4242|40"], exit: 1)) == "the accounting command exited 1")
+    }
+
+    /// The operation reads the queue, and asks the accounting only where the
+    /// run time decides. The reading comes back beside the job.
+    @Test func theControllerObservationAsksTheAccountingOnlyWhereItDecides() async throws {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        let young = ClusterControllerHistory(
+            jobID: "4242", recordedAt: now.addingTimeInterval(-3_600))
+        func observe(
+            _ answers: [ClusterShellResult], history: ClusterControllerHistory? = young
+        ) async -> (
+            controller: ClusterControllerObservation, runTime: ClusterControllerRunTime?,
+            calls: [[String]]
+        ) {
+            let shell = RecordingShell(answers)
+            let operations = ClusterProvisioningOperations(
+                shell: shell, secrets: RecordingSecretStore())
+            let read = await operations.observeControllerAndReason(
+                site: site(), configuration: configuration(), recordedJobID: "4242",
+                history: history, daemonHostPresent: false, now: now)
+            return (read.controller, read.runTime, await shell.recordedCalls())
+        }
+        func queue(_ line: String) -> ClusterShellResult {
+            ClusterShellResult(exitCode: 0, lines: [line])
+        }
+        func accounting(_ lines: [String], exit: Int32 = 0) -> ClusterShellResult {
+            ClusterShellResult(exitCode: exit, lines: lines)
+        }
+
+        // Cancelled after forty seconds: ended before serving.
+        let short = await observe([queue("CANCELLED|None"), accounting(["4242|40"])])
+        #expect(short.controller == .endedBeforeServing(jobID: "4242", state: "CANCELLED"))
+        #expect(
+            short.runTime
+                == ClusterControllerRunTime(
+                    jobID: "4242", endState: "CANCELLED", reading: .seconds(40)))
+        #expect(short.calls.count == 2)
+        #expect(short.calls[1].last == "sacct -n -X -P -j 4242 -o JobID,ElapsedRaw")
+
+        // Timed out after a day: as the scheduler gave it.
+        let long = await observe([queue("TIMEOUT|TimeLimit"), accounting(["4242|86400"])])
+        #expect(long.controller == .failed(jobID: "4242", state: "TIMEOUT"))
+        #expect(long.runTime?.seconds == 86_400)
+
+        // The accounting does not answer: as the scheduler gave it, and the
+        // reading says that it was not read.
+        let unread = await observe([queue("NODE_FAIL|None"), accounting([], exit: 1)])
+        #expect(unread.controller == .failed(jobID: "4242", state: "NODE_FAIL"))
+        #expect(
+            unread.runTime?.reading
+                == .unreadable(reason: "the accounting command exited 1"))
+
+        // A job that ended on its own is withheld by its state, and one that
+        // runs has not ended: the accounting is not asked.
+        let failed = await observe([queue("FAILED|NonZeroExitCode")])
+        #expect(failed.controller == .endedBeforeServing(jobID: "4242", state: "FAILED"))
+        #expect(failed.runTime == nil)
+        #expect(failed.calls.count == 1)
+        let running = await observe([queue("RUNNING|None")])
+        #expect(running.runTime == nil)
+        #expect(running.calls.count == 1)
+        // A job that was seen serving, or stopped from this Mac, is not
+        // asked about either.
+        for history in [
+            ClusterControllerHistory(
+                jobID: "4242", recordedAt: young.recordedAt, wasSeenServing: true),
+            ClusterControllerHistory(
+                jobID: "4242", recordedAt: young.recordedAt, wasStoppedHere: true),
+        ] {
+            let read = await observe([queue("CANCELLED|None")], history: history)
+            #expect(read.controller == .failed(jobID: "4242", state: "CANCELLED"))
+            #expect(read.runTime == nil)
+            #expect(read.calls.count == 1)
+        }
+    }
+
+    // MARK: Controller jobs in a row that were never seen serving
+
+    @Test func theControllersInARowThatWereNeverSeenServingAreCounted() {
+        typealias Operations = ClusterProvisioningOperations
+        let recordedAt = Date(timeIntervalSince1970: 1_000)
+        func job(
+            _ id: String, served: Bool = false, stopped: Bool = false, inFull: Bool = true
+        ) -> ClusterControllerHistory {
+            ClusterControllerHistory(
+                jobID: id, recordedAt: recordedAt, wasSeenServing: served,
+                wasStoppedHere: stopped, isRecordedInFull: inFull)
+        }
+        func count(
+            _ jobs: [ClusterControllerHistory], _ newest: ClusterControllerObservation,
+            servingNow: Bool = false
+        ) -> Int? {
+            Operations.controllersNotSeenServingInARow(
+                jobs, newest: newest, servingNow: servingNow)
+        }
+        let ended = ClusterControllerObservation.endedBeforeServing(jobID: "5", state: "FAILED")
+
+        // No controller job on this site, or none recorded.
+        #expect(count([job("5")], .notApplicable) == nil)
+        #expect(count([], .absent) == nil)
+
+        // The newest ended, and none before it served.
+        #expect(count([job("5")], ended) == 1)
+        #expect(count([job("5"), job("4"), job("3")], ended) == 3)
+        #expect(count([job("5"), job("4")], .failed(jobID: "5", state: "CANCELLED")) == 2)
+        #expect(count([job("5"), job("4")], .absent) == 2)
+        // A job that was seen serving ends the row.
+        #expect(count([job("5"), job("4"), job("3", served: true), job("2")], ended) == 2)
+        #expect(count([job("5", served: true), job("4")], .absent) == 0)
+        // So does one about whose life nothing is recorded.
+        #expect(count([job("5"), job("4", inFull: false), job("3")], ended) == 1)
+        #expect(count([job("5", inFull: false), job("4")], ended) == 0)
+        // A job a person stopped from this Mac is passed over.
+        #expect(count([job("5"), job("4", stopped: true), job("3")], ended) == 2)
+        #expect(count([job("5", stopped: true), job("4")], .absent) == 1)
+
+        // The newest is not counted while it is queued, running, still in
+        // the queue, or unread. The ones before it are.
+        for there: ClusterControllerObservation in [
+            .pending(jobID: "5", reason: "Resources"), .running(jobID: "5"),
+            .present(jobID: "5", state: "SUSPENDED"),
+            .unknown(reason: "the queue could not be read"),
+        ] {
+            #expect(count([job("5"), job("4"), job("3")], there) == 2, "\(there)")
+            #expect(count([job("5")], there) == 0, "\(there)")
+        }
+        // A job that is serving now ends the row at once, though the records
+        // do not say so yet: they are written after the look.
+        #expect(count([job("5"), job("4"), job("3")], .running(jobID: "5"), servingNow: true) == 0)
+        // Serving is the job's: a server that answers beside a job that
+        // ended is not that job serving.
+        #expect(count([job("5"), job("4")], ended, servingNow: true) == 2)
+    }
+
+    /// What is said beside the reading of the newest job: the count at two
+    /// or more, and a run time that could not be read. Neither stops
+    /// anything.
+    @Test func theControllerFindingsAreRaisedAsAdvisories() {
+        func findings(
+            _ count: Int?, _ runTime: ClusterControllerRunTime? = nil
+        ) -> [ClusterControllerAdvisory] {
+            ClusterObservedState.controllerAdvisories(
+                siteID: "test-cluster", notSeenServingInARow: count, runTime: runTime)
+        }
+        #expect(ClusterObservedState.controllersNotSeenServingAdvisoryFloor == 2)
+        #expect(findings(nil).isEmpty)
+        #expect(findings(0).isEmpty)
+        #expect(findings(1).isEmpty)
+        let two = findings(2)
+        #expect(two.map(\.code) == ["controllersNotSeenServing"])
+        #expect(
+            two[0].message.hasPrefix(
+                "the last 2 controller jobs this Mac recorded for the site were never "
+                    + "seen serving."))
+        #expect(
+            two[0].repairAction
+                == "Before another controller is started, a person reads what the last "
+                + "one wrote: `steerlab-cli cluster controller logs --site test-cluster`.")
+        #expect(
+            two[0].sentence
+                == "controllersNotSeenServing: \(two[0].message). \(two[0].repairAction)")
+        #expect(findings(7)[0].message.hasPrefix("the last 7 controller jobs"))
+
+        // A run time that was read raises nothing, short or long.
+        let read = ClusterControllerRunTime(
+            jobID: "4242", endState: "CANCELLED", reading: .seconds(40))
+        #expect(findings(1, read).isEmpty)
+        let unread = ClusterControllerRunTime(
+            jobID: "4242", endState: "CANCELLED",
+            reading: .unreadable(reason: "the accounting command exited 1"))
+        let one = findings(1, unread)
+        #expect(one.map(\.code) == ["controllerRunTimeUnread"])
+        #expect(
+            one[0].message
+                == "controller job 4242 ended as CANCELLED and was never seen serving, "
+                + "and how long it ran could not be read from the site's accounting (the "
+                + "accounting command exited 1). So it is not known whether it was ended "
+                + "at startup, and it is read as a job that a new one may follow")
+        #expect(findings(3, unread).map(\.code)
+            == ["controllersNotSeenServing", "controllerRunTimeUnread"])
+
+        // The observation carries them among its advisories.
+        var observed = ClusterObservedState(siteID: "test-cluster", siteName: "Test Cluster")
+        #expect(observed.controllerAdvisories.isEmpty)
+        observed.controllersNotSeenServingInARow = 3
+        observed.controllerRunTime = unread
+        #expect(observed.controllerAdvisories == findings(3, unread))
+        for finding in findings(3, unread) {
+            #expect(observed.advisories.contains(finding.sentence))
+        }
+    }
+
     @Test func aSlurmTimeIsReadInEachOfItsSixForms() {
         // minutes; minutes:seconds; hours:minutes:seconds; days-hours;
         // days-hours:minutes; days-hours:minutes:seconds.

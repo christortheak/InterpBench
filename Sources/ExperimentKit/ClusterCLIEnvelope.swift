@@ -177,6 +177,23 @@ public struct ClusterCLIEnvelope: Encodable, Sendable, Equatable {
     /// gave one other than `None`. It was carried for a queued job alone,
     /// inside the message.
     public var schedulerReason: String?
+    /// How many of the site's controller jobs in a row, the newest first,
+    /// this Mac's records never saw serving. The newest is not counted
+    /// while it is queued or running, a job that was seen serving ends the
+    /// row, and a job stopped from this Mac is passed over. At two or more
+    /// the advisory `controllersNotSeenServing` is raised. Only `cluster
+    /// ensure` and `cluster connect` run on this Mac see a job serving, so
+    /// a job that served while neither was run is counted. Absent where
+    /// the site has no controller job or the records name none.
+    public var controllersNotSeenServingInARow: Int?
+    /// How long the recorded controller job ran, in seconds, as the site's
+    /// accounting gives it. It is read for one kind of job only: one that
+    /// was never seen serving, was not stopped from this Mac, and was ended
+    /// from outside (`CANCELLED`, `TIMEOUT`, `NODE_FAIL`, and the like). A
+    /// job that ran for under five minutes is then read as ended before
+    /// serving. Where the accounting could not be read the field is absent
+    /// and the advisory `controllerRunTimeUnread` says so.
+    public var controllerRunSeconds: Int?
     public var layers: [Layer]?
     public var plan: [PlanStep]?
     public var blockers: [String]?
@@ -322,6 +339,11 @@ public struct ClusterCLIEnvelope: Encodable, Sendable, Equatable {
         layers = observed.layerSummaries.map { Layer(layer: $0.layer, state: $0.state) }
         let findings = observed.advisories
         if !findings.isEmpty { advisories = (advisories ?? []) + findings }
+        // The controller findings are among those sentences; their parts go
+        // beside them as fields.
+        controllersNotSeenServingInARow = observed.controllersNotSeenServingInARow
+        controllerRunSeconds = observed.controllerRunTime?.seconds
+        attachDetails(controllerAdvisories: observed.controllerAdvisories)
         // Wherever the `profileValidation` layer is reported, what it found
         // is named beside it.
         attach(validation: observed.profileValidation, siteID: observed.siteID)
@@ -369,6 +391,32 @@ public struct ClusterCLIEnvelope: Encodable, Sendable, Equatable {
                     message: parts.message, repairAction: parts.repairAction,
                     path: file.path)
             ]
+    }
+
+    /// The layer name a finding about the site's controller jobs is
+    /// reported under.
+    static let controllerLayer = "controller"
+
+    /// The fields of the controller findings, for a caller that has already
+    /// put their sentences in `advisories`.
+    mutating func attachDetails(controllerAdvisories findings: [ClusterControllerAdvisory]) {
+        guard !findings.isEmpty else { return }
+        advisoryDetails =
+            (advisoryDetails ?? [])
+            + findings.map {
+                Advisory(
+                    layer: Self.controllerLayer, code: $0.code,
+                    severity: ClusterProfileValidationFinding.Severity.warning.rawValue,
+                    message: $0.message, repairAction: $0.repairAction)
+            }
+    }
+
+    /// Raise the controller findings: the sentences in `advisories`, which
+    /// the text output prints, and the same findings as fields.
+    mutating func attach(controllerAdvisories findings: [ClusterControllerAdvisory]) {
+        guard !findings.isEmpty else { return }
+        advisories = (advisories ?? []) + findings.map(\.sentence)
+        attachDetails(controllerAdvisories: findings)
     }
 
     /// The layer name a finding about what answers at the endpoint is

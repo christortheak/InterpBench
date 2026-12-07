@@ -430,6 +430,51 @@ public enum ClusterControllerObservation: Sendable, Equatable {
     }
 }
 
+/// How long a controller job ran, as the site's accounting gives it, read
+/// for one kind of job only: one that these records never saw serving, that
+/// was not stopped from this Mac, and that something outside the job ended
+/// (`ClusterProvisioningOperations.jobWhoseRunTimeDecides`). The scheduler's
+/// word for such an end (`CANCELLED`, `TIMEOUT`, `NODE_FAIL`) does not say
+/// whether the job got as far as serving. How long it ran does: a job that
+/// was ended within minutes of starting was ended at startup.
+public struct ClusterControllerRunTime: Sendable, Equatable {
+    public enum Reading: Sendable, Equatable {
+        /// The job's elapsed time, in seconds. Zero is a job that was ended
+        /// before it started to run.
+        case seconds(Int)
+        /// The accounting could not be asked, or its answer could not be
+        /// read. The job is then left as the scheduler gave it.
+        case unreadable(reason: String)
+    }
+
+    public var jobID: String
+    /// The scheduler's word for how the job ended.
+    public var endState: String
+    public var reading: Reading
+
+    public init(jobID: String, endState: String, reading: Reading) {
+        self.jobID = jobID
+        self.endState = endState
+        self.reading = reading
+    }
+
+    public var seconds: Int? {
+        if case .seconds(let seconds) = reading { return seconds }
+        return nil
+    }
+}
+
+/// A finding about the site's controller jobs that stops nothing: a code to
+/// match on, what was found, and what to do.
+public struct ClusterControllerAdvisory: Sendable, Equatable {
+    public var code: String
+    public var message: String
+    public var repairAction: String
+
+    /// The finding as one line of `advisories`.
+    public var sentence: String { "\(code): \(message). \(repairAction)" }
+}
+
 /// The RENDERED controller script on the far side
 /// (`<metadataRoot>/controller-job.sbatch`), compared against the deployed
 /// template it should have come from.
@@ -636,6 +681,15 @@ public struct ClusterObservedState: Sendable, Equatable {
     /// gave one other than `None`. Beside `controller`, and not part of it:
     /// the judgement of a job reads the state alone.
     public var controllerQueueReason: String? = nil
+    /// How long the recorded controller job ran, where the reading of the
+    /// job asked the site's accounting for it (`ClusterControllerRunTime`).
+    /// Nil where it was not asked.
+    public var controllerRunTime: ClusterControllerRunTime? = nil
+    /// How many of this site's controller jobs in a row, the newest first,
+    /// these records never saw serving
+    /// (`ClusterProvisioningOperations.controllersNotSeenServingInARow`).
+    /// Nil where the site has no controller job, or the records name none.
+    public var controllersNotSeenServingInARow: Int? = nil
     /// The rendered controller script vs the deployed template (§1 field
     /// report). Observed on the daemon-in-a-job topology only.
     public var controllerScript: ClusterControllerScriptObservation
@@ -728,7 +782,62 @@ public struct ClusterObservedState: Sendable, Equatable {
         [
             environmentFile.advisory(code: .environmentFileDrift, siteID: siteID),
             controllerScript.advisory(siteID: siteID), controllerBuildAdvisory,
-        ].compactMap { $0 }
+        ].compactMap { $0 } + controllerAdvisories.map(\.sentence)
+    }
+
+    /// The count of controller jobs in a row that were never seen serving at
+    /// which the count is raised as an advisory. One such job is the usual
+    /// case of a job that has just ended, and is answered on its own.
+    public static let controllersNotSeenServingAdvisoryFloor = 2
+
+    public static let controllersNotSeenServingCode = "controllersNotSeenServing"
+    public static let controllerRunTimeUnreadCode = "controllerRunTimeUnread"
+
+    /// What is said of the site's controller jobs beside the reading of the
+    /// newest one. Neither finding stops anything or changes what a verb
+    /// does: the reading of the job does that.
+    public var controllerAdvisories: [ClusterControllerAdvisory] {
+        Self.controllerAdvisories(
+            siteID: siteID, notSeenServingInARow: controllersNotSeenServingInARow,
+            runTime: controllerRunTime)
+    }
+
+    /// The same findings from their two inputs, for a verb that reads the
+    /// controller job without a whole observation (`cluster controller
+    /// status`).
+    public static func controllerAdvisories(
+        siteID: String, notSeenServingInARow: Int?, runTime: ClusterControllerRunTime?
+    ) -> [ClusterControllerAdvisory] {
+        var findings: [ClusterControllerAdvisory] = []
+        if let count = notSeenServingInARow,
+            count >= Self.controllersNotSeenServingAdvisoryFloor
+        {
+            findings.append(
+                ClusterControllerAdvisory(
+                    code: Self.controllersNotSeenServingCode,
+                    message: "the last \(count) controller jobs this Mac recorded for the "
+                        + "site were never seen serving. Each one spent a queue wait and "
+                        + "an allocation. Only `cluster ensure` and `cluster connect`, run "
+                        + "on this Mac, see a job serving, so a job that served while "
+                        + "neither was run is counted here",
+                    repairAction: "Before another controller is started, a person reads "
+                        + "what the last one wrote: `steerlab-cli cluster controller logs "
+                        + "--site \(siteID)`."))
+        }
+        if let runTime, case .unreadable(let reason) = runTime.reading {
+            findings.append(
+                ClusterControllerAdvisory(
+                    code: Self.controllerRunTimeUnreadCode,
+                    message: "controller job \(runTime.jobID) ended as \(runTime.endState) "
+                        + "and was never seen serving, and how long it ran could not be "
+                        + "read from the site's accounting (\(reason)). So it is not known "
+                        + "whether it was ended at startup, and it is read as a job that a "
+                        + "new one may follow",
+                    repairAction: "A person checks how long the job ran (the site's "
+                        + "accounting, or `steerlab-cli cluster controller logs --site "
+                        + "\(siteID)`) before a controller is started again and again."))
+        }
+        return findings
     }
 }
 

@@ -12,6 +12,38 @@ migration that rewrites frozen bytes.
 
 ## [Unreleased]
 
+- **A controller job that is ended from outside at startup is not replaced
+  on every repeat.** `cluster ensure` and `cluster connect` already submit no
+  controller job to replace one that ended on its own before serving. They
+  now do the same for a job that something outside it ended (`CANCELLED`,
+  `TIMEOUT`, `PREEMPTED`, `NODE_FAIL`, `BOOT_FAIL`, `DEADLINE`), that was
+  never seen serving, and that ran for less than five minutes. Before, a
+  site that ended every controller job within moments of its start (a site
+  rule, an account limit, a node that fails each job) got one more job from
+  every `ensure --allow-controller-start`.
+  - The run time is read from the site's accounting, for that job alone
+    (`sacct -n -X -P -j <job> -o JobID,ElapsedRaw`, by the accounting command
+    the site profile declares). The answer carries it as
+    `controllerRunSeconds`, and the message says it: "controller job 5151
+    ended (CANCELLED) after running for 40 seconds without having been seen
+    serving; …".
+  - A job that ran for five minutes or more is read as before, and a new job
+    may follow it. So is a job whose run time could not be read: the answer
+    then carries the advisory `controllerRunTimeUnread`, and nothing is held
+    back on an answer that was not given.
+  - A job that `cluster controller stop` ended from this Mac is not asked
+    about, and `cluster controller start` still submits because it was
+    typed.
+- **Controller jobs in a row that were never seen serving are counted.**
+  `ensure`, `connect`, `plan`, `status`, `diagnose`, and `controller status`
+  carry `controllersNotSeenServingInARow`: how many of the site's controller
+  jobs in a row, the newest first, this Mac's records never saw serving. A
+  job that was seen serving ends the row, a job stopped from this Mac is
+  passed over, and the newest is not counted while it is queued or running.
+  At two or more the answer carries the advisory `controllersNotSeenServing`
+  (layer `controller`), which says to read `cluster controller logs` before
+  another is started. The count stops nothing and changes no exit code.
+
 ## [0.9.25] — 2026-12-06
 
 - **An engine's refusal of a managed request reads as the engine wrote it.**

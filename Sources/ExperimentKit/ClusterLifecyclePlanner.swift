@@ -379,8 +379,18 @@ public enum ClusterLifecyclePlanner {
             // next one with `cluster controller start`, after a look at what
             // this one wrote. Without this a caller that repeats `ensure`
             // under `--allow-controller-start` spends a job on every repeat.
+            // Where how long the job ran is what decided, it is said: the
+            // scheduler's word alone (`CANCELLED`) reads as a job that a
+            // person ended.
+            let ranFor = observed.controllerRunTime.flatMap { runTime -> String? in
+                guard runTime.jobID == jobID, let seconds = runTime.seconds else { return nil }
+                return seconds == 0
+                    ? " before it started to run"
+                    : " after running for \(seconds) second\(seconds == 1 ? "" : "s")"
+            }
             let ended = state.map {
-                "controller job \(jobID) ended (\($0)) without having been seen serving"
+                "controller job \(jobID) ended (\($0))\(ranFor ?? "") without having "
+                    + "been seen serving"
             }
                 ?? "the queue does not show controller job \(jobID), which was never "
                 + "seen serving, and too little time has passed for it to have run "

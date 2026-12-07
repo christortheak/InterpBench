@@ -831,6 +831,10 @@ public struct ClusterLifecycleInspector: Sendable {
     /// CLI invocation able to reconcile work an earlier one submitted. The
     /// first is the controller job the records name last, with what they say
     /// of its life (`ClusterOperationStore.lastController(forSite:)`).
+    /// `recordedControllers` is that job and the ones before it, newest
+    /// first (`ClusterOperationStore.controllers(forSite:)`), for the count
+    /// of jobs in a row that were never seen serving; left out, the count
+    /// is of the one job.
     /// Validation is remembered rather than re-run — it is a remote command
     /// whose answer only changes when the environment or the profile does,
     /// and the caller scopes it by the profile hash it was recorded against.
@@ -844,6 +848,7 @@ public struct ClusterLifecycleInspector: Sendable {
         site: ClusterSiteRecord,
         configuration: ClusterProvisioningConfiguration,
         recordedController: ClusterControllerHistory? = nil,
+        recordedControllers: [ClusterControllerHistory]? = nil,
         recordedValidation: ClusterProfileValidationObservation = .notRun,
         recordedBootstrapPlanHash: String? = nil,
         recordedDeployIntent: ClusterProvisioningOperations.ClusterDeployIntent =
@@ -914,7 +919,7 @@ public struct ClusterLifecycleInspector: Sendable {
             //      Order matters: the host file is read once, and is only
             //      trustworthy in light of what the scheduler then says.
             let daemonHost = await operations.readDaemonHost(site: profile)
-            (state.controller, state.controllerQueueReason) =
+            (state.controller, state.controllerQueueReason, state.controllerRunTime) =
                 await operations.observeControllerAndReason(
                     site: profile, configuration: configuration,
                     recordedJobID: recordedController?.jobID, history: recordedController,
@@ -975,6 +980,16 @@ public struct ClusterLifecycleInspector: Sendable {
             state.registration = .present(endpoint: endpointString)
         } else {
             state.registration = .absent
+        }
+        // The count is of the recorded job and the ones before it, so it is
+        // taken only where the list begins with that job.
+        let controllers = recordedControllers ?? recordedController.map { [$0] } ?? []
+        if controllers.first?.jobID == recordedController?.jobID {
+            var servingNow = false
+            if case .reachable = state.serverHTTP { servingNow = true }
+            state.controllersNotSeenServingInARow =
+                ClusterProvisioningOperations.controllersNotSeenServingInARow(
+                    controllers, newest: state.controller, servingNow: servingNow)
         }
         return state
     }

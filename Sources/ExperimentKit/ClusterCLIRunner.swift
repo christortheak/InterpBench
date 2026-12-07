@@ -396,6 +396,8 @@ public struct ClusterCLIRunner: Sendable {
             site: site,
             configuration: configuration(invocation, site: site),
             recordedController: operationStore.lastController(forSite: site.id),
+            recordedControllers: operationStore.controllers(
+                forSite: site.id, limit: ClusterLifecycleCoordinator.controllersCounted),
             recordedValidation: recordedValidation,
             recordedBootstrapPlanHash: operationStore.lastBootstrapPlanHash(
                 forSite: site.id),
@@ -1366,7 +1368,7 @@ public struct ClusterCLIRunner: Sendable {
         let recorded = operationStore.lastController(forSite: site.id)
         // A job recorded seconds ago that the queue does not show yet is not
         // read as one that ended: this verb submits on what it reads.
-        let (read, queueReason) = await operations.observeControllerAndReason(
+        let (read, queueReason, _) = await operations.observeControllerAndReason(
             site: site.profile, configuration: configuration,
             recordedJobID: recorded?.jobID, history: recorded,
             daemonHostPresent: await operations.readDaemonHost(site: site.profile)
@@ -1452,12 +1454,25 @@ public struct ClusterCLIRunner: Sendable {
         return envelope
     }
 
+    /// What `controllerObservation` read.
+    private struct ControllerReading {
+        var controller: ClusterControllerObservation
+        var daemonHost: ClusterDaemonHostObservation
+        /// The queue's reason word for the job, where it gave one.
+        var queueReason: String?
+        /// How long the job ran, where the reading of it asked.
+        var runTime: ClusterControllerRunTime?
+        /// The count of jobs in a row that were never seen serving, where
+        /// the job asked about is the one the records name last.
+        var notSeenServingInARow: Int?
+    }
+
     /// The controller job as the queue and the records give it, the host
     /// record in light of it, and the queue's reason word for the job,
     /// where the queue showed the job and gave one.
     private func controllerObservation(
         _ invocation: ClusterCLIInvocation, site: ClusterSiteRecord
-    ) async -> (ClusterControllerObservation, ClusterDaemonHostObservation, String?) {
+    ) async -> ControllerReading {
         let configuration = configuration(invocation, site: site)
         // What the records say of a job's life is said of the job they
         // name. A job asked about by `--job-id` may be another one.
@@ -1467,7 +1482,7 @@ public struct ClusterCLIRunner: Sendable {
         let history = recorded?.jobID == jobID ? recorded : nil
         // A job recorded seconds ago that the queue does not show yet is
         // not answered as one that ended.
-        let (read, queueReason) = await operations.observeControllerAndReason(
+        let (read, queueReason, runTime) = await operations.observeControllerAndReason(
             site: site.profile, configuration: configuration, recordedJobID: jobID,
             history: history, daemonHostPresent: host != nil, now: now())
         let controller = ClusterProvisioningOperations.leavingANewJobUnjudged(
@@ -1476,15 +1491,27 @@ public struct ClusterCLIRunner: Sendable {
             ? ClusterProvisioningOperations.classifyDaemonHost(
                 host: host, controller: controller)
             : ClusterDaemonHostObservation.notApplicable
-        return (controller, daemonHost, queueReason)
+        // The count is of the recorded job and the ones before it. This
+        // verb does not ask the server, so a job that runs is not counted
+        // either way until an invocation that does has seen it serving.
+        let notSeenServing = history == nil
+            ? nil
+            : ClusterProvisioningOperations.controllersNotSeenServingInARow(
+                operationStore.controllers(
+                    forSite: site.id, limit: ClusterLifecycleCoordinator.controllersCounted),
+                newest: controller, servingNow: false)
+        return ControllerReading(
+            controller: controller, daemonHost: daemonHost, queueReason: queueReason,
+            runTime: runTime, notSeenServingInARow: notSeenServing)
     }
 
     private func controllerStatus(
         _ invocation: ClusterCLIInvocation
     ) async throws -> ClusterCLIEnvelope {
         let site = try resolveSite(invocation)
-        let (controller, daemonHost, queueReason) = await controllerObservation(
-            invocation, site: site)
+        let reading = await controllerObservation(invocation, site: site)
+        let (controller, daemonHost, queueReason) =
+            (reading.controller, reading.daemonHost, reading.queueReason)
         let state: ClusterLifecycleState
         switch controller {
         case .running, .notApplicable: state = .ready
@@ -1504,6 +1531,12 @@ public struct ClusterCLIRunner: Sendable {
             .init(layer: "controller", state: controller.summary),
             .init(layer: "daemonHost", state: daemonHost.summary),
         ]
+        envelope.controllersNotSeenServingInARow = reading.notSeenServingInARow
+        envelope.controllerRunSeconds = reading.runTime?.seconds
+        envelope.attach(
+            controllerAdvisories: ClusterObservedState.controllerAdvisories(
+                siteID: site.id, notSeenServingInARow: reading.notSeenServingInARow,
+                runTime: reading.runTime))
         if let jobID = controller.jobID {
             envelope.logPath = ClusterProvisioner.controllerLogHint(
                 jobID: jobID, site: site.profile)
@@ -2352,7 +2385,7 @@ public struct ClusterCLIRunner: Sendable {
         _ invocation: ClusterCLIInvocation, site: ClusterSiteRecord
     ) async -> (host: String?, daemonHost: ClusterDaemonHostObservation) {
         guard site.profile.topology == .daemonInJob else { return ("localhost", .notApplicable) }
-        let (_, daemonHost, _) = await controllerObservation(invocation, site: site)
+        let daemonHost = await controllerObservation(invocation, site: site).daemonHost
         if case .current(let host) = daemonHost { return (host, daemonHost) }
         return (nil, daemonHost)
     }

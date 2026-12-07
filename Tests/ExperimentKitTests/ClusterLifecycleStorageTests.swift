@@ -406,6 +406,63 @@ struct ClusterLifecycleStorageTests {
         #expect(store.lastController(forSite: "s")?.isRecordedInFull == true)
     }
 
+    /// Every controller job the records name, newest first, each with its
+    /// own life. A job that a later record names again is one job, and the
+    /// limit stops the walk.
+    @Test func theControllersAreNamedNewestFirstEachWithItsOwnLife() throws {
+        let directory = try temporaryDirectory("operations-controllers")
+        let store = ClusterOperationStore(rootDirectory: directory)
+        func save(
+            _ id: String, at: TimeInterval, job: String? = nil, serving: String? = nil,
+            stopped: String? = nil, ended: (job: String, state: String)? = nil,
+            inFull: Bool = true
+        ) throws {
+            var record = ClusterOperationRecord(
+                operationID: id, siteID: "s", siteProfileHash: "h", target: .connected,
+                startedAt: Date(timeIntervalSince1970: at),
+                updatedAt: Date(timeIntervalSince1970: at))
+            record.controllerJobID = job
+            record.controllerServingJobID = serving
+            record.controllerStoppedJobID = stopped
+            record.controllerEndedJobID = ended?.job
+            record.controllerEndedState = ended?.state
+            record.recordsControllerLife = inFull
+            try store.save(record)
+        }
+        #expect(store.controllers(forSite: "s").isEmpty)
+        try save("op-1", at: 10, job: "100")
+        try save("op-2", at: 20, job: "100", serving: "100")
+        try save("op-3", at: 30, job: "200")
+        try save("op-4", at: 40, job: "200", ended: (job: "200", state: "CANCELLED"))
+        try save("op-5", at: 50, job: "300")
+        try save("op-6", at: 60, stopped: "300")
+        try save("op-7", at: 70, job: "400", inFull: false)
+
+        let all = store.controllers(forSite: "s")
+        #expect(all.map(\.jobID) == ["400", "300", "200", "100"])
+        #expect(all.map(\.wasSeenServing) == [false, false, false, true])
+        #expect(all.map(\.wasStoppedHere) == [false, true, false, false])
+        #expect(all.map(\.lastSeenEndState) == [nil, nil, "CANCELLED", nil])
+        #expect(all.map(\.isRecordedInFull) == [false, true, true, true])
+        #expect(
+            all.map(\.recordedAt)
+                == [70, 50, 30, 10].map { Date(timeIntervalSince1970: $0) })
+        // The first is the job `lastController` gives.
+        #expect(all.first == store.lastController(forSite: "s"))
+
+        #expect(store.controllers(forSite: "s", limit: 2).map(\.jobID) == ["400", "300"])
+        #expect(store.controllers(forSite: "s", limit: 0).isEmpty)
+        #expect(store.controllers(forSite: "elsewhere").isEmpty)
+
+        // A job that a later record names again (it was adopted) is the
+        // newest, is listed once, and keeps the date it was first named.
+        try save("op-8", at: 80, job: "200")
+        let again = store.controllers(forSite: "s")
+        #expect(again.map(\.jobID) == ["200", "400", "300", "100"])
+        #expect(again[0].recordedAt == Date(timeIntervalSince1970: 30))
+        #expect(again[0].lastSeenEndState == "CANCELLED")
+    }
+
     /// The two marks are written only where they are set, and a record
     /// written before they existed reads with neither.
     @Test func aRecordWithoutTheControllerMarksStillReads() throws {

@@ -612,22 +612,38 @@ public struct ClusterOperationStore: Sendable {
     /// while no `cluster ensure` or `cluster connect` was run reads as never
     /// seen serving, and that is what the name says: not seen.
     public func lastController(forSite siteID: String) -> ClusterControllerHistory? {
+        controllers(forSite: siteID, limit: 1).first
+    }
+
+    /// Every controller job these records name for the site, newest first,
+    /// each with what the records say of its life (as `lastController`
+    /// gives it for the newest). `limit` stops the walk after that many
+    /// jobs.
+    public func controllers(
+        forSite siteID: String, limit: Int = .max
+    ) -> [ClusterControllerHistory] {
         let records = records(forSite: siteID)
-        guard let jobID = records.compactMap(\.controllerJobID).first else { return nil }
-        // The record that first named the job was saved just after the job
-        // was submitted (or adopted). Its last save is the later of its two
-        // dates, so the job is never taken for older than it is.
-        let firstNamed = records.filter { $0.controllerJobID == jobID }
-            .min { $0.updatedAt < $1.updatedAt }
-        return ClusterControllerHistory(
-            jobID: jobID,
-            recordedAt: firstNamed?.updatedAt ?? .distantFuture,
-            wasSeenServing: records.contains { $0.controllerServingJobID == jobID },
-            wasStoppedHere: records.contains { $0.controllerStoppedJobID == jobID },
-            // The records are newest first, so this is the latest look.
-            lastSeenEndState: records.first { $0.controllerEndedJobID == jobID }?
-                .controllerEndedState,
-            isRecordedInFull: firstNamed?.recordsControllerLife ?? false)
+        var jobIDs: [String] = []
+        for jobID in records.compactMap(\.controllerJobID) where !jobIDs.contains(jobID) {
+            if jobIDs.count >= limit { break }
+            jobIDs.append(jobID)
+        }
+        return jobIDs.map { jobID in
+            // The record that first named the job was saved just after the
+            // job was submitted (or adopted). Its last save is the later of
+            // its two dates, so the job is never taken for older than it is.
+            let firstNamed = records.filter { $0.controllerJobID == jobID }
+                .min { $0.updatedAt < $1.updatedAt }
+            return ClusterControllerHistory(
+                jobID: jobID,
+                recordedAt: firstNamed?.updatedAt ?? .distantFuture,
+                wasSeenServing: records.contains { $0.controllerServingJobID == jobID },
+                wasStoppedHere: records.contains { $0.controllerStoppedJobID == jobID },
+                // The records are newest first, so this is the latest look.
+                lastSeenEndState: records.first { $0.controllerEndedJobID == jobID }?
+                    .controllerEndedState,
+                isRecordedInFull: firstNamed?.recordsControllerLife ?? false)
+        }
     }
 
     // MARK: Locking

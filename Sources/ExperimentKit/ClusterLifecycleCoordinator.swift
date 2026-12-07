@@ -1766,6 +1766,10 @@ public actor ClusterLifecycleCoordinator {
         return site
     }
 
+    /// How many controller jobs back the count of jobs in a row that were
+    /// never seen serving looks. A row that long has said what it has to say.
+    static let controllersCounted = 20
+
     private func observe(site: ClusterSiteRecord) async -> ClusterObservedState {
         let duplicates = (try? repository.duplicateCount(
             forIdentity: site.canonicalIdentity)) ?? 1
@@ -1775,6 +1779,8 @@ public actor ClusterLifecycleCoordinator {
             site: site,
             configuration: configuration,
             recordedController: operationStore.lastController(forSite: site.id),
+            recordedControllers: operationStore.controllers(
+                forSite: site.id, limit: Self.controllersCounted),
             recordedValidation: validation,
             recordedBootstrapPlanHash: reviewedBootstrapPlanHash
                 ?? operationStore.lastBootstrapPlanHash(forSite: site.id),

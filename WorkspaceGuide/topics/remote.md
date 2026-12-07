@@ -392,7 +392,11 @@ is still answered first: a push or a bootstrap that lacks its flag with exit
 `11`, a step that fails with exit `70` under its own code. Its message names
 the controller behind it.) `cluster plan`, `cluster status`, and `cluster
 diagnose` say the same of the controller, and `cluster controller status`
-answers `failed` for the job too. A new job would most likely end the same
+answers `failed` for the job too. A job that was cancelled, timed out, or
+lost its node within five minutes of starting is read the same way (the
+site's accounting says how long it ran). Each of these answers also carries
+`controllersNotSeenServingInARow`, and at two the advisory
+`controllersNotSeenServing`. A new job would most likely end the same
 way, so
 do not start one yourself: stop, and show the person the answer and what
 `cluster controller logs --site <id>` prints. That verb reads the end of the
