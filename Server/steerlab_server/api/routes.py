@@ -1133,7 +1133,11 @@ def build_router(state: ServiceState) -> APIRouter:
         elif residency == "loading":
             preamble = {"status":
                         f"model {body.model} is still loading — waiting for it"}
-        elif model_loader.needs_hub_download(body.model, body.revision):
+        elif not cache_only and model_loader.needs_hub_download(
+                body.model, body.revision):
+            # A load that may not download announces none, and the hub is
+            # not asked how large one would be: a cache that changed since
+            # the refusal above is the load's own to refuse, in the stream.
             # Say what the load is ABOUT to do before it holds the slot for
             # a download (field incident 2026-08-29: a silent ~55 GB fetch).
             # The first event carries the size when hub metadata answers, so

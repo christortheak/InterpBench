@@ -192,6 +192,63 @@ enum ExperimentRootOverrideLock {
         }
     }
 
+    /// A run can write its records and its report and record a failure. With
+    /// no run named, analyze and evaluate read the run a results export
+    /// reads: the newest that is completed by the one rule
+    /// (`SourceSnapshot.status`), never a newer failed one. Where no run is
+    /// completed, the newest that holds both files is still read, as before,
+    /// and its analysis is stamped with the run's status.
+    @Test func aFailedRunWithAReportIsNotTheNewestCompletedRun() throws {
+        try withTempRoot { _ in
+            var manifest = try ExperimentStore.create(
+                name: "failed-vis", description: "d", modelID: "test/model")
+            manifest.concepts.append(
+                .init(
+                    name: "french", stimulusSetHash: try realFrenchHash(),
+                    options: .init()))
+            try ExperimentStore.save(manifest)
+
+            func plantRun(stamp: String, status: String?) throws -> String {
+                let name = "\(stamp)-exp-failed-vis-run"
+                let dir = ExperimentStore.runsDirectory.appending(component: name)
+                try FileManager.default.createDirectory(
+                    at: dir, withIntermediateDirectories: true)
+                try JSONEncoder().encode(manifest).write(
+                    to: dir.appending(component: "experiment.json"))
+                try Data("{}\n".utf8).write(to: dir.appending(component: "generations.jsonl"))
+                try Data("{}".utf8).write(to: dir.appending(component: "report.json"))
+                if let status {
+                    try Data(status.utf8).write(to: dir.appending(component: "run-status.json"))
+                }
+                return name
+            }
+            let failed = try plantRun(
+                stamp: "20260702T000000000Z", status: #"{"status": "failed", "error": "boom"}"#)
+            // Alone, the failed run is what a bare analyze has always read.
+            #expect(
+                ExperimentTasks.newestCompletedRun(experimentName: "failed-vis")?
+                    .lastPathComponent == failed)
+
+            // An older run with no status file is a completed run.
+            let completed = try plantRun(stamp: "20260701T000000000Z", status: nil)
+            #expect(
+                ExperimentTasks.newestCompletedRun(experimentName: "failed-vis")?
+                    .lastPathComponent == completed)
+
+            // A torn status file is not completed either, and a run that was
+            // paused, continued, and wrote its report is.
+            _ = try plantRun(stamp: "20260703T000000000Z", status: "{")
+            #expect(
+                ExperimentTasks.newestCompletedRun(experimentName: "failed-vis")?
+                    .lastPathComponent == completed)
+            let continued = try plantRun(
+                stamp: "20260704T000000000Z", status: #"{"status": "checkpointed"}"#)
+            #expect(
+                ExperimentTasks.newestCompletedRun(experimentName: "failed-vis")?
+                    .lastPathComponent == continued)
+        }
+    }
+
     /// End-to-end path-level cancel for the paired-judge task: cancellation
     /// observed before the first judgment ⇒ the run directory exists with a
     /// cancelled.txt note and an (empty) judgments.jsonl, and NO

@@ -143,6 +143,9 @@ migration that rewrites frozen bytes.
   controller asks its GPU session's worker whether it has the ability before
   it forwards such a load, and refuses with HTTP `409` and the code
   `sessionLacksLoadWithoutDownload` where the worker does not announce it.
+  An engine that is pinned offline (`HF_HUB_OFFLINE=1`) downloads nothing
+  with the field or without it, so a load its cache cannot serve fails there
+  as it did, and is not answered as a download to approve.
   - **What "in the cache" means is stricter.** A cached copy that holds a
     model's configuration or tokenizer and none of its weights, or that is
     short one of the weight files its own index names, is now reported as a
@@ -152,9 +155,10 @@ migration that rewrites frozen bytes.
     believed as before.
 - **The chat route's last event names the process that generated and the
   reasoning effort it rendered.** The final event of
-  `POST /api/variant/generate/stream` (and the synchronous route's body)
-  carries `generatedBy` (the engine, its version, and its role) and
-  `reasoningEffort`. Both are additions.
+  `POST /api/variant/generate/stream` carries `generatedBy` (the engine, its
+  version, and its role) and `reasoningEffort`. The body of
+  `POST /api/variant/generate` carries `reasoningEffort`. Both are
+  additions.
 - **An error inside an engine's event stream says whether the engine turned
   the request down.** The error event of the generate, variant-generate, and
   load streams carries `errorStatus` (`400`, or `409` for a model that is not
@@ -169,9 +173,19 @@ migration that rewrites frozen bytes.
   write both and record a failure, so with no `--run` an export could take a
   newer failed run as "the newest completed run" and describe it as
   completed in `methods.md`, while `experiment analyze` with no source named
-  read the older completed run. Both now ask one rule. A run that records a
-  failure beside its report, or whose status file cannot be read, is not
-  completed. A run that was paused, continued, and wrote its report is.
+  read the older completed run. Whether a run completed is now one rule,
+  which the export and an analysis both ask. A run that records a failure
+  beside its report, or whose status file cannot be read, is not completed.
+  A run that was paused, continued, and wrote its report is.
+  - On the Mac, `experiment analyze`, `experiment evaluate`, and
+    `experiment rescore-style` with no `--run` ask the same rule, so they
+    read the run an export reads. Where no run of the study is completed,
+    they read the newest run that holds its records and its report, as
+    before, and the analysis records the run's status.
+  - Which folders count as a study's runs is not yet one rule. With no run
+    named, an export also reads a panel run (`-multi-agent-run`) and a
+    numbered run (`-run-2`), and the Python engine's analysis reads neither
+    as its default.
   - A run that is named with `--run`, holds its records and its report, and
     is not completed is still exported, and is said to be what it is:
     `methods.md`, the readable page, the manifest (`runStatus`), and the
@@ -196,6 +210,9 @@ migration that rewrites frozen bytes.
   now answers for every reader. An agent with thinking off, an agent at the
   template's default, and an agent that carries only the switch are rendered
   as before.
+  - An agent that declares a level the loaded model's chat template is
+    recorded as rejecting is refused in chat (HTTP `400`), as a study of it
+    is. Before, chat answered it at the switch.
   - A study of the engine's own conditions (no agent) with a level and no
     reasoning budget is now listed, in the run's record of render settings,
     with the setting generation used. Generation did not change.

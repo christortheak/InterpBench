@@ -235,6 +235,36 @@ def test_a_cache_that_changes_after_the_check_is_a_refusal_inside_the_stream(
     capsys.readouterr()
 
 
+def test_a_stream_that_may_not_download_does_not_ask_the_hub_how_large_it_is(
+        tmp_path, monkeypatch, capsys):
+    # The refusal before the stream reads the cache once, and the preamble
+    # reads it again. A cache that changes between the two is the load's to
+    # refuse: the preamble does not announce a download, and the hub is not
+    # asked for the size of one.
+    from steerlab_server.api import model_install
+    loader_mod = model_registry.model_loader
+    calls = []
+    client, state = _app(tmp_path, monkeypatch, _counting_loader(
+        calls, loader_mod.ModelNotCached("'org/tiny' is not whole in this "
+                                         "engine's cache")))
+    answers = iter([False, True])
+    monkeypatch.setattr(loader_mod, "needs_hub_download",
+                        lambda *args, **kwargs: next(answers, True))
+    asked = []
+    monkeypatch.setattr(model_install, "estimated_download_bytes",
+                        lambda *args, **kwargs: asked.append(args))
+    resp = client.post("/api/load/stream", json={"model": "org/tiny",
+                                                 "allowDownload": False})
+    assert resp.status_code == 200
+    events = [json.loads(line[5:]) for line in resp.text.splitlines()
+              if line.startswith("data:")]
+    assert asked == []
+    assert not any(event.get("willDownload") for event in events)
+    (refused,) = [event for event in events if "error" in event]
+    assert refused["code"] == "modelNotCached"
+    capsys.readouterr()
+
+
 @pytest.mark.parametrize("residency", ["ready", "loading"])
 def test_a_model_already_in_memory_or_on_its_way_is_not_this_requests_to_fetch(
         tmp_path, monkeypatch, residency):

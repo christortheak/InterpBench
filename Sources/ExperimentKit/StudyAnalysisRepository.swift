@@ -9,12 +9,23 @@ struct StudyAnalysisRepository {
     var runsDirectory: URL { workspaceRoot.appending(component: "runs") }
     private var prompts: StudyPromptRepository { StudyPromptRepository(projectRoot: promptRoot) }
 
+    /// The run a verb reads when none is named: the newest run of the study
+    /// that is completed. Whether a run completed is one rule,
+    /// `SourceSnapshot.status` (the server's `source_snapshot.status`), which
+    /// a results export asks too, so an analysis and an export of one study
+    /// read the same run: a run can write its records and its report and
+    /// record a failure, and such a run is not completed. Where no run of
+    /// the study is completed, the newest that holds its records and its
+    /// report is read as it always was, and an analysis of it is stamped
+    /// with the run's status (`SourceSnapshot.stamp`), which every reader of
+    /// the analysis says.
     func newestCompletedRun(experimentName: String) -> URL? {
         let fm = FileManager.default
         guard
             let entries = try? fm.contentsOfDirectory(
                 at: runsDirectory, includingPropertiesForKeys: nil)
         else { return nil }
+        var newestWithItsFiles: URL?
         for entry in entries.sorted(by: { $0.lastPathComponent > $1.lastPathComponent }) {
             guard
                 entry.lastPathComponent.range(
@@ -29,9 +40,10 @@ struct StudyAnalysisRepository {
                     ExperimentManifest.self, from: data),
                 snapshot.name == experimentName
             else { continue }
-            return entry
+            if SourceSnapshot.status(of: entry) == SourceSnapshot.completed { return entry }
+            if newestWithItsFiles == nil { newestWithItsFiles = entry }
         }
-        return nil
+        return newestWithItsFiles
     }
 
     /// The directory a run reference names: an absolute path, a path from

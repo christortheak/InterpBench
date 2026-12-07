@@ -1577,6 +1577,21 @@ async def _proxy_state(request: Request, target: tuple[str, int] | None,
     return JSONResponse(payload)
 
 
+def _reads_as_false(value) -> bool:
+    """Whether a worker reads this JSON value of a boolean key as false. A
+    worker's request model reads the key leniently (``0``, ``"false"``,
+    ``"no"``, ``"off"`` are false to it), so the controller, which sees the
+    request before any model does, reads it the same way and never lets a
+    spelling of "do not download" pass as no answer."""
+    if isinstance(value, bool):
+        return value is False
+    if isinstance(value, (int, float)):
+        return value == 0
+    if isinstance(value, str):
+        return value.strip().lower() in ('0', 'off', 'f', 'false', 'n', 'no')
+    return False
+
+
 async def _worker_announces(client, node, port, headers, flag: str) -> bool:
     """Whether the session's worker announces ``chat.<flag>``. The controller
     announces what its own code can do, and the WORKER is the one that has to
@@ -1641,7 +1656,7 @@ async def maybe_proxy(request: Request, controller_jobs=None):
                 asked = json.loads(body)
             except ValueError:
                 asked = None
-            if (isinstance(asked, dict) and asked.get('allowDownload') is False
+            if (isinstance(asked, dict) and _reads_as_false(asked.get('allowDownload'))
                     and not await _worker_announces(
                         client, node, port, headers, 'loadWithoutDownload')):
                 await client.aclose()

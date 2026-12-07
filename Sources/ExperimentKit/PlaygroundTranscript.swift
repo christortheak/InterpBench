@@ -727,10 +727,25 @@ public struct PlaygroundTranscript: Codable, Sendable, Equatable {
     private static func create(_ url: URL, holding data: Data, orThrow taken: Refusal) throws {
         let staged = url.deletingLastPathComponent().appending(
             component: ".\(url.lastPathComponent).\(UUID().uuidString).tmp")
-        try data.write(to: staged)
+        // Before the write, so a write that fails part way leaves nothing.
         defer { try? FileManager.default.removeItem(at: staged) }
+        try data.write(to: staged)
         if link(staged.path, url.path) == 0 { return }
-        if errno == EEXIST { throw taken }
+        if errno == EEXIST {
+            // A link that leads to no file read as "no transcript", and its
+            // name is taken all the same. Running the command again would
+            // meet it again, so it is said for what it is.
+            if (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil,
+                !FileManager.default.fileExists(atPath: url.path)
+            {
+                throw Refusal(
+                    kind: .unreadable,
+                    reason: "\(url.path) is a link that leads to no file, so there is "
+                        + "no transcript to read there and none was written through it.",
+                    repairAction: "Remove the link, or give the transcript another name.")
+            }
+            throw taken
+        }
         guard !FileManager.default.fileExists(atPath: url.path) else { throw taken }
         try FileManager.default.moveItem(at: staged, to: url)
     }
@@ -750,7 +765,11 @@ public struct PlaygroundTranscript: Codable, Sendable, Equatable {
         if !FileManager.default.fileExists(atPath: ignore.path) {
             try? Data("*\n".utf8).write(to: ignore)
         }
-        let name = sha256Hex(path(leadsTo(lexical(url.path))))
+        // Letter case is folded: on a volume that ignores case, two
+        // spellings of one name are one file and must take one lock. On a
+        // volume that keeps case, two files that differ only in case share
+        // a lock, which costs a moment's wait and nothing else.
+        let name = sha256Hex(path(leadsTo(lexical(url.path))).lowercased())
         let descriptor = open(
             directory.appending(component: name + ".lock").path, O_CREAT | O_RDWR,
             mode_t(0o600))

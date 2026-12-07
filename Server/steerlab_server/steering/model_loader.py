@@ -1258,7 +1258,12 @@ def load(model_id: str, revision: str | None = None, *,
         # Under cache_only a file the cache lacks is an OSError out of
         # ``from_pretrained`` (a file it could not find and was not allowed
         # to fetch): the refusal this load owes, and not a failure of it.
-        not_cached = loads_cache_only() and isinstance(exc, OSError)
+        # An engine that is pinned offline fetches nothing with leave or
+        # without it, so there the same error stays the load's failure: a
+        # refusal that names allowDownload would send a person to approve
+        # a download that cannot happen.
+        not_cached = (loads_cache_only() and not hub_offline()
+                      and isinstance(exc, OSError))
         # Free the debris HERE, in the frame that owns it (engineer review
         # 2026-07-18): the exception's traceback pins this frame's `model`
         # local AND torch's .to() frames (each referencing the module tree),

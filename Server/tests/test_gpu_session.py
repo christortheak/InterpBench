@@ -2337,9 +2337,20 @@ def test_a_load_that_may_not_download_goes_only_to_a_worker_that_can_keep_that(
             assert detail['code'] == 'sessionLacksLoadWithoutDownload'
             assert 'was not sent' in detail['reason']
             assert 'allowDownload true' in detail['repairAction']
+        # A value the worker would read as false is one too: a worker reads
+        # the key leniently, so the controller asks for each such spelling.
+        for spelled in (0, 'false', 'False', '0', 'no', 'off'):
+            sent = len(received)
+            response = client.post(
+                route, json={'model': 'org/x', 'allowDownload': spelled}, headers=headers)
+            assert response.status_code == (200 if keeps else 409), spelled
+            assert len(received) == sent + int(keeps)
         # A load with leave to download, and one from a client that does
         # not know the key, are forwarded as they always were.
-        for body in ({'model': 'org/x', 'allowDownload': True}, {'model': 'org/x'}):
+        for body in ({'model': 'org/x', 'allowDownload': True}, {'model': 'org/x'},
+                     {'model': 'org/x', 'allowDownload': None},
+                     {'model': 'org/x', 'allowDownload': 1},
+                     {'model': 'org/x', 'allowDownload': 'true'}):
             sent = len(received)
             assert client.post(route, json=body, headers=headers).status_code == 200
             assert len(received) == sent + 1

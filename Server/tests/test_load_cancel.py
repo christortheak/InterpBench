@@ -469,6 +469,27 @@ def test_a_cache_that_changes_after_the_check_is_refused_and_not_fetched(
     assert not isinstance(failed.value, loader_mod.ModelNotCached)
 
 
+@pytest.mark.parametrize("cache", ["absent", "whole"])
+def test_an_offline_engine_fails_the_load_and_does_not_ask_for_a_download(
+        tmp_path, monkeypatch, cache):
+    # An engine that is pinned offline downloads nothing with leave or
+    # without it. A model its cache lacks is the load's own failure there:
+    # a refusal that names allowDownload would send a person to approve a
+    # download that cannot happen.
+    hub = _hub(tmp_path, monkeypatch)
+    if cache == "whole":
+        _add_snapshot_file(_fake_repo(hub, "org/model"), "model.safetensors")
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    boundary = _Boundary(monkeypatch, tokenizer_error=OSError(
+        "couldn't find them in the cached files"))
+    with loader_mod.cache_only():
+        with pytest.raises(loader_mod.ModelLoadError) as failed:
+            loader_mod.load("org/model")
+    assert not isinstance(failed.value, loader_mod.ModelNotCached)
+    assert "couldn't find them in the cached files" in str(failed.value)
+    assert boundary.downloads == []
+
+
 def test_the_block_ends_with_the_thread_that_entered_it():
     seen = []
     with loader_mod.cache_only():

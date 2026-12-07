@@ -793,6 +793,46 @@ import Testing
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == [])
     }
 
+    /// A name that is a link to no file reads as "no transcript". Its name
+    /// is taken all the same, and the refusal says what is there: "run the
+    /// command again" would meet the same link again.
+    @Test func aNameThatIsALinkToNoFileIsSaidToBeOne() throws {
+        let root = temporaryWorkspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = try PlaygroundTranscript.location(for: "dangling", workspaceRoot: root)
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            atPath: url.path, withDestinationPath: "nothing-here.json")
+        #expect(try PlaygroundTranscript.readIfPresent(url) == nil)
+        var transcript = PlaygroundTranscript()
+        try transcript.appendWritten(role: .user, text: "a turn")
+        #expect {
+            try transcript.save(to: url, expecting: .absent, workspaceRoot: root)
+        } throws: {
+            let refusal = $0 as? PlaygroundTranscript.Refusal
+            return refusal?.kind == .unreadable
+                && refusal?.reason.contains("a link that leads to no file") == true
+        }
+        // Nothing was written through the link, and nothing is left beside it.
+        let folder = url.deletingLastPathComponent()
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["dangling.json"])
+    }
+
+    /// Two spellings of one name that differ in letter case take one lock.
+    @Test func twoSpellingsOfANameThatDifferInCaseTakeOneLock() throws {
+        let root = temporaryWorkspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let lower = root.appending(components: "playground", "chat.json")
+        let upper = root.appending(components: "playground", "Chat.json")
+        let locks = root.appending(components: ".steerlab", "playground-locks")
+        try PlaygroundTranscript.withLock(on: lower, workspaceRoot: root) {}
+        try PlaygroundTranscript.withLock(on: upper, workspaceRoot: root) {}
+        let files = try FileManager.default.contentsOfDirectory(atPath: locks.path)
+            .filter { $0.hasSuffix(".lock") }
+        #expect(files.count == 1)
+    }
+
     /// Many writers at once, each of which found no file: one creates it,
     /// and every other is refused. The file is whole and is the winner's.
     @Test func ofManyWritersAtOnceOneCreatesTheFile() throws {
