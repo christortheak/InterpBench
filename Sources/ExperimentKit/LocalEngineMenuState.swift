@@ -250,7 +250,12 @@ public struct LocalEngineEpisode: Equatable, Sendable {
             // Only a running engine, or one still starting, can be stopped.
             // Not from starting, so it was running, seen or not: the setup
             // sheet picks an engine up and stops it in one turn.
-            if previous != .starting { wasUp = true }
+            // Its one connect is spent too: a stop that then fails returns
+            // to running, and must not connect over the sentence saying so.
+            if previous != .starting {
+                wasUp = true
+                autoConnectTried = true
+            }
             return Step(autoConnect: false, engineGone: false)
         case .starting:
             return Step(autoConnect: false, engineGone: false)

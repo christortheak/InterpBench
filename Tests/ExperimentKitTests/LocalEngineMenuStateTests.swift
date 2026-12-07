@@ -502,6 +502,15 @@ struct LocalEngineEpisodeTests {
         #expect(episode.observe(.stopping) == nothing)
         #expect(episode.observe(.idle) == Step(autoConnect: false, engineGone: true))
         #expect(episode.observe(.idle) == nothing)
+        // Where that stop fails, the engine is running again, and is not
+        // connected to over the sentence that says it did not stop.
+        var failed = LocalEngineEpisode()
+        #expect(failed.observe(.idle) == nothing)
+        #expect(failed.observe(.stopping) == nothing)
+        #expect(failed.observe(.running) == nothing)
+        #expect(failed.observe(.idle).engineGone)
+        // The next start is a new episode, and connects.
+        #expect(failed.observe(.running).autoConnect)
     }
 
     @Test func aStopThatFailedDoesNotConnectAgain() {

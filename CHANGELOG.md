@@ -25,11 +25,11 @@ migration that rewrites frozen bytes.
     and offers Stop the Engine on This Mac. The setup sheet has a Stop Engine
     button too, beside Restart Engine. A look taken while an engine is still
     starting, before it listens on its port, no longer removes the file that
-    lets Stop find it. Where that file names a port held by something the
-    app may not pick up (another program, or a SteerLab server of another
-    workspace), the menu says so, where it used to read "not running". A
-    port held by a program the file does not name still reads "not running"
-    until Start is pressed.
+    lets Stop find it. Where the process that file names is alive and its
+    port answers, and it is not this workspace's engine (another program, or
+    a SteerLab server of another workspace), the menu says so, where it used
+    to read "not running". Otherwise a port held by another program still
+    reads "not running" until Start is pressed.
   - **A connected server offers Reconnect.** For a server reached by its
     address, which the engine on this Mac is, the menu's connect item now
     reads Reconnect once the server has answered. It asks the server for its
@@ -101,7 +101,8 @@ migration that rewrites frozen bytes.
     analyzed as a run of `tone`.
   - As before: with no completed run, an analysis reads the newest run that
     holds records (on the Mac, records and a report) and says so, and an
-    export refuses and names the `--run` command. Also as before, the Mac
+    export refuses, naming the `--run` command where a run wrote its report
+    and is not completed. Also as before, the Mac
     reads a run folder only when its `experiment.json` names the study, and
     the Python engine also reads one whose files name no study.
   - Reading earlier work: an analysis records the run it read as
@@ -116,16 +117,18 @@ migration that rewrites frozen bytes.
     Python-engine run stood above every Mac run of the same year: a
     Python-engine run from January read as newer than a Mac run from
     December. Both spellings are now read as the UTC time they say. No
-    folder is renamed, and a workspace whose runs all come from one engine
-    is ordered as it was. The Mac app's results list orders every stage's
+    folder is renamed, and a workspace whose runs were all named by one
+    engine is ordered as it was. The Mac app's results list orders every stage's
     folders the same way.
   - Reading earlier work in a workspace with runs from both engines: an
     analysis or an export made with no run named may have read a
     Python-engine run where a Mac run was newer. An analysis records the run
     it read as `sourceRun`, and an export names its run.
-  - Not changed: where a command picks the newest analysis, evaluation,
-    validation, or sweep of a study, or a split job's merged runs, the
-    folders are still ordered as text.
+  - Not changed: other pickers of a newest folder still order the names as
+    text, among them the newest analysis, evaluation, validation, or sweep
+    of a study, a split job's merged runs, extraction artifacts, promoted
+    agents, the Home checklist's newest completed run, and the server's run
+    catalog.
 - **A record of a raw-completion turn says `on` or `off` for thinking,
   never a level.** An agent may use raw completion, which bypasses the
   model's chat template. All a raw completion can say about thinking is a
