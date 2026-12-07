@@ -160,15 +160,16 @@ def tree(source):
 #: comments, and whitespace normalized away (text rather than ast.dump, whose
 #: output differs between Python versions): a change to which records an
 #: analysis reads trips this audit, and a reviewed change updates the digest.
-#: On 2026-12-07 (reviewed, approved) latest_completed_run finds and orders a
-#: study's runs through one rule that the fallback and the results export use
-#: too: a run folder numbered within its millisecond (-run-2, -run-10) is
-#: admitted, the number is compared as a number, and a folder whose own files
-#: name another study is not read. The rule's functions hold the folder
-#: matching and the ordering that latest_completed_run's own body held before,
-#: so they are pinned beside it. The rule picks which run folder is read and
-#: does no arithmetic on a record; status, the record parsing, and
-#: choose_source are unchanged.
+#: On 2026-12-07 (reviewed; the new digest for latest_completed_run approved)
+#: latest_completed_run finds and orders a study's runs through one rule that
+#: the fallback and the results export use too: a run folder numbered within
+#: its millisecond (-run-2, -run-10) is admitted, the number is compared as a
+#: number, and a folder whose own files name another study is not read. The
+#: rule's four functions hold the folder matching and the ordering that
+#: latest_completed_run's own body held before, so they are pinned beside it:
+#: additions, so that this audit covers what it covered before. The rule
+#: picks which run folder is read and does no arithmetic on a record; status,
+#: the record parsing, and choose_source are unchanged.
 SOURCE_SNAPSHOT_PINNED = {
     # Which records of the source are parsed, and the stamp of those bytes.
     '_parse': '40492f431001ffb64e31f4f2533d5afd7125b527f6466b4d7bc9cd8db8317e50',
