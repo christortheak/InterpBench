@@ -552,10 +552,7 @@ public final class LocalServerController {
             port = busyPort
             statusLine = Self.unboundSentence(busyPort)
         case .stale:
-            statusLine = LocalPythonRuntime.venvExists
-                ? "not running"
-                : "not running — the first start creates Server/.venv.nosync "
-                    + "(this can take many minutes)"
+            statusLine = Self.notRunningSentence
         }
     }
 
@@ -581,7 +578,13 @@ public final class LocalServerController {
             port = busyPort
             statusLine = Self.unboundSentence(busyPort)
         case .stale:
-            break
+            // What an earlier look said was there has gone: its sentence
+            // does not stay. Any other sentence (how a start ended) is kept.
+            if statusLine == Self.portInUseSentence(port)
+                || statusLine == Self.unboundSentence(port)
+            {
+                statusLine = Self.notRunningSentence
+            }
         }
     }
 
@@ -593,6 +596,13 @@ public final class LocalServerController {
     public func engineSetupSettled(_ setup: LocalEngineProvisioner.Phase) {
         guard setup != .unknown, !setup.isRunning else { return }
         adoptIfRunning()
+    }
+
+    static var notRunningSentence: String {
+        LocalPythonRuntime.venvExists
+            ? "not running"
+            : "not running — the first start creates Server/.venv.nosync "
+                + "(this can take many minutes)"
     }
 
     nonisolated static func portInUseSentence(_ port: Int) -> String {

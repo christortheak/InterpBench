@@ -92,7 +92,7 @@ enum StudyRunName {
             .joined(separator: "|")
         return try? NSRegularExpression(
             pattern: "^(.*)-exp-\(NSRegularExpression.escapedPattern(for: study))"
-                + "-(?:\(admitted))(?:-([0-9]+))?$",
+                + "-(?:\(admitted))(?:-([0-9]+))?\\z",
             options: [.dotMatchesLineSeparators])
     }
 

@@ -166,8 +166,11 @@ def tree(source):
 #: its millisecond (-run-2, -run-10) is admitted, the number is compared as a
 #: number, and a folder whose own files name another study is not read. The
 #: rule's four functions hold the folder matching and the ordering that
-#: latest_completed_run's own body held before, so they are pinned beside it:
-#: additions, so that this audit covers what it covered before. The rule
+#: latest_completed_run's own body held before, so they are pinned beside it,
+#: and so are the names that say which folders are runs
+#: (SOURCE_SNAPSHOT_CONSTANTS): the literal "-exp-<name>-run" stood inside
+#: the pinned body, and a function's digest does not see a module constant.
+#: Additions, so that this audit covers what it covered before. The rule
 #: picks which run folder is read and does no arithmetic on a record; status,
 #: the record parsing, and choose_source are unchanged.
 SOURCE_SNAPSHOT_PINNED = {
@@ -204,10 +207,36 @@ def function_digest(source, name):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+#: The module constants the run rule reads, each with the source text of its
+#: value: which last part of a folder's name makes it a run, and which kinds
+#: an analysis and an export admit when no run is named.
+SOURCE_SNAPSHOT_CONSTANTS = {
+    'ORDINARY_RUN': '"run"',
+    'MAC_PANEL_RUN': '"multi-agent-run"',
+    'RUN_KINDS_ANALYZED': '(ORDINARY_RUN,)',
+    'RUN_KINDS_EXPORTED': '(ORDINARY_RUN, MAC_PANEL_RUN)',
+}
+
+
+def constant_sources(source, name):
+    """The source text of every module-level value assigned to ``name``."""
+    found = []
+    for node in ast.parse(source).body:
+        targets = (node.targets if isinstance(node, ast.Assign)
+                   else [node.target] if isinstance(node, (ast.AnnAssign, ast.AugAssign))
+                   else [])
+        if any(isinstance(target, ast.Name) and target.id == name for target in targets):
+            found.append(ast.get_source_segment(source, node.value) if node.value else None)
+    return found
+
+
 def check_source_snapshot(source):
     for name, expected in SOURCE_SNAPSHOT_PINNED.items():
         assert function_digest(source, name) == expected, (
             f'source_snapshot.{name} changed: it decides which records an analysis reads')
+    for name, expected in SOURCE_SNAPSHOT_CONSTANTS.items():
+        assert constant_sources(source, name) == [expected], (
+            f'source_snapshot.{name} changed: it decides which folders are a study\'s runs')
 
 
 def literals_blanked(source):
@@ -326,7 +355,14 @@ def main():
             ("a run's number in its millisecond compared as text", snapshot.replace(
                 'int(match.group(2) or 1)', "match.group(2) or ''", 1)),
             ("another study's run read", snapshot.replace(
-                ' and run_study(directory) in (None, name)', '', 1))):
+                ' and run_study(directory) in (None, name)', '', 1)),
+            ('a panel run analyzed by default', snapshot.replace(
+                'RUN_KINDS_ANALYZED = (ORDINARY_RUN,)',
+                'RUN_KINDS_ANALYZED = (ORDINARY_RUN, MAC_PANEL_RUN)', 1)),
+            ('another folder name read as a run', snapshot.replace(
+                'ORDINARY_RUN = "run"', 'ORDINARY_RUN = "sweep"', 1)),
+            ('a kind reassigned after it is declared',
+             snapshot + '\nRUN_KINDS_ANALYZED = RUN_KINDS_EXPORTED\n')):
         assert mutant != snapshot, 'Mutation control did not apply: ' + label
         try:
             check_source_snapshot(mutant)

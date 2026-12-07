@@ -210,6 +210,11 @@ public struct LocalEngineEpisode: Equatable, Sendable {
     /// The engine has been running since it was last idle.
     public private(set) var wasUp = false
     private var autoConnectTried = false
+    /// The phase seen last. A view is told of a change once per update, so
+    /// phases that come and go inside one turn of the main actor are never
+    /// seen: an engine picked up and stopped at once shows idle, stopping,
+    /// idle, with no running between.
+    private var last: LocalServerController.Phase = .idle
 
     public init() {}
 
@@ -221,6 +226,8 @@ public struct LocalEngineEpisode: Equatable, Sendable {
     }
 
     public mutating func observe(_ phase: LocalServerController.Phase) -> Step {
+        let previous = last
+        last = phase
         switch phase {
         case .running:
             wasUp = true
@@ -239,7 +246,13 @@ public struct LocalEngineEpisode: Equatable, Sendable {
             wasUp = false
             autoConnectTried = false
             return Step(autoConnect: false, engineGone: gone)
-        case .starting, .stopping:
+        case .stopping:
+            // Only a running engine, or one still starting, can be stopped.
+            // Not from starting, so it was running, seen or not: the setup
+            // sheet picks an engine up and stops it in one turn.
+            if previous != .starting { wasUp = true }
+            return Step(autoConnect: false, engineGone: false)
+        case .starting:
             return Step(autoConnect: false, engineGone: false)
         }
     }

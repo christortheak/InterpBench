@@ -25,8 +25,11 @@ migration that rewrites frozen bytes.
     and offers Stop the Engine on This Mac. The setup sheet has a Stop Engine
     button too, beside Restart Engine. A look taken while an engine is still
     starting, before it listens on its port, no longer removes the file that
-    lets Stop find it. A port held by a program that is not this workspace's
-    engine is said in the menu, where it used to read "not running".
+    lets Stop find it. Where that file names a port held by something the
+    app may not pick up (another program, or a SteerLab server of another
+    workspace), the menu says so, where it used to read "not running". A
+    port held by a program the file does not name still reads "not running"
+    until Start is pressed.
   - **A connected server offers Reconnect.** For a server reached by its
     address, which the engine on this Mac is, the menu's connect item now
     reads Reconnect once the server has answered. It asks the server for its
@@ -84,9 +87,9 @@ migration that rewrites frozen bytes.
   sorted the names as text, which puts `-run-10` below `-run-2`. So for two
   completed runs of one study made in one millisecond, the analysis read the
   first and the export read the second, and the two gave different results.
-  One rule now finds a study's runs and orders them, on both engines: newest
-  by stamp, then by the number as a number, with the plain name counting
-  as 1.
+  One rule now says which folder names are a study's runs and orders them,
+  on both engines: newest by stamp, then by the number as a number, with the
+  plain name counting as 1.
   - The rule answers for `experiment analyze`, `experiment evaluate`, and
     `experiment rescore-style` with no `--run`, for `results export`,
     `results report`, and `results check-choices`, for the Mac app's results
@@ -97,19 +100,23 @@ migration that rewrites frozen bytes.
     analysis did not, so a run of a study named `warm-exp-tone` could be
     analyzed as a run of `tone`.
   - As before: with no completed run, an analysis reads the newest run that
-    holds records and says so, and an export refuses and names the `--run`
-    command.
+    holds records (on the Mac, records and a report) and says so, and an
+    export refuses and names the `--run` command. Also as before, the Mac
+    reads a run folder only when its `experiment.json` names the study, and
+    the Python engine also reads one whose files name no study.
   - Reading earlier work: an analysis records the run it read as
     `sourceRun`. An analysis made by the Python engine with no source named,
-    of a study that has a numbered run folder, read the plain-named run of
-    that millisecond or an older one. Compare its `sourceRun` with the run
-    the export names.
+    of a study that has a numbered run folder, read the newest completed
+    run with a plain name and never a numbered one. Compare its `sourceRun`
+    with the run the export names.
   - Not changed: the stamp is compared as text, and the two engines spell
     it differently (`20261004T…` on the Python engine, `2026-10-04T…Z` on
     the Mac). In a workspace that holds runs of one study from both engines,
     "newest" follows the spelling and not the time: a Python-engine run
     always stands above a Mac run of the same year. Name the run with
-    `--run` there.
+    `--run` there. The folders of other stages (analyses, evaluations,
+    validations, and sweeps) and a split job's merged runs are still
+    ordered as text.
 - **A record of a raw-completion turn says `on` or `off` for thinking,
   never a level.** An agent may use raw completion, which bypasses the
   model's chat template. All a raw completion can say about thinking is a
@@ -323,7 +330,7 @@ migration that rewrites frozen bytes.
     they read the newest run that holds its records and its report, as
     before, and the analysis records the run's status.
   - Which folders count as a study's runs, and which is newest, is one rule
-    too (the entry on two runs made in one millisecond, below). One
+    too (the entry on two runs made in one millisecond). One
     difference is kept and declared: with no run named, an export reads a
     panel run made by the Mac engine (`-multi-agent-run`), and an analysis
     reads one only when it is named.

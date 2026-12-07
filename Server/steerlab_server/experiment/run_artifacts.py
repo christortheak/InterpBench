@@ -95,7 +95,7 @@ def write_config_snapshot(manifest: Manifest, run_directory: str, task: str,
 
 def latest_run(name: str, root: str | None) -> str | None:
     """The newest run of the study that holds records, completed or not, by
-    the one order every reader of a study's runs uses
+    the order an analysis and a results export use
     (``source_snapshot.study_runs``)."""
     runs = paths.runs_directory(root)
     for entry in source_snapshot.study_runs(name, runs):

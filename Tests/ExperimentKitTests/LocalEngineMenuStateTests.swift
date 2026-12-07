@@ -357,6 +357,10 @@ struct LocalServerControllerAdoptionTests {
         // Nothing to signal: Stop does nothing.
         server.stop()
         #expect(server.phase == .idle)
+        // The other program has gone: its sentence does not stay.
+        found.answer = .stale
+        server.adoptIfRunning()
+        #expect(server.statusLine.hasPrefix("not running"))
     }
 
     /// The field report's cause, as a rule: the engine setup starts the
@@ -487,6 +491,17 @@ struct LocalEngineEpisodeTests {
         #expect(stopped.observe(.starting) == nothing)
         #expect(stopped.observe(.stopping) == nothing)
         #expect(stopped.observe(.idle) == nothing)
+    }
+
+    @Test func anEnginePickedUpAndStoppedAtOnceIsSeenToGo() {
+        // The setup sheet's Stop Engine picks the engine up and stops it in
+        // one turn of the main actor, so the menu never sees it running. The
+        // app may be connected to it all the same, and the connection ends.
+        var episode = LocalEngineEpisode()
+        #expect(episode.observe(.idle) == nothing)
+        #expect(episode.observe(.stopping) == nothing)
+        #expect(episode.observe(.idle) == Step(autoConnect: false, engineGone: true))
+        #expect(episode.observe(.idle) == nothing)
     }
 
     @Test func aStopThatFailedDoesNotConnectAgain() {
