@@ -533,6 +533,13 @@ def capability_snapshot(registry: Any | None = None) -> dict[str, Any]:
             # GET /api/models/preflight — cached/downloadBytes for a model
             # BEFORE loading it, so pickers can confirm multi-GB downloads.
             "loadPreflight": True,
+            # POST /api/load and /api/load/stream honour
+            # ``allowDownload: false``: the load reads the cache and nothing
+            # else, and a model that is not whole there is refused (409
+            # ``modelNotCached``, before the stream or inside it) with
+            # nothing fetched. The preflight above is an estimate; this is
+            # what keeps a load without approval from downloading.
+            "loadWithoutDownload": True,
             # POST /api/variant/generate/stream honours ``requireLoaded``:
             # generate with a model that is already loaded, or refuse (409
             # ``modelNotLoaded``) before the stream begins. Nothing is

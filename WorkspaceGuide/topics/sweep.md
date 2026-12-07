@@ -90,7 +90,9 @@ steerlab-cli playground stop --site <id> --json
 - **Approval:** a GPU session spends allocation, so `playground start` needs
   `--allow-gpu-session`, and a load that would download a model needs
   `--allow-download`. Ask the researcher before passing either. Without the
-  flag the answer is `needsApproval` (exit `11`).
+  flag the answer is `needsApproval` (exit `11`), and its repair is the same
+  command with the flag added: run that one, so the settings stay the ones
+  that were approved.
 - **A turn needs a loaded model.** `playground say` never loads one: it
   answers `modelNotLoaded` (exit `65`) until `playground load` has. On an
   engine older than this command line it answers `engineLacksRequireLoaded`,

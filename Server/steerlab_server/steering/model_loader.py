@@ -20,6 +20,7 @@ import re
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Callable
 
@@ -235,6 +236,16 @@ class ModelLoadError(Exception):
     def __init__(self, message: str, *, advice_complete: bool = False):
         super().__init__(message)
         self.advice_complete = advice_complete
+
+
+class ModelNotCached(ModelLoadError):
+    """A load that may not download (:func:`cache_only`) found the model, or
+    part of it, missing from the engine's cache. Nothing was fetched. A
+    refusal, not a failure: the request can be sent again with leave to
+    download."""
+
+    def __init__(self, message: str):
+        super().__init__(message, advice_complete=True)
 
 
 class LoadCancelled(ModelLoadError):
@@ -504,6 +515,73 @@ def hub_offline() -> bool:
     return (os.environ.get("HF_HUB_OFFLINE") or "").strip() == "1"
 
 
+_DOWNLOAD_POLICY = threading.local()
+
+
+@contextmanager
+def cache_only():
+    """Loads this thread starts inside the block read the engine's cache and
+    never the hub: no download is begun, the tokenizer and the weights are
+    read with ``local_files_only``, and a model that is not whole in the
+    cache raises :class:`ModelNotCached`. A seam and not a parameter, as the
+    cancel probe is, so that the registry and every test fake of ``load``
+    keep their signatures. A thread that waits on a load another request
+    began is not that load's starter, and this does not reach it."""
+    before = getattr(_DOWNLOAD_POLICY, "cache_only", False)
+    _DOWNLOAD_POLICY.cache_only = True
+    try:
+        yield
+    finally:
+        _DOWNLOAD_POLICY.cache_only = before
+
+
+def loads_cache_only() -> bool:
+    """Whether this thread's loads may not download (:func:`cache_only`)."""
+    return getattr(_DOWNLOAD_POLICY, "cache_only", False)
+
+
+#: The files a checkpoint's weights are in, by extension.
+_WEIGHT_SUFFIXES = (".safetensors", ".bin")
+#: The files that list a sharded checkpoint's shards.
+_SHARD_INDEXES = ("model.safetensors.index.json", "pytorch_model.bin.index.json")
+
+
+def snapshot_lacks_weights(model_id: str, revision: str | None = None) -> bool:
+    """Whether the cached snapshot is there and its weights are not all there:
+    no weight file at all (a snapshot that holds only a tokenizer or a
+    configuration), or a shard its index names that is missing. A
+    snapshot that cannot be resolved answers False: that case is
+    :func:`snapshot_size_bytes`'s to report."""
+    src = os.path.join(hf_hub_dir(), "models--" + model_id.replace("/", "--"))
+    if not os.path.isdir(src):
+        return False
+    resolved = _resolve_staging_commit(src, revision)
+    if resolved is None:
+        return False
+    snapshot = os.path.join(src, "snapshots", resolved[0])
+    try:
+        names = os.listdir(snapshot)
+    except OSError:
+        return False
+    # ``os.path.exists`` follows the cache's links, so a link whose blob is
+    # gone is a missing file.
+    present = {name for name in names
+               if os.path.exists(os.path.join(snapshot, name))}
+    if not any(name.endswith(_WEIGHT_SUFFIXES) for name in present):
+        return True
+    for index in _SHARD_INDEXES:
+        if index not in present:
+            continue
+        try:
+            with open(os.path.join(snapshot, index), encoding="utf-8") as handle:
+                shards = set((json.load(handle).get("weight_map") or {}).values())
+        except (OSError, ValueError, AttributeError):
+            continue
+        if any(isinstance(shard, str) and shard not in present for shard in shards):
+            return True
+    return False
+
+
 def needs_hub_download(model_id: str, revision: str | None = None) -> bool:
     """Would loading this model reach for the network first?
 
@@ -514,14 +592,18 @@ def needs_hub_download(model_id: str, revision: str | None = None) -> bool:
 
     - no resolvable cached snapshot → a download is coming;
     - the install-complete marker → the repo is fully here, no download;
+    - no marker, and a snapshot with no weight file or without a shard its
+      index names → the weights are still to come (a fetch of the
+      tokenizer or the configuration alone leaves exactly this behind);
     - ``blobs/*.incomplete`` → an interrupted download would RESUME
       inside the load, so it counts as a download.
 
-    A legacy cache (snapshot present, no marker — downloaded by
-    ``from_pretrained`` before the marker existed) answers False: almost
-    always right, and the price of a rare wrong False is only the old
-    inline behavior. Offline processes always answer False — nothing
-    downloads there, the load itself refuses if bytes are missing.
+    A legacy cache (snapshot present with its weights, no marker —
+    downloaded by ``from_pretrained`` before the marker existed) answers
+    False: almost always right, and the price of a rare wrong False is only
+    the old inline behavior, which a load under :func:`cache_only` does not
+    have. Offline processes always answer False — nothing downloads there,
+    the load itself refuses if bytes are missing.
     """
     if hub_offline():
         return False
@@ -531,6 +613,8 @@ def needs_hub_download(model_id: str, revision: str | None = None) -> bool:
                             "models--" + model_id.replace("/", "--"))
     if os.path.exists(os.path.join(repo_dir, INSTALL_COMPLETE_MARKER)):
         return False
+    if snapshot_lacks_weights(model_id, revision):
+        return True
     try:
         return any(name.endswith(".incomplete")
                    for name in os.listdir(os.path.join(repo_dir, "blobs")))
@@ -998,6 +1082,14 @@ def _download_into_cache(model_id: str, revision: str | None, log) -> None:
         raise ModelLoadError(str(exc), advice_complete=True) from exc
 
 
+def not_cached_sentence(model_id: str, revision: str | None) -> str:
+    """What a load that may not download says of a model its cache lacks."""
+    at = f" at revision {revision}" if revision else ""
+    return (f"'{model_id}'{at} is not whole in this engine's cache, and this "
+            "load was sent without leave to download, so nothing was fetched "
+            "and nothing was loaded")
+
+
 def load(model_id: str, revision: str | None = None, *,
          dtype: str | None = None, device: str | None = None,
          device_map: str | None = None) -> SteeredModel:
@@ -1096,7 +1188,10 @@ def load(model_id: str, revision: str | None = None, *,
         # resident-model slot with no cancel short of SIGTERMing the
         # engine). The child's progress lines become the load PHASE, so
         # SSE heartbeats carry live download progress to the client.
+        local_only = loads_cache_only()
         if needs_hub_download(model_id, revision):
+            if local_only:
+                raise ModelNotCached(not_cached_sentence(model_id, revision))
             _download_into_cache(model_id, revision, _log)
             _check_cancel()
         # Node-local staging (when configured): one sequential copy to fast
@@ -1105,6 +1200,10 @@ def load(model_id: str, revision: str | None = None, *,
         staged_hub = _stage_model_locally(model_id, revision)
         _check_cancel()
         cache_kwargs = {"cache_dir": staged_hub} if staged_hub else {}
+        if local_only:
+            # Nothing is asked of the hub: not a missing file, and not a
+            # newer commit of a branch the cache holds an older one of.
+            cache_kwargs["local_files_only"] = True
         _set_phase(f"reading '{model_id}' checkpoint from the cache")
         tokenizer = AutoTokenizer.from_pretrained(
             model_id, revision=revision, **cache_kwargs)
@@ -1156,6 +1255,10 @@ def load(model_id: str, revision: str | None = None, *,
     except Exception as exc:  # noqa: BLE001 - convert to a user-actionable message
         _set_phase(None)
         msg = str(exc)
+        # Under cache_only a file the cache lacks is an OSError out of
+        # ``from_pretrained`` (a file it could not find and was not allowed
+        # to fetch): the refusal this load owes, and not a failure of it.
+        not_cached = loads_cache_only() and isinstance(exc, OSError)
         # Free the debris HERE, in the frame that owns it (engineer review
         # 2026-07-18): the exception's traceback pins this frame's `model`
         # local AND torch's .to() frames (each referencing the module tree),
@@ -1174,6 +1277,9 @@ def load(model_id: str, revision: str | None = None, *,
         gc.collect()
         if dev.startswith("cuda") and torch.cuda.is_available():
             torch.cuda.empty_cache()
+        if not_cached:
+            raise ModelNotCached(
+                not_cached_sentence(model_id, revision) + f" ({msg})") from exc
         if "quant_method" in msg or "quantization" in msg.lower():
             raise ModelLoadError(
                 f"'{model_id}' appears to be quantized in a format HF can't load "

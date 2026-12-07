@@ -147,3 +147,107 @@ def test_load_stream_reports_failures_in_band(tmp_path, monkeypatch, capsys):
 def test_capability_snapshot_advertises_load_stream():
     from steerlab_server.api.profile import capability_snapshot
     assert capability_snapshot()["chat"]["loadStream"] is True
+
+
+# --- allowDownload: false (a load that may not download) -----------------------
+
+
+def _counting_loader(calls, error=None):
+    def loader(model_id, revision=None, dtype="auto", device=None):
+        calls.append(model_registry.model_loader.loads_cache_only())
+        if error is not None:
+            raise error
+        return _fake_model()
+    return loader
+
+
+@pytest.mark.parametrize("route", ["/api/load", "/api/load/stream"])
+def test_a_load_sent_without_leave_to_download_is_refused_before_anything_loads(
+        tmp_path, monkeypatch, route):
+    calls = []
+    client, state = _app(tmp_path, monkeypatch, _counting_loader(calls),
+                         needs_download=True)
+    resp = client.post(route, json={"model": "org/tiny", "revision": "r1",
+                                    "allowDownload": False})
+    # A refusal with a code, before the stream begins: nothing was loaded.
+    assert resp.status_code == 409
+    detail = resp.json()["detail"]
+    assert detail["code"] == "modelNotCached"
+    assert detail["modelID"] == "org/tiny" and detail["revision"] == "r1"
+    assert "nothing was fetched" in detail["reason"]
+    assert "allowDownload true" in detail["repairAction"]
+    assert calls == [] and state.model is None
+    # With leave to download, and with the key absent (every client from
+    # before it), the load runs as it always did, outside the block.
+    for body in ({"model": "org/tiny", "allowDownload": True},
+                 {"model": "org/tiny"}):
+        state.registry.unload_all()
+        state.model = None
+        assert client.post(route, json=body).status_code == 200
+    assert calls == [False, False]
+
+
+@pytest.mark.parametrize("route", ["/api/load", "/api/load/stream"])
+def test_a_cached_model_loads_without_leave_and_the_loader_is_held_to_the_cache(
+        tmp_path, monkeypatch, route):
+    calls = []
+    client, state = _app(tmp_path, monkeypatch, _counting_loader(calls))
+    resp = client.post(route, json={"model": "org/tiny", "allowDownload": False})
+    assert resp.status_code == 200
+    # The loader ran inside the block that keeps it from the hub.
+    assert calls == [True]
+    assert state.model is not None
+
+
+def test_a_cache_that_changes_after_the_check_is_a_refusal_on_the_plain_route(
+        tmp_path, monkeypatch):
+    loader_mod = model_registry.model_loader
+    calls = []
+    client, state = _app(tmp_path, monkeypatch, _counting_loader(
+        calls, loader_mod.ModelNotCached("'org/tiny' is not whole in this "
+                                         "engine's cache")))
+    resp = client.post("/api/load", json={"model": "org/tiny",
+                                          "allowDownload": False})
+    assert resp.status_code == 409
+    assert resp.json()["detail"]["code"] == "modelNotCached"
+    assert calls == [True] and state.model is None
+
+
+def test_a_cache_that_changes_after_the_check_is_a_refusal_inside_the_stream(
+        tmp_path, monkeypatch, capsys):
+    loader_mod = model_registry.model_loader
+    calls = []
+    client, state = _app(tmp_path, monkeypatch, _counting_loader(
+        calls, loader_mod.ModelNotCached("'org/tiny' is not whole in this "
+                                         "engine's cache")))
+    resp = client.post("/api/load/stream", json={"model": "org/tiny",
+                                                 "allowDownload": False})
+    # The stream had begun, so the refusal is an event: the status the plain
+    # route gives, and the code a client reads it by.
+    assert resp.status_code == 200
+    events = [json.loads(line[5:]) for line in resp.text.splitlines()
+              if line.startswith("data:")]
+    (refused,) = [event for event in events if "error" in event]
+    assert refused["errorStatus"] == 409
+    assert refused["code"] == "modelNotCached"
+    assert "not whole" in refused["error"]
+    assert calls == [True] and state.model is None
+    capsys.readouterr()
+
+
+@pytest.mark.parametrize("residency", ["ready", "loading"])
+def test_a_model_already_in_memory_or_on_its_way_is_not_this_requests_to_fetch(
+        tmp_path, monkeypatch, residency):
+    calls = []
+    client, state = _app(tmp_path, monkeypatch, _counting_loader(calls),
+                         needs_download=True)
+    monkeypatch.setattr(state.registry, "residency",
+                        lambda *args, **kwargs: residency)
+    resp = client.post("/api/load", json={"model": "org/tiny",
+                                          "allowDownload": False})
+    assert resp.status_code == 200
+
+
+def test_capability_snapshot_advertises_a_load_without_download():
+    from steerlab_server.api.profile import capability_snapshot
+    assert capability_snapshot()["chat"]["loadWithoutDownload"] is True

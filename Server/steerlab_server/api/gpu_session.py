@@ -1577,6 +1577,28 @@ async def _proxy_state(request: Request, target: tuple[str, int] | None,
     return JSONResponse(payload)
 
 
+async def _worker_announces(client, node, port, headers, flag: str) -> bool:
+    """Whether the session's worker announces ``chat.<flag>``. The controller
+    announces what its own code can do, and the WORKER is the one that has to
+    do it: a worker that started before the engine was updated does not know
+    a newer request key, and would do what it always did with the request. A
+    worker that does not answer the question raises, which is the 502 of
+    every other request to it."""
+    response = await client.get(
+        f'http://{node}:{port}/api/capabilities',
+        headers={k: v for k, v in headers.items()
+                 if k.lower() not in ('content-length', 'content-type')},
+        timeout=10.0)
+    response.raise_for_status()
+    # An answer that is not JSON announces nothing.
+    try:
+        answered = response.json()
+    except ValueError:
+        answered = None
+    chat = answered.get('chat') if isinstance(answered, dict) else None
+    return isinstance(chat, dict) and chat.get(flag) is True
+
+
 async def maybe_proxy(request: Request, controller_jobs=None):
     """Controller-side dispatch: a StreamingResponse forwarding to the live
     worker, a 502 when the worker vanished mid-session, a 503 when a live
@@ -1609,6 +1631,25 @@ async def maybe_proxy(request: Request, controller_jobs=None):
         transport=_TRANSPORT,
         timeout=httpx.Timeout(5.0, read=None, write=None, pool=None))
     try:
+        if request.url.path in ('/api/load', '/api/load/stream'):
+            # ``allowDownload: false`` is a promise that the load fetches
+            # nothing. A worker from before the key reads the request as it
+            # always did, and downloads what its cache lacks. So the worker
+            # is asked, and one that does not announce the ability is not
+            # sent the request.
+            try:
+                asked = json.loads(body)
+            except ValueError:
+                asked = None
+            if (isinstance(asked, dict) and asked.get('allowDownload') is False
+                    and not await _worker_announces(
+                        client, node, port, headers, 'loadWithoutDownload')):
+                await client.aclose()
+                return JSONResponse({'detail': {
+                    'code': 'sessionLacksLoadWithoutDownload',
+                    'reason': 'The GPU session\'s worker does not announce that it can be told to load a model without downloading it, which an engine from before allowDownload cannot. The request was not sent to it.',
+                    'repairAction': 'Send the load with allowDownload true once a person has approved a download, or end this session and start a new one, which runs the engine the site has now. Ending it ends it for every client that uses it.'}},
+                    status_code=409)
         if request.url.path in ('/api/variant/generate', '/api/variant/generate/stream', '/api/variant/battery'):
             from ..experiment import instrumentation_contract
             from .safe_paths import SafePathResolver
@@ -1625,16 +1666,8 @@ async def maybe_proxy(request: Request, controller_jobs=None):
             if (request.url.path == '/api/variant/generate/stream'
                     and isinstance(payload, dict)
                     and payload.get('requireLoaded') is True):
-                response = await client.get(f'http://{node}:{port}/api/capabilities',
-                    headers={k: v for k, v in headers.items() if k.lower() not in ('content-length', 'content-type')}, timeout=10.0)
-                response.raise_for_status()
-                # An answer that is not JSON announces nothing.
-                try:
-                    answered = response.json()
-                except ValueError:
-                    answered = None
-                chat = answered.get('chat') if isinstance(answered, dict) else None
-                if not (isinstance(chat, dict) and chat.get('requireLoaded') is True):
+                if not await _worker_announces(
+                        client, node, port, headers, 'requireLoaded'):
                     await client.aclose()
                     return JSONResponse({'detail': {
                         'code': 'sessionLacksRequireLoaded',

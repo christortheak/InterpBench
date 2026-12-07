@@ -17,6 +17,12 @@ class LoadRequest(BaseModel):
     revision: str | None = None
     dtype: str = "auto"          # auto = bf16 (CUDA) / fp16 (MPS) / fp32 (CPU)
     device: str | None = None    # auto = CUDA → MPS (Apple GPU) → CPU
+    #: Whether this load may download. Absent: as before the field existed,
+    #: a load downloads what its cache lacks. ``false``: the load reads the
+    #: engine's cache and nothing else, and a model that is not whole there
+    #: is refused (409 ``modelNotCached``) with nothing fetched. Capability
+    #: ``chat.loadWithoutDownload``.
+    allowDownload: bool | None = None
 
 
 class InjectionDTO(BaseModel):

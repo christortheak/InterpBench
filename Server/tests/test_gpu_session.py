@@ -2307,6 +2307,44 @@ def test_a_turn_for_a_loaded_model_only_goes_to_a_worker_that_can_keep_that(
             assert len(received) == sent + 1
 
 
+@pytest.mark.parametrize('route', ['/api/load', '/api/load/stream'])
+@pytest.mark.parametrize('announced', [
+    {}, {'chat': {}}, {'chat': {'loadWithoutDownload': False}},
+    {'chat': {'loadWithoutDownload': True}}])
+def test_a_load_that_may_not_download_goes_only_to_a_worker_that_can_keep_that(
+        proxy_controller, monkeypatch, announced, route):
+    # ``allowDownload: false`` promises that the load fetches nothing. A
+    # worker from before the key reads the request as it always did and
+    # downloads what its cache lacks, so it is asked first.
+    worker = FastAPI(); received = []
+    @worker.get('/api/capabilities')
+    def capabilities():
+        return announced
+    @worker.post(route)
+    def load(body: dict):
+        received.append(body); return {'ok': True}
+    monkeypatch.setattr(gpu_session, '_TRANSPORT', httpx.ASGITransport(app=worker))
+    _install_session_records()
+    keeps = (announced.get('chat') or {}).get('loadWithoutDownload') is True
+    headers = {'Authorization': 'Bearer tok-abc'}
+    with TestClient(app) as client:
+        response = client.post(
+            route, json={'model': 'org/x', 'allowDownload': False}, headers=headers)
+        assert response.status_code == (200 if keeps else 409)
+        assert len(received) == int(keeps)
+        if not keeps:
+            detail = response.json()['detail']
+            assert detail['code'] == 'sessionLacksLoadWithoutDownload'
+            assert 'was not sent' in detail['reason']
+            assert 'allowDownload true' in detail['repairAction']
+        # A load with leave to download, and one from a client that does
+        # not know the key, are forwarded as they always were.
+        for body in ({'model': 'org/x', 'allowDownload': True}, {'model': 'org/x'}):
+            sent = len(received)
+            assert client.post(route, json=body, headers=headers).status_code == 200
+            assert len(received) == sent + 1
+
+
 @pytest.mark.parametrize('answer, status, code', [
     ('text', 409, 'sessionLacksRequireLoaded'), ('list', 409, 'sessionLacksRequireLoaded'),
     ('failure', 502, None)])

@@ -256,6 +256,13 @@ public struct ClusterCapabilities: Codable, Sendable {
     /// really be a multi-GB download is confirmed, never silent.
     public var supportsLoadPreflight: Bool { chatFlag("loadPreflight") }
 
+    /// `"chat.loadWithoutDownload"`: `POST /api/load` and `/api/load/stream`
+    /// honour `allowDownload: false`, reading the engine's cache and nothing
+    /// else, and refusing (409 `modelNotCached`) a model that is not whole
+    /// there. An engine without it downloads what its cache lacks as part of
+    /// any load.
+    public var supportsLoadWithoutDownload: Bool { chatFlag("loadWithoutDownload") }
+
     /// `"chat.requireLoaded"`: `POST /api/variant/generate/stream` honours
     /// `requireLoaded`, generating with a model that is already loaded or
     /// refusing (409 `modelNotLoaded`) before the stream begins. Without it
@@ -2685,18 +2692,28 @@ public struct ClusterClient: Sendable {
         try await get("/api/state")
     }
 
-    public func loadModel(_ model: String, revision: String? = nil, dtype: String = "auto") async throws {
+    /// `allowDownload`: nil sends no key, and the engine loads as it always
+    /// did (downloading what its cache lacks). `false` asks an engine that
+    /// announces `chat.loadWithoutDownload` to read its cache and nothing
+    /// else; a model that is not whole there is its 409 `modelNotCached`.
+    public func loadModel(
+        _ model: String, revision: String? = nil, dtype: String = "auto",
+        allowDownload: Bool? = nil
+    ) async throws {
         struct Body: Encodable {
             var model: String
             var revision: String?
             var dtype: String
+            var allowDownload: Bool?
         }
         // A first load pulls multi-GB weights off a cold shared filesystem
         // and can legitimately take several minutes — URLSession's default
         // 60 s per-request timeout aborted a load that was SUCCEEDING on the
         // GPU worker (live 2026-07-17, -1001 on /api/load).
         let _: JSONValue = try await post(
-            "/api/load", body: Body(model: model, revision: revision, dtype: dtype),
+            "/api/load",
+            body: Body(
+                model: model, revision: revision, dtype: dtype, allowDownload: allowDownload),
             timeout: 900)
     }
 
@@ -2710,8 +2727,14 @@ public struct ClusterClient: Sendable {
     /// status the engine gave it (`errorStatus`: a refusal, such as a model
     /// that does not exist or cannot be read with this token), and not
     /// under the 500 every in-stream error is thrown under otherwise.
+    ///
+    /// `allowDownload`: as for `loadModel`. A cache that loses the model
+    /// after the engine's check is refused inside the stream, and is thrown
+    /// in the form the route gives it before the stream (a 409 whose body
+    /// names `modelNotCached`), so that a caller reads the two alike.
     public func streamLoadModel(
         _ model: String, revision: String? = nil, dtype: String = "auto",
+        allowDownload: Bool? = nil,
         readsErrorStatus: Bool = false,
         onStatus: (@Sendable (String) async -> Void)? = nil
     ) async throws {
@@ -2719,10 +2742,11 @@ public struct ClusterClient: Sendable {
             var model: String
             var revision: String?
             var dtype: String
+            var allowDownload: Bool?
         }
         var request = try makeRequest(path: "/api/load/stream", method: "POST")
         request.httpBody = try encoder.encode(
-            Body(model: model, revision: revision, dtype: dtype))
+            Body(model: model, revision: revision, dtype: dtype, allowDownload: allowDownload))
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let (bytes, response) = try await streamSession.bytes(for: request)
         try await validateStream(response: response, bytes: bytes)
@@ -2732,6 +2756,17 @@ public struct ClusterClient: Sendable {
             guard !payload.isEmpty, let data = payload.data(using: .utf8) else { continue }
             let event = try decoder.decode(ServerSentEvent.self, from: data)
             if let error = event.error {
+                if event.errorStatus == 409, event.code == "modelNotCached" {
+                    let detail: [String: Any] = [
+                        "detail": [
+                            "code": "modelNotCached", "reason": error,
+                            "repairAction": "Send the load again with leave to download.",
+                        ]
+                    ]
+                    let body = (try? JSONSerialization.data(withJSONObject: detail))
+                        .map { String(decoding: $0, as: UTF8.self) }
+                    throw ClientError.badResponse(409, body ?? error)
+                }
                 throw ClientError.badResponse(
                     readsErrorStatus ? event.errorStatus ?? 500 : 500, error)
             }
@@ -5211,6 +5246,10 @@ struct ServerSentEvent: Decodable {
     /// Absent on a failure, and on engines that do not announce
     /// `chat.requireLoaded`.
     var errorStatus: Int?
+    /// Beside `error` and `errorStatus`: the engine's code for the refusal,
+    /// where it gives one (`modelNotCached`, from a load sent with
+    /// `allowDownload: false`).
+    var code: String?
     /// On the final `done` event of a variant chat sent with
     /// `requireLoaded`: the slot that generated.
     var loadedModel: RemoteLoadedModel?

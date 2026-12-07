@@ -52,7 +52,7 @@ import Testing
         "serverVersion": "0.9.25", "serverRole": "workstation",
         "chat": [
             "seededTurns": true, "continueFinalMessage": true, "loadStream": true,
-            "loadPreflight": true, "requireLoaded": true,
+            "loadPreflight": true, "requireLoaded": true, "loadWithoutDownload": true,
         ] as [String: Any],
     ] }
 
@@ -62,6 +62,7 @@ import Testing
         "chat": [
             "seededTurns": true, "continueFinalMessage": true, "loadStream": true,
             "loadPreflight": true, "gpuSession": true, "requireLoaded": true,
+            "loadWithoutDownload": true,
         ] as [String: Any],
     ] }
 
@@ -531,7 +532,193 @@ import Testing
         let body = try #require(allowed.made("POST /api/load/stream")).json
         #expect(body["model"] as? String == "stub/big")
         #expect(body["dtype"] as? String == "auto")
+        #expect(body["allowDownload"] as? Bool == true)
         #expect(allowed.stderr.contains("playground: downloading"))
+    }
+
+    /// The engine's word on its cache is an estimate taken before the load.
+    /// What keeps a load without approval from downloading is the engine
+    /// being told not to: the load carries the decision.
+    @Test func aLoadWithoutTheFlagTellsTheEngineNotToDownload() async throws {
+        for stream in [true, false] {
+            let engine = stream ? Self.workstation : Self.engine(without: "loadStream")
+            let route = stream ? "POST /api/load/stream" : "POST /api/load"
+            let routes: [String: [Answer]] = [
+                "GET /api/state": [
+                    .json(200, Self.state(loaded: [])),
+                    .json(200, Self.state(loaded: ["stub/big"])),
+                ],
+                "GET /api/models/preflight": [
+                    .json(200, ["modelID": "stub/big", "cached": true])
+                ],
+                route: [
+                    stream
+                        ? .text(200, #"data: {"done": true}"# + "\n\n") : .json(200, ["ok": true])
+                ],
+            ]
+            let plain = try await run(["load", "stub/big"], engine: engine, routes: routes)
+            #expect(plain.exitCode == 0)
+            #expect(try #require(plain.made(route)).json["allowDownload"] as? Bool == false)
+            let allowed = try await run(
+                ["load", "stub/big", "--allow-download"], engine: engine, routes: routes)
+            #expect(allowed.exitCode == 0)
+            #expect(try #require(allowed.made(route)).json["allowDownload"] as? Bool == true)
+        }
+    }
+
+    /// The check said the model was cached, and the engine, told not to
+    /// download, finds that it is not whole there: before the stream, inside
+    /// it, or on the plain route. Nothing was fetched, and the answer asks
+    /// for the approval with the load that was asked for.
+    @Test func aCacheThatLacksTheModelAfterAllIsAnApprovalAndNotADownload() async throws {
+        let sentence = "'stub/big' at revision abc is not whole in this engine's cache"
+        let typed: [String: Any] = [
+            "detail": [
+                "code": "modelNotCached", "reason": sentence + ".",
+                "repairAction": "Send the load again with allowDownload true.",
+            ]
+        ]
+        let event = try JSONSerialization.data(withJSONObject: [
+            "error": sentence, "errorStatus": 409, "code": "modelNotCached",
+        ])
+        let cases: [(engine: [String: Any], route: String, answer: Answer)] = [
+            (Self.workstation, "POST /api/load/stream", .json(409, typed)),
+            (
+                Self.workstation, "POST /api/load/stream",
+                .text(200, "data: " + String(decoding: event, as: UTF8.self) + "\n\n")
+            ),
+            (Self.engine(without: "loadStream"), "POST /api/load", .json(409, typed)),
+        ]
+        for (engine, route, answer) in cases {
+            let refused = try await run(
+                ["load", "stub/big", "--revision", "abc", "--dtype", "bf16"], engine: engine,
+                routes: [
+                    "GET /api/state": [.json(200, Self.state(loaded: []))],
+                    "GET /api/models/preflight": [
+                        .json(200, ["modelID": "stub/big", "cached": true])
+                    ],
+                    route: [answer],
+                ])
+            #expect(refused.exitCode == 11)
+            #expect(refused.code == "approvalRequired")
+            #expect(refused.envelope.changed == false)
+            #expect(refused.envelope.message.contains(sentence))
+            #expect(refused.envelope.message.contains("A download happens only with --allow-download."))
+            #expect(refused.result("cached") == .bool(false))
+            #expect(
+                refused.envelope.error?.repairAction
+                    == "Once the researcher approves the download, run: steerlab-cli "
+                    + "playground load stub/big --url http://127.0.0.1:1 --revision abc "
+                    + "--dtype bf16 --allow-download --json")
+            #expect(try #require(refused.made(route)).json["allowDownload"] as? Bool == false)
+        }
+        // The same answer to a load that had leave to download is the
+        // engine's refusal as it stands, and not a request for the flag.
+        let withLeave = try await run(
+            ["load", "stub/big", "--allow-download"],
+            routes: [
+                "GET /api/state": [.json(200, Self.state(loaded: []))],
+                "GET /api/models/preflight": [
+                    .json(200, ["modelID": "stub/big", "cached": true])
+                ],
+                "POST /api/load/stream": [.json(409, typed)],
+            ])
+        #expect(withLeave.exitCode == 65)
+        #expect(withLeave.code == "engineRefused")
+    }
+
+    /// An engine from before `allowDownload` downloads what its cache lacks
+    /// inside any load, whatever it said of its cache first. So every load
+    /// on it needs the flag, and the key is not sent to it.
+    @Test func anEngineThatCannotBeHeldToItsCacheLoadsOnlyWithTheDownloadFlag() async throws {
+        let old = Self.engine(without: "loadWithoutDownload")
+        let routes: [String: [Answer]] = [
+            "GET /api/state": [
+                .json(200, Self.state(loaded: [])), .json(200, Self.state(loaded: ["stub/big"])),
+            ],
+            "GET /api/models/preflight": [.json(200, ["modelID": "stub/big", "cached": true])],
+            "POST /api/load/stream": [.text(200, #"data: {"done": true}"# + "\n\n")],
+        ]
+        let refused = try await run(
+            ["load", "stub/big", "--revision", "abc"], engine: old, routes: routes)
+        #expect(refused.exitCode == 11)
+        #expect(refused.code == "approvalRequired")
+        #expect(refused.envelope.message.contains("cannot be told to load without downloading"))
+        #expect(refused.result("cached") == .bool(true))
+        #expect(
+            refused.envelope.error?.repairAction.contains(
+                "playground load stub/big --url http://127.0.0.1:1 --revision abc "
+                    + "--allow-download --json") == true)
+        #expect(!refused.routes.contains("POST /api/load/stream"))
+
+        let allowed = try await run(
+            ["load", "stub/big", "--revision", "abc", "--allow-download"], engine: old,
+            routes: routes)
+        #expect(allowed.exitCode == 0)
+        #expect(try #require(allowed.made("POST /api/load/stream")).json["allowDownload"] == nil)
+    }
+
+    /// The site's controller announces the ability and the GPU session's
+    /// worker has to keep it. A worker from before it is not sent the load.
+    @Test func aSessionWhoseWorkerCannotBeHeldToItsCacheAsksForTheFlag() async throws {
+        let refused = try await run(
+            ["load", "stub/big"], engine: Self.controller,
+            routes: [
+                "GET /api/session": [.json(200, Self.session("ready"))],
+                "GET /api/state": [.json(200, Self.state(loaded: []))],
+                "GET /api/models/preflight": [
+                    .json(200, ["modelID": "stub/big", "cached": true])
+                ],
+                "POST /api/load/stream": [
+                    .json(
+                        409,
+                        [
+                            "detail": [
+                                "code": "sessionLacksLoadWithoutDownload",
+                                "reason": "The GPU session's worker does not announce "
+                                    + "that it can be told to load a model without "
+                                    + "downloading it. The request was not sent to it.",
+                                "repairAction": "Send the load with allowDownload true.",
+                            ]
+                        ])
+                ],
+            ])
+        #expect(refused.exitCode == 11)
+        #expect(refused.code == "approvalRequired")
+        #expect(refused.envelope.message.contains("was not sent to it"))
+        #expect(refused.envelope.error?.repairAction.contains("--allow-download --json") == true)
+        #expect(refused.envelope.error?.repairAction.contains("a new GPU session") == true)
+    }
+
+    /// An approval repair stands in for the command that was refused, with
+    /// one flag added. It repeats what that command asked for: a repair
+    /// that left the revision out would load another checkpoint.
+    @Test func anApprovalRepairRepeatsTheLoadThatWasAskedFor() async throws {
+        let refused = try await run(
+            ["load", "stub/big", "--dtype", "bf16", "--revision", "feature branch"],
+            routes: [
+                "GET /api/state": [.json(200, Self.state(loaded: []))],
+                "GET /api/models/preflight": [
+                    .json(200, ["modelID": "stub/big", "cached": false])
+                ],
+            ])
+        #expect(refused.exitCode == 11)
+        #expect(
+            refused.envelope.error?.repairAction
+                == "Once the researcher approves the download, run: steerlab-cli playground "
+                + "load stub/big --url http://127.0.0.1:1 --revision 'feature branch' "
+                + "--dtype bf16 --allow-download --json")
+        #expect(refused.made("GET /api/models/preflight")?.query.contains("revision=") == true)
+
+        let unknown = try await run(
+            ["load", "stub/big", "--revision", "abc"],
+            engine: Self.engine(without: "loadPreflight"),
+            routes: ["GET /api/state": [.json(200, Self.state(loaded: []))]])
+        #expect(unknown.exitCode == 11)
+        #expect(
+            unknown.envelope.error?.repairAction.contains(
+                "playground load stub/big --url http://127.0.0.1:1 --revision abc "
+                    + "--allow-download --json") == true)
     }
 
     @Test func stopOnAWorkstationFreesTheModelAndLeavesTheEngine() async throws {
@@ -555,6 +742,26 @@ import Testing
         #expect(refused.code == "approvalRequired")
         #expect(refused.envelope.changed == false)
         #expect(!refused.routes.contains("POST /api/session/start"))
+        #expect(
+            refused.envelope.error?.repairAction
+                == "Once the researcher approves the session, run: steerlab-cli playground "
+                + "start --url http://127.0.0.1:1 --allow-gpu-session --json")
+
+        // The repair is the command that was refused, with the flag added:
+        // the GPU, the partition, the time, the memory, the processors, and
+        // the idle time that were asked for are asked for again.
+        let asked = try await run(
+            ["start", "--cpus", "8", "--gres", "gpu:A100:1", "--partition", "gpu_p",
+             "--walltime", "02:00:00", "--memory", "64G", "--idle-minutes", "20"],
+            engine: Self.controller, routes: routes)
+        #expect(asked.exitCode == 11)
+        #expect(!asked.routes.contains("POST /api/session/start"))
+        #expect(
+            asked.envelope.error?.repairAction
+                == "Once the researcher approves the session, run: steerlab-cli playground "
+                + "start --url http://127.0.0.1:1 --gres gpu:A100:1 --partition gpu_p "
+                + "--walltime 02:00:00 --idle-minutes 20 --memory 64G --cpus 8 "
+                + "--allow-gpu-session --json")
 
         // Asked for and still queued: a wait, and the request was made.
         let started = try await run(

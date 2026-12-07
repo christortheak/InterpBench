@@ -2922,9 +2922,17 @@ that address, else `STEERLAB_AUTH_TOKEN`.
 
 **What needs a person's approval.** A GPU session spends allocation, so
 `playground start` starts one only with `--allow-gpu-session`. A model that is
-not in the engine's cache is downloaded only with `--allow-download`, and an
-engine that cannot say what is in its cache needs the flag for every load.
-Without the flag each answers `needsApproval` (exit `11`) and names the flag.
+not in the engine's cache is downloaded only with `--allow-download`. Without
+the flag the engine is told to load from its cache alone (`allowDownload:
+false`), so a model that is not whole there is refused with nothing fetched,
+whatever the engine said of its cache beforehand. An engine that cannot say
+what is in its cache, or that cannot be told to load without downloading (an
+engine from before 0.9.25, or a GPU session whose worker is one), needs the
+flag for every load. Without the flag each answers `needsApproval` (exit `11`)
+and names the flag. The repair is the command that was refused with the flag
+added: it repeats the GPU, partition, time, memory, processors, and idle time
+of a `playground start`, and the revision and precision of a `playground
+load`.
 
 **Loading.** `playground load <model>` loads one model. `--dtype` takes `auto`
 (the default), `bfloat16`, `float16`, or `float32`, or the short forms `bf16`,

@@ -17,7 +17,7 @@ import tarfile
 import base64
 import hashlib
 import os
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict
 from types import SimpleNamespace
 
@@ -541,6 +541,11 @@ def _locked_sse(produce, done_extra=None, preamble=None):
                                                NonFiniteLogitsError)
             if isinstance(exc, ModelNotLoaded):
                 error_event["errorStatus"] = 409
+            elif isinstance(exc, model_loader.ModelNotCached):
+                # A load that may not download, and a cache that lacks the
+                # model: the same refusal the route gives before the stream.
+                error_event["errorStatus"] = 409
+                error_event["code"] = "modelNotCached"
             elif isinstance(exc, (ValueError, model_loader.ModelLoadError,
                                   ContextBudgetError, NonFiniteLogitsError)):
                 error_event["errorStatus"] = 400
@@ -1053,14 +1058,49 @@ def build_router(state: ServiceState) -> APIRouter:
             jobs=([dto.JobDTO(**j.to_dict()) for j in manager.list()]
                   if manager is not None else []))
 
+    def _not_cached_detail(model_id, revision, reason):
+        """The typed refusal of a load that may not download."""
+        return {
+            "code": "modelNotCached",
+            "reason": reason + ".",
+            "repairAction": (
+                "Send the load again with allowDownload true once a person "
+                "has approved the download. GET /api/models/preflight says "
+                "how large it is where the hub tells."),
+            "modelID": model_id,
+            "revision": revision,
+        }
+
+    def _refuse_uncached_load(body):
+        """A load sent with ``allowDownload: false`` for a model that is not
+        whole in the cache is refused before anything is committed to it. A
+        model that is already in memory, or that another request is loading,
+        is not this request's to fetch, and is let through."""
+        residency = state.registry.residency(
+            body.model, body.revision,
+            dtype=body.dtype or "auto", device=body.device)
+        if residency in ("ready", "loading"):
+            return
+        if model_loader.needs_hub_download(body.model, body.revision):
+            raise HTTPException(status_code=409, detail=_not_cached_detail(
+                body.model, body.revision,
+                model_loader.not_cached_sentence(body.model, body.revision)))
+
     @router.post("/api/load")
     def load(body: dto.LoadRequest):
         # Role gate shared with ServiceState.acquire_model (the in-process
         # acquisition chokepoint) — see _refuse_controller_resident_load for
         # the full rationale and the escape hatch.
         _refuse_controller_resident_load()
+        cache_only = body.allowDownload is False
+        if cache_only:
+            _refuse_uncached_load(body)
         try:
-            state.load(body.model, body.revision, body.dtype, body.device)
+            with (model_loader.cache_only() if cache_only else nullcontext()):
+                state.load(body.model, body.revision, body.dtype, body.device)
+        except model_loader.ModelNotCached as exc:
+            raise HTTPException(status_code=409, detail=_not_cached_detail(
+                body.model, body.revision, str(exc)))
         except model_loader.ModelLoadError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         m = state.require_model()
@@ -1078,6 +1118,12 @@ def build_router(state: ServiceState) -> APIRouter:
         terminal `done` carrying the same payload the sync route returns.
         The sync /api/load stays for compatibility."""
         _refuse_controller_resident_load()
+        cache_only = body.allowDownload is False
+        if cache_only:
+            # Before the stream begins, as a refusal with a code. A cache
+            # that changes after this is the load's own to refuse, inside
+            # the stream (``errorStatus`` 409, ``code`` modelNotCached).
+            _refuse_uncached_load(body)
         residency = state.registry.residency(
             body.model, body.revision,
             dtype=body.dtype or "auto", device=body.device)
@@ -1112,7 +1158,9 @@ def build_router(state: ServiceState) -> APIRouter:
                 "cold loads can take minutes")}
 
         def produce(stop):
-            state.load(body.model, body.revision, body.dtype, body.device)
+            # Set in THIS thread: the producer is the one that loads.
+            with (model_loader.cache_only() if cache_only else nullcontext()):
+                state.load(body.model, body.revision, body.dtype, body.device)
             m = state.require_model()
             yield {"status": f"model {m.model_id} loaded on {m.device}"}
 

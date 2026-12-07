@@ -87,7 +87,24 @@ enum PlaygroundCLI {
         }
 
         func has(_ name: String) -> Bool { flags.contains { $0.name == name } }
+
+        /// The named flags that were typed with a value, as a shell reads
+        /// them back, each with a leading space: ` --gres a100:1 --walltime
+        /// 02:00:00`. Empty when none was typed. A repair that stands in
+        /// for this command, with one flag added, repeats what it asked for.
+        func repeating(_ names: [String]) -> String {
+            names.compactMap { name in
+                value(name).map { " \(name) \(CommandLineLink.shellQuoted($0))" }
+            }.joined()
+        }
     }
+
+    /// What `playground start` asks the cluster for.
+    static let sessionSettingFlags = [
+        "--gres", "--partition", "--walltime", "--idle-minutes", "--memory", "--cpus",
+    ]
+    /// What `playground load` asks of the model beside its name.
+    static let loadSettingFlags = ["--revision", "--dtype"]
 
     /// One steering cell as it was typed: `--vector`, then its `--layer`,
     /// `--strength`, and optionally `--mode` and `--centering`.
@@ -755,7 +772,9 @@ enum PlaygroundCLI {
                 reason: "A GPU session spends allocation on the cluster, so `playground "
                     + "start` starts one only with \(allowSessionFlag).",
                 repairAction: "Once the researcher approves the session, run: \(program) "
-                    + "playground start \(target.flags) \(allowSessionFlag) --json",
+                    + "playground start \(target.flags)"
+                    + arguments.repeating(sessionSettingFlags)
+                    + " \(allowSessionFlag) --json",
                 payload: payload)
         }
         func whole(_ flag: String) throws -> Int? {
@@ -1078,6 +1097,19 @@ enum PlaygroundCLI {
                     + "\(allowSessionFlag)).",
                 payload: payload)
         }
+        // The same load, with leave to download: what every approval
+        // repair below names. It repeats the revision and the precision
+        // that were asked for, so that what is approved is this load.
+        let approved =
+            "\(program) playground load \(CommandLineLink.shellQuoted(model)) "
+            + "\(target.flags)" + arguments.repeating(loadSettingFlags)
+            + " \(allowDownloadFlag) --json"
+        let mayDownload = arguments.has(allowDownloadFlag)
+        // The engine's word on its cache is an estimate, taken before the
+        // load. What keeps a load without approval from downloading is the
+        // engine being TOLD not to (`allowDownload: false`), which only an
+        // engine that announces the ability keeps.
+        let heldToCache = capabilities.supportsLoadWithoutDownload
         if capabilities.supportsLoadPreflight {
             let preflight = try await engine(target, "checking the engine's model cache") {
                 try await target.client.modelLoadPreflight(model, revision: revision)
@@ -1086,7 +1118,7 @@ enum PlaygroundCLI {
             if let bytes = preflight.downloadBytes {
                 payload["downloadBytes"] = .number(Double(bytes))
             }
-            if !preflight.cached, !arguments.has(allowDownloadFlag) {
+            if !preflight.cached, !mayDownload {
                 let size =
                     preflight.downloadBytes.map { "about \(gibibytes($0))" }
                     ?? "a size the engine could not learn"
@@ -1096,11 +1128,26 @@ enum PlaygroundCLI {
                         + "downloads it first (\(size)). A download happens only with "
                         + "\(allowDownloadFlag).",
                     repairAction: "Once the researcher approves the download, run: "
-                        + "\(program) playground load \(model) \(target.flags) "
-                        + "\(allowDownloadFlag) --json",
+                        + approved,
                     payload: payload)
             }
-        } else if !arguments.has(allowDownloadFlag) {
+            if !heldToCache, !mayDownload {
+                // The engine says the model is cached, and cannot be held to
+                // that: a file its cache turns out to lack is downloaded
+                // inside the load.
+                throw Refusal(
+                    state: .needsApproval, code: "approvalRequired",
+                    reason: "This engine says \(model) is in its cache, and it cannot "
+                        + "be told to load without downloading (an engine from before "
+                        + "0.9.25 cannot), so a file the cache turns out to lack would "
+                        + "be downloaded inside the load. A load that may download "
+                        + "happens only with \(allowDownloadFlag).",
+                    repairAction: "Once the researcher approves a download, run: "
+                        + approved + "  (a newer engine loads from its cache alone "
+                        + "without the flag)",
+                    payload: payload)
+            }
+        } else if !mayDownload {
             // An engine that cannot say what is in its cache downloads what
             // is not there as part of the load, and nothing says so first.
             throw Refusal(
@@ -1109,22 +1156,60 @@ enum PlaygroundCLI {
                     + "loading it may download it first. A load that may download "
                     + "happens only with \(allowDownloadFlag).",
                 repairAction: "Once the researcher approves a download, run: "
-                    + "\(program) playground load \(model) \(target.flags) "
-                    + "\(allowDownloadFlag) --json  (a newer engine says what is cached "
-                    + "before it loads)",
+                    + approved + "  (a newer engine says what is cached before it "
+                    + "loads)",
                 payload: payload)
         }
+        // Nil to an engine that does not know the key: it loads as it
+        // always did, and the checks above have asked for the flag.
+        let allowDownload: Bool? = heldToCache ? mayDownload : nil
         sink.err("playground: loading \(model); a cold load can take minutes\n")
-        try await engine(target, "loading \(model)") {
+        do {
             if capabilities.supportsStreamingLoad {
                 try await target.client.streamLoadModel(
-                    model, revision: revision, dtype: dtype, readsErrorStatus: true
+                    model, revision: revision, dtype: dtype,
+                    allowDownload: allowDownload, readsErrorStatus: true
                 ) {
                     status in sink.err("playground: \(status)\n")
                 }
             } else {
-                try await target.client.loadModel(model, revision: revision, dtype: dtype)
+                try await target.client.loadModel(
+                    model, revision: revision, dtype: dtype, allowDownload: allowDownload)
             }
+        } catch {
+            // The engine was told not to download, and kept to it: its cache
+            // lacks the model, or a part of it, whatever the check above
+            // said (the cache changed, or the check could not see what was
+            // missing). Nothing was fetched.
+            let typed = (error as? ClusterClient.ClientError)
+                .flatMap(ClusterClient.engineRefusal(in:))
+            if allowDownload == false, let typed, typed.code == "modelNotCached" {
+                payload["cached"] = .bool(false)
+                throw Refusal(
+                    state: .needsApproval, code: "approvalRequired",
+                    reason: typed.reason + " A download happens only with "
+                        + "\(allowDownloadFlag).",
+                    repairAction: "Once the researcher approves the download, run: "
+                        + approved,
+                    payload: payload)
+            }
+            // The site's controller announces the ability, and the GPU
+            // session's worker is the one that has to keep it. A worker
+            // that started before the engine was updated cannot, and the
+            // controller does not send it the load.
+            if allowDownload == false, let typed,
+                typed.code == "sessionLacksLoadWithoutDownload"
+            {
+                throw Refusal(
+                    state: .needsApproval, code: "approvalRequired",
+                    reason: typed.reason + " A load that may download happens only "
+                        + "with \(allowDownloadFlag).",
+                    repairAction: "Once the researcher approves a download, run: "
+                        + approved + "  (a new GPU session runs the engine the site "
+                        + "has now, which loads from its cache alone without the flag)",
+                    payload: payload)
+            }
+            _ = try await engine(target, "loading \(model)") { throw error }
         }
         let after = try await engine(target, "reading the engine's state") {
             try await target.client.state()
@@ -2021,9 +2106,11 @@ enum PlaygroundCLI {
                         + "are the researcher's to decide. Once the researcher approves: "
                         + "\(program) playground stop \(target.flags) --json, then "
                         + "\(program) playground start \(target.flags) "
-                        + "\(allowSessionFlag) --json, then \(program) playground load "
-                        + "\(steering.model) \(target.flags) --json, and run this "
-                        + "command again.",
+                        + "\(allowSessionFlag) --json (with the --gres and the other "
+                        + "settings the session needs), then \(program) playground load "
+                        + "\(steering.model) "
+                        + (steering.revision.map { "--revision \($0) " } ?? "")
+                        + "\(target.flags) --json, and run this command again.",
                     payload: payload)
             }
             do {
