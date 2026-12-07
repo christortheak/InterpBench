@@ -39,11 +39,18 @@ migration that rewrites frozen bytes.
     takes an odd number of layers.
   - **What needs approval.** A GPU session spends allocation, so `playground
     start` starts one only with `--allow-gpu-session`. A model that is not in
-    the engine's cache is downloaded only with `--allow-download`, and an
-    engine that cannot say what is in its cache needs the flag for every
-    load. Without the flag the command exits `11` and names it. `--local`
-    never starts an engine, and uses one only after it has said that it
-    serves this workspace.
+    the engine's cache is downloaded only with `--allow-download`. Without
+    the flag the engine is told to load from its cache alone, so a model that
+    is not whole there is refused with nothing fetched, whatever the engine
+    said of its cache beforehand. An engine that cannot say what is in its
+    cache, or that cannot be told to load without downloading (an engine of
+    an earlier release, or a GPU session whose worker is one), needs the flag
+    for every load. Without the flag the command exits `11` and names it.
+    The repair is the command that was refused with the flag added: it
+    repeats the GPU, partition, time, memory, processors, and idle time of a
+    `playground start`, and the revision and precision of a `playground
+    load`. `--local` never starts an engine, and uses one only after it has
+    said that it serves this workspace.
   - **A turn needs a loaded model, and an engine of this release.**
     `playground say` never loads a model. It sends every turn marked "a
     loaded model only", and the engine refuses a turn whose model is not
@@ -77,7 +84,14 @@ migration that rewrites frozen bytes.
     (the revision, precision, and device of the copy the engine says
     answered), the engine, the steering (each vector with its file digests,
     layer, and strength), the sampling settings, and a digest of the turns
-    the model saw. A transcript holds what the model saw: a turn a person
+    the model saw. The engine recorded is the one that answered at the
+    address when the turn was asked for. The process that wrote the turn
+    names itself when the turn is done, with the build it started from, and
+    is recorded as `engine.generatedBy` (on a cluster, the GPU session's
+    worker, which a deploy does not change while it runs).
+    `sampling.reasoningEffort` is the reasoning effort the engine says the
+    turn was rendered at: an agent's own level, as the model's template reads
+    it. A transcript holds what the model saw: a turn a person
     writes is stored without the whitespace at its two ends, and a model that
     writes nothing writes no turn (the answer says so and exits `0`). A turn
     sampled above temperature 0 says that it cannot be generated again
@@ -90,6 +104,16 @@ migration that rewrites frozen bytes.
     `playground branch` copies a transcript up to a turn and never overwrites
     a file. A turn changed in the file by hand no longer matches its digest,
     and every verb then refuses the transcript and names `playground edit`.
+  - **Two commands on one transcript.** Each verb reads the whole
+    transcript, changes its copy, and writes the whole copy back, and `say`
+    waits on the model between the two. A verb writes only over the file it
+    read. Where another command has written the transcript since (an edit
+    made while the model answers, for one), nothing is written over that
+    command's work and the answer is `refused` (exit `65`,
+    `transcriptChangedMeanwhile`). From `say` it carries what the model wrote
+    in `result.text`, so the answer is not lost. Two commands that each found
+    no transcript do not replace one another's file, and of two branches to
+    one name the second answers `transcriptExists`.
   - **Not included.** A side-by-side comparison of two settings, a seed for
     sampled turns, and a thinking level other than on or off need changes to
     the engine's route. The `steerlab` Python client has no `playground`
@@ -109,6 +133,28 @@ migration that rewrites frozen bytes.
   it (one that started before the engine was updated does not, and would
   load inside the request). A worker that does not answer the question is
   the controller's usual `502`, and is not sent the request either.
+- **The engine can be told to load a model from its cache alone.**
+  `POST /api/load` and `POST /api/load/stream` take `allowDownload: false`.
+  With it the engine loads only what its cache holds whole and fetches
+  nothing: a model that is not there is refused with HTTP `409` and the code
+  `modelNotCached` (in the stream, an error event with `errorStatus` `409`
+  and that code). The engine announces the ability as
+  `chat.loadWithoutDownload`. Requests without the field behave as before. A
+  controller asks its GPU session's worker whether it has the ability before
+  it forwards such a load, and refuses with HTTP `409` and the code
+  `sessionLacksLoadWithoutDownload` where the worker does not announce it.
+  - **What "in the cache" means is stricter.** A cached copy that holds a
+    model's configuration or tokenizer and none of its weights, or that is
+    short one of the weight files its own index names, is now reported as a
+    download. Before, a copy without an install record was reported as
+    cached whenever its folder existed, so a load of it was said to need no
+    approval and then fetched the weights. A copy with an install record is
+    believed as before.
+- **The chat route's last event names the process that generated and the
+  reasoning effort it rendered.** The final event of
+  `POST /api/variant/generate/stream` (and the synchronous route's body)
+  carries `generatedBy` (the engine, its version, and its role) and
+  `reasoningEffort`. Both are additions.
 - **An error inside an engine's event stream says whether the engine turned
   the request down.** The error event of the generate, variant-generate, and
   load streams carries `errorStatus` (`400`, or `409` for a model that is not
@@ -117,6 +163,57 @@ migration that rewrites frozen bytes.
   steering strength that is too high), are among the refusals. An error
   without the field is a failure of the engine, as before.
 
+- **A results export with no run named reads the run an analysis reads.**
+  `results export`, `results report`, and `results check-choices` called a
+  run completed when its records and its report both existed. A run can
+  write both and record a failure, so with no `--run` an export could take a
+  newer failed run as "the newest completed run" and describe it as
+  completed in `methods.md`, while `experiment analyze` with no source named
+  read the older completed run. Both now ask one rule. A run that records a
+  failure beside its report, or whose status file cannot be read, is not
+  completed. A run that was paused, continued, and wrote its report is.
+  - A run that is named with `--run`, holds its records and its report, and
+    is not completed is still exported, and is said to be what it is:
+    `methods.md`, the readable page, the manifest (`runStatus`), and the
+    answer (`runStatus`, and `runStatusNote` for a run that is not
+    completed) state its status, and none of them calls it completed. The
+    Mac command line and the app repeat the sentence.
+  - With no completed run, the answer is the `noCompletedRun` refusal as
+    before. Where a run of the study wrote its report and is not completed,
+    the refusal names the newest one and its status, and the repair ends
+    with the command that exports it by name. Before, that run was exported
+    as the default.
+- **An agent's reasoning effort is read one way by a study, by chat, and by
+  the span check.** An agent may declare a reasoning level (`low`, `medium`,
+  `high`) beside its thinking switch. A study rendered the agent at that
+  level. Two other readers did not. Chat through the engine (the app's
+  playground on a cluster or a workstation engine, and `steerlab-cli
+  playground say`) passed only the switch, so an agent that declares `low`
+  answered at the model template's own default. The span check of a study
+  that steers a part of the prompt passed the level only where the study set
+  a reasoning budget, so it looked for the span in a prompt the run did not
+  generate from, and the run was refused with `spanRenderMismatch`. One rule
+  now answers for every reader. An agent with thinking off, an agent at the
+  template's default, and an agent that carries only the switch are rendered
+  as before.
+  - A study of the engine's own conditions (no agent) with a level and no
+    reasoning budget is now listed, in the run's record of render settings,
+    with the setting generation used. Generation did not change.
+  - A run that was refused this way wrote its record of the spans from the
+    other prompt. Start a new run of the study and do not continue that one:
+    a run whose span record differs from what the engine resolves now is
+    refused.
+- **An analysis that could not be compared with its run is not called a
+  match.** Each analysis records which of its run's records it read. A
+  reader that held that record and could not read the run's records (a page
+  of a run kept on a cluster, which holds only the record) answered
+  `matches`, for a comparison that was not made. It is now its own state,
+  `notCompared`, on the Python engine, the Mac, and the results explorer,
+  with one sentence: what the record says, and that the run's records could
+  not be read here, so nothing was compared. It is not a warning, and
+  nothing that went ahead before is refused. Where an export chooses among
+  several analyses of one run, one that was not compared comes after a
+  match and before every other kind.
 - **A controller job that is ended from outside at startup is not replaced
   on every repeat.** `cluster ensure` and `cluster connect` already submit no
   controller job to replace one that ended on its own before serving. They
