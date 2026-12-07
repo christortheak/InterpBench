@@ -381,7 +381,16 @@ import Testing
                 "remote capabilities", "remote jobs", "remote status", "remote logs",
                 "remote cancel", "remote chat", "remote variants", "remote model-plan",
                 "remote model-install", "remote model-status", "remote model-cancel",
+                // These five only talk to an engine. The playground verbs
+                // that keep a transcript are checked below.
+                "playground start", "playground status", "playground stop",
+                "playground load", "playground unload",
             ])
+        for verb in ["say", "seed", "edit", "branch", "show"] {
+            #expect(
+                ExperimentCLIRunner.needsWorkspace(namespace: "playground", verb: verb),
+                "playground \(verb) keeps its transcript in the workspace")
+        }
         // And the families that hold study data are never exempt.
         for namespace in ["experiment", "data", "vectors", "design", "pack", "agent", "panel"] {
             for spec in ExperimentCLIParser.specs where spec.namespace == namespace {

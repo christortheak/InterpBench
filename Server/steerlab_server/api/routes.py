@@ -34,7 +34,7 @@ from ..steering import model_loader, vector_math, vector_store
 from . import dto, gpu_session, submission_keys, workspace_lock
 from .executors import SlurmExecutor, SlurmResources
 from .jobs import ResubmitRefused
-from .model_registry import ModelRegistry
+from .model_registry import ModelNotLoaded, ModelRegistry
 from .profile import (ServerProfile, capability_snapshot, server_role,
                       validate_profile, workspace_switch_policy)
 from .safe_paths import SafePathResolver, is_contained, safe_name
@@ -251,6 +251,14 @@ class ServiceState:
         return self.registry.acquire(
             model_id, revision=revision, dtype=dtype or self.default_dtype,
             device=self.default_device)
+
+    def acquire_loaded_model(self, model_id: str, revision: str | None = None):
+        """``acquire_model`` for a request that asked for a model that is
+        already loaded (``requireLoaded``): the same role guard, and then a
+        slot that is ready now or ``ModelNotLoaded``. Nothing is loaded and
+        nothing is downloaded on this path. Yields ``(model, snapshot)``."""
+        _refuse_controller_resident_load()
+        return self.registry.acquire_loaded(model_id, revision)
 
     def _forget_evicted(self, key, container) -> None:
         """Drop the service's own reference to a just-evicted container.
@@ -518,6 +526,24 @@ def _locked_sse(produce, done_extra=None, preamble=None):
             import traceback
             traceback.print_exc()
             error_event = {"error": str(exc)}
+            # Whether the engine REFUSED the request or FAILED at it: a
+            # refusal is the request's to change, a failure is not. A stream
+            # has already answered 200, so the event carries a status to say
+            # which: 409 for a model that is not loaded, 400 for a request
+            # the engine will not generate from. Absent means a failure.
+            # The 400 class is named error by error. Two of them are not
+            # ValueErrors: a prompt that does not fit the context window, and
+            # logits that are no longer numbers (most often a strength that
+            # is too high, and its message says so). RuntimeError as a whole
+            # is left out on purpose: an out-of-memory error is one, and that
+            # is not the request's to change.
+            from ..experiment.generate import (ContextBudgetError,
+                                               NonFiniteLogitsError)
+            if isinstance(exc, ModelNotLoaded):
+                error_event["errorStatus"] = 409
+            elif isinstance(exc, (ValueError, model_loader.ModelLoadError,
+                                  ContextBudgetError, NonFiniteLogitsError)):
+                error_event["errorStatus"] = 400
             # Chat-template constraint refusals carry the same structured
             # detail the non-stream routes return as a 400, so streaming
             # clients can act on {message, constraint, modelID} too.
@@ -4681,6 +4707,52 @@ def build_router(state: ServiceState) -> APIRouter:
         variant, request, model_id, metadata = _variant_from_body(body)
 
         resolved_model_id = model_id
+
+        # ``requireLoaded``: generate with a model that is ALREADY loaded,
+        # or refuse. Without it this route loads the model inside the
+        # stream when no slot matches, and the loader downloads what is not
+        # cached, so a caller that must never spend a load or a download
+        # nobody approved (the command-line playground) has no other way to
+        # be sure of it: which slot a load would reuse depends on the dtype
+        # of the engine's LAST load and on how the slot was requested, and
+        # neither is in /api/state. The refusal is a plain 409 before the
+        # stream begins. The slot that generated is named in the ``done``
+        # event (``loadedModel``), since several slots can hold one model.
+        require_loaded = body.get("requireLoaded") is True
+        used_slot: dict = {}
+        if require_loaded:
+            _refuse_controller_resident_load()
+            if state.registry.loaded(model_id, variant.base_revision) is None:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "modelNotLoaded",
+                        "reason": str(state.registry.not_loaded(
+                            model_id, variant.base_revision)),
+                        "repairAction": "Load the model first (POST "
+                                        "/api/load/stream), or send the "
+                                        "request without requireLoaded.",
+                    })
+
+            def produce_loaded(stop):
+                nonlocal resolved_model_id
+                with state.acquire_loaded_model(
+                        model_id, variant.base_revision) as (active_model, slot):
+                    resolved_model_id = active_model.model_id
+                    used_slot.update(slot)
+                    yield from variant_chat.stream_with_variant(
+                        active_model, variant, request, should_stop=stop)
+
+            def done_loaded():
+                return {
+                    "modelID": resolved_model_id, "variant": metadata,
+                    "loadedModel": {
+                        key: used_slot.get(key)
+                        for key in ("modelID", "revision", "dtype", "device")},
+                }
+
+            return StreamingResponse(_locked_sse(produce_loaded, done_loaded),
+                                     media_type="text/event-stream")
 
         # Say so BEFORE the silence: when this chat's base model is not
         # resident, acquire_model inside `produce` performs (or queues behind)

@@ -533,6 +533,14 @@ def capability_snapshot(registry: Any | None = None) -> dict[str, Any]:
             # GET /api/models/preflight — cached/downloadBytes for a model
             # BEFORE loading it, so pickers can confirm multi-GB downloads.
             "loadPreflight": True,
+            # POST /api/variant/generate/stream honours ``requireLoaded``:
+            # generate with a model that is already loaded, or refuse (409
+            # ``modelNotLoaded``) before the stream begins. Nothing is
+            # loaded and nothing is downloaded for such a request. The
+            # ``done`` event names the slot that generated (``loadedModel``),
+            # and an in-band ``error`` event carries ``errorStatus`` where
+            # the engine refused the request (4xx) and did not fail at it.
+            "requireLoaded": True,
             # GET /api/models/capabilities and POST
             # /api/models/capabilities/probe — the chat-template capability
             # record (2026-09-05): what the pinned template does with a

@@ -630,14 +630,61 @@ public enum CLIFlagVocabulary {
     /// nobody has glossed yet — never an invented shape.
     public static func metavar(_ flag: String, verb: String? = nil) -> String {
         if let verb, let named = verbMetavars["\(verb) \(flag)"] { return named }
+        if let verb, verb.hasPrefix("playground "), let named = playgroundFlags[flag]?.metavar {
+            return named
+        }
         return metavars[flag] ?? "<value>"
     }
 
     /// The flag's one line, or empty when it has none.
     public static func purpose(_ flag: String, verb: String? = nil) -> String {
         if let verb, let named = verbPurposes["\(verb) \(flag)"] { return named }
+        if let verb, verb.hasPrefix("playground "), let named = playgroundFlags[flag]?.purpose {
+            return named
+        }
         return purposes[flag] ?? ""
     }
+
+    /// The `playground` family's flags. One table for the family, because its
+    /// verbs share them and several of the names (`--agent`, `--mode`,
+    /// `--from`, `--model`) mean something else on other families' verbs. A
+    /// verb-qualified entry above still wins.
+    private static let playgroundFlags: [String: (metavar: String?, purpose: String)] = [
+        "--site": (nil, "The engine of a saved cluster site. Its token is read from the Keychain."),
+        "--url": (nil, "A workbench engine by address. Its token is read from the Keychain item for that address, or from STEERLAB_AUTH_TOKEN; it is never typed."),
+        "--local": (nil, "The Python engine the app started on this Mac for this workspace. It is found through the workspace, and this command never starts one."),
+        "--allow-gpu-session": (nil, "Authorize starting a GPU session, which spends allocation on the cluster."),
+        "--gres": ("<spec>", "The scheduler's GPU request for the session, for example gpu:A100:1; omitted, the site's own default."),
+        "--partition": ("<partition>", "The scheduler partition for the session; omitted, the site's own default."),
+        "--walltime": ("<hh:mm:ss>", "The session's time limit; omitted, the site's own default."),
+        "--idle-minutes": ("<n>", "How long the session may sit idle before it ends itself; omitted, the site's own default."),
+        "--memory": ("<size>", "The session's memory request, as the scheduler spells it; omitted, the site's own default."),
+        "--cpus": ("<n>", "The session's CPU count; omitted, the site's own default."),
+        "--allow-download": (nil, "Authorize a load that downloads the model into the engine's cache first. An engine that cannot say what is in its cache needs it for every load."),
+        "--revision": ("<commit>", "The model commit to load or to answer with. `say` answers only where the model is loaded at that revision. Not with --agent, which carries its own."),
+        "--dtype": ("<dtype>", "The precision to load the weights in: auto (the default), bfloat16, float16, or float32 (bf16, fp16, fp32). A model that is already loaded in another precision is not loaded a second time."),
+        "--transcript": ("<name>", "The transcript: a name for a file in the workspace's playground/ folder, or a path inside that folder. `say` and `seed` create it when it is not there."),
+        "--text": ("<text>", "The turn's text. Whitespace at its two ends is not kept, because the engine does not show it to the model."),
+        "--text-file": ("<file>", "Read the turn's text from a UTF-8 file, for a long or multi-line turn."),
+        "--continue": (nil, "Continue the last assistant turn from where it stops, instead of answering a user turn."),
+        "--agent": ("<name>", "Steer with an agent the engine holds, by its name or its path there."),
+        "--vector": ("<artifact>", "Start a steering cell with this vector: its path on the engine (runs/<run>/<name>) or its concept. Repeat the cell's flags for another cell."),
+        "--layer": ("<n|all>", "The layer of the cell that the last --vector started. An ablation also takes `all`, for every layer."),
+        "--strength": ("<s>", "The cell's strength, as a multiple of the residual norm at its layer; for an ablation, the fraction of the direction removed (1 removes all of it). No cap applies here."),
+        "--mode": ("<add|ablate>", "Whether the cell adds its vector (the default) or removes its direction."),
+        "--centering": ("<neutralMean|none>", "For an ablation: remove the direction after centering it on the vector's stored neutral mean (default none)."),
+        "--band-width": ("<k>", "How many layers each added cell covers: an odd number, the cell's layer and the same number of layers on each side (default 1)."),
+        "--model": ("<id>", "The model that answers; needed only when more than one model is loaded. With `seed`, the model whose chat template the turn order is checked against."),
+        "--system": ("<text>", "The system prompt for this turn."),
+        "--temperature": ("<t>", "Sampling temperature (default 0, or the agent's own). Above 0 a turn cannot be generated again exactly, because the engine takes no seed here."),
+        "--max-tokens": ("<n>", "Maximum tokens to generate (default 512)."),
+        "--prompt-mode": ("<chatAssistant|rawCompletion>", "How the transcript is rendered for the model (default chatAssistant, or the agent's own)."),
+        "--thinking": (nil, "Let the model think before it answers, where the model has a thinking switch."),
+        "--role": ("<user|assistant>", "Who the added turn speaks as."),
+        "--turn": ("<n>", "The turn to change, counted from 1."),
+        "--from": ("<n>", "The last turn the new transcript keeps, counted from 1."),
+        "--to": ("<name>", "The new transcript's name. A file that is already there is never replaced."),
+    ]
 }
 
 /// Renders one verb's (or one family's) declared surface.
@@ -706,10 +753,20 @@ public enum ExperimentCLIHelp {
         return flag == ExperimentCLIParser.outFlag
     }
 
+    /// A sentence every help page of one family carries: what holds for the
+    /// whole family, said where a caller reading one verb's page meets it.
+    public static let familyNotes: [String: String] = [
+        "playground":
+            "Exploratory: nothing this family writes is a study's evidence. Its "
+            + "transcripts stay in the workspace's playground/ folder, and steering "
+            + "strengths are free here."
+    ]
+
     /// One verb's `--help` page.
     public static func text(for spec: ExperimentCLIVerbSpec) -> String {
         var lines: [String] = ["usage: " + synopsis(spec)]
         if !spec.purpose.isEmpty { lines.append(""); lines.append(spec.purpose) }
+        if let note = familyNotes[spec.namespace] { lines.append(""); lines.append(note) }
         let flags = orderedFlags(spec)
         if !flags.isEmpty {
             lines.append("")
@@ -754,6 +811,7 @@ public enum ExperimentCLIHelp {
                 + families.joined(separator: " | ") + "\n"
         }
         var lines = ["usage: \(program) \(family) <verb> …", ""]
+        if let note = familyNotes[family] { lines += [note, ""] }
         let width = min(specs.map { $0.verb.count }.max() ?? 0, 22)
         for spec in specs {
             let padding = String(
@@ -840,6 +898,10 @@ public enum ExperimentCLIHelp {
             .init(synopsis: "pack preview | apply | export …", purpose: "Review and import study packs, or export text inputs and dependency names."),
             .init(synopsis: "agent list | inspect <path> | create <name> | delete <path>", purpose: "Make an agent by hand, or inspect local agents for reviewed attachment."),
             .init(synopsis: "design list | inspect | describe | instantiate | batch | save | update …", purpose: "Inspect, save and revise designs, or create studies from reviewed castings."),
+            .init(
+                synopsis: "playground start | status | load | say | seed | edit | branch | show | stop …",
+                purpose: "Exploratory: load a model, steer it, and converse, on a cluster "
+                    + "site or this Mac. Never a study's evidence."),
             .init(
                 synopsis: "data check <experiment> | custody <run-id> | verify-custody <receipt-sha256>",
                 purpose: "Study-data readiness and local evidence custody."),
@@ -928,13 +990,15 @@ public enum ExperimentCLIHelp {
             }
             flags.append(.object(entry))
         }
-        return [
+        var page: [String: JSONValue] = [
             "verb": .string(spec.label),
             "purpose": .string(spec.purpose),
             "positional": .string(spec.positional),
             "synopsis": .string(synopsis(spec)),
             "flags": .array(flags),
         ]
+        if let note = familyNotes[spec.namespace] { page["note"] = .string(note) }
+        return page
     }
 
     /// The family page as data.
@@ -942,7 +1006,7 @@ public enum ExperimentCLIHelp {
         if let bare = ExperimentCLIParser.bareSpec(namespace: family) {
             return payload(for: bare)
         }
-        return [
+        var page: [String: JSONValue] = [
             "family": .string(family),
             "verbs": .array(
                 specs(inFamily: family).map { spec in
@@ -953,5 +1017,7 @@ public enum ExperimentCLIHelp {
                     ])
                 }),
         ]
+        if let note = familyNotes[family] { page["note"] = .string(note) }
+        return page
     }
 }

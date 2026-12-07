@@ -951,6 +951,7 @@ usage: steerlab-cli [--workspace <dir>] <family> <verb> … [--help] [--json]
   pack preview | apply | export …               Review and import study packs, or export text inputs and dependency names.
   agent list | inspect <path> | create <name> | delete <path>  Make an agent by hand, or inspect local agents for reviewed attachment.
   design list | inspect | describe | instantiate | batch | save | update …  Inspect, save and revise designs, or create studies from reviewed castings.
+  playground start | status | load | say | seed | edit | branch | show | stop …  Exploratory: load a model, steer it, and converse, on a cluster site or this Mac. Never a study's evidence.
   data check <experiment> | custody <run-id> | verify-custody <receipt-sha256>  Study-data readiness and local evidence custody.
   vectors <verb> …                              Vector artifacts.
   remote <verb> (--site <id> | --url <server>)  Cluster client.
@@ -2861,6 +2862,192 @@ Design inspection returns `result.document`, `designFileSHA256` and the scientif
 separate from the content hash. This surface currently lists/inspects designs and
 edits descriptions. Creation, instantiation, rename and broader edits remain
 migration work. See [reviewed design authorship](DRAFT-AUTHORING-PRECONDITIONS.md).
+
+### Playground (`playground`)
+
+The `playground` family is the app's playground from the command line: start a
+GPU session, load a model, steer it, and converse. **It is exploratory.** A
+playground transcript is not a study's evidence, no analysis command reads one,
+and every answer the family gives says so (`result.exploratory` is `true`): an
+answer that succeeds, a refusal, a help page, and a command that could not be
+read. To carry a setting into a study, create an agent with the vector, layer, and strength the
+transcript records (`agent create`), and use the study lifecycle.
+
+<!-- GENERATED:swift-playground BEGIN -->
+<!-- Generated from the declarative verb table — `steerlab-cli docs cli-reference --write`. Edit the table, not this block. -->
+
+```
+steerlab-cli playground start [--allow-gpu-session] [--cpus <n>] [--gres <spec>] [--idle-minutes <n>] [--local] [--memory <size>] [--partition <partition>] [--site <id>] [--url <server>] [--walltime <hh:mm:ss>]
+steerlab-cli playground status [--local] [--site <id>] [--url <server>]
+steerlab-cli playground stop [--local] [--site <id>] [--url <server>]
+steerlab-cli playground load <model> [--allow-download] [--dtype <dtype>] [--local] [--revision <commit>] [--site <id>] [--url <server>]
+steerlab-cli playground unload [<model>] [--local] [--site <id>] [--url <server>]
+steerlab-cli playground say [--agent <name>] [--band-width <k>] [--centering <neutralMean|none>] [--continue] [--layer <n|all>] [--local] [--max-tokens <n>] [--mode <add|ablate>] [--model <id>] [--prompt-mode <chatAssistant|rawCompletion>] [--revision <commit>] [--site <id>] [--strength <s>] [--system <text>] [--temperature <t>] [--text <text>] [--text-file <file>] [--thinking] --transcript <name> [--url <server>] [--vector <artifact>]
+steerlab-cli playground seed [--model <id>] --role <user|assistant> [--text <text>] [--text-file <file>] --transcript <name>
+steerlab-cli playground edit [--text <text>] [--text-file <file>] --transcript <name> --turn <n>
+steerlab-cli playground branch --from <n> --to <name> --transcript <name>
+steerlab-cli playground show --transcript <name>
+```
+
+| Verb | Purpose |
+|---|---|
+| `playground start` | Report the engine a playground will use. On a cluster, start a GPU session for it; a session spends allocation, so it starts only with --allow-gpu-session. |
+| `playground status` | Say whether the GPU session is queued, starting, or ready, how long it may still sit idle, and which models are loaded. |
+| `playground stop` | End the GPU session. On an engine with no sessions, unload its models and leave it running. |
+| `playground load` | Load a model for the playground. A model that cannot fit the session's GPU is refused first, and a load that would download the model, or that may, runs only with --allow-download. |
+| `playground unload` | Unload one model, or every idle model when none is named. |
+| `playground say` | Generate one turn with a model that is already loaded, and record it in a transcript: with --text, answer a new user turn; with --continue, continue the last assistant turn from where it stops. Steer with a stored agent, with cells given by hand, or not at all. It never loads a model. Exploratory; strengths are free. |
+| `playground seed` | Add a turn to a transcript without generating. An assistant turn added this way is marked seeded. |
+| `playground edit` | Change a turn's text. The turn is marked edited, and a generated turn keeps its first version. |
+| `playground branch` | Write a new transcript that ends at a turn of this one and names where it came from. The original is never changed. |
+| `playground show` | Print a transcript's turns with their numbers and marks, and check every turn against its digest. |
+
+Every verb above also accepts `--help` (print its arguments and run nothing), `--json` (one envelope on stdout), and `--out <file>`.
+<!-- GENERATED:swift-playground END -->
+
+**Which engine.** Every verb that talks to an engine takes exactly one of
+`--site <id>` (a saved cluster site), `--local` (the Python engine on this
+Mac), or `--url <server>` (any other workbench engine). The verbs are the same
+on all three. A cluster needs a GPU session before a model can load, and a
+workstation's engine loads a model directly, so `playground start` on a
+workstation reports that there is nothing to start. `--local` finds the engine
+the app started for the workspace and never starts one. The workspace's record
+of that engine names a port, and a record can outlive its engine, so `--local`
+first asks what answers there which workspace it serves. An engine that serves
+another workspace, one that asks for a token (the engine the app starts does
+not), or nothing that answers, is `notFound` (exit `66`,
+`localEngineNotRunning`). A token is never typed on the command line: `--site`
+reads the site's stored token, and `--url` reads the Keychain item saved for
+that address, else `STEERLAB_AUTH_TOKEN`.
+
+**What needs a person's approval.** A GPU session spends allocation, so
+`playground start` starts one only with `--allow-gpu-session`. A model that is
+not in the engine's cache is downloaded only with `--allow-download`, and an
+engine that cannot say what is in its cache needs the flag for every load.
+Without the flag each answers `needsApproval` (exit `11`) and names the flag.
+
+**Loading.** `playground load <model>` loads one model. `--dtype` takes `auto`
+(the default), `bfloat16`, `float16`, or `float32`, or the short forms `bf16`,
+`fp16`, and `fp32`. A model that is already loaded is not loaded again, and
+the answer says which precision it runs in. Asking for a precision that no
+loaded copy of the model runs in is refused (`loadedWithAnotherDtype`): unload
+the model first. With `--revision`, only a copy at that revision counts as
+loaded, and a revision the engine does not hold is the engine's to load beside
+the first. On a cluster, `playground unload` with no session reports that there is
+nothing to unload.
+
+**A turn needs a loaded model.** `playground say` never loads a model. It
+sends every turn marked "a loaded model only", and the engine refuses a turn
+whose model is not loaded, or is loaded at another revision than `--revision`
+names (`modelNotLoaded`, exit `65`; the repair is `playground load`). An
+engine that cannot be told so would load the model inside the request, and
+download what is not in its cache, so `playground say` refuses such an engine
+before anything is sent (`engineLacksRequireLoaded`). The engine announces
+the ability as `chat.requireLoaded` in its capabilities, from this release on:
+an older engine has to be updated before `playground say` works with it.
+
+On a cluster the controller announces the ability, and the GPU session's
+worker is the one that keeps it. A session that started before the site's
+engine was updated has a worker that cannot, so the controller does not send
+it the turn (`sessionLacksRequireLoaded`, exit `65`): end the session, start a
+new one, and load the model again. An engine that keeps the rule names the
+loaded copy that wrote each turn. One that announces the ability and names
+none did not keep to it, so the turn is not recorded
+(`engineDidNotNameTheModel`, exit `70`, with the text in `result.text`).
+
+**Waiting.** A session that is queued or starting answers `pending` (exit
+`12`); run `playground status` until it reports the session ready. A session
+that is still ending also answers `pending` to `playground start`
+(`sessionEnding`): a new one starts once it is gone. A session whose state
+the controller cannot read answers `degraded` (exit `13`), and `playground
+stop` does not end such a session.
+
+**When the engine says no.** A request the engine turns down answers
+`refused` (exit `65`, `engineRefused`) with the engine's own sentence, and an
+engine that breaks answers `failed` (exit `70`). The engine says which it is,
+before the answer begins or inside it. It turns down a vector with no stored
+neutral mean or no residual norm at a layer, a turn order the model's template
+does not take, a conversation that no longer fits the model's context window,
+and a strength high enough that the model's output is no longer numbers (its
+sentence says to lower the strength). A model unloaded after the turn was
+accepted answers `modelNotLoaded`, as one that was never loaded does. Running
+out of memory is a failure. An answer that stops before it is complete is
+`failed` (`streamInterrupted`) and reports what arrived as `partialText`. In
+each case the transcript is left as it was.
+
+**Steering.** `playground say` steers in one of two ways, or not at all:
+
+- `--agent <name>` sends a stored agent by its path and content hash.
+- `--vector <artifact> --layer <n> --strength <s>` is one cell given by hand;
+  repeat the group for another cell. The vector is one the engine holds, named
+  by its path there (`runs/<run>/<name>`) or by its concept when only one
+  artifact of the answering model has that name. A vector steers only the
+  model it was extracted from (`vectorFromAnotherModel`). A strength is in
+  residual-norm units: the fraction of
+  the residual stream's norm at that layer. There is no cap, and a negative
+  strength steers away. `--mode ablate` removes the direction instead: the
+  strength is then the fraction removed, `--layer <n>` ablates at that layer
+  only, `--layer all` at every layer, and `--centering neutralMean` centers the
+  direction on the vector's stored neutral mean. `--band-width <k>` spreads an
+  added vector over `k` layers: its own and the same number on each side, so
+  `k` is odd. Every layer the band reaches needs a recorded residual norm.
+
+`--revision`, `--thinking`, and `--band-width` do not apply with `--agent`,
+which carries its own. `--prompt-mode` is `chatAssistant` or `rawCompletion`.
+What the command alone decides is checked before any engine is asked.
+
+Strengths are free here because the playground is where a strength is found.
+The rule against raising a strength without approval is for studies.
+
+**Transcripts.** `--transcript <name>` names a file in the workspace's
+`playground/` folder, and a transcript is never written anywhere else. A name,
+or a full path, is judged by where it leads once every link is followed: a
+link inside the folder that points out of it is refused
+(`transcriptOutsidePlayground`), and so is every name where `playground`
+itself is a link that leads somewhere else.
+`playground say` adds the turn in `--text` (or `--text-file`), generates the
+answer, prints it as it arrives, and records both. Each generated turn records
+the model, the engine, the steering, the sampling settings, and a digest of
+the turns the model saw. One model can be loaded more than once, so the
+revision, precision, and device recorded are those of the copy the engine says
+answered. `--temperature` defaults to `0`. A turn sampled above `0` says that
+it cannot be generated again exactly, because the engine's route takes no
+seed.
+
+The engine shows the model each turn without the whitespace at its two ends,
+and leaves an empty turn out. A transcript holds what the model saw: a turn a
+person writes is stored without that whitespace, and a model that writes
+nothing writes no turn. Such an answer exits `0` with `result.emptyAnswer`,
+and the transcript is unchanged. If the answer arrives and the file cannot be
+written, the answer is `failed` (`transcriptNotSaved`) and carries the text in
+`result.text`. `seed`, `edit`, and `branch` answer a file they cannot write
+with the same code, and say what was not done.
+
+- `playground seed` adds a turn without generating. An assistant turn added
+  this way is marked `seeded`.
+- `playground say --continue` continues the last assistant turn from where it
+  stops, and marks it `continued`. The record of the continuation says where
+  it begins (`prefixCharacters`), counted in Unicode code points.
+- `playground edit` changes a turn's text and marks it `edited`. A generated
+  turn keeps its first version. The turns after it are left as they were, and
+  the answer names the ones the model wrote under the earlier text. Text that
+  differs from the turn only in the whitespace at its two ends is the same
+  turn to the model, so it is not an edit.
+- `playground branch` writes a new transcript that ends at a turn and names
+  where it came from. It never overwrites a file.
+- `playground show` prints a transcript with each turn's marks.
+
+A turn changed in the file by hand no longer matches its digest, and every
+verb refuses the transcript and names `playground edit`: text a person wrote
+must not pass for text the model generated. The digest guards against a
+mistake. It is not a seal: it does not cover the order of the turns, and a
+turn removed by hand is not refused (the turns the model wrote after it are
+shown as written before an earlier turn was changed).
+
+**Not in this family yet.** A side-by-side comparison of two settings, a seed
+for sampled turns, and a thinking level other than on or off need changes to
+the engine's route. The `steerlab` Python client has no `playground` family. A
+thinking turn's reasoning is kept in the turn's text.
 
 ### 3.9 Cluster lifecycle (`cluster`)
 

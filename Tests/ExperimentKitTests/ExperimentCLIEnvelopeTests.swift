@@ -881,6 +881,12 @@ import Testing
             // The site lens library (public issues #13 and #14): a lens sent
             // once, asked about, and copied into a second workspace.
             "remote lens-push", "remote lens-status", "science lens-copy",
+            // The app's playground from the command line (public issue #23):
+            // a GPU session, a model, a steered conversation, and the
+            // transcript that records it. Exploratory, never evidence.
+            "playground start", "playground status", "playground stop",
+            "playground load", "playground unload", "playground say",
+            "playground seed", "playground edit", "playground branch", "playground show",
         ]
         #expect(declared == expected)
         for spec in ExperimentCLIParser.specs where spec.namespace == "remote" && spec.verb.hasPrefix("model-") {

@@ -110,7 +110,7 @@ public struct ExperimentCLIRunner: Sendable {
     public static let namespaces: Set<String> = [
         "init", "workspace", "setup", "data", "vectors", "remote", "experiment", "docs",
         "install", "panel", "authoring", "model", "design", "agent", "pack", "science",
-        "results", "concept",
+        "results", "concept", "playground",
     ]
 
     /// The top-level spelling of `install version`. `--version` is what a
@@ -209,6 +209,11 @@ public struct ExperimentCLIRunner: Sendable {
                 "capabilities", "jobs", "logs", "status", "cancel", "chat", "variants",
                 "model-plan", "model-install", "model-status", "model-cancel",
             ].contains(verb ?? "")
+        case "playground":
+            // The transcript verbs keep their file in the workspace. The
+            // others only talk to an engine (`--local` asks for the workspace
+            // itself, since that is how this Mac's engine is found).
+            return PlaygroundCLI.transcriptVerbs.contains(verb ?? "")
         default:
             return true
         }
@@ -224,7 +229,8 @@ public struct ExperimentCLIRunner: Sendable {
             let invocation = try ExperimentCLIParser.parse(namespace: namespace, args)
             return await run(invocation)
         } catch let usage as ExperimentCLIUsageError {
-            return usageOutcome(namespace: namespace, args: args, error: usage)
+            return Self.markedExploratory(
+                usageOutcome(namespace: namespace, args: args, error: usage))
         } catch {
             // `parse` throws nothing else; answering keeps the contract total.
             return outcome(
@@ -234,9 +240,27 @@ public struct ExperimentCLIRunner: Sendable {
         }
     }
 
+    /// What the `playground` family answers is exploratory, and every answer
+    /// says so in `result.exploratory`: one that succeeds, a refusal of the
+    /// family's own, and one that never reached the family (a flag the
+    /// parser does not know, no workspace, a site that is not connected, a
+    /// help page). A caller that reads one field can rely on it.
+    static func markedExploratory(_ outcome: ExperimentCLIOutcome) -> ExperimentCLIOutcome {
+        guard outcome.namespace == "playground" else { return outcome }
+        var outcome = outcome
+        var result = outcome.envelope.result ?? [:]
+        result["exploratory"] = .bool(true)
+        outcome.envelope.result = result
+        return outcome
+    }
+
     /// Run an already-parsed invocation. `main.swift` uses this form: it has
     /// to know `--json` before it can choose a sink.
     public func run(_ invocation: ExperimentCLIInvocation) async -> ExperimentCLIOutcome {
+        Self.markedExploratory(await answer(invocation))
+    }
+
+    private func answer(_ invocation: ExperimentCLIInvocation) async -> ExperimentCLIOutcome {
         let namespace = invocation.namespace
         let verb = invocation.label
         for notice in invocation.deprecations { sink.err(notice + "\n") }
@@ -306,6 +330,10 @@ public struct ExperimentCLIRunner: Sendable {
                     invocation, sink: sink, workspaceRoot: ExperimentStore.workspaceRoot)
             case "authoring": result = try runAuthoringCommand(invocation)
             case "install": result = try await runInstallCommand(invocation)
+            case "playground":
+                result = try await PlaygroundCLI.run(
+                    invocation, sink: sink, workspaceRoot: ExperimentStore.workspaceRoot,
+                    workspaceResolved: workspaceIsResolved(), now: now())
             case "panel": result = try runPanelCommand(invocation)
             case "model": result = try await runModelCommand(invocation)
             default:
@@ -384,6 +412,20 @@ public struct ExperimentCLIRunner: Sendable {
             if !refusal.payload.isEmpty { refused.envelope.result = refusal.payload }
             return refused
 
+        } catch let refusal as PlaygroundCLI.Refusal {
+            // A new family, so both modes exit with the state's own code. A
+            // wait (12) and a retry (13) are states here, not failures.
+            var refused = outcome(
+                namespace: namespace, verb: verb, state: refusal.state,
+                exitCode: refusal.state.exitCode,
+                failure: .init(reason: refusal.reason, repairAction: refusal.repairAction),
+                code: refusal.code, repairAction: refusal.repairAction)
+            // `markedExploratory` adds the family's mark, as it does for
+            // every answer.
+            if !refusal.payload.isEmpty { refused.envelope.result = refusal.payload }
+            refused.envelope.changed = refusal.changed
+            return refused
+
         } catch let refusal as ChatConceptImport.Refusal {
             // A new verb, so no historical human exit code to hold still:
             // both modes exit with the state's own code (64 / 65 / 66).
@@ -397,7 +439,9 @@ public struct ExperimentCLIRunner: Sendable {
             return usageOutcome(
                 namespace: namespace, args: invocation.args, error: usage)
 
-        } catch let error as ClusterCLIError where namespace == "remote" {
+        } catch let error as ClusterCLIError
+            where namespace == "remote" || namespace == "playground"
+        {
             // --site/--url misuse is a USAGE error (64); a site that simply is
             // not connected yet is retryable (13) and names its own repair.
             return outcome(

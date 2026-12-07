@@ -65,6 +65,53 @@ from the sweep's recommendation and name the sweep's run directory. An agent
 artifact promoted elsewhere attaches with `steerlab experiment attach-agent`
 (`workspace guide assembly`).
 
+<!-- client: mac -->
+
+## Looking before a sweep: the playground
+
+The `playground` verbs are the app's playground from the command line: load a
+model, steer it, and read what it writes. **They are exploratory.** A
+playground transcript is never a study's evidence, and no analysis command
+reads one. Use it to see whether a vector does anything at a layer, and
+roughly where the strength range lies, before agreeing a sweep grid.
+
+```bash
+steerlab-cli playground status --site <id> --json
+steerlab-cli playground start --site <id> --allow-gpu-session --json
+steerlab-cli playground load <model> --site <id> --json
+steerlab-cli playground say --transcript <name> --text <text> --vector <artifact> --layer <n> --strength <s> --site <id> --json
+steerlab-cli playground stop --site <id> --json
+```
+
+- **Which engine:** exactly one of `--site <id>`, `--local` (the Python engine
+  the app started on this Mac; the verbs never start one), or `--url <server>`.
+  A workstation has no GPU session, so `playground start` there reports that
+  there is nothing to start.
+- **Approval:** a GPU session spends allocation, so `playground start` needs
+  `--allow-gpu-session`, and a load that would download a model needs
+  `--allow-download`. Ask the researcher before passing either. Without the
+  flag the answer is `needsApproval` (exit `11`).
+- **A turn needs a loaded model.** `playground say` never loads one: it
+  answers `modelNotLoaded` (exit `65`) until `playground load` has. On an
+  engine older than this command line it answers `engineLacksRequireLoaded`,
+  and a person updates the engine.
+- **Waiting:** `pending` (exit `12`) means the session is queued or starting.
+  Run `playground status` again until it is ready. End the session with
+  `playground stop` when you are done: an idle session still holds a GPU.
+- **Strengths are free here.** A strength is in residual-norm units, there is
+  no cap, and you may vary it without asking. The rule against raising a
+  strength without approval is for studies.
+- **Transcripts** live in the workspace's `playground/` folder. Each generated
+  turn records the model, the engine, the steering, and the sampling settings.
+  `playground seed` adds a turn without generating (an assistant turn is marked
+  `seeded`), `playground say --continue` continues the last assistant turn,
+  `playground edit` changes a turn and marks it `edited`, `playground branch`
+  copies a transcript up to a turn, and `playground show` prints one. Never
+  edit a transcript file by hand: the verbs then refuse it.
+- **Into a study:** a setting that looked interesting is a hypothesis. Carry it
+  over with a sweep and `promote`, or make the agent by hand with `agent
+  create` (`workspace guide assembly`), and report only what the study measured.
+
 <!-- client: all -->
 
 ## The sweep workflow

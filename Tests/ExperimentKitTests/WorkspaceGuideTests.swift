@@ -227,6 +227,7 @@ import Testing
         "workspace", "setup", "science", "experiment", "concept", "bundle", "pack",
         "design", "agent", "model", "authoring", "runner", "run", "panel", "data",
         "vectors", "remote", "cluster", "docs", "install", "init", "results",
+        "playground",
     ]
 
     static func isWord(_ token: Substring) -> Bool {

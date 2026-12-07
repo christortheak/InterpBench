@@ -12,6 +12,7 @@ runs/             immutable run outputs (gitignored)
 catalog/          GENERATED navigation over runs/ (symlinks; gitignored)
 adapters/         per-adapter training data and outputs
 exports/          files written by `results export` (derived; gitignored)
+playground/       playground transcripts (exploratory; never a study's evidence)
 .steerlab/        this machine's working state (gitignored, except workspace.json)
 WORKSPACE.md      the marker file that makes this a workspace
 .gitignore        runs/, catalog/, exports/, adapters/**/*.safetensors,

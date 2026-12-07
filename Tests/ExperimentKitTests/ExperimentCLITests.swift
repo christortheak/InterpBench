@@ -651,6 +651,9 @@ import Testing
                     // row-aligned chat-format files, the Python client's
                     // verb of the same name, byte for byte.
                     "concept",
+                    // The app's playground from the command line (public
+                    // issue #23): exploratory, and never a study's evidence.
+                    "playground",
                 ])
     }
 
