@@ -210,6 +210,21 @@ migration that rewrites frozen bytes.
   now answers for every reader. An agent with thinking off, an agent at the
   template's default, and an agent that carries only the switch are rendered
   as before.
+  - The Mac app's playground keeps a loaded agent's level too. It copied
+    only the switch into its controls, so an agent that declares `low`
+    chatted on the Mac's own engine at the template's default, lost its
+    level in the settings the app sends to a server, and was saved again
+    without it. The thinking switch keeps its meaning: off is off, and on
+    means the loaded agent's own level where its file declares one. The
+    switch's help text says the level. Loading or clearing an agent resets
+    the chat where it changes the level the prompt is rendered at, as the
+    switch does.
+  - The Mac's robustness check of an agent generates its coherence text at
+    the agent's own level.
+  - Not changed: a capability battery reads every arm under the battery
+    file's own thinking setting, and a battery of the first format (no
+    header) reads an agent at its switch and not at its level, on both
+    engines.
   - An agent that declares a level the loaded model's chat template is
     recorded as rejecting is refused in chat (HTTP `400`), as a study of it
     is. Before, chat answered it at the switch.
