@@ -1486,6 +1486,60 @@ import Testing
         #expect(outside.envelope.message.contains("outside it"))
     }
 
+    /// `--local` finds the engine through the workspace, so a command a
+    /// local answer hands back names that workspace. Without it, the command
+    /// run from another shell finds no engine, or another workspace's.
+    @Test func aLocalEnginesRepairCommandNamesItsWorkspace() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(component: "playground ws \(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("4242 8765\n".utf8).write(to: LocalServerPidfile.url(workspaceRoot: root))
+        let named = "--local --workspace '\(root.path)'"
+        let routes: [String: [Answer]] = [
+            "GET /api/info": [.json(200, ["service": "steerlab-server", "root": root.path])],
+            "GET /api/state": [.json(200, Self.state(loaded: []))],
+            "GET /api/models/preflight": [
+                .json(200, ["modelID": "stub/big", "cached": false, "downloadBytes": 1024])
+            ],
+        ]
+        let refused = try await run(
+            ["load", "stub/big", "--revision", "abc", "--dtype", "bf16"], routes: routes,
+            workspace: root, target: ["--local"])
+        #expect(refused.exitCode == 11)
+        #expect(refused.code == "approvalRequired")
+        #expect(refused.made("POST /api/load/stream") == nil)
+        #expect(
+            refused.envelope.error?.repairAction
+                == "Once the researcher approves the download, run: steerlab-cli "
+                + "playground load stub/big \(named) --revision abc --dtype bf16 "
+                + "--allow-download --json")
+
+        // Every other command a local answer hands back does the same.
+        let none = try await run(
+            ["say", "--transcript", "t", "--text", "Hello."],
+            routes: [
+                "GET /api/info": [.json(200, ["service": "steerlab-server", "root": root.path])],
+                "GET /api/state": [.json(200, Self.state(loaded: []))],
+            ], workspace: root, target: ["--local"])
+        #expect(none.exitCode != 0)
+        #expect(
+            none.envelope.error?.repairAction.contains(named) == true,
+            "\(none.envelope.error?.repairAction ?? "no repair")")
+
+        // An engine named by its address is found without a workspace, and
+        // its commands are as they were.
+        let byAddress = try await run(
+            ["load", "stub/big"],
+            routes: [
+                "GET /api/state": [.json(200, Self.state(loaded: []))],
+                "GET /api/models/preflight": [
+                    .json(200, ["modelID": "stub/big", "cached": false])
+                ],
+            ])
+        #expect(byAddress.envelope.error?.repairAction.contains("--workspace") == false)
+    }
+
     @Test func sayNeedsSomethingToAnswer() async throws {
         let root = try workspace()
         defer { try? FileManager.default.removeItem(at: root) }

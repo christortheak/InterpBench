@@ -211,8 +211,13 @@ enum PlaygroundCLI {
         /// `site`, `url`, or `local`.
         var kind: String
         var siteID: String?
-        /// The flags that name this engine again, for a repair command.
+        /// The flags that name this engine again, as the command gave them.
         var flags: String
+        /// The same, for a command handed back to be run: a local engine is
+        /// found through the workspace it serves, so the command names that
+        /// workspace. A command that left it out, run from another shell,
+        /// found no engine or another workspace's.
+        var repairFlags: String
 
         var payload: [String: JSONValue] {
             var payload: [String: JSONValue] = [
@@ -270,7 +275,7 @@ enum PlaygroundCLI {
             return Target(
                 client: client(resolved.baseURL, token: resolved.token),
                 endpoint: resolved.baseURL, kind: "site", siteID: resolved.siteID,
-                flags: "--site \(resolved.siteID)")
+                flags: "--site \(resolved.siteID)", repairFlags: "--site \(resolved.siteID)")
         }
         if let url {
             guard let parsed = URL(string: url), parsed.scheme != nil, parsed.host != nil else {
@@ -288,7 +293,8 @@ enum PlaygroundCLI {
                 ?? ProcessInfo.processInfo.environment["STEERLAB_AUTH_TOKEN"]
             return Target(
                 client: client(parsed, token: token), endpoint: parsed, kind: "url",
-                flags: "--url \(parsed.absoluteString)")
+                flags: "--url \(parsed.absoluteString)",
+                repairFlags: "--url \(parsed.absoluteString)")
         }
         guard workspaceResolved else {
             throw Refusal(
@@ -310,7 +316,9 @@ enum PlaygroundCLI {
         }
         let target = Target(
             client: client(endpoint, token: nil), endpoint: endpoint, kind: "local",
-            flags: "--local")
+            flags: "--local",
+            repairFlags: "--local --workspace "
+                + CommandLineLink.shellQuoted(workspaceRoot.path))
         // The record names a port. What answers there has to be the engine
         // that serves THIS workspace: a record left behind by an engine that
         // has stopped can name a port that another workspace's engine, or
@@ -413,7 +421,7 @@ enum PlaygroundCLI {
                     state: .refused, code: "engineRefused",
                     reason: "The engine refused \(what) (HTTP \(status)): \(detail(body))",
                     repairAction: "Read the engine's sentence above. Check the engine "
-                        + "with: \(program) playground status \(target.flags) --json",
+                        + "with: \(program) playground status \(target.repairFlags) --json",
                     payload: target.payload)
             case .badResponse(let status, let body):
                 throw Refusal(
@@ -423,7 +431,7 @@ enum PlaygroundCLI {
                     repairAction: "Read the engine's sentence above. Where it names "
                         + "something in the request, change that and run the command "
                         + "again. Otherwise check the engine with: \(program) playground "
-                        + "status \(target.flags) --json",
+                        + "status \(target.repairFlags) --json",
                     payload: target.payload)
             case .interruptedStream:
                 throw Refusal(
@@ -432,14 +440,14 @@ enum PlaygroundCLI {
                         + "\(what): the GPU session ended or was cancelled, its time "
                         + "limit ran out, or the connection dropped.",
                     repairAction: "Check the session with: \(program) playground status "
-                        + "\(target.flags) --json",
+                        + "\(target.repairFlags) --json",
                     payload: target.payload)
             default:
                 throw Refusal(
                     state: .failed, code: "engineFailed",
                     reason: "\(what) failed: \(error.description)",
                     repairAction: "Check the engine with: \(program) playground status "
-                        + "\(target.flags) --json",
+                        + "\(target.repairFlags) --json",
                     payload: target.payload)
             }
         } catch is DecodingError {
@@ -452,8 +460,8 @@ enum PlaygroundCLI {
                     + "was not an answer a SteerLab engine gives.",
                 repairAction: target.kind == "url"
                     ? "Check the address given with --url. \(program) remote capabilities "
-                        + "\(target.flags) --json says what answers there."
-                    : "\(program) remote capabilities \(target.flags) --json says what "
+                        + "\(target.repairFlags) --json says what answers there."
+                    : "\(program) remote capabilities \(target.repairFlags) --json says what "
                         + "answers there, and the engine's version.",
                 payload: target.payload)
         } catch let error as URLError {
@@ -467,7 +475,7 @@ enum PlaygroundCLI {
                         + "\(target.endpoint.absoluteString) was lost while \(what) "
                         + "(\(error.localizedDescription)).",
                     repairAction: "Check the engine with: \(program) playground status "
-                        + "\(target.flags) --json",
+                        + "\(target.repairFlags) --json",
                     payload: target.payload)
             }
             if target.kind == "local", error.code == .cannotConnectToHost {
@@ -579,7 +587,7 @@ enum PlaygroundCLI {
             throw Refusal(
                 state: .pending, code: "sessionStarting",
                 reason: "The \(sessionSentence(record!)), so \(what) has to wait for it.",
-                repairAction: "\(program) playground status \(target.flags) --json  "
+                repairAction: "\(program) playground status \(target.repairFlags) --json  "
                     + "(repeat until it reports the session ready), then run this "
                     + "command again.",
                 payload: payload)
@@ -592,11 +600,11 @@ enum PlaygroundCLI {
                     + ", so \(what) has nowhere to run.",
                 repairAction: (ending
                     ? "The last session is still ending, and a new one starts once it "
-                        + "is gone (\(program) playground status \(target.flags) --json "
+                        + "is gone (\(program) playground status \(target.repairFlags) --json "
                         + "says when). "
                     : "")
                     + "A session spends allocation, so starting one needs the "
-                    + "researcher's approval: \(program) playground start \(target.flags) "
+                    + "researcher's approval: \(program) playground start \(target.repairFlags) "
                     + "\(allowSessionFlag) --json",
                 payload: payload)
         case .unclear:
@@ -604,7 +612,7 @@ enum PlaygroundCLI {
                 state: .degraded, code: "sessionStateUnknown",
                 reason: "The \(sessionSentence(record!)), and this client cannot tell "
                     + "from that whether a model can run.",
-                repairAction: "\(program) playground status \(target.flags) --json  "
+                repairAction: "\(program) playground status \(target.repairFlags) --json  "
                     + "(repeat in a minute; show the person the session's detail if it "
                     + "does not settle).",
                 payload: payload)
@@ -755,7 +763,7 @@ enum PlaygroundCLI {
                 reason: "The last \(sessionSentence(session)), so "
                     + (asked ? "the cluster started no new session" : "no new session was asked for")
                     + ". One can start once it is gone.",
-                repairAction: "\(program) playground status \(target.flags) --json  "
+                repairAction: "\(program) playground status \(target.repairFlags) --json  "
                     + "(repeat until it reports no session), then run this command again.",
                 payload: answer)
         }
@@ -773,7 +781,7 @@ enum PlaygroundCLI {
                 reason: "A GPU session spends allocation on the cluster, so `playground "
                     + "start` starts one only with \(allowSessionFlag).",
                 repairAction: "Once the researcher approves the session, run: \(program) "
-                    + "playground start \(target.flags)"
+                    + "playground start \(target.repairFlags)"
                     + arguments.repeating(sessionSettingFlags)
                     + " \(allowSessionFlag) --json",
                 payload: payload)
@@ -803,7 +811,7 @@ enum PlaygroundCLI {
                     state: .refused, code: "engineRefused",
                     reason: "The engine refused to start a GPU session (HTTP 409): "
                         + detail(body),
-                    repairAction: "\(program) playground status \(target.flags) --json",
+                    repairAction: "\(program) playground status \(target.repairFlags) --json",
                     payload: payload)
             }
             // The session the engine names is one that is ending (it began
@@ -844,7 +852,7 @@ enum PlaygroundCLI {
             throw Refusal(
                 state: .pending, code: "sessionStarting",
                 reason: sentence + " A model can load once it is ready.",
-                repairAction: "\(program) playground status \(target.flags) --json  "
+                repairAction: "\(program) playground status \(target.repairFlags) --json  "
                     + "(repeat until it reports the session ready)",
                 payload: payload, changed: changed)
         case .ending:
@@ -856,14 +864,14 @@ enum PlaygroundCLI {
                 reason: sentence + " It will not come back on its own.",
                 repairAction: "Read the session's detail above; a person checks the "
                     + "scheduler job where one is named. To try again: \(program) "
-                    + "playground start \(target.flags) \(allowSessionFlag) --json",
+                    + "playground start \(target.repairFlags) \(allowSessionFlag) --json",
                 payload: payload)
         case .unclear:
             throw Refusal(
                 state: .degraded, code: "sessionStateUnknown",
                 reason: sentence + " This client cannot tell from that whether a model "
                     + "can run.",
-                repairAction: "\(program) playground status \(target.flags) --json  "
+                repairAction: "\(program) playground status \(target.repairFlags) --json  "
                     + "(repeat in a minute; show the person the session's detail if it "
                     + "does not settle)",
                 payload: payload)
@@ -975,7 +983,7 @@ enum PlaygroundCLI {
                 reason: "The \(sessionSentence(record)), and this command does not end "
                     + "a session whose state it cannot read: a failed conversation with "
                     + "the scheduler is not proof of what the job is doing.",
-                repairAction: "\(program) playground status \(target.flags) --json  "
+                repairAction: "\(program) playground status \(target.repairFlags) --json  "
                     + "(repeat in a minute). If it does not settle, a person checks the "
                     + "scheduler job named in the session's detail.",
                 payload: payload)
@@ -1062,7 +1070,7 @@ enum PlaygroundCLI {
                         + "model is not loaded a second time in another precision.",
                     repairAction: "Leave --dtype out to use the model as it is loaded, or "
                         + "unload it first: \(program) playground unload \(model) "
-                        + "\(target.flags) --json",
+                        + "\(target.repairFlags) --json",
                     payload: payload)
             }
             let message =
@@ -1093,8 +1101,8 @@ enum PlaygroundCLI {
                     + "plus working memory, and this session's GPU has "
                     + "\(gibibytes(capacity)). It cannot fit, so nothing was loaded.",
                 repairAction: "Load a smaller model, or end this session (\(program) "
-                    + "playground stop \(target.flags)) and start one on a larger GPU "
-                    + "(\(program) playground start \(target.flags) --gres <gres> "
+                    + "playground stop \(target.repairFlags)) and start one on a larger GPU "
+                    + "(\(program) playground start \(target.repairFlags) --gres <gres> "
                     + "\(allowSessionFlag)).",
                 payload: payload)
         }
@@ -1103,7 +1111,7 @@ enum PlaygroundCLI {
         // that were asked for, so that what is approved is this load.
         let approved =
             "\(program) playground load \(CommandLineLink.shellQuoted(model)) "
-            + "\(target.flags)" + arguments.repeating(loadSettingFlags)
+            + "\(target.repairFlags)" + arguments.repeating(loadSettingFlags)
             + " \(allowDownloadFlag) --json"
         let mayDownload = arguments.has(allowDownloadFlag)
         // The engine's word on its cache is an estimate, taken before the
@@ -1590,7 +1598,7 @@ enum PlaygroundCLI {
     static func resolveVector(
         _ reference: String, in catalog: [RemoteVectorRecord], model: String, target: Target
     ) throws -> RemoteVectorRecord {
-        let listing = "\(program) remote capabilities \(target.flags)"
+        let listing = "\(program) remote capabilities \(target.repairFlags)"
         // A vector is a direction in one model's activations. Added to
         // another model of the same width it is an arbitrary direction, at a
         // strength measured against the wrong model's norms, and nothing in
@@ -1736,7 +1744,7 @@ enum PlaygroundCLI {
                         : "\(matches.count) agents on the engine are named \(agentName): "
                             + matches.map(\.path).joined(separator: ", ") + ".",
                     repairAction: matches.isEmpty
-                        ? "\(program) remote variants \(target.flags)  (the agents the "
+                        ? "\(program) remote variants \(target.repairFlags)  (the agents the "
                             + "engine holds). An agent reaches an engine with the study "
                             + "that uses it."
                         : "Name the one you mean by its path, as listed above.",
@@ -1809,7 +1817,7 @@ enum PlaygroundCLI {
                 state: .refused, code: "modelNotLoaded",
                 reason: "No model is loaded on the engine, and `playground say` does not "
                     + "load a model on its own.",
-                repairAction: "\(program) playground load <model> \(target.flags) --json",
+                repairAction: "\(program) playground load <model> \(target.repairFlags) --json",
                 payload: target.payload)
         } else {
             throw Refusal(
@@ -2034,12 +2042,12 @@ enum PlaygroundCLI {
                 reason: sentence + " `playground say` does not load a model on its own.",
                 repairAction: "\(program) playground load \(steering.model) "
                     + (steering.revision.map { "--revision \($0) " } ?? "")
-                    + "\(target.flags) --json"
+                    + "\(target.repairFlags) --json"
                     + (steering.revision == nil
                         ? ""
                         : "  (where the model is loaded at another revision, unload it "
                             + "first: \(program) playground unload \(steering.model) "
-                            + "\(target.flags))"),
+                            + "\(target.repairFlags))"),
                 payload: basePayload)
         }
         guard state.loadedModels.contains(where: {
@@ -2133,13 +2141,13 @@ enum PlaygroundCLI {
                         + "Ending this one ends it for everything that uses it, the Mac "
                         + "app included, and starting another spends allocation, so both "
                         + "are the researcher's to decide. Once the researcher approves: "
-                        + "\(program) playground stop \(target.flags) --json, then "
-                        + "\(program) playground start \(target.flags) "
+                        + "\(program) playground stop \(target.repairFlags) --json, then "
+                        + "\(program) playground start \(target.repairFlags) "
                         + "\(allowSessionFlag) --json (with the --gres and the other "
                         + "settings the session needs), then \(program) playground load "
                         + "\(steering.model) "
                         + (steering.revision.map { "--revision \($0) " } ?? "")
-                        + "\(target.flags) --json, and run this command again.",
+                        + "\(target.repairFlags) --json, and run this command again.",
                     payload: payload)
             }
             do {
@@ -2179,7 +2187,7 @@ enum PlaygroundCLI {
                     + "wrote the turn, or whether a model was loaded for it. The turn "
                     + "was not recorded. The transcript was not changed.",
                 repairAction: "See what the engine holds now: \(program) playground "
-                    + "status \(target.flags) --json. Update the engine and start it "
+                    + "status \(target.repairFlags) --json. Update the engine and start it "
                     + "again before generating"
                     + (target.kind == "site"
                         ? " (on a cluster, a GPU session that started before the "
