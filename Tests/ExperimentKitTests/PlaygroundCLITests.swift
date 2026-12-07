@@ -131,7 +131,8 @@ import Testing
     /// names none.
     static func stream(
         _ pieces: [String], finished: Bool = true,
-        answeredBy slot: [String: Any]? = Self.loadedCopy
+        answeredBy slot: [String: Any]? = Self.loadedCopy,
+        also extra: [String: Any] = [:]
     ) -> Answer {
         func line(_ event: [String: Any]) -> String {
             let data = try! JSONSerialization.data(withJSONObject: event)
@@ -141,6 +142,7 @@ import Testing
         if finished {
             var done: [String: Any] = ["done": true, "variant": ["source": "inline"]]
             if let slot { done["loadedModel"] = slot }
+            for (key, value) in extra { done[key] = value }
             lines.append(line(done))
         }
         return .text(200, lines.joined(separator: "\n\n") + "\n\n")
@@ -1024,6 +1026,10 @@ import Testing
         #expect(generation.model == .init(id: "stub/model", revision: "rev1", dtype: "bf16", device: "mps"))
         #expect(generation.engine.name == "python-hf-transformers")
         #expect(generation.engine.version == "0.9.25")
+        // An engine that names neither the process that generated nor the
+        // effort leaves both out of the record: nothing is guessed.
+        #expect(generation.engine.generatedBy == nil)
+        #expect(generation.sampling.reasoningEffort == nil)
         #expect(generation.steering == .none)
         #expect(generation.sampling.maxTokens == 40)
         #expect(generation.sampling.repeatable)
@@ -1663,6 +1669,66 @@ import Testing
             ["branch", "--transcript", "a", "--from", "9", "--to", "c"], workspace: root)
         #expect(far.exitCode == 64)
         #expect(far.code == "turnOutOfRange")
+    }
+
+    /// The capabilities a client reads are the endpoint's: on a cluster the
+    /// controller's, with the commit on its disk now. The process that
+    /// wrote the turn (the GPU session's worker, from the build it started
+    /// with) names itself when the turn is done, and the record keeps the
+    /// three apart. The effort is the one the engine says it rendered.
+    @Test func aTurnRecordsTheProcessThatGeneratedItAndTheEffortItUsed() async throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var controller = Self.controller
+        controller["runningEngineVersion"] = "steerlab-server 0.9.25+controller"
+        controller["deployedBuildCommit"] = "ondisk"
+        let outcome = try await run(
+            ["say", "--transcript", "a", "--text", "Hello."], engine: controller,
+            routes: [
+                "GET /api/session": [.json(200, Self.session("ready"))],
+                "GET /api/state": [.json(200, Self.state())],
+                Self.generate: [
+                    Self.stream(
+                        ["Hi."],
+                        also: [
+                            "generatedBy": [
+                                "engine": "python-hf-transformers",
+                                "version": "steerlab-server 0.9.24+worker", "role": "worker",
+                            ],
+                            "reasoningEffort": "low",
+                        ])
+                ],
+            ], workspace: root)
+        #expect(outcome.exitCode == 0)
+        let generation = try #require(try transcript("a", in: root).turns[1].generation)
+        #expect(generation.engine.version == "steerlab-server 0.9.25+controller")
+        #expect(generation.engine.buildCommit == "ondisk")
+        #expect(generation.engine.role == "controller")
+        #expect(
+            generation.engine.generatedBy
+                == .init(
+                    name: "python-hf-transformers", version: "steerlab-server 0.9.24+worker",
+                    role: "worker"))
+        #expect(generation.sampling.reasoningEffort == "low")
+        // The answer carries the same record.
+        guard case .object(let answered)? = outcome.result("generation"),
+            case .object(let engine)? = answered["engine"],
+            case .object(let sampling)? = answered["sampling"]
+        else {
+            Issue.record("the answer carries no generation record")
+            return
+        }
+        #expect(
+            engine["generatedBy"]
+                == .object([
+                    "name": .string("python-hf-transformers"),
+                    "version": .string("steerlab-server 0.9.24+worker"),
+                    "role": .string("worker"),
+                ]))
+        #expect(sampling["reasoningEffort"] == .string("low"))
+        // The file reads back, and its turn still matches its digest.
+        let shown = try await run(["show", "--transcript", "a"], workspace: root)
+        #expect(shown.exitCode == 0)
     }
 
     /// `say` reads the transcript, waits on the model (minutes, for a long

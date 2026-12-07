@@ -178,11 +178,28 @@ public struct PlaygroundTranscript: Codable, Sendable, Equatable {
             public var device: String?
         }
 
+        /// The engine that answered at the endpoint when the turn was
+        /// asked for: its name, version, and role, and `buildCommit`, the
+        /// commit on its disk at that moment. On a cluster that engine is
+        /// the controller, and the commit on disk moves with a deploy, so
+        /// neither says which build wrote the turn. `generatedBy` does.
         public struct Engine: Codable, Sendable, Equatable {
             public var name: String?
             public var version: String?
             public var buildCommit: String?
             public var role: String?
+            /// The process that generated the turn, as it stamped itself
+            /// when it started and named itself when the turn was done: on
+            /// a cluster, the GPU session's worker. Nil where the engine
+            /// did not say (an engine before 0.9.25, and every turn
+            /// recorded before then), which is not a claim about the build.
+            public var generatedBy: GeneratedBy?
+
+            public struct GeneratedBy: Codable, Sendable, Equatable {
+                public var name: String?
+                public var version: String?
+                public var role: String?
+            }
         }
 
         public struct Sampling: Codable, Sendable, Equatable {
@@ -191,6 +208,11 @@ public struct PlaygroundTranscript: Codable, Sendable, Equatable {
             public var promptMode: String
             public var systemPrompt: String?
             public var thinking: Bool
+            /// The reasoning effort the turn was rendered at, as the engine
+            /// said when the turn was done: an agent's own level as the
+            /// model's template reads it (`off`, `on`, `low`, `medium`,
+            /// `high`, or `xhigh`). Nil where the engine did not say.
+            public var reasoningEffort: String?
             /// False at a temperature above zero: the route takes no seed, so
             /// such a turn cannot be generated again exactly.
             public var repeatable: Bool

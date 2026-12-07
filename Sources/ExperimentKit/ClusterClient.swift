@@ -4893,6 +4893,7 @@ public struct ClusterClient: Sendable {
         continueFinalMessage: Bool = false,
         requireLoaded: Bool = false,
         onLoadedModel: (@Sendable (RemoteLoadedModel) async -> Void)? = nil,
+        onTurnRecord: (@Sendable (VariantChatTurnRecord) async -> Void)? = nil,
         onMetadata: (@Sendable ([String: JSONValue]) async -> Void)? = nil,
         onStatus: (@Sendable (String) async -> Void)? = nil,
         onChunk: @escaping @Sendable (String) async -> Void
@@ -4954,6 +4955,12 @@ public struct ClusterClient: Sendable {
             }
             if let slot = event.loadedModel, let onLoadedModel {
                 await onLoadedModel(slot)
+            }
+            if event.done == true, let onTurnRecord {
+                await onTurnRecord(
+                    VariantChatTurnRecord(
+                        generatedBy: event.generatedBy,
+                        reasoningEffort: event.reasoningEffort))
             }
             if event.done == true { return }
         }
@@ -5253,6 +5260,36 @@ struct ServerSentEvent: Decodable {
     /// On the final `done` event of a variant chat sent with
     /// `requireLoaded`: the slot that generated.
     var loadedModel: RemoteLoadedModel?
+    /// On the final `done` event of a variant chat: the process that
+    /// generated, as it stamped itself when it started. On a cluster that
+    /// is the GPU session's worker, where the capabilities a client reads
+    /// are the controller's. Absent on engines before 0.9.25.
+    var generatedBy: GeneratingProcess?
+    /// On the final `done` event of a variant chat: the reasoning effort
+    /// the turn was rendered at, as the model's template reads the agent's
+    /// level. Absent on engines before 0.9.25.
+    var reasoningEffort: String?
+}
+
+/// The process that generated a chat turn, from the stream's final event.
+public struct GeneratingProcess: Codable, Sendable, Equatable {
+    public var engine: String?
+    /// The engine's version with the build it started from
+    /// (`steerlab-server 0.9.25+ab12cd34`).
+    public var version: String?
+    public var role: String?
+
+    public init(engine: String? = nil, version: String? = nil, role: String? = nil) {
+        self.engine = engine
+        self.version = version
+        self.role = role
+    }
+}
+
+/// What a variant chat's final event says of the turn beside its text.
+public struct VariantChatTurnRecord: Sendable, Equatable {
+    public var generatedBy: GeneratingProcess?
+    public var reasoningEffort: String?
 }
 
 private struct JobLogEvent: Decodable {

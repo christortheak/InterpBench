@@ -3025,7 +3025,16 @@ answer, prints it as it arrives, and records both. Each generated turn records
 the model, the engine, the steering, the sampling settings, and a digest of
 the turns the model saw. One model can be loaded more than once, so the
 revision, precision, and device recorded are those of the copy the engine says
-answered. `--temperature` defaults to `0`. A turn sampled above `0` says that
+answered. The engine recorded under `engine` is the one that answered at the
+address when the turn was asked for, with the commit on its disk at that
+moment (`buildCommit`): on a cluster that is the controller, and a deploy
+moves the commit on disk under a process that is still running. The process
+that wrote the turn names itself when the turn is done, with the build it
+started from, and is recorded as `engine.generatedBy` (on a cluster, the GPU
+session's worker). `sampling.reasoningEffort` is the reasoning effort the
+engine says the turn was rendered at: an agent's own level, as the model's
+template reads it. An engine from before 0.9.25 says neither, and the record
+then leaves both out. `--temperature` defaults to `0`. A turn sampled above `0` says that
 it cannot be generated again exactly, because the engine's route takes no
 seed.
 

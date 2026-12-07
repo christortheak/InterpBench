@@ -414,6 +414,32 @@ def test_the_chat_answer_names_the_effort_the_turn_used(name, rendered, tmp_path
     assert [level_of(model, ids) for ids in rendered] == [LEVEL[name]] * 3
 
 
+def test_the_final_event_names_the_process_that_generated(tmp_path, monkeypatch):
+    """Three stamps that can differ: the build this process started from, the commit on its
+    disk now (a deploy moves it), and the build of whatever answers a client's capability read
+    (a cluster's controller, where the worker generates). The final event carries the first,
+    read in the process that ran the turn."""
+    from steerlab_server import build_identity
+    from steerlab_server.api import profile
+    monkeypatch.setattr(build_identity, 'engine_version', lambda: 'steerlab-server 0.9.25+started')
+    monkeypatch.setattr(build_identity, 'deployed_commit', lambda: 'ondisk')
+    monkeypatch.setattr(profile, 'RUNNING_ENGINE_VERSION', 'steerlab-server 0.9.25+controller')
+    monkeypatch.setenv('STEERLAB_SERVER_ROLE', 'workstation')
+    model = effort_llama()
+    client, state = chat_client(tmp_path, monkeypatch, model)
+    answered = client.get('/api/capabilities').json()
+    assert answered['deployedBuildCommit'] == 'ondisk'
+    assert answered['runningEngineVersion'] == 'steerlab-server 0.9.25+controller'
+    body = {'variant': agent('low').to_dict(), 'messages': [{'role': 'user', 'content': PROMPT}], 'maxTokens': 2}
+    for extra in ({}, {'requireLoaded': True}):
+        stream = client.post('/api/variant/generate/stream', json={**body, **extra})
+        assert stream.status_code == 200, stream.text
+        done = events(stream.text)[-1]
+        assert done['generatedBy'] == {
+            'engine': 'python-hf-transformers', 'version': 'steerlab-server 0.9.25+started',
+            'role': 'workstation'}
+
+
 def test_the_named_effort_is_the_one_the_template_renders():
     """As a study's ``agentReasoningEffort`` stamp does: a level on a template with no thinking
     switch is ``off``, since nothing of it reaches the prompt."""

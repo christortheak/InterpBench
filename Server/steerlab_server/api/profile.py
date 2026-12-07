@@ -545,8 +545,11 @@ def capability_snapshot(registry: Any | None = None) -> dict[str, Any]:
             # ``modelNotLoaded``) before the stream begins. Nothing is
             # loaded and nothing is downloaded for such a request. The
             # ``done`` event names the slot that generated (``loadedModel``),
-            # and an in-band ``error`` event carries ``errorStatus`` where
-            # the engine refused the request (4xx) and did not fail at it.
+            # the process that generated as it stamped itself at startup
+            # (``generatedBy``), and the effort the turn was rendered at
+            # (``reasoningEffort``). An in-band ``error`` event carries
+            # ``errorStatus`` where the engine refused the request (4xx) and
+            # did not fail at it.
             "requireLoaded": True,
             # GET /api/models/capabilities and POST
             # /api/models/capabilities/probe — the chat-template capability

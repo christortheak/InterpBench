@@ -4768,6 +4768,16 @@ def build_router(state: ServiceState) -> APIRouter:
         # event (``loadedModel``), since several slots can hold one model.
         require_loaded = body.get("requireLoaded") is True
         used_slot: dict = {}
+        # The process that generates, as it stamped itself when it started:
+        # this one, which on a cluster is the GPU session's worker and not
+        # the controller a client's capability read is answered by. The
+        # commit on disk can have moved since (a deploy), so a transcript
+        # that wants the build that wrote a turn reads it here.
+        generated_by = {
+            "engine": "python-hf-transformers",
+            "version": build_identity.engine_version(),
+            "role": server_role(),
+        }
         # What the ``done`` event says about the turn beyond its text, known
         # only once the model is in hand: ``reasoningEffort``, the effort the
         # agent's prompt was rendered at, read from the model that generated
@@ -4804,6 +4814,7 @@ def build_router(state: ServiceState) -> APIRouter:
                     "loadedModel": {
                         key: used_slot.get(key)
                         for key in ("modelID", "revision", "dtype", "device")},
+                    "generatedBy": generated_by,
                     **turn,
                 }
 
@@ -4844,7 +4855,8 @@ def build_router(state: ServiceState) -> APIRouter:
                     active_model, variant, request, should_stop=stop)
 
         def done_extra():
-            return {"modelID": resolved_model_id, "variant": metadata, **turn}
+            return {"modelID": resolved_model_id, "variant": metadata,
+                    "generatedBy": generated_by, **turn}
 
         return StreamingResponse(_locked_sse(produce, done_extra, preamble),
                                  media_type="text/event-stream")

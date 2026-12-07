@@ -1555,8 +1555,13 @@ enum PlaygroundCLI {
     final class AnsweringSlot: @unchecked Sendable {
         private let lock = NSLock()
         private var slot: RemoteLoadedModel?
+        private var turn: VariantChatTurnRecord?
         func set(_ slot: RemoteLoadedModel) { lock.withLock { self.slot = slot } }
+        func set(_ turn: VariantChatTurnRecord) { lock.withLock { self.turn = turn } }
         var value: RemoteLoadedModel? { lock.withLock { slot } }
+        /// What the engine said of the turn when it was done: the process
+        /// that generated, and the effort the turn was rendered at.
+        var record: VariantChatTurnRecord? { lock.withLock { turn } }
     }
 
     /// What one `say` sends, resolved against the engine's own catalogs.
@@ -2090,6 +2095,7 @@ enum PlaygroundCLI {
                 systemPrompt: steering.systemPrompt, stripInterventions: false,
                 continueFinalMessage: continuing, requireLoaded: true,
                 onLoadedModel: { slot in answeredBy.set(slot) },
+                onTurnRecord: { record in answeredBy.set(record) },
                 onStatus: { status in human.err("playground: \(status)\n") },
                 onChunk: { chunk in
                     collected.append(chunk)
@@ -2206,12 +2212,21 @@ enum PlaygroundCLI {
             engine: .init(
                 name: capabilities.engine,
                 version: capabilities.runningEngineVersion ?? capabilities.serverVersion,
-                buildCommit: capabilities.deployedBuildCommit, role: capabilities.serverRole),
+                buildCommit: capabilities.deployedBuildCommit, role: capabilities.serverRole,
+                // The capabilities above are the endpoint's (a cluster's
+                // controller), and its commit on disk is not the build of
+                // the process that wrote the turn. That process names
+                // itself when the turn is done.
+                generatedBy: answeredBy.record?.generatedBy.map {
+                    .init(name: $0.engine, version: $0.version, role: $0.role)
+                }),
             steering: steering.record,
             sampling: .init(
                 temperature: steering.temperature, maxTokens: maxTokens,
                 promptMode: steering.promptMode, systemPrompt: steering.systemPrompt,
-                thinking: steering.thinking, repeatable: steering.temperature == 0),
+                thinking: steering.thinking,
+                reasoningEffort: answeredBy.record?.reasoningEffort,
+                repeatable: steering.temperature == 0),
             contextSHA256: context)
         if continuing {
             try transcript.continueLast(with: generated, generation: generation)
