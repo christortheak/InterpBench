@@ -2941,21 +2941,17 @@ public enum ExperimentStore {
     /// `<stamp>-exp-<name>-<task>` with an optional `-N` collision suffix
     /// (`VectorCatalog.makeUniqueRunDirectory` naming). Used to report the
     /// artifact directory of tasks whose API predates returning one
-    /// (`ExperimentTasks.extract` prints it but returns Void).
+    /// (`ExperimentTasks.extract` prints it but returns Void). Newest by
+    /// `StudyRunName`'s order: the stamp, then the suffix as a number, so the
+    /// tenth folder of a millisecond is newer than the second.
     public static func newestRunDirectory(
         experimentName: String, task: String
     ) -> URL? {
-        let pattern = "-exp-\(experimentName)-\(task)(-\\d+)?$"
         guard
             let entries = try? FileManager.default.contentsOfDirectory(
                 at: runsDirectory, includingPropertiesForKeys: nil)
         else { return nil }
-        return entries
-            .filter {
-                $0.lastPathComponent.range(
-                    of: pattern, options: .regularExpression) != nil
-            }
-            .max { $0.lastPathComponent < $1.lastPathComponent }
+        return StudyRunName.newestFirst(entries, study: experimentName, kinds: [task]).first
     }
 
     // MARK: - Native condition editing (App gap A4)

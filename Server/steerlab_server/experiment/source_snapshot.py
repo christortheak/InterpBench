@@ -30,6 +30,7 @@ import hashlib
 import io
 import json
 import os
+import re
 
 # Light on purpose: the app-free client's export reads snapshots too.
 from . import paths, run_status
@@ -133,16 +134,109 @@ def write(out: str, stamp: dict) -> None:
         handle.write("\n")
 
 
+# --- which run of a study is read when none is named ---------------------------
+#
+# One rule finds a study's runs and orders them, for every reader that is not
+# given a run: an analysis (:func:`latest_completed_run`), its fallback and an
+# evaluation (``run_artifacts.latest_run``), and a results export
+# (``client.results_export``). Review finding (December 2026): the analysis
+# admitted only the plain name, the export admitted the numbered ones too, and
+# both sorted the names as text, so two standard requests for a study's newest
+# completed run read different runs. Swift twin: ``StudyRunName``
+# (Sources/ExperimentKit/StudyRunName.swift), held to one contract by
+# ``Tests/Fixtures/cross-engine/run-selection.json``.
+#
+# The stamp is compared as text, as it always was. The two engines spell it
+# differently (this engine ``20261004T000000000``, the Mac
+# ``2026-10-04T000000000Z``), so a run made here and a run made on the Mac
+# stand in the order of those spellings, not of their times. That is
+# unchanged by this rule.
+
+#: The last part of a run folder's name. The one writer
+#: (``paths.make_unique_run_directory``; Swift
+#: ``VectorCatalog.makeUniqueRunDirectory``) names a folder
+#: ``<stamp>-exp-<study>-<kind>`` and adds ``-2``, ``-3``, … when that name is
+#: taken in the same millisecond.
+#:
+#: ``ORDINARY_RUN`` is a study run. This engine names a panel (multi-agent)
+#: run the same way (``panel_workflow``), so every reader admits one.
+#: ``MAC_PANEL_RUN`` is the name the Mac engine gives a panel run.
+ORDINARY_RUN = "run"
+MAC_PANEL_RUN = "multi-agent-run"
+
+#: Which kinds each reader admits when no run is named. An analysis, its
+#: fallback, and an evaluation admit ordinary runs only, as the Mac engine's
+#: ``newestCompletedRun`` does, so a panel run made by the Mac engine is
+#: analyzed only when it is named. A results export admits that panel run
+#: too. The difference is older than this rule and is kept as it was; it is
+#: declared here, and pinned by the shared fixture, so that changing either
+#: list is a decision.
+RUN_KINDS_ANALYZED = (ORDINARY_RUN,)
+RUN_KINDS_EXPORTED = (ORDINARY_RUN, MAC_PANEL_RUN)
+
+
+def run_order(entry: str, name: str, kinds=RUN_KINDS_ANALYZED) -> tuple | None:
+    """Where a folder name stands among the study's runs, or None when it is
+    not the name of one: its stamp, then its number in the millisecond AS A
+    NUMBER. The plain name is the first folder of its millisecond, so it
+    counts as 1, and ``-run-10`` is newer than ``-run-2``."""
+    admitted = "|".join(re.escape(kind) for kind in kinds)
+    match = re.fullmatch(
+        rf"(.*)-exp-{re.escape(name)}-(?:{admitted})(?:-([0-9]+))?", entry, re.DOTALL)
+    if match is None:
+        return None
+    return match.group(1), int(match.group(2) or 1)
+
+
+def newest_first(entries, name: str, kinds=RUN_KINDS_ANALYZED) -> list:
+    """The names among ``entries`` that are runs of the study, newest first
+    (:func:`run_order`; two names that stand in the same place are ordered by
+    their text, so the answer never depends on how a folder is listed)."""
+    found = [(order, entry) for entry in entries
+             if (order := run_order(entry, name, kinds)) is not None]
+    return [entry for _, entry in sorted(found, reverse=True)]
+
+
+def run_study(directory: str) -> str | None:
+    """The study a run folder's own files say it belongs to
+    (``config.json``'s ``experiment``, else ``experiment.json``'s ``name``),
+    or None when neither says."""
+    for filename, key in (("config.json", "experiment"), ("experiment.json", "name")):
+        try:
+            with open(os.path.join(directory, filename), "rb") as handle:
+                value = json.loads(handle.read().decode("utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError):
+            continue
+        if isinstance(value, dict) and isinstance(value.get(key), str) and value[key]:
+            return value[key]
+    return None
+
+
+def study_runs(name: str, runs_root: str, kinds=RUN_KINDS_ANALYZED) -> list:
+    """The study's run folder names under ``runs_root``, newest first
+    (:func:`newest_first`). A folder whose own files name another study is
+    not this study's, whatever it is called: the run of a study named
+    ``warm-exp-tone`` ends like a run of ``tone``. What a run must hold is
+    the caller's question, not this one's."""
+    try:
+        entries = os.listdir(runs_root)
+    except OSError:
+        return []
+    found = []
+    for entry in newest_first(entries, name, kinds):
+        directory = os.path.join(runs_root, entry)
+        if os.path.isdir(directory) and run_study(directory) in (None, name):
+            found.append(entry)
+    return found
+
+
 def latest_completed_run(name: str, root: str | None) -> str | None:
     """The newest run of the study that has completed (a completion report,
-    and no status saying otherwise)."""
+    and no status saying otherwise), by the one order (:func:`study_runs`)."""
     runs = paths.runs_directory(root)
-    if not os.path.isdir(runs):
-        return None
-    for entry in sorted(os.listdir(runs), reverse=True):
+    for entry in study_runs(name, runs):
         directory = os.path.join(runs, entry)
-        if (entry.endswith(f"-exp-{name}-run")
-                and os.path.isfile(os.path.join(directory, "generations.jsonl"))
+        if (os.path.isfile(os.path.join(directory, "generations.jsonl"))
                 and status(directory) == COMPLETED):
             return directory
     return None

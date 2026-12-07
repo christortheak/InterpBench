@@ -479,6 +479,13 @@ def test_every_committed_fixture_has_a_staleness_test():
         # run as it stands, with its sentence. Never regenerated; checked
         # inline in test_source_snapshot.py and SourceSnapshotTests.swift.
         "source-snapshot.json",
+        # Hand-authored contract (review, December 2026): which run of a study
+        # is read when none is named, by the order of its run folders' names
+        # (stamp, then the number in the millisecond as a number), and the
+        # kinds of run an analysis and an export each admit. Never
+        # regenerated; checked inline in test_run_selection.py and
+        # RunSelectionTests.swift.
+        "run-selection.json",
         # Hand-authored contract (issue #6): the promptReading block both
         # clients' set-prompt-reading write, their refusal sentences, and the
         # rule's chunking decisions. Never regenerated; checked inline in

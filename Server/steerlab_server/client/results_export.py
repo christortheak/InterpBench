@@ -220,17 +220,11 @@ def _directories(runs_root):
 
 
 def _experiment_of(directory):
-    """The study a run directory says it belongs to, or None."""
-    config = _peek_json(os.path.join(directory, "config.json")) or {}
-    if isinstance(config.get("experiment"), str) and config["experiment"]:
-        return config["experiment"]
-    snapshot = _peek_json(os.path.join(directory, "experiment.json")) or {}
-    name = snapshot.get("name")
-    return name if isinstance(name, str) and name else None
-
-
-def _run_pattern(study):
-    return re.compile(r"-exp-" + re.escape(study) + r"-(?:multi-agent-)?run(?:-\d+)?$")
+    """The study a run directory says it belongs to, or None: the reading
+    that decides whose run a folder is when no run is named
+    (``source_snapshot.run_study``)."""
+    from ..experiment import source_snapshot
+    return source_snapshot.run_study(directory)
 
 
 def _analysis_pattern(study):
@@ -285,18 +279,18 @@ def _study_runs(root, study):
     both read the same run; ``stopped``, each with its status, for a run that
     holds its records and its report and is not completed (marked failed, or
     with a status file that cannot be read); and ``unfinished``, for a run
-    without one of those files."""
+    without one of those files.
+
+    Which folders are the study's runs, and which is newest, is the one rule
+    an analysis uses (``source_snapshot.study_runs``). An export admits one
+    kind of run an analysis does not: a panel run made by the Mac engine
+    (``source_snapshot.RUN_KINDS_EXPORTED``)."""
     from ..experiment import source_snapshot
     runs_root = _runs_root(root)
-    pattern = _run_pattern(study)
     completed, stopped, unfinished = [], [], []
-    for name in _directories(runs_root):
-        if not pattern.search(name):
-            continue
+    for name in source_snapshot.study_runs(
+            study, runs_root, source_snapshot.RUN_KINDS_EXPORTED):
         directory = os.path.join(runs_root, name)
-        owner = _experiment_of(directory)
-        if owner is not None and owner != study:
-            continue
         if _missing_run_files(directory):
             unfinished.append(name)
             continue

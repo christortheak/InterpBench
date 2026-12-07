@@ -1,0 +1,167 @@
+{
+  "about": "Hand-authored contract for which run of a study is read when none is named. It states the INTENDED answers and is never regenerated from an engine. A run folder is named <stamp>-exp-<study>-run, and the writer adds -2, -3, and so on when that name is taken in the same millisecond, so the number is the order the folders were made in. The newest run is the one with the latest stamp, then the highest number as a number (the plain name counts as 1). Review finding (December 2026): an analysis read only the plain name and an export read the numbered ones too, and both sorted the names as text, so two standard requests for a study's newest completed run read different runs. Two suites read this file: Server/tests/test_run_selection.py and Tests/ExperimentKitTests/RunSelectionTests.swift. Each suite makes the folders of a case in a temporary workspace as 'states' describes and asks the real selectors.",
+  "study": "tone",
+  "kinds": {
+    "about": "The last part of a run folder's name. Every reader admits 'ordinary' (a study run, and a panel run made by the Python engine, which uses the same name). 'macPanel' is the name the Mac engine gives a panel (multi-agent) run: a results export admits it, and an analysis, an evaluation, or a rescore with no run named does not, on either engine. That difference is stated here so that changing it is a decision.",
+    "ordinary": "run",
+    "macPanel": "multi-agent-run",
+    "analyzed": ["run"],
+    "exported": ["run", "multi-agent-run"]
+  },
+  "states": {
+    "completed": "experiment.json naming the run's study, generations.jsonl with one record, and report.json",
+    "failed": "the files of 'completed', and a run-status.json that records a failure: the run holds its records and its report and is not completed",
+    "noRecords": "experiment.json naming the run's study and nothing else: the folder was made and the run wrote no record"
+  },
+  "order": [
+    {
+      "label": "the plain name is the first folder of its millisecond",
+      "newestFirst": [
+        "20261004T000000000-exp-tone-run-3",
+        "20261004T000000000-exp-tone-run-2",
+        "20261004T000000000-exp-tone-run"
+      ]
+    },
+    {
+      "label": "the number is compared as a number, not as text",
+      "newestFirst": [
+        "20261004T000000000-exp-tone-run-100",
+        "20261004T000000000-exp-tone-run-11",
+        "20261004T000000000-exp-tone-run-10",
+        "20261004T000000000-exp-tone-run-9",
+        "20261004T000000000-exp-tone-run-2",
+        "20261004T000000000-exp-tone-run"
+      ]
+    },
+    {
+      "label": "a later stamp is newer than any number on an earlier one",
+      "newestFirst": [
+        "20261004T000000001-exp-tone-run",
+        "20261004T000000000-exp-tone-run-10",
+        "20261004T000000000-exp-tone-run-2",
+        "20261004T000000000-exp-tone-run",
+        "20261003T235959999-exp-tone-run-7"
+      ]
+    },
+    {
+      "label": "the stamp the Mac engine writes, with its hyphens and its Z",
+      "newestFirst": [
+        "2026-10-04T000000001Z-exp-tone-run",
+        "2026-10-04T000000000Z-exp-tone-run-10",
+        "2026-10-04T000000000Z-exp-tone-run-9",
+        "2026-10-04T000000000Z-exp-tone-run"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "label": "the plain name and its numbered sibling both completed: the numbered one was made second",
+      "runs": [
+        {"name": "20261004T000000000-exp-tone-run", "study": "tone", "state": "completed"},
+        {"name": "20261004T000000000-exp-tone-run-2", "study": "tone", "state": "completed"}
+      ],
+      "expected": {"analysis": "20261004T000000000-exp-tone-run-2", "export": "20261004T000000000-exp-tone-run-2"}
+    },
+    {
+      "label": "only the numbered sibling holds records, and it is not completed: an analysis falls back to it, and an export refuses and names it",
+      "runs": [
+        {"name": "20261004T000000000-exp-tone-run", "study": "tone", "state": "noRecords"},
+        {"name": "20261004T000000000-exp-tone-run-2", "study": "tone", "state": "failed"}
+      ],
+      "expected": {"analysis": "20261004T000000000-exp-tone-run-2", "export": null, "exportRefusalNames": "20261004T000000000-exp-tone-run-2"}
+    },
+    {
+      "label": "the tenth folder of a millisecond is newer than the second",
+      "runs": [
+        {"name": "20261004T000000000-exp-tone-run", "study": "tone", "state": "completed"},
+        {"name": "20261004T000000000-exp-tone-run-2", "study": "tone", "state": "completed"},
+        {"name": "20261004T000000000-exp-tone-run-9", "study": "tone", "state": "completed"},
+        {"name": "20261004T000000000-exp-tone-run-10", "study": "tone", "state": "completed"}
+      ],
+      "expected": {"analysis": "20261004T000000000-exp-tone-run-10", "export": "20261004T000000000-exp-tone-run-10"}
+    },
+    {
+      "label": "the tenth folder of a millisecond under the Mac engine's stamp",
+      "runs": [
+        {"name": "2026-10-04T000000000Z-exp-tone-run", "study": "tone", "state": "completed"},
+        {"name": "2026-10-04T000000000Z-exp-tone-run-2", "study": "tone", "state": "completed"},
+        {"name": "2026-10-04T000000000Z-exp-tone-run-10", "study": "tone", "state": "completed"}
+      ],
+      "expected": {"analysis": "2026-10-04T000000000Z-exp-tone-run-10", "export": "2026-10-04T000000000Z-exp-tone-run-10"}
+    },
+    {
+      "label": "a later stamp beats any number on an earlier one",
+      "runs": [
+        {"name": "20261004T000000000-exp-tone-run", "study": "tone", "state": "completed"},
+        {"name": "20261004T000000000-exp-tone-run-10", "study": "tone", "state": "completed"},
+        {"name": "20261004T000000001-exp-tone-run", "study": "tone", "state": "completed"}
+      ],
+      "expected": {"analysis": "20261004T000000001-exp-tone-run", "export": "20261004T000000001-exp-tone-run"}
+    },
+    {
+      "label": "the newest folder is not completed: the newest completed one is read, by number",
+      "runs": [
+        {"name": "20261004T000000000-exp-tone-run", "study": "tone", "state": "completed"},
+        {"name": "20261004T000000000-exp-tone-run-2", "study": "tone", "state": "completed"},
+        {"name": "20261004T000000000-exp-tone-run-10", "study": "tone", "state": "completed"},
+        {"name": "20261004T000000000-exp-tone-run-11", "study": "tone", "state": "failed"}
+      ],
+      "expected": {"analysis": "20261004T000000000-exp-tone-run-10", "export": "20261004T000000000-exp-tone-run-10"}
+    },
+    {
+      "label": "a newer run of a study whose name ends with this study's name is not this study's",
+      "runs": [
+        {"name": "20261004T000000000-exp-tone-run", "study": "tone", "state": "completed"},
+        {"name": "20261005T000000000-exp-warm-tone-run", "study": "warm-tone", "state": "completed"},
+        {"name": "20261005T000000000-exp-warm-tone-run-2", "study": "warm-tone", "state": "completed"}
+      ],
+      "expected": {"analysis": "20261004T000000000-exp-tone-run", "export": "20261004T000000000-exp-tone-run"}
+    },
+    {
+      "label": "newer runs of studies whose names begin with this study's name are not this study's",
+      "runs": [
+        {"name": "20261004T000000000-exp-tone-run", "study": "tone", "state": "completed"},
+        {"name": "20261005T000000000-exp-tone-run-run", "study": "tone-run", "state": "completed"},
+        {"name": "20261005T000000000-exp-tone-run-run-2", "study": "tone-run", "state": "completed"},
+        {"name": "20261005T000000000-exp-tone-2-run", "study": "tone-2", "state": "completed"},
+        {"name": "20261005T000000000-exp-tone-study-run-3", "study": "tone-study", "state": "completed"}
+      ],
+      "expected": {"analysis": "20261004T000000000-exp-tone-run", "export": "20261004T000000000-exp-tone-run"}
+    },
+    {
+      "label": "a folder whose name ends like this study's run and whose own files name another study is not this study's",
+      "runs": [
+        {"name": "20261004T000000000-exp-tone-run", "study": "tone", "state": "completed"},
+        {"name": "20261005T000000000-exp-warm-exp-tone-run", "study": "warm-exp-tone", "state": "completed"},
+        {"name": "20261005T000000000-exp-warm-exp-tone-run-2", "study": "warm-exp-tone", "state": "completed"}
+      ],
+      "expected": {"analysis": "20261004T000000000-exp-tone-run", "export": "20261004T000000000-exp-tone-run"}
+    },
+    {
+      "label": "a newer panel run made by the Mac engine: an export reads it, and an analysis with no run named reads the newest ordinary run",
+      "runs": [
+        {"name": "20261004T000000000-exp-tone-run", "study": "tone", "state": "completed"},
+        {"name": "20261004T000000000-exp-tone-run-2", "study": "tone", "state": "completed"},
+        {"name": "20261005T000000000-exp-tone-multi-agent-run", "study": "tone", "state": "completed"}
+      ],
+      "expected": {"analysis": "20261004T000000000-exp-tone-run-2", "export": "20261005T000000000-exp-tone-multi-agent-run"}
+    },
+    {
+      "label": "only panel runs made by the Mac engine: an export reads the newest by number, and an analysis with no run named finds none",
+      "runs": [
+        {"name": "20261005T000000000-exp-tone-multi-agent-run", "study": "tone", "state": "completed"},
+        {"name": "20261005T000000000-exp-tone-multi-agent-run-2", "study": "tone", "state": "completed"},
+        {"name": "20261005T000000000-exp-tone-multi-agent-run-10", "study": "tone", "state": "completed"}
+      ],
+      "expected": {"analysis": null, "export": "20261005T000000000-exp-tone-multi-agent-run-10"}
+    },
+    {
+      "label": "an ordinary run of a study named like this study's panel is that study's, not a panel run of this one",
+      "runs": [
+        {"name": "20261004T000000000-exp-tone-run", "study": "tone", "state": "completed"},
+        {"name": "20261005T000000000-exp-tone-multi-agent-run", "study": "tone-multi-agent", "state": "completed"}
+      ],
+      "expected": {"analysis": "20261004T000000000-exp-tone-run", "export": "20261004T000000000-exp-tone-run"}
+    }
+  ]
+}

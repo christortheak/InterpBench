@@ -2,7 +2,7 @@
 from __future__ import annotations
 import json
 import os
-from . import paths, prompt_render, sampling
+from . import paths, prompt_render, sampling, source_snapshot
 from .manifest import Manifest
 from .run_config import write_run_config
 
@@ -94,15 +94,14 @@ def write_config_snapshot(manifest: Manifest, run_directory: str, task: str,
 
 
 def latest_run(name: str, root: str | None) -> str | None:
+    """The newest run of the study that holds records, completed or not, by
+    the one order every reader of a study's runs uses
+    (``source_snapshot.study_runs``)."""
     runs = paths.runs_directory(root)
-    if not os.path.isdir(runs):
-        return None
-    candidates = sorted(
-        (e for e in os.listdir(runs)
-         if e.endswith(f"-exp-{name}-run")
-         and os.path.isfile(os.path.join(runs, e, "generations.jsonl"))),
-        reverse=True)
-    return os.path.join(runs, candidates[0]) if candidates else None
+    for entry in source_snapshot.study_runs(name, runs):
+        if os.path.isfile(os.path.join(runs, entry, "generations.jsonl")):
+            return os.path.join(runs, entry)
+    return None
 
 
 _RENDERING_RUN_TYPES = ("run", "sweep", "pipeline", "multi-agent")

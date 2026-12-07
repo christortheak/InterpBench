@@ -42,7 +42,12 @@ public struct StudyResultRepository: Sendable {
                 hasReport: fm.fileExists(atPath: url.appending(component: "report.json").path))
         }
         .filter { $0.kind != .evaluate }
-        .sorted { lhs, rhs in lhs.directoryName > rhs.directoryName }
+        // Newest first. When none is chosen, the first run of this list is
+        // the one the results page selects (and so the one its buttons
+        // export and report) and the one the paired judge evaluates, so a
+        // folder numbered within its millisecond stands by its number
+        // (`StudyRunName.isNewer`), as it does for analyze.
+        .sorted { lhs, rhs in StudyRunName.isNewer(lhs.directoryName, than: rhs.directoryName) }
     }
 
     /// How many of a file's first lines the detail's bounded previews read.
