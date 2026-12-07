@@ -1,5 +1,5 @@
 {
-  "about": "Hand-authored contract for which run of a study is read when none is named. It states the INTENDED answers and is never regenerated from an engine. A run folder is named <stamp>-exp-<study>-run, and the writer adds -2, -3, and so on when that name is taken in the same millisecond, so the number is the order the folders were made in. The newest run is the one with the latest stamp, then the highest number as a number (the plain name counts as 1). Review finding (December 2026): an analysis read only the plain name and an export read the numbered ones too, and both sorted the names as text, so two standard requests for a study's newest completed run read different runs. Two suites read this file: Server/tests/test_run_selection.py and Tests/ExperimentKitTests/RunSelectionTests.swift. Each suite makes the folders of a case in a temporary workspace as 'states' describes and asks the real selectors.",
+  "about": "Hand-authored contract for which run of a study is read when none is named. It states the INTENDED answers and is never regenerated from an engine. A run folder is named <stamp>-exp-<study>-run, and the writer adds -2, -3, and so on when that name is taken in the same millisecond, so the number is the order the folders were made in. The newest run is the one with the latest stamp, then the highest number as a number (the plain name counts as 1). The stamp is a UTC time to the millisecond, and the two engines spell it differently: the Python engine 20261004T000000000, the Mac engine 2026-10-04T000000000Z. A stamp is compared as its time, whichever way it is spelled; compared as text, every run made by the Python engine stood above every run made on the Mac in the same year. A stamp that is neither spelling is compared as its text. Review finding (December 2026): an analysis read only the plain name and an export read the numbered ones too, and both sorted the names as text, so two standard requests for a study's newest completed run read different runs. Two suites read this file: Server/tests/test_run_selection.py and Tests/ExperimentKitTests/RunSelectionTests.swift. Each suite makes the folders of a case in a temporary workspace as 'states' describes and asks the real selectors.",
   "study": "tone",
   "kinds": {
     "about": "The last part of a run folder's name. Every reader admits 'ordinary' (a study run, and a panel run made by the Python engine, which uses the same name). 'macPanel' is the name the Mac engine gives a panel (multi-agent) run: a results export admits it, and an analysis, an evaluation, or a rescore with no run named does not, on either engine. That difference is stated here so that changing it is a decision.",
@@ -51,6 +51,37 @@
         "2026-10-04T000000000Z-exp-tone-run-9",
         "2026-10-04T000000000Z-exp-tone-run"
       ]
+    },
+    {
+      "label": "runs made by both engines stand by their times, not by how the stamp is spelled",
+      "newestFirst": [
+        "2026-12-01T093000000Z-exp-tone-run",
+        "20261004T000000001-exp-tone-run",
+        "2026-10-04T000000000Z-exp-tone-run-3",
+        "20261004T000000000-exp-tone-run-2",
+        "2026-10-04T000000000Z-exp-tone-run",
+        "2026-10-03T235959999Z-exp-tone-run-9",
+        "20260115T120000000-exp-tone-run"
+      ]
+    },
+    {
+      "label": "one millisecond and one number in both spellings: the names decide, so the answer never depends on how the folder is listed",
+      "newestFirst": [
+        "20261004T000000000-exp-tone-run-2",
+        "2026-10-04T000000000Z-exp-tone-run-2",
+        "20261004T000000000-exp-tone-run",
+        "2026-10-04T000000000Z-exp-tone-run"
+      ]
+    },
+    {
+      "label": "a stamp that is neither spelling is compared as its text",
+      "newestFirst": [
+        "zz-exp-tone-run",
+        "20261004T0000-exp-tone-run",
+        "20261004T000000000-exp-tone-run",
+        "2026-10-04-exp-tone-run",
+        "0-exp-tone-run"
+      ]
     }
   ],
   "cases": [
@@ -88,6 +119,24 @@
         {"name": "2026-10-04T000000000Z-exp-tone-run-10", "study": "tone", "state": "completed"}
       ],
       "expected": {"analysis": "2026-10-04T000000000Z-exp-tone-run-10", "export": "2026-10-04T000000000Z-exp-tone-run-10"}
+    },
+    {
+      "label": "a run made on the Mac in December is newer than a run made by the Python engine in January",
+      "runs": [
+        {"name": "20260115T120000000-exp-tone-run", "study": "tone", "state": "completed"},
+        {"name": "20260115T120000000-exp-tone-run-2", "study": "tone", "state": "completed"},
+        {"name": "2026-12-01T093000000Z-exp-tone-run", "study": "tone", "state": "completed"}
+      ],
+      "expected": {"analysis": "2026-12-01T093000000Z-exp-tone-run", "export": "2026-12-01T093000000Z-exp-tone-run"}
+    },
+    {
+      "label": "a run made by the Python engine one millisecond after a run made on the Mac is the newer one",
+      "runs": [
+        {"name": "2026-10-04T000000000Z-exp-tone-run-10", "study": "tone", "state": "completed"},
+        {"name": "20261004T000000001-exp-tone-run", "study": "tone", "state": "completed"},
+        {"name": "2026-10-03T235959999Z-exp-tone-run", "study": "tone", "state": "completed"}
+      ],
+      "expected": {"analysis": "20261004T000000001-exp-tone-run", "export": "20261004T000000001-exp-tone-run"}
     },
     {
       "label": "a later stamp beats any number on an earlier one",

@@ -160,6 +160,33 @@ struct RunSelectionTests {
         #expect(listed.first { $0.kind == .run }?.directoryName == "\(stamp)-run-10")
     }
 
+    /// The same list in a workspace that holds folders made by both engines:
+    /// each stands by the time its stamp says, however the stamp is spelled.
+    @Test func theResultsListOrdersBothEnginesFoldersByTime() throws {
+        let root = try temporary("mixed")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runs = root.appending(component: "runs")
+        let newestFirst = [
+            "2026-12-01T093000000Z-exp-tone-run",
+            "20261004T000000001-exp-tone-validate",
+            "20261004T000000000-exp-tone-run-2",
+            "2026-10-04T000000000Z-exp-tone-run",
+            "20260115T120000000-exp-tone-run",
+        ]
+        for name in newestFirst.reversed() {
+            try make(.init(name: name, study: "tone", state: "completed"), in: runs)
+        }
+        let listed = StudyResultRepository(workspaceRoot: root).list(experimentName: "tone")
+        #expect(listed.map(\.directoryName) == newestFirst)
+        #expect(
+            StudyRunName.isNewer(
+                "2026-12-01T093000000Z-exp-tone-run", than: "20261231T000000000-exp-tone-run")
+                == false)
+        // A name that begins with no stamp is compared as it is written.
+        #expect(StudyRunName.isNewer("b-run", than: "a-run"))
+        #expect(StudyRunName.isNewer("b-run-10", than: "b-run-9"))
+    }
+
     /// The folder a task reports after it wrote one
     /// (`ExperimentStore.newestRunDirectory`).
     @Test func theNewestFolderOfATaskIsChosenByItsNumber() throws {

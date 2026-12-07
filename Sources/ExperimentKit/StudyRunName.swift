@@ -18,11 +18,12 @@ import Foundation
 /// and the newest folder of a task (`ExperimentStore.newestRunDirectory`) ask
 /// this type.
 ///
-/// The stamp is compared as text, as it always was. The two engines spell it
+/// The stamp is a UTC time to the millisecond, and the two engines spell it
 /// differently (this engine `2026-10-04T000000000Z`, the server
-/// `20261004T000000000`), so a run made here and a run made on the server
-/// stand in the order of those spellings, not of their times. That is
-/// unchanged by this type.
+/// `20261004T000000000`). It is compared as its time (`stampTime`), so a run
+/// made here and a run made on the server stand in the order they were made
+/// in. Compared as text, as it was, every run made on the server stood above
+/// every run made here in the same year.
 ///
 /// Server twin: `source_snapshot.run_order`, `newest_first`, and
 /// `RUN_KINDS_ANALYZED` (Server/steerlab_server/experiment/
@@ -48,9 +49,35 @@ enum StudyRunName {
     /// the shared fixture, so that changing it is a decision.
     static let analyzedKinds = [ordinaryRun]
 
-    /// Where a folder name stands among a study's runs: its stamp, then its
-    /// number in the millisecond as a number, then its text, so two names
-    /// never stand in the same place.
+    /// `text` with the stamp it begins with written one way, so that two
+    /// stamps compare as text in the order of their times: the year, month,
+    /// day, hour, minute, second, and millisecond as seventeen digits, for
+    /// either spelling an engine writes (`2026-10-04T000000000Z`, or the
+    /// server's `20261004T000000000`). The stamp must end where the text
+    /// ends or at a hyphen. Text that begins with neither spelling is
+    /// returned as it is, and so is compared as its text. Server twin:
+    /// `source_snapshot.stamp_time`.
+    static func stampTime(_ text: String) -> String {
+        guard
+            let match = leadingStamp.firstMatch(
+                in: text, range: NSRange(text.startIndex..., in: text)),
+            let whole = Range(match.range, in: text)
+        else { return text }
+        let digits = (1..<match.numberOfRanges)
+            .compactMap { Range(match.range(at: $0), in: text) }
+            .map { String(text[$0]) }
+            .joined()
+        return digits + text[whole.upperBound...]
+    }
+
+    /// A stamp in either engine's spelling, at the start of a name.
+    private static let leadingStamp = try! NSRegularExpression(
+        pattern: "\\A(?:([0-9]{4})([0-9]{2})([0-9]{2})T([0-9]{9})"
+            + "|([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{9})Z)(?=-|\\z)")
+
+    /// Where a folder name stands among a study's runs: the time of its
+    /// stamp, then its number in the millisecond as a number, then its text,
+    /// so two names never stand in the same place.
     struct Order: Comparable {
         let stamp: String
         let number: Int
@@ -105,17 +132,19 @@ enum StudyRunName {
             let stamp = Range(match.range(at: 1), in: name)
         else { return nil }
         let number = Range(match.range(at: 2), in: name).map { Int(name[$0]) ?? .max } ?? 1
-        return Order(stamp: String(name[stamp]), number: number, name: name)
+        return Order(stamp: stampTime(String(name[stamp])), number: number, name: name)
     }
 
     /// Whether the folder named `lhs` is newer than the one named `rhs`, for
     /// a list that holds every stage of a study (runs, validations, analyses)
     /// and for the folders of one stage. The number a name ends with
     /// (`-2`, `-10`) is its number in the millisecond; the rest of the name
-    /// begins with the stamp, so it is compared as text, as it always was.
+    /// begins with the stamp, which is compared as its time (`stampTime`),
+    /// and what follows the stamp is compared as text.
     static func isNewer(_ lhs: String, than rhs: String) -> Bool {
         let (left, right) = (numbered(lhs), numbered(rhs))
-        if left.base != right.base { return left.base > right.base }
+        let (leftBase, rightBase) = (stampTime(String(left.base)), stampTime(String(right.base)))
+        if leftBase != rightBase { return leftBase > rightBase }
         if left.number != right.number { return left.number > right.number }
         return lhs > rhs
     }

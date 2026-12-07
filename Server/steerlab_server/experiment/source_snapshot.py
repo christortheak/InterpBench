@@ -146,11 +146,12 @@ def write(out: str, stamp: dict) -> None:
 # (Sources/ExperimentKit/StudyRunName.swift), held to one contract by
 # ``Tests/Fixtures/cross-engine/run-selection.json``.
 #
-# The stamp is compared as text, as it always was. The two engines spell it
+# The stamp is a UTC time to the millisecond, and the two engines spell it
 # differently (this engine ``20261004T000000000``, the Mac
-# ``2026-10-04T000000000Z``), so a run made here and a run made on the Mac
-# stand in the order of those spellings, not of their times. That is
-# unchanged by this rule.
+# ``2026-10-04T000000000Z``). It is compared as its time (:func:`stamp_time`),
+# so a run made here and a run made on the Mac stand in the order they were
+# made in. Compared as text, as it was, every run made here stood above
+# every run made on the Mac in the same year.
 
 #: The last part of a run folder's name. The one writer
 #: (``paths.make_unique_run_directory``; Swift
@@ -175,17 +176,34 @@ RUN_KINDS_ANALYZED = (ORDINARY_RUN,)
 RUN_KINDS_EXPORTED = (ORDINARY_RUN, MAC_PANEL_RUN)
 
 
+def stamp_time(text: str) -> str:
+    """``text`` with the stamp it begins with written one way, so that two
+    stamps compare as text in the order of their times: the year, month, day,
+    hour, minute, second, and millisecond as seventeen digits, for either
+    spelling an engine writes (``20261004T000000000``, or the Mac's
+    ``2026-10-04T000000000Z``). The stamp must end where the text ends or at
+    a hyphen. Text that begins with neither spelling is returned as it is,
+    and so is compared as its text. Swift twin: ``StudyRunName.stampTime``."""
+    match = re.match(
+        r"(?:([0-9]{4})([0-9]{2})([0-9]{2})T([0-9]{9})"
+        r"|([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{9})Z)(?=-|\Z)", text)
+    if match is None:
+        return text
+    return "".join(part for part in match.groups() if part is not None) + text[match.end():]
+
+
 def run_order(entry: str, name: str, kinds=RUN_KINDS_ANALYZED) -> tuple | None:
     """Where a folder name stands among the study's runs, or None when it is
-    not the name of one: its stamp, then its number in the millisecond AS A
-    NUMBER. The plain name is the first folder of its millisecond, so it
-    counts as 1, and ``-run-10`` is newer than ``-run-2``."""
+    not the name of one: the time of its stamp (:func:`stamp_time`), then its
+    number in the millisecond AS A NUMBER. The plain name is the first folder
+    of its millisecond, so it counts as 1, and ``-run-10`` is newer than
+    ``-run-2``."""
     admitted = "|".join(re.escape(kind) for kind in kinds)
     match = re.fullmatch(
         rf"(.*)-exp-{re.escape(name)}-(?:{admitted})(?:-([0-9]+))?", entry, re.DOTALL)
     if match is None:
         return None
-    return match.group(1), int(match.group(2) or 1)
+    return stamp_time(match.group(1)), int(match.group(2) or 1)
 
 
 def newest_first(entries, name: str, kinds=RUN_KINDS_ANALYZED) -> list:
