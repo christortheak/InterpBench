@@ -76,11 +76,22 @@ public enum ResultsExport {
             }
         }
 
-        /// The facts a person should see beside the export's location: a
-        /// forced freeze and the gates it skipped, and each condition the
-        /// capability battery was not applied to. Empty for every other run.
+        /// What the answer says about a run that is not completed (marked
+        /// failed, or with a status file that cannot be read), in the Python
+        /// client's own sentence; nil for a completed run. Such a run is
+        /// exported only when it is named, and is never called completed.
+        public var runStatusNote: String? {
+            if case .string(let note) = response["runStatusNote"], !note.isEmpty { return note }
+            return nil
+        }
+
+        /// The facts a person should see beside the export's location: a run
+        /// that is not completed, a forced freeze and the gates it skipped,
+        /// and each condition the capability battery was not applied to.
+        /// Empty for every other run.
         public var noteLines: [String] {
             var lines: [String] = []
+            if let runStatusNote { lines.append(runStatusNote) }
             if freezeForced {
                 // The same facts the run header states for each case
                 // (`RunResults.Classification.detail`).
@@ -123,6 +134,7 @@ public enum ResultsExport {
                     " Not available: "
                     + notAvailable.map(\.what).joined(separator: ", ") + "."
             }
+            if let runStatusNote { text += " " + runStatusNote }
             return text
                 + " Nothing under runs/ was changed, and no statistic was recalculated."
         }

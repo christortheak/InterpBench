@@ -254,6 +254,11 @@ class Page:
     def first(self):
         """What a reader must not miss, before anything else."""
         items = []
+        # A run that is not completed is shown only when it is named, and is
+        # said to be what it is before anything drawn from it.
+        run_note = source.run_status_note(self.context.get('runStatus'))
+        if run_note:
+            items.append(run_note)
         if self.snapshot.get('freezeForced'):
             items.append(join('This study was frozen with force: some freeze checks were skipped. See ',
                               link('freeze', 'Freeze and identity'), '.'))

@@ -14,7 +14,10 @@ SHA-256 of the exact ``generations.jsonl`` bytes it parsed. A reader compares
 that with the run as it stands (:func:`compare`) and says when they differ
 instead of presenting the analysis as the run's. An analysis made before the
 stamp existed is ``notRecorded``: never assumed to match, and flagged only
-when the run itself shows it was paused and continued.
+when the run itself shows it was paused and continued. A stamp that says
+completed beside a run whose records cannot be read where the comparison is
+made (a remote view holds only the stamp) is ``notCompared``: nothing was
+compared, so it is never called a match, and it is not a warning either.
 
 Swift twin: ``SourceSnapshot`` (Sources/ExperimentKit/SourceSnapshot.swift),
 the same keys, statuses, verdicts, and sentences, held to one contract by
@@ -198,9 +201,15 @@ def current(run_dir: str) -> dict | None:
         return None
 
 
-#: Verdicts. Only the last three are said to a reader.
+#: Verdicts. ``matches`` and ``notRecorded`` say nothing to a reader.
+#: ``NOTEWORTHY`` are the warnings: the analysis read an earlier or unfinished
+#: state of its run, or may have. ``notCompared`` has a sentence and is not a
+#: warning: the stamp says completed, and the run's records could not be read
+#: where the comparison was made, so nothing was compared. It is unverified,
+#: never a match (review, December 2026) and never a fault of the analysis.
 MATCHES = "matches"
 NOT_RECORDED = "notRecorded"
+NOT_COMPARED = "notCompared"
 UNFINISHED_SOURCE = "unfinishedSource"
 CHANGED = "changed"
 NOT_RECORDED_RUN_CONTINUED = "notRecordedRunContinued"
@@ -211,8 +220,9 @@ def verdict(stamp: dict | None, now: dict | None, *, continued: bool) -> dict:
     """The comparison of an analysis's stamp with its run as it stands.
 
     ``now`` is :func:`current` of the run (None: unreadable, so only the
-    stamp speaks); ``continued`` is :func:`was_continued`. Pure, so both
-    engines answer the shared fixture's cases from the same inputs."""
+    stamp speaks, and a completed stamp is ``notCompared``); ``continued`` is
+    :func:`was_continued`. Pure, so both engines answer the shared fixture's
+    cases from the same inputs."""
     if stamp is None:
         return {"state": NOT_RECORDED_RUN_CONTINUED if continued else NOT_RECORDED}
     found = {"analyzedRecords": stamp.get("records"),
@@ -221,7 +231,9 @@ def verdict(stamp: dict | None, now: dict | None, *, continued: bool) -> dict:
         found["runRecords"] = now["records"]
     if stamp.get("status") != COMPLETED:
         return {"state": UNFINISHED_SOURCE, **found}
-    if now is not None and now["generationsSHA256"] != stamp.get("generationsSHA256"):
+    if now is None:
+        return {"state": NOT_COMPARED, **found}
+    if now["generationsSHA256"] != stamp.get("generationsSHA256"):
         return {"state": CHANGED, **found}
     return {"state": MATCHES, **found}
 
@@ -233,9 +245,15 @@ def compare(analysis_dir: str, run_dir: str) -> dict:
 
 
 def sentence(found: dict, run: str) -> str | None:
-    """What a reader is told, or None when there is nothing to say."""
+    """What a reader is told, or None when there is nothing to say. Only a
+    ``NOTEWORTHY`` state's sentence is a warning; ``notCompared`` says what
+    the stamp records and that nothing was compared."""
     state = found.get("state")
     analyzed, now = found.get("analyzedRecords"), found.get("runRecords")
+    if state == NOT_COMPARED:
+        return (f"This analysis read {analyzed} records of run {run} and recorded "
+                f"the run as {found.get('analyzedStatus')}. The run's records could "
+                "not be read here, so nothing was compared.")
     if state == UNFINISHED_SOURCE:
         held = (f", and the run now holds {now}"
                 if isinstance(now, int) and now != analyzed else "")

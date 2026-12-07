@@ -8,6 +8,7 @@ import { adjudicationSentence, analysisStampsOf, choiceRereadSentence, exclusion
 import { freezeDetails, freezeLabel, freezeOf, freezeTone, runsBeforeFreeze } from "../lib/freeze";
 import { cellsOverThreshold, cutOffCells, parseTruncation, percentText, thresholdSentence, truncationSentence } from "../lib/runReport";
 import { RESPONSE_CAVEAT, unitOf, unsettledUnitSentence, type PairedItems } from "../lib/effectUnits";
+import { snapshotWarns } from "../lib/sourceSnapshot";
 import type { Effect, RunFile, WorkspaceRun } from "../lib/types";
 import { Badge } from "./ui";
 
@@ -47,11 +48,12 @@ export function FreezeNotice({ run }: { run: WorkspaceRun }) {
 
 /// An analysis of an earlier or unfinished state of its run, said before its
 /// numbers: they are not the run's as it stands (lib/sourceSnapshot.ts).
-/// Renders nothing when the analysis read the run as it stands, or when
-/// nothing says otherwise.
+/// Renders nothing when the analysis read the run as it stands, when nothing
+/// says otherwise, or when the run's records are not here to compare (the
+/// stamps card says that one, which is not a warning).
 export function SourceSnapshotNotice({ run }: { run: WorkspaceRun }) {
   const sentence = run.sourceSnapshot?.sentence;
-  if (!sentence) return null;
+  if (!sentence || !run.sourceSnapshot || !snapshotWarns(run.sourceSnapshot.verdict)) return null;
   return (
     <div className="notice source-snapshot-notice" role="alert">
       <span className="notice-icon">!</span>
@@ -245,9 +247,7 @@ export function AnalysisStampsCard({ run, onOpenFile }: { run: WorkspaceRun; onO
             <dd>
               <p>{run.sourceSnapshot.sentence ?? (run.sourceSnapshot.verdict.state !== "matches"
                 ? "Not recorded. This analysis was made before analyses recorded which of their run's records they read."
-                : run.sourceSnapshot.verdict.runRecords !== undefined
-                  ? `This analysis read all ${run.sourceSnapshot.verdict.analyzedRecords} records the run holds now.`
-                  : `This analysis read ${run.sourceSnapshot.verdict.analyzedRecords} records of the completed run. The run is not in this workspace, so they were not compared with it.`)}</p>
+                : `This analysis read all ${run.sourceSnapshot.verdict.analyzedRecords} records the run holds now.`)}</p>
               {run.files.some((file) => file.path === "source-snapshot.json") && <small>Stamped in source-snapshot.json. {open("source-snapshot.json")}</small>}
             </dd>
           </div>

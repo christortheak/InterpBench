@@ -45,7 +45,8 @@ extension RunResults {
         public var choiceReread: ChoiceReread.Stamp?
         /// Said when this analysis read an earlier or unfinished snapshot of
         /// its run (`SourceSnapshot`): its effects are not the run's as it
-        /// stands. Nil when they are, or when nothing says otherwise.
+        /// stands. Nil when they are, when nothing says otherwise, or when
+        /// the run's records could not be read to compare (`notCompared`).
         public var sourceSnapshotNotice: String?
         public var alienResiduals: [AlienResidualRow]?
         public var promotedMovers: PromotedMovers?
@@ -368,13 +369,18 @@ extension RunResults {
         }
         // Remote pages have only the stamp, so only an unfinished source
         // speaks there; a local page also compares the run as it stands.
+        // The notice is a warning, so only a noteworthy verdict fills it: a
+        // completed stamp that could not be compared (`notCompared`, every
+        // remote page of a completed run) shows no warning, as before, and
+        // nothing on the page calls it a match.
         let stamp = artifacts.sourceSnapshotData.flatMap(SourceSnapshot.decode)
         if let run = stamp?.sourceRun ?? artifacts.analyzedRunName {
-            model.sourceSnapshotNotice = SourceSnapshot.sentence(
-                SourceSnapshot.verdict(
-                    stamp: stamp, now: artifacts.analyzedRunNow,
-                    continued: artifacts.analyzedRunContinued),
-                run: run)
+            let found = SourceSnapshot.verdict(
+                stamp: stamp, now: artifacts.analyzedRunNow,
+                continued: artifacts.analyzedRunContinued)
+            if SourceSnapshot.noteworthy.contains(found.state) {
+                model.sourceSnapshotNotice = SourceSnapshot.sentence(found, run: run)
+            }
         }
         if let text = artifacts.alienResidualsText {
             model.alienResiduals = alienResiduals(fromCSV: text)
