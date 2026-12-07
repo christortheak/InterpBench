@@ -127,6 +127,43 @@ struct ClusterTokenSaveTests {
         #expect(store.editableToken(for: b) == "")
     }
 
+    /// A Keychain that refuses the save can refuse the removal of the old
+    /// item too, and the save does not look at whether the removal worked.
+    /// The Keychain then still holds the older token. A field that put the
+    /// Keychain's token first showed the older one, and Connect put it in
+    /// the place of the one in use. With a refused save on record, the field
+    /// starts with the token in use.
+    @Test func thePopoversFieldStartsWithTheTokenInUseAfterARefusalThatKeptAnOlderOne()
+        throws
+    {
+        let memory = MemoryTokenKeychain()
+        let store = clusterStore(
+            defaults: try freshDefaults("older"), keychain: memory.keychain)
+        let a = store.addServer(name: "Cluster A", urlString: "http://gpu-a.invalid:8080")
+        store.activeWorkspace = .server(a.id)
+        #expect(store.setStoredToken("tok-old", for: a))
+        memory.refuseSaves(status: -25308, keepingTheItem: true)
+        #expect(store.setStoredToken("tok-new", for: a) == false)
+        #expect(store.storedToken(for: a) == "tok-old")
+        #expect(store.token == "tok-new")
+        #expect(store.editableToken(for: a) == "tok-new")
+
+        // What the popover does on Connect: it saves its field. The token
+        // in use stays, and it is the stored one once the Keychain takes it.
+        #expect(store.setStoredToken(store.editableToken(for: a), for: a) == false)
+        #expect(store.token == "tok-new")
+        memory.refuseSaves(status: nil)
+        #expect(store.setStoredToken(store.editableToken(for: a), for: a))
+        #expect(memory.item("gpu-a.invalid:8080") == "tok-new")
+        #expect(store.tokenSaveFailure == nil)
+
+        // With no refusal on record the Keychain's token stands first: one
+        // the command line has stored since is newer than the app's.
+        memory.seed("tok-from-the-command-line", key: "gpu-a.invalid:8080")
+        #expect(store.token == "tok-new")
+        #expect(store.editableToken(for: a) == "tok-from-the-command-line")
+    }
+
     /// With no server active, the token key is the first saved server's.
     /// That server's refused save is not said while the workspace is the
     /// local one, and is said again once the server is selected.

@@ -1266,6 +1266,195 @@ struct ClusterTunnelControllerTests {
         #expect(store.records[Self.othersKey] == othersForward())
     }
 
+    /// This site's leftover record names another node than the controller
+    /// is on now, and the other site's session is what listens. Whose the
+    /// forward is comes first: the port is the other site's, and it is not
+    /// read as a stale forward of this site's. Read as stale, `open` went
+    /// on to cancel this site's record, which fails, and answered "could
+    /// not cancel the stale forward" with no word of whose the port is.
+    @Test func aLeftoverRecordForAnotherNodeIsNotAStaleForwardOfThisSites() async {
+        func leftover() -> MemoryForwardStore {
+            let store = bothRecords()
+            store.records[Self.identity] = oldForward()
+            return store
+        }
+        let observed = await makeController(
+            runner: await twoSessions(listening: [Self.othersSession]), store: leftover()
+        ).observe(site: site(), persistedPort: 8718, targetHost: "c4-15")
+        #expect(observed == .conflicted(localPort: 8718, reason: Self.othersListens))
+
+        let runner = await twoSessions(listening: [Self.othersSession])
+        let store = leftover()
+        let outcome = await makeController(runner: runner, store: store)
+            .open(site: site(), targetHost: "c4-15", persistedPort: 8718)
+        #expect(
+            outcome.message
+                == "127.0.0.1:8718 is held by \(Self.othersListens). A SteerLab server "
+                + "answers through it" + Self.notAdopted + Self.thisSiteForgetsThePort)
+        #expect(outcome.heldByAnotherSitesForward)
+        #expect(await runner.calls(containing: "-O cancel").isEmpty)
+        #expect(await runner.calls(containing: "-O forward").isEmpty)
+        #expect(store.records[Self.identity] == oldForward())
+
+        // This site's own session is what listens: the forward is this
+        // site's, and it points at the node the controller left. Stale, as
+        // it was.
+        let own = await makeController(
+            runner: await twoSessions(listening: [Self.ownSession]), store: leftover()
+        ).observe(site: site(), persistedPort: 8718, targetHost: "c4-15")
+        #expect(
+            own
+                == .stale(
+                    localPort: 8718,
+                    reason: "forward targets c4-11 but the controller now runs on c4-15"))
+    }
+
+    /// Another site's forward holds the port, and what answers through it is
+    /// not a SteerLab server, or nothing answers. The port is the other
+    /// forward's all the same. With this site's leftover record beside it
+    /// and this site's session alive, `open` answered "the forward … is this
+    /// command line's own" (`up`, and `ready` from `tunnel open`) for an
+    /// answer that is not a SteerLab server, and tried to cancel this site's
+    /// record where nothing answered.
+    @Test func anotherSitesForwardIsNotThisSitesWhateverAnswersThroughIt() async {
+        let notFound = ClusterEndpointProbeResult(
+            reachable: false, detail: "HTTP 404: Not Found", httpStatus: 404,
+            failure: .answeredAsSomethingElse)
+        let notAServer = "What answers through it is not a SteerLab server in working "
+            + "order (HTTP 404: Not Found)"
+        let nothing = "Nothing answered through it (no answer)"
+        for (probe, answers) in [(notFound, notAServer), (Self.silent, nothing)] {
+            let runner = await twoSessions(listening: [Self.othersSession])
+            let store = bothRecords()
+            let outcome = await makeController(runner: runner, probe: probe, store: store)
+                .open(site: site(), targetHost: "c4-15", persistedPort: 8718)
+            let reason = "127.0.0.1:8718 is held by \(Self.othersListens). " + answers
+                + Self.notAdopted
+            #expect(
+                outcome.observation == .conflicted(localPort: 8718, reason: reason),
+                "\(answers)")
+            #expect(outcome.message == reason + Self.thisSiteForgetsThePort, "\(answers)")
+            #expect(outcome.heldByAnotherSitesForward)
+            #expect(outcome.forwardIdentity == nil)
+            #expect(outcome.notThisSitesServer == nil)
+            #expect(await runner.calls(containing: "-O cancel").isEmpty)
+            #expect(await runner.calls(containing: "-O forward").isEmpty)
+            #expect(store.records[Self.identity]?.localPort == 8718)
+            #expect(store.records[Self.othersKey] == othersForward())
+        }
+
+        // By the records alone (nothing is known to listen), with no record
+        // of this site's: the same answer, in the words the records allow.
+        // It was "the listener … failed the server identity probe … That
+        // forward is the likely holder of the port".
+        let alive = ControllerStubRunner(busy: [8718])
+        let others = MemoryForwardStore()
+        others.records[Self.othersKey] = othersForward()
+        let byTheRecords = await makeController(
+            runner: alive, probe: Self.silent, store: others
+        ).open(site: site(), targetHost: "c4-15", persistedPort: 8718)
+        #expect(
+            byTheRecords.message
+                == "127.0.0.1:8718 is held by \(Self.othersSaid). " + nothing
+                + Self.notAdopted + Self.thisSiteForgetsThePort)
+        #expect(byTheRecords.heldByAnotherSitesForward)
+        #expect(await alive.calls(containing: "-O forward").isEmpty)
+
+        // The Mac app's forward for another site, whose session listens,
+        // beside this site's leftover record: the app's forward, in the
+        // words that case has always had, and not this command line's own.
+        let app = ControllerStubRunner(busy: [8718])
+        await app.setMasterProcessIDs([
+            "login.test": Self.ownSession, "other.example.edu": Self.othersSession,
+        ])
+        await app.setListeners([Self.othersSession], on: 8718)
+        let own = MemoryForwardStore()
+        own.records[Self.identity] = bothRecords().records[Self.identity]
+        let held = await makeController(
+            runner: app, probe: notFound, store: own,
+            appForwards: [appForward(host: "other.example.edu", targetHost: "node7")]
+        ).open(site: site(), targetHost: "c4-15", persistedPort: 8718)
+        #expect(held.appForward == .servesAnotherSite)
+        #expect(
+            held.message
+                == "127.0.0.1:8718 is held by the Mac app's forward, which serves another "
+                + "site: it points at node7:8080 through other.example.edu. That is not "
+                + "where this site's server is now (c4-15:8080 through login.test), and "
+                + "nothing answers as a SteerLab server through it (HTTP 404: Not Found).")
+        #expect(held.observation == .conflicted(localPort: 8718, reason: held.message))
+        #expect(await app.calls(containing: "-O cancel").isEmpty)
+    }
+
+    /// A forward that was installed proves that nothing listened on the
+    /// port, so every other site's record that names the port is of a
+    /// forward that is gone, and is removed. Two profiles through one SSH
+    /// host share one session, so the process that listens cannot tell
+    /// their forwards apart: with the other profile's leftover record still
+    /// there, that profile read this forward as its own, adopted it, and
+    /// showed this site's server its token.
+    @Test func aForwardThatWasInstalledClearsOtherSitesRecordsOfThePort() async {
+        let sameHost = "ssh://login.test:9090"
+        let otherProfile = ClusterTunnel.ForwardRecord(
+            host: "login.test", proxyJump: nil, localPort: 8718, targetHost: "c4-11",
+            remotePort: 9090)
+        let elsewhere = "ssh://third.example.edu:8080"
+        func records() -> MemoryForwardStore {
+            let store = MemoryForwardStore()
+            store.records[sameHost] = otherProfile
+            store.records[Self.othersKey] = othersForward()
+            store.records[elsewhere] = ClusterTunnel.ForwardRecord(
+                host: "third.example.edu", proxyJump: nil, localPort: 8719,
+                targetHost: "node1", remotePort: 8080)
+            return store
+        }
+
+        let store = records()
+        let outcome = await makeController(runner: ControllerStubRunner(), store: store)
+            .open(site: site(), targetHost: "c4-15", persistedPort: 8718)
+        #expect(outcome.message == "forward installed on 127.0.0.1:8718")
+        #expect(store.records[Self.identity]?.targetHost == "c4-15")
+        #expect(store.records[sameHost] == nil)
+        #expect(store.records[Self.othersKey] == nil)
+        // A record that names another port is left.
+        #expect(store.records[elsewhere]?.localPort == 8719)
+
+        // A forward that could not be installed proves nothing.
+        let refused = ControllerStubRunner()
+        await refused.setForwardExit(255)
+        let kept = records()
+        _ = await makeController(runner: refused, store: kept)
+            .open(site: site(), targetHost: "c4-15", persistedPort: 8718)
+        #expect(kept.records[sameHost] == otherProfile)
+        #expect(kept.records[Self.othersKey] == othersForward())
+        #expect(kept.records[Self.identity] == nil)
+
+        // What the clearing leaves for this site, once the other profile
+        // has installed its forward on the port: that profile's record
+        // alone. The one session listens, and the forward is the other
+        // profile's.
+        let shared = ControllerStubRunner(busy: [8718])
+        await shared.setMasterProcessIDs(["login.test": Self.ownSession])
+        await shared.setListeners([Self.ownSession], on: 8718)
+        let alone = MemoryForwardStore()
+        alone.records[sameHost] = otherProfile
+        #expect(
+            await makeController(runner: shared, store: alone)
+                .observe(site: site(), persistedPort: 8718, targetHost: "c4-15")
+                == .conflicted(
+                    localPort: 8718,
+                    reason: "another site's forward: this command line's forward to "
+                        + "c4-11:9090 through login.test, whose SSH session is what "
+                        + "listens on the port"))
+        // Not settled: two such records from before the clearing. Both name
+        // the port through the one session, the process cannot say which
+        // forward is there, and this site's own stands first.
+        alone.records[Self.identity] = bothRecords().records[Self.identity]
+        #expect(
+            await makeController(runner: shared, store: alone)
+                .observe(site: site(), persistedPort: 8718, targetHost: "c4-15")
+                == .up(localPort: 8718))
+    }
+
     /// This site's own session is what listens: the other site's record is
     /// the leftover, and the forward is adopted. The other site's session
     /// is not asked.

@@ -6276,17 +6276,32 @@ struct ClusterCLIRunnerTests {
                 == "controller job 4242 could not be verified as this site's live "
                 + "controller (what answers at the endpoint is not this site's server in "
                 + "working order (HTTP 404: Not Found)) — it was NOT recorded")
-        // The scheduler and the host record vouch for the job, so the repair
-        // is where to look: the forward, and not the job. It used to say to
-        // confirm the job id, or to start another controller.
-        let lookAtTheForward = "The scheduler and the host record vouch for the job. "
-            + "What answers through this Mac's forward is what was refused: "
-            + "`steerlab-cli cluster status --site test-cluster` shows the `tunnel` and "
-            + "`serverHTTP` layers. Find what answers on the forward's port, and adopt "
-            + "the job again once this site's server answers there, or once the forward "
-            + "is closed"
+        // The queue shows the job running and the site has its host record,
+        // so the repair is where to look: the forward, and then the job id.
+        // It used to say only to confirm the job id, or to start another
+        // controller.
+        let lookAtTheForward = "The queue shows the job running and the site has its "
+            + "host record. What was refused is what answers through this Mac's "
+            + "forward: `steerlab-cli cluster status --site test-cluster` shows the "
+            + "`tunnel` and `serverHTTP` layers. Find what answers on the forward's "
+            + "port, and adopt the job again once this site's server answers there, or "
+            + "once the forward is closed. If the job id may not be this site's "
+            + "controller's, confirm it with `squeue` on the cluster first"
         #expect(other.outcome.envelope.error?.repairAction == lookAtTheForward)
         #expect(other.recorded == nil)
+        // The repair's command names the site's id, also where the site was
+        // named by its display name, which holds a space.
+        let named = try makeHarness(
+            "adopt-by-name", storedToken: Self.secretToken, tunnel: .up(localPort: 8712),
+            probe: FakeCLIProbe(
+                always: sorted(
+                    ClusterClient.ClientError.badResponse(404, #"{"detail":"Not Found"}"#))))
+        await scriptHealthySite(named)
+        var byName = invocation(named, .controllerAdopt, jobID: "4242")
+        byName.siteReference = "Test Cluster"
+        let asNamed = await named.runner.run(byName)
+        #expect(asNamed.envelope.error?.code == "controllerAdoptionUnverified")
+        #expect(asNamed.envelope.error?.repairAction == lookAtTheForward)
         // The engine's own 503 names a setting that is not configured. That
         // is this site's server, and it is not in working order: the words
         // used to call it "a different identity".

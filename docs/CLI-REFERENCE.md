@@ -2984,7 +2984,7 @@ Every verb above also accepts `--json` and `--help`. `--site <id>` is required w
 | `controller logs` | The last 200 lines of the controller job's log (`tail -n 201`, one more than is carried, to learn whether there are earlier lines; `tail -n 200 -f` with `--follow`). Without `--follow` the log is read between two marker lines that the command prints around it, and each line of the log carries a prefix that the site adds and this Mac removes. A line without the prefix is neither carried nor counted: one that `ssh` prints of its own (a banner, a notice about a host key), and one that a login script prints on the other stream, which can arrive between the markers. A line ends at its newline, and one carriage return before the newline is not part of it, so a log whose lines end CR LF is read line by line, and a log whose last byte is a carriage return (a progress line with no newline yet) is read. The log's path is written for the site's shell as an environment file's is, so a workspace root that begins `~/` and holds a space is found. The text output prints the lines. With `--json` the envelope carries them as `logLines`, oldest first, beside `logPath` and `logLineCount` (0.9.25, public issue #20; before it the envelope had the path and the count, and not the lines). `logTruncated` says whether the log holds lines before those: it is `true` only when the extra line came back, the oldest line is then dropped, and `message` says that earlier lines are in the file. The text output prints the same lines the envelope carries. A log that cannot be read is `degraded` (exit 13), with what `tail` said in `message` and no `logLines`. An answer in which the markers did not come back is reported the same way. **The job's error file is read too** (0.9.25): after the log, and in the same way, the verb reads the last 200 lines of `steerlab-serverd.<job>.err`, which stands beside the log and is where a controller job writes what stops it at startup. The envelope carries them as `errorLogLines`, with `errorLogPath`, `errorLogLineCount`, and `errorLogTruncated`, and `message` says how many there are, or that the file is empty. The text output prints them after the log's lines, under a line `==> <path> <==`, and prints no such line for an empty file. An error file that cannot be read, beside a log that was, is `degraded` (exit 13) with the log's lines, what `tail` said in `message`, and no `errorLogLines`. The interval on that answer is for a file that is late. **A file that is not there is not one that cannot be read** (0.9.25). The site's shell tests for the file before `tail` is run, and answers with a marker of its own, so nothing is read from what `tail` says, which is in the site's language. A log that is read beside an error file that is not there (a job started by hand, with a script that writes both streams to one file) is `ready` (exit 0) with the log's lines, and `message` ends "it has no error file (the file at errorLogPath is not there)". Where the log is not there, the error file is asked for all the same, and its lines are carried where it is there. The queue is then read once for the job, and what it shows decides the answer. A job that has ended, or that the queue does not show, writes no more: `ready` (exit 0), no `retryAfterSeconds`, and a message that says so ("neither the output file nor the error file of controller job N is there. The queue shows the job as CANCELLED: it has ended, and a repeat of this command finds no more. A job that ended before it began to run writes neither file"). A job that is waiting (`PENDING`, `CONFIGURING`, a requeued or held job, or a word this build does not know) has yet to write: `pending` (exit 12), `retryAfterSeconds` 30. A job that runs (`RUNNING`, `SUSPENDED`, `STOPPED`, `RESIZING`, `SIGNALING`) makes its output file as it starts, so a file that is not there is not a wait without an end: `ready` (exit 0), no `retryAfterSeconds`, and a message that says the job began to run moments ago, or writes somewhere else (a job started by hand under another script does), or that the site's file system is late in showing the file, and that one repeat a minute later settles the first of these. A job on its way out (`COMPLETING`, `STAGE_OUT`) writes no more: `ready` (exit 0), with "its run is over, and a repeat of this command finds no more". A job named with `--job-id` that is not the one these records last named, and that the queue does not show, is `ready` too, and the message says that when it was submitted is not known, and does not say that it never began to run. Where the queue could not be read, or does not show a job that these records first named less than 60 seconds ago, which of those it is is not known: `degraded` (exit 13), `retryAfterSeconds` 15. These answers carry `schedulerState` and `schedulerReason` where the queue showed the job, and no `logLines`. Before 0.9.25 a file that was not there was read as one that could not be read, so a job that never began to run (one cancelled while it was queued, say) was answered `degraded` with an interval on every repeat, and so was a job with no error file. A file is said to be not there only where it was looked for and not found: the nearest folder above it that is there is a folder the account may search. A file under a folder the account may not search, however far above the file that folder is, and a link that points nowhere, are left to `tail`, and are answered as files that could not be read. **A site profile that declares no workspace storage root does not say where the job writes** (0.9.25): the verb reads nothing on the site and answers `blocked` (exit 64), with a message that names the two files and the `runs/` folder of the site's workspace, and with no `logPath`. Before 0.9.25 the profile's sentence about that folder was handed to `tail` as a path, and the answer was `degraded` (exit 13) with an interval on every repeat. The error file is not asked for where the log could not be read, and is not followed: `--follow` follows the log alone, and its envelope has no `errorLogPath`. **`--follow --json` is refused** (`followWithJSON`, exit 64): following prints lines until it is interrupted, so it cannot be one document. Run the verb without `--follow` and repeat it to read newer lines, or drop `--json` to follow the log in a terminal. |
 | `controller stop` | Reads the queue for the recorded job, then runs the site's cancel command for it: `scancel`, or the name the site profile declares as `scheduler.slurm.commands.cancel` (0.9.25; before it a literal `scancel`, whatever the profile declared). The declared command is one executable, by name or by path (`site-cancel`, `/opt/site/bin/scancel`), as the engine accepts for its own cancel command; a declared command that is anything else (a word with a space, a quote, or anything a shell reads; one that begins with `-`, which `ssh` on this Mac would read as its own option; or one whose last name is `.` or `..`, which is a folder) is not run, and the answer is `failed` (exit 70). The queue is read with `--squeue`'s command, as before. `scancel` exits with zero for a job that has already ended, so what the answer says, and what is recorded, follow from what the queue showed: a job that was queued, running, suspended, or held is "cancelled controller job N", and the stop is recorded; a job that had ended is "controller job N had already ended (STATE) before the stop; nothing was cancelled", and its end state is recorded and carried as `schedulerState`; for a job the queue did not show, the queue is read once more after the stop, and where it does not show the job then either the answer is "the queue did not show controller job N before the stop or after it, which is a job that has ended or one the queue does not show yet; these records do not say that the stop ended it". Where the queue showed the job as `COMPLETING` or `STAGE_OUT`, the answer begins "controller job N was already ending (WORD) before the stop; nothing was cancelled", and the queue is read once more after the stop for how the job ended. Where the queue could not be read, or did not show the job, it is read once more after the stop: `CANCELLED` there is "cancelled controller job N; …", and another end word is "…; a job that a stop ends reads CANCELLED, so nothing was cancelled". A job the queue did not show before the stop and shows as `COMPLETING` or `STAGE_OUT` after it is "the queue did not show controller job N before the stop, and it shows the job as WORD after it, which does not say how the job ended; these records do not say that the stop ended it. …". Every answer that says nothing was cancelled, and every answer for a job the queue did not show before the stop and does not show after it as `CANCELLED` or as still there (queued, running, or under another word that is neither an end nor `COMPLETING` or `STAGE_OUT`), carries `changed: false` (0.9.25; `true` before it) and does not begin "cancelled controller job" (§3.9.1, "What a stop records"). A cancellation that fails says what `scancel` said: its message ends with the last line the command printed. On a site with no controller job the queue is not read. |
 | `controller adopt` | **Beyond the v1 lifecycle contract.** Records a hand-started controller after verifying it — see §3.9.5. |
-| `tunnel open` | Installs or **adopts** the local forward. Refuses when the controller has published no trustworthy node record. A forward it could not open is `degraded` (exit 13) with no `error`; the same outcome under `ensure` and `connect` is `failed` (exit 70) with `tunnelOpenFailed`. A port held by a forward the Mac app opened is said as that, and this verb never cancels it (see "The Mac app's forward", below). A port held by a forward that is another site's is not adopted, though a SteerLab server answers through it, and that answer has no `retryAfterSeconds` (after 0.9.25; "A forward that is another site's", below). Where the app's forward points somewhere else, a person has to act in the app, and the answer has no `retryAfterSeconds`. A forward that is up and was left as it is, because what answers behind it is not this site's server, is `ready` (exit 0) with an advisory (layer `serverHTTP`, code `identityMismatch`) whose repair is `cluster connect`. |
+| `tunnel open` | Installs or **adopts** the local forward. Refuses when the controller has published no trustworthy node record. A forward it could not open is `degraded` (exit 13) with no `error`; the same outcome under `ensure` and `connect` is `failed` (exit 70) with `tunnelOpenFailed`. A port held by a forward the Mac app opened is said as that, and this verb never cancels it (see "The Mac app's forward", below). A port held by a forward that is another site's is not adopted, whatever answers through it, and that answer has no `retryAfterSeconds` (after 0.9.25; "A forward that is another site's", below). Where the app's forward points somewhere else, a person has to act in the app, and the answer has no `retryAfterSeconds`. A forward that is up and was left as it is, because what answers behind it is not this site's server, is `ready` (exit 0) with an advisory (layer `serverHTTP`, code `identityMismatch`) whose repair is `cluster connect`. |
 | `tunnel status` | absent / up / stale / conflicted. `conflicted` (`degraded`, exit 13) is a remembered port that a forward of another site's holds, with whose it is, and with no `retryAfterSeconds`, since waiting changes nothing (after 0.9.25; see "A forward that is another site's", below). |
 | `tunnel close` | Cancels SteerLab's exact forward only. Where another site's forward holds the port this site remembers, the cancel removes nothing of that site's, and the answer is `ready` (exit 0): this site has no forward of its own there (after 0.9.25). |
 | `connect` | `ensure --target connected` with **no** mutation authority: opens/adopts the tunnel, imports the token into the Keychain, proves endpoint identity, and updates the one saved registration (in this machine's runtime cache — never in the shared registry; see §3.9.6). A step that ran and failed answers `failed` (exit 70) with `error`, as under `ensure`: the bootstrap plan, the validation, the forward, and the registration are the steps it runs. See "A step that ran and failed", below. |
@@ -3960,9 +3960,13 @@ Otherwise the process that listens is asked first, with `lsof -nP
 A forward that SteerLab opens is held by the SSH session for its host, and
 `ssh -O check` gives that session's process id. So a record whose session is
 a process that listens on the port is the record of the forward that is
-there. Nothing clears a record when its forward goes, so this site's own
-record and another site's can both name the port with both sessions alive,
-and only the process tells them apart. In order:
+there. A record is cleared when its forward is closed, and when another
+site's forward is installed on its port: the install proves that the port
+was free, so the record's forward is gone. Nothing clears it when its
+forward goes with its SSH session. So this site's own record and another
+site's can both name the port with both sessions alive, and the process that
+listens tells them apart where the two go through different SSH hosts. In
+order:
 
 1. This site's own command-line record, whose session listens: the forward
    is this site's.
@@ -3999,16 +4003,27 @@ from it, so nothing is asked through it with this site's token: the
 `serverHTTP` layer reads `unreachable`, `cluster controller adopt` verifies
 the job by the queue alone, and a `remote` verb given `--site` answers
 `siteNotConnected` (13), "127.0.0.1:8718 is held by something else (…)".
-`ensure`, `connect`, and `tunnel open` do not adopt it, and do nothing to it.
-Where a server answers through it, `ensure` and `connect` answer `failed`,
-70, `tunnelOpenFailed`, and `tunnel open` answers `degraded`, 13:
+`ensure`, `connect`, and `tunnel open` do not adopt it, and do nothing to it,
+whatever answers through it. `ensure` and `connect` answer `failed`, 70,
+`tunnelOpenFailed`, and `tunnel open` answers `degraded`, 13:
 "127.0.0.1:8718 is held by another site's forward: … . A SteerLab server
 answers through it, and this site's server is at c4-15:8080 through
 login.test. The forward was not adopted for this site, and was left as it
-is." For another site's command-line forward the message goes on to what
-frees the port, and `tunnel open` gives no `retryAfterSeconds`. For the
-app's forward the repair is the act in the app (below). Where no server
-answers through it, the answers are the ones below, as before.
+is." The second sentence says what answered: a SteerLab server, a server
+that refuses a request made without a token, something that "is not a
+SteerLab server in working order", or "Nothing answered through it". For
+another site's command-line forward the message goes on to what frees the
+port, and `tunnel open` gives no `retryAfterSeconds`. For the app's forward
+the repair is the act in the app (below), and where no SteerLab server
+answers through it the words are the ones below.
+
+A record of this site's own that names such a port is a leftover. It is not
+called this site's forward, it is not read as a stale forward of this site's
+where it names another node than the controller is on, and `open` does not
+cancel it. (Before, with this site's SSH session alive, `tunnel open`
+answered `ready` for an answer that is not a SteerLab server, "the forward …
+is this command line's own", and tried the cancel where nothing answered or
+the record named another node.)
 
 What frees the port. Each SSH site has a local port of its own, a hash of
 its host in 8700 to 8899, and comes to remember another only by opening its
@@ -4047,6 +4062,16 @@ What this does not settle:
   and another site's both name the port with both SSH masters alive, this
   site's own record stands first, as it did through 0.9.25. The other site's
   server can then still be adopted, and asked with this site's token.
+- Two profiles through one SSH host, to different remote ports, share one
+  SSH session, so the process that listens does not say which of their
+  forwards holds a port. A record is cleared when another site's forward is
+  installed on its port, so the two records name one port only where both
+  were written before this version. There this site's own record stands
+  first, and the other profile's server can still be adopted.
+- Where what listens is none of the recorded sessions, the records are still
+  read, and a site whose SSH session is alive is named though its session is
+  not what listens. `cluster disconnect` for that site does not then free
+  the port: `lsof -nP -iTCP:<port> -sTCP:LISTEN` shows what listens.
 - Where the node is not known (`tunnel status`, `tunnel close`, `disconnect`,
   `controller adopt`, and a `remote` verb given `--site` ask without one), a
   record through this site's SSH host to the same remote port is read as
@@ -4604,11 +4629,12 @@ Adoption is verified, never taken on trust. It refuses (`failed`, exit 70, code
   HTTP, a redirect that does not end or leads nowhere, and an answer that
   asks for a sign-in. The engine's own 503, which names a setting that is
   not configured, is one of these: the server is this site's, and it is not
-  in working order. The reason says what answered. The scheduler and the
-  host record vouch for the job in this case, so the repair is where to
-  look: `cluster status` for the `tunnel` and `serverHTTP` layers, and not
-  the job id (after 0.9.25). Before 0.9.25 this refusal was never reached,
-  and the job was recorded.
+  in working order. The reason says what answered. The queue shows the job
+  running and the site has its host record in this case, so the repair is
+  where to look: `cluster status` for the `tunnel` and `serverHTTP` layers,
+  and then `squeue` if the job id may not be this site's controller's (after
+  0.9.25). The repair's command names the site's id. Before 0.9.25 this
+  refusal was never reached, and the job was recorded.
 
 A queued job is adoptable — recording it is exactly what stops a later `ensure`
 submitting a second one.

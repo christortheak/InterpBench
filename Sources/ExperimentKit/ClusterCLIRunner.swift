@@ -165,7 +165,11 @@ public struct ClusterCLIRunner: Sendable {
             var namesTheSite = false
             if case .environmentFileChanged = error { namesTheSite = true }
             if case .controllerAdoptionUnverified(_, _, true) = error { namesTheSite = true }
-            if namesTheSite, let siteID = invocation.siteReference {
+            // The site's id, and not the reference as it was typed: a
+            // site can be named by its display name, which may hold a space.
+            if namesTheSite,
+                let siteID = (try? resolveSite(invocation))?.id ?? invocation.siteReference
+            {
                 repairAction = repairAction.replacingOccurrences(of: "<id>", with: siteID)
             }
             return ClusterCLIOutcome(
@@ -230,15 +234,20 @@ public struct ClusterCLIRunner: Sendable {
                 + "the Keychain (`cluster connect` imports the bearer token) "
                 + "and connection state is per machine"
         case .controllerAdoptionUnverified(_, _, let atTheEndpoint):
-            // The job is not what was refused where the scheduler and the
-            // host record vouch for it: the place to look is the forward.
+            // The queue shows a job of that id running and the site has
+            // its host record, so what was refused is what answers through
+            // the forward, and that is the place to look. Neither says that
+            // the id is this site's controller's (the queue is asked by id,
+            // and the host record is read as that job's while it runs), so
+            // the repair ends with the check of the id.
             atTheEndpoint
-                ? "The scheduler and the host record vouch for the job. What answers "
-                    + "through this Mac's forward is what was refused: `steerlab-cli "
-                    + "cluster status --site <id>` shows the `tunnel` and `serverHTTP` "
-                    + "layers. Find what answers on the forward's port, and adopt the job "
-                    + "again once this site's server answers there, or once the forward "
-                    + "is closed"
+                ? "The queue shows the job running and the site has its host record. "
+                    + "What was refused is what answers through this Mac's forward: "
+                    + "`steerlab-cli cluster status --site <id>` shows the `tunnel` and "
+                    + "`serverHTTP` layers. Find what answers on the forward's port, and "
+                    + "adopt the job again once this site's server answers there, or "
+                    + "once the forward is closed. If the job id may not be this site's "
+                    + "controller's, confirm it with `squeue` on the cluster first"
                 : "confirm the job id with `squeue` on the cluster, or start a fresh "
                     + "controller with `cluster controller start --site <id>`"
         case .sshLoginDropped(let siteID, let host, let expectedUser, _):

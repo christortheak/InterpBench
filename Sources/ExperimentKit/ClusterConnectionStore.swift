@@ -1133,18 +1133,29 @@ public final class ClusterConnectionStore {
     }
 
     /// The token the add/edit popover's field starts with: the one the
-    /// Keychain holds for the entry, and where it holds none, the one in use
-    /// for the entry if it is the active server.
+    /// Keychain holds for the entry. For the active server it is the one in
+    /// use where the Keychain holds none, and where a save the Keychain
+    /// refused is on record for the entry.
     ///
     /// The popover saves what its field holds, and an empty field clears the
-    /// token. After a save the Keychain refused, the Keychain holds none, so
-    /// a field filled from it alone was empty, and pressing Connect (which
-    /// the report of the refusal says tries the save again) cleared the
-    /// token that was in use.
+    /// token. After a save the Keychain refused, the Keychain holds none, or
+    /// an older token where it also refused to remove that one. A field
+    /// filled from the Keychain alone was then empty, or held the older
+    /// token, and pressing Connect (which the report of the refusal says
+    /// tries the save again) cleared the token that was in use, or put the
+    /// older one in its place.
+    ///
+    /// With no refusal on record the Keychain's token stands first, as it
+    /// did: the command line stores a token there too (a controller that
+    /// starts again has a new one), and that one is newer than the app's.
     public func editableToken(for entry: ServerEntry) -> String {
+        let inUse = activeWorkspace == .server(entry.id)
+            ? token.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        if !inUse.isEmpty, tokenSaveFailures[Self.tokenKey(forEntry: entry)] != nil {
+            return inUse
+        }
         if let stored = storedToken(for: entry), !stored.isEmpty { return stored }
-        guard activeWorkspace == .server(entry.id) else { return "" }
-        return token.trimmingCharacters(in: .whitespacesAndNewlines)
+        return inUse
     }
 
     /// Stored Hugging Face token for a saved site (Keychain). The DURABLE

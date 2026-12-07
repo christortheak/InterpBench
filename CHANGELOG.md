@@ -95,13 +95,15 @@ migration that rewrites frozen bytes.
   connection's own state is unchanged, since the connection did succeed.
   The report ends when a save or a clear of that site's token goes through,
   and each Connect that succeeds tries the save again. The server popover's
-  token field starts with the token in use where the Keychain holds none:
-  it was filled from the Keychain alone, so after a refused save it was
-  empty, and Connect there cleared the token. A saved server's refused save
-  is not said while the workspace is the local one. The tests hand the
-  app's store a Keychain in memory, so no test reads, writes, or deletes an
-  item in the Keychain of the person who runs them; a refusal by the real
-  Keychain was not exercised.
+  token field starts with the token in use where the Keychain holds none,
+  and where a refused save is on record for the server: it was filled from
+  the Keychain alone, so after a refused save it was empty, or held an older
+  token the Keychain had also refused to remove, and Connect there cleared
+  the token in use or put the older one in its place. A saved server's
+  refused save is not said while the workspace is the local one. The tests
+  hand the app's store a Keychain in memory, so no test reads, writes, or
+  deletes an item in the Keychain of the person who runs them; a refusal by
+  the real Keychain was not exercised.
 - **A forward that is another site's is not adopted, and nothing is asked
   through it with this site's token.** Two SSH sites that are used in turn
   can come to remember the same local port, because the second opens its
@@ -130,14 +132,22 @@ migration that rewrites frozen bytes.
   - No endpoint is taken from such a port: `status` reads the server as
     `unreachable`, `controller adopt` verifies by the queue alone, and a
     `remote` verb given `--site` answers `siteNotConnected` (13).
-  - Where a server answers through it, `ensure` and `connect` answer
-    `failed` (70, `tunnelOpenFailed`) and `tunnel open` answers `degraded`
-    (13), with where that forward points, where this site's server is, and
-    what frees the port: `cluster disconnect` for the site that is not on
-    its own port (each SSH site has one, a hash of its host), or Disconnect
-    in the Mac app. The forward is left as it is. `tunnel open` and `tunnel
-    status` give no `retryAfterSeconds` for such a port, since waiting
-    changes nothing.
+  - `ensure` and `connect` answer `failed` (70, `tunnelOpenFailed`) and
+    `tunnel open` answers `degraded` (13) for such a port, whatever answers
+    through it, with where that forward points, what answered, where this
+    site's server is, and what frees the port: `cluster disconnect` for the
+    site that is not on its own port (each SSH site has one, a hash of its
+    host), or Disconnect in the Mac app. The forward is left as it is.
+    `tunnel open` and `tunnel status` give no `retryAfterSeconds` for such a
+    port, since waiting changes nothing. A record of this site's own that
+    names the port is a leftover there: it is not called this site's
+    forward, not read as a stale forward of this site's where it names
+    another node, and not cancelled.
+  - A forward that is installed clears every other site's record of its
+    port, since the install proves that the port was free. Two profiles
+    through one SSH host share one session, which the process that listens
+    cannot tell apart, and a leftover record of the one made it read the
+    other's forward as its own.
   - `cluster tunnel close` and `cluster disconnect` for a site whose
     remembered port another site's forward holds answer `ready`: the site
     has no forward of its own there, and the answer says whose forward
@@ -146,20 +156,25 @@ migration that rewrites frozen bytes.
     port in the same invocation, and two sites whose own ports are the same
     cannot be connected at once. Where the process that listens cannot be
     read, this site's own leftover record with its master alive still stands
-    first, and the other site's server can then still be adopted. A listener
-    that no SteerLab record names is still adopted where a SteerLab server
-    answers through it. None of this was run against a real SSH session.
+    first, and the other site's server can then still be adopted. So it can
+    for two profiles through one SSH host whose records both named the port
+    before this version. A listener that no SteerLab record names is still
+    adopted where a SteerLab server answers through it. None of this was run
+    against a real SSH session.
 - **`cluster controller adopt` says where to look when the endpoint is what
   refused.** Where a forward is up and what answers through it is not this
   site's server, the adoption is refused. The reason said "the endpoint
   answered with a different identity", also of the engine's own 503 (this
   site's server, saying that a setting is not configured), and the repair
   said to confirm the job id or to start another controller, though the
-  scheduler and the host record had vouched for the job. The reason is now
-  "what answers at the endpoint is not this site's server in working
+  queue showed the job running and the site had its host record. The reason
+  is now "what answers at the endpoint is not this site's server in working
   order", with what answered, and the repair names `cluster status` for the
-  `tunnel` and `serverHTTP` layers. The state, the exit code, and the code
-  are unchanged, and so is every other refusal of the verb. The reference
+  `tunnel` and `serverHTTP` layers first, and the check of the job id after.
+  Its command names the site's id, also where the site was named by its
+  display name (as does the repair of `environmentFileChanged`). The state,
+  the exit code, and the code are unchanged, and so is every other refusal
+  of the verb. The reference
   lists the answers that refuse, which now include one that is not HTTP, a
   redirect, and a request to sign in.
 - Tests added for behaviour of the 0.9.25 cluster verbs that no test held:

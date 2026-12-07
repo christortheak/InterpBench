@@ -34,11 +34,14 @@ func temporarySiteRegistry(
 /// of these: a test's save, read, and delete touch nothing outside it. A
 /// save can be told to fail, with the status the Keychain would give. A save
 /// that fails leaves no item under the key, as `ClusterTokenStore.save` does:
-/// it removes the old item before it adds the new one.
+/// it removes the old item before it adds the new one. That save does not
+/// look at whether the removal worked, so a Keychain that refuses both
+/// leaves the old item where it was, and a test can ask for that too.
 final class MemoryTokenKeychain: @unchecked Sendable {
     private let lock = NSLock()
     private var items: [String: String] = [:]
     private var refusal: Int?
+    private var refusalKeepsTheItem = false
     private var removed: [String] = []
 
     /// What a store is handed.
@@ -48,7 +51,7 @@ final class MemoryTokenKeychain: @unchecked Sendable {
             save: { [self] token, key in
                 try lock.withLock {
                     if let refusal {
-                        items[key] = nil
+                        if !refusalKeepsTheItem { items[key] = nil }
                         throw ClusterClient.ClientError.badResponse(
                             refusal, "could not save token")
                     }
@@ -64,7 +67,14 @@ final class MemoryTokenKeychain: @unchecked Sendable {
     }
 
     /// Every save from now on fails with this status; nil lets saves through.
-    func refuseSaves(status: Int?) { lock.withLock { refusal = status } }
+    /// `keepingTheItem`: the removal of the old item is refused as well, so
+    /// the old item stays.
+    func refuseSaves(status: Int?, keepingTheItem: Bool = false) {
+        lock.withLock {
+            refusal = status
+            refusalKeepsTheItem = keepingTheItem
+        }
+    }
 
     func item(_ key: String) -> String? { lock.withLock { items[key] } }
 
