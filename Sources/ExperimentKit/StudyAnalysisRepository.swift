@@ -19,6 +19,12 @@ struct StudyAnalysisRepository {
     /// report is read as it always was, and an analysis of it is stamped
     /// with the run's status (`SourceSnapshot.stamp`), which every reader of
     /// the analysis says.
+    ///
+    /// Which folders are the study's runs, and which is newest, is
+    /// `StudyRunName`'s rule (the server's `source_snapshot.study_runs`): a
+    /// folder numbered within its millisecond (`-run-2`, `-run-10`) is a run,
+    /// and the number is compared as a number. A panel run made by this
+    /// engine is not read here (`StudyRunName.analyzedKinds`).
     func newestCompletedRun(experimentName: String) -> URL? {
         let fm = FileManager.default
         guard
@@ -26,11 +32,8 @@ struct StudyAnalysisRepository {
                 at: runsDirectory, includingPropertiesForKeys: nil)
         else { return nil }
         var newestWithItsFiles: URL?
-        for entry in entries.sorted(by: { $0.lastPathComponent > $1.lastPathComponent }) {
+        for entry in StudyRunName.newestFirst(entries, study: experimentName) {
             guard
-                entry.lastPathComponent.range(
-                    of: "-exp-\(experimentName)-run(-\\d+)?$",
-                    options: .regularExpression) != nil,
                 fm.fileExists(
                     atPath: entry.appending(component: "generations.jsonl").path),
                 fm.fileExists(atPath: entry.appending(component: "report.json").path),

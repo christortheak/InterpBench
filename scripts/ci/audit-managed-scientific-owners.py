@@ -160,14 +160,28 @@ def tree(source):
 #: comments, and whitespace normalized away (text rather than ast.dump, whose
 #: output differs between Python versions): a change to which records an
 #: analysis reads trips this audit, and a reviewed change updates the digest.
+#: On 2026-12-07 (reviewed, approved) latest_completed_run finds and orders a
+#: study's runs through one rule that the fallback and the results export use
+#: too: a run folder numbered within its millisecond (-run-2, -run-10) is
+#: admitted, the number is compared as a number, and a folder whose own files
+#: name another study is not read. The rule's functions hold the folder
+#: matching and the ordering that latest_completed_run's own body held before,
+#: so they are pinned beside it. The rule picks which run folder is read and
+#: does no arithmetic on a record; status, the record parsing, and
+#: choose_source are unchanged.
 SOURCE_SNAPSHOT_PINNED = {
     # Which records of the source are parsed, and the stamp of those bytes.
     '_parse': '40492f431001ffb64e31f4f2533d5afd7125b527f6466b4d7bc9cd8db8317e50',
     'read_generations': '858ac1be46ff16baebd176418d8faf52c196a810fe85e0bf1f3cc45276f4c289',
     # Which run is read: its status, the newest completed run, the choice.
     'status': 'cfb10a9d3488db900c0e7597c07c70673331be4ddff25128fafaccf7f59b6a04',
-    'latest_completed_run': '440d03fa89b149dc318dd7eec0e4851874406b9b135f1e4c0eeb557ee9539fe7',
+    'latest_completed_run': '0c02623546324685615def1f7204ded165d1a6a235bd45b39511b83540b5ac5f',
     'choose_source': 'ca54d5672f5b0bcedf9ebc515ca1ce883029bde42745cb715a7e90dc1cd4030b',
+    # Which folders are a study's runs, and which of them is newest.
+    'run_order': 'f9a8ffd12919cac1fb456653db78c03fdba2c37edd92b22ecd4e73c41dc85744',
+    'newest_first': '7eed10aab7f7b3405249263a31906e42135db98825190fb7eb3e0946f19f0788',
+    'run_study': 'a6e029a4caed77dbee615ead33d3587399118c96df1cadf2ebbae37ce3ea67cb',
+    'study_runs': 'b43b74be50876f175031ba650c8478f15e5de67e411000c8ea01f9c5a216f2c9',
 }
 
 
@@ -307,7 +321,11 @@ def main():
              .replace('"status": state,', '"status": status(run_dir),', 1)),
             ('an unfinished run preferred by default', snapshot.replace(
                 'source_run or latest_completed_run(name, root) or latest_run(name, root)',
-                'source_run or latest_run(name, root)', 1))):
+                'source_run or latest_run(name, root)', 1)),
+            ("a run's number in its millisecond compared as text", snapshot.replace(
+                'int(match.group(2) or 1)', "match.group(2) or ''", 1)),
+            ("another study's run read", snapshot.replace(
+                ' and run_study(directory) in (None, name)', '', 1))):
         assert mutant != snapshot, 'Mutation control did not apply: ' + label
         try:
             check_source_snapshot(mutant)
