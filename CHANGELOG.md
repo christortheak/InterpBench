@@ -12,6 +12,8 @@ migration that rewrites frozen bytes.
 
 ## [Unreleased]
 
+## [0.9.25] — 2026-12-06
+
 - **An engine's refusal of a managed request reads as the engine wrote it.**
   The engine's science routes (`/api/science/…`) stage, plan, and submit a
   managed request, export its evidence, clean up after it, and coordinate a
