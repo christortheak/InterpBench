@@ -3038,6 +3038,21 @@ written, the answer is `failed` (`transcriptNotSaved`) and carries the text in
 `result.text`. `seed`, `edit`, and `branch` answer a file they cannot write
 with the same code, and say what was not done.
 
+**Two commands on one transcript.** Each verb reads the whole transcript,
+changes its copy, and writes the whole copy back, and `say` waits on the
+model between the two. A verb writes only over the file it read. Where
+another command has written the transcript since (an edit made while the
+model answers, for one), nothing is written over that command's work and the
+answer is `refused` (exit `65`, `transcriptChangedMeanwhile`). From `say` it
+carries what the model wrote in `result.text`, so the answer is not lost:
+running the command again asks the turn of the transcript as it is now. Two
+commands that each found no transcript do not replace one another's file
+either, and of two branches to one name the second answers
+`transcriptExists`. A branch records the digest of the same bytes its turns
+were copied from. The check and the write are made under a lock kept in the
+workspace's `.steerlab/playground-locks/`, which is never held while a model
+generates.
+
 - `playground seed` adds a turn without generating. An assistant turn added
   this way is marked `seeded`.
 - `playground say --continue` continues the last assistant turn from where it

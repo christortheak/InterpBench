@@ -685,7 +685,7 @@ enum PlaygroundCLI {
         case .notFound: .notFound
         case .emptyText, .turnOutOfRange, .outsidePlayground: .blocked
         case .unreadable, .newerSchema, .editedByHand, .exists, .malformedTurn,
-            .nothingToContinue:
+            .nothingToContinue, .changedMeanwhile:
             .refused
         }
     }
@@ -698,6 +698,7 @@ enum PlaygroundCLI {
         case .editedByHand: "transcriptEditedByHand"
         case .outsidePlayground: "transcriptOutsidePlayground"
         case .exists: "transcriptExists"
+        case .changedMeanwhile: "transcriptChangedMeanwhile"
         case .turnOutOfRange: "turnOutOfRange"
         case .malformedTurn: "transcriptMalformed"
         case .nothingToContinue: "nothingToContinue"
@@ -1366,8 +1367,9 @@ enum PlaygroundCLI {
             throw ExperimentError.malformed(
                 "playground seed needs the turn's text.", repair: usage("seed"))
         }
-        let exists = FileManager.default.fileExists(atPath: url.path)
-        var transcript = exists ? try PlaygroundTranscript.load(url) : PlaygroundTranscript()
+        let found = try PlaygroundTranscript.readIfPresent(url)
+        let exists = found != nil
+        var transcript = found?.transcript ?? PlaygroundTranscript()
         if let model = arguments.value("--model") ?? lastModel(transcript),
             let problem = templateProblem(
                 roles: transcript.turns.map(\.role) + [role], model: model)
@@ -1381,7 +1383,9 @@ enum PlaygroundCLI {
                     + PlaygroundTranscript.displayPath(url, workspaceRoot: workspaceRoot))
         }
         try transcript.appendWritten(role: role, text: text)
-        try save(transcript, to: url, unsaved: "The turn was not added.")
+        try save(
+            transcript, to: url, expecting: found.map { .bytes($0.bytes) } ?? .absent,
+            workspaceRoot: workspaceRoot, unsaved: "The turn was not added.")
         var payload = transcriptPayload(transcript, url: url, workspaceRoot: workspaceRoot)
         payload["turn"] = turnPayload(transcript.turns[transcript.turns.count - 1],
             number: transcript.turns.count)
@@ -1398,12 +1402,17 @@ enum PlaygroundCLI {
     /// Write a transcript. A file that cannot be written is a failure with
     /// a name, and says what was not done.
     static func save(
-        _ transcript: PlaygroundTranscript, to url: URL, mustBeNew: Bool = false,
-        unsaved: String
+        _ transcript: PlaygroundTranscript, to url: URL,
+        expecting expected: PlaygroundTranscript.Expected, workspaceRoot: URL,
+        branch: Bool = false, unsaved: String
     ) throws {
         do {
-            try transcript.save(to: url, mustBeNew: mustBeNew)
-        } catch let refusal as PlaygroundTranscript.Refusal {
+            try transcript.save(
+                to: url, expecting: expected, workspaceRoot: workspaceRoot, branch: branch)
+        } catch var refusal as PlaygroundTranscript.Refusal {
+            // Another command wrote the transcript after this one read it.
+            // Its copy stands, and this command says what it did not do.
+            if refusal.kind == .changedMeanwhile { refusal.reason += " " + unsaved }
             throw refusal
         } catch {
             throw Refusal(
@@ -1435,9 +1444,14 @@ enum PlaygroundCLI {
             throw ExperimentError.malformed(
                 "playground edit needs the turn's new text.", repair: usage("edit"))
         }
-        var transcript = try PlaygroundTranscript.load(url)
+        let read = try PlaygroundTranscript.read(url)
+        var transcript = read.transcript
         let changed = try transcript.edit(turn: number, text: text, path: url.path)
-        if changed { try save(transcript, to: url, unsaved: "The turn was not changed.") }
+        if changed {
+            try save(
+                transcript, to: url, expecting: .bytes(read.bytes),
+                workspaceRoot: workspaceRoot, unsaved: "The turn was not changed.")
+        }
         var payload = transcriptPayload(transcript, url: url, workspaceRoot: workspaceRoot)
         payload["turn"] = turnPayload(transcript.turns[number - 1], number: number)
         let stale = transcript.turnsWithChangedContext
@@ -1475,14 +1489,16 @@ enum PlaygroundCLI {
         }
         let target = try PlaygroundTranscript.location(
             for: destination, workspaceRoot: workspaceRoot)
-        let transcript = try PlaygroundTranscript.load(url)
-        let bytes = (try? Data(contentsOf: url)) ?? Data()
+        // One reading of the source: the turns that are copied and the
+        // digest that is recorded are of the same bytes.
+        let (transcript, bytes) = try PlaygroundTranscript.read(url)
         let source = PlaygroundTranscript.displayPath(url, workspaceRoot: workspaceRoot)
         let branched = try transcript.branch(
             through: number, source: source,
             sourceFileSHA256: PlaygroundTranscript.sha256Hex(bytes), path: url.path)
         try save(
-            branched, to: target, mustBeNew: true, unsaved: "The branch was not written.")
+            branched, to: target, expecting: .absent, workspaceRoot: workspaceRoot,
+            branch: true, unsaved: "The branch was not written.")
         var payload = transcriptPayload(branched, url: target, workspaceRoot: workspaceRoot)
         payload["branchedFrom"] = json(branched.branchedFrom)
         let shown = PlaygroundTranscript.displayPath(target, workspaceRoot: workspaceRoot)
@@ -1904,6 +1920,9 @@ enum PlaygroundCLI {
         var maxTokens: Int
         /// Whether the transcript's file was there before this command.
         var exists: Bool
+        /// The file as this command read it: what its write, after the
+        /// model has answered, expects to replace.
+        var expected: PlaygroundTranscript.Expected
         /// The transcript with this command's user turn added, where it
         /// brought one. Nothing is written until the model has answered.
         var transcript: PlaygroundTranscript
@@ -1932,8 +1951,9 @@ enum PlaygroundCLI {
             maxTokens = limit
         }
         try checkSayFlags(arguments)
-        let exists = FileManager.default.fileExists(atPath: url.path)
-        var transcript = exists ? try PlaygroundTranscript.load(url) : PlaygroundTranscript()
+        let found = try PlaygroundTranscript.readIfPresent(url)
+        let exists = found != nil
+        var transcript = found?.transcript ?? PlaygroundTranscript()
         if continuing {
             _ = try transcript.turnToContinue()
         } else if let typed {
@@ -1951,7 +1971,8 @@ enum PlaygroundCLI {
         }
         return SayCommand(
             url: url, shown: shown, continuing: continuing, maxTokens: maxTokens,
-            exists: exists, transcript: transcript)
+            exists: exists, expected: found.map { .bytes($0.bytes) } ?? .absent,
+            transcript: transcript)
     }
 
     static func say(
@@ -2198,7 +2219,30 @@ enum PlaygroundCLI {
             try transcript.appendGenerated(text: generated, generation: generation)
         }
         do {
-            try transcript.save(to: url)
+            try transcript.save(
+                to: url, expecting: asked.expected, workspaceRoot: workspaceRoot)
+        } catch let refusal as PlaygroundTranscript.Refusal where refusal.kind == .changedMeanwhile {
+            // The model answered, and another command wrote the transcript
+            // while it did (an edit, a seeded turn, another answer). That
+            // command's file stands. The text is in the answer, so it is
+            // not lost with the turn.
+            var payload = basePayload
+            payload["transcriptChanged"] = .bool(false)
+            payload["text"] = .string(generated)
+            throw Refusal(
+                state: .refused, code: "transcriptChangedMeanwhile",
+                reason: "\(steering.model) answered, and the transcript \(shown) was "
+                    + "written by another command while it did, so this turn was not "
+                    + "recorded over that command's work. The transcript is as that "
+                    + "command left it.",
+                repairAction: "What the model wrote is in this answer's `text`, and it "
+                    + "answered the transcript as it was before the other change. To "
+                    + "answer the transcript as it is now, run this command again. To "
+                    + "keep this answer beside it, branch the transcript (\(program) "
+                    + "playground branch --transcript \(shown) --from <n> --to <name>) "
+                    + "and record the text there with \(program) playground seed "
+                    + "--role assistant.",
+                payload: payload)
         } catch {
             // The model answered and the file could not be written. The text
             // is in the answer, so it is not lost with the turn.

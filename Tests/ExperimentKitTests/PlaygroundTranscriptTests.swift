@@ -247,7 +247,7 @@ import Testing
                 && refusal?.reason.contains("exploratory: false") == true
         }
         // Whatever the value in memory, the verbs write their own header.
-        try transcript.save(to: url)
+        try transcript.save(to: url, expecting: .absent, workspaceRoot: root)
         let read = try PlaygroundTranscript.load(url)
         #expect(read.exploratory)
         #expect(read.notice == PlaygroundTranscript.notice)
@@ -583,7 +583,7 @@ import Testing
         #expect(!refused("new/folder/x"))
         // Nothing was written through the link.
         let url = try PlaygroundTranscript.location(for: "in/x", workspaceRoot: root)
-        try Self.exchange().save(to: url)
+        try Self.exchange().save(to: url, expecting: .absent, workspaceRoot: root)
         #expect(manager.fileExists(atPath: folder.appending(path: "kept/x.json").path))
         #expect(try manager.contentsOfDirectory(atPath: runs.path) == ["evidence.json"])
     }
@@ -676,7 +676,7 @@ import Testing
         var transcript = try Self.exchange()
         try transcript.edit(turn: 2, text: "Changed.", path: "t.json")
         let url = try PlaygroundTranscript.location(for: "first", workspaceRoot: root)
-        try transcript.save(to: url)
+        try transcript.save(to: url, expecting: .absent, workspaceRoot: root)
         let bytes = try Data(contentsOf: url)
         #expect(bytes == (try transcript.encoded()))
         #expect(bytes.last == UInt8(ascii: "\n"))
@@ -688,7 +688,8 @@ import Testing
         #expect(text.contains("\"exploratory\" : true"))
         // A branch never replaces a file that is already there.
         #expect {
-            try transcript.save(to: url, mustBeNew: true)
+            try transcript.save(
+                to: url, expecting: .absent, workspaceRoot: root, branch: true)
         } throws: { ($0 as? PlaygroundTranscript.Refusal)?.kind == .exists }
     }
 
@@ -718,5 +719,109 @@ import Testing
                 "partial.json",
                 #"{"kind": "steerlab.playgroundTranscript", "schemaVersion": 1}"#)
                 == .unreadable)
+    }
+
+    // MARK: - Two writers
+
+    /// A command reads the whole transcript, changes its copy, and writes
+    /// the whole copy back. A write is made only over the file its writer
+    /// read: the copy of a command that read before another wrote is not
+    /// written over that command's work.
+    @Test func aWriteOverWhatAnotherCommandWroteIsRefusedAndThatWorkStands() throws {
+        let root = temporaryWorkspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = try PlaygroundTranscript.location(for: "shared", workspaceRoot: root)
+        var first = PlaygroundTranscript()
+        try first.appendWritten(role: .user, text: "original")
+        try first.save(to: url, expecting: .absent, workspaceRoot: root)
+
+        // Two commands read the same file.
+        var editor = try PlaygroundTranscript.read(url)
+        var answerer = try PlaygroundTranscript.read(url)
+        #expect(editor.bytes == answerer.bytes)
+        // One changes the turn and writes.
+        _ = try editor.transcript.edit(turn: 1, text: "accepted correction", path: url.path)
+        try editor.transcript.save(to: url, expecting: .bytes(editor.bytes), workspaceRoot: root)
+        let accepted = try Data(contentsOf: url)
+        // The other adds a turn to the copy it read before that, and writes.
+        try answerer.transcript.appendWritten(role: .assistant, text: "new turn")
+        #expect {
+            try answerer.transcript.save(
+                to: url, expecting: .bytes(answerer.bytes), workspaceRoot: root)
+        } throws: {
+            let refusal = $0 as? PlaygroundTranscript.Refusal
+            return refusal?.kind == .changedMeanwhile
+                && refusal?.reason.contains("written by another command") == true
+        }
+        // The first writer's file is there, byte for byte.
+        #expect(try Data(contentsOf: url) == accepted)
+        #expect(try PlaygroundTranscript.load(url).turns.map(\.text) == ["accepted correction"])
+        // Read again, the second command's change goes on top of the first's.
+        var again = try PlaygroundTranscript.read(url)
+        try again.transcript.appendWritten(role: .assistant, text: "new turn")
+        try again.transcript.save(to: url, expecting: .bytes(again.bytes), workspaceRoot: root)
+        #expect(
+            try PlaygroundTranscript.load(url).turns.map(\.text)
+                == ["accepted correction", "new turn"])
+    }
+
+    @Test func aFileThatAppearedOrWentAwaySinceTheReadIsNotWrittenOver() throws {
+        let root = temporaryWorkspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = try PlaygroundTranscript.location(for: "raced", workspaceRoot: root)
+        #expect(try PlaygroundTranscript.readIfPresent(url) == nil)
+        // Two commands found no file. The first creates it.
+        var one = PlaygroundTranscript()
+        try one.appendWritten(role: .user, text: "first writer")
+        try one.save(to: url, expecting: .absent, workspaceRoot: root)
+        var two = PlaygroundTranscript()
+        try two.appendWritten(role: .user, text: "second writer")
+        #expect {
+            try two.save(to: url, expecting: .absent, workspaceRoot: root)
+        } throws: { ($0 as? PlaygroundTranscript.Refusal)?.kind == .changedMeanwhile }
+        #expect(try PlaygroundTranscript.load(url).turns.map(\.text) == ["first writer"])
+        // A file that is gone is not the file that was read either, and is
+        // not put back.
+        let read = try PlaygroundTranscript.read(url)
+        try FileManager.default.removeItem(at: url)
+        #expect {
+            try read.transcript.save(to: url, expecting: .bytes(read.bytes), workspaceRoot: root)
+        } throws: { ($0 as? PlaygroundTranscript.Refusal)?.kind == .changedMeanwhile }
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        // Nothing is left beside the transcripts but transcripts.
+        let folder = url.deletingLastPathComponent()
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == [])
+    }
+
+    /// Many writers at once, each of which found no file: one creates it,
+    /// and every other is refused. The file is whole and is the winner's.
+    @Test func ofManyWritersAtOnceOneCreatesTheFile() throws {
+        let root = temporaryWorkspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for branch in [true, false] {
+            let url = try PlaygroundTranscript.location(
+                for: branch ? "branch" : "first", workspaceRoot: root)
+            let outcomes = WiringLocked<[String]>([])
+            DispatchQueue.concurrentPerform(iterations: 12) { index in
+                var transcript = PlaygroundTranscript()
+                try? transcript.appendWritten(role: .user, text: "writer \(index)")
+                do {
+                    try transcript.save(
+                        to: url, expecting: .absent, workspaceRoot: root, branch: branch)
+                    outcomes.withLock { $0.append("wrote \(index)") }
+                } catch let refusal as PlaygroundTranscript.Refusal {
+                    outcomes.withLock { $0.append(refusal.kind.rawValue) }
+                } catch {
+                    outcomes.withLock { $0.append("error \(error)") }
+                }
+            }
+            let all = outcomes.withLock { $0 }
+            let winners = all.filter { $0.hasPrefix("wrote ") }
+            #expect(winners.count == 1)
+            #expect(
+                all.filter { $0 == (branch ? "exists" : "changedMeanwhile") }.count == 11)
+            let winner = try #require(winners.first).dropFirst("wrote ".count)
+            #expect(try PlaygroundTranscript.load(url).turns.map(\.text) == ["writer \(winner)"])
+        }
     }
 }

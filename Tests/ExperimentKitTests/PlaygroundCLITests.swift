@@ -162,7 +162,7 @@ import Testing
     func run(
         _ args: [String], engine: [String: Any] = Self.workstation,
         routes: [String: [Answer]] = [:], workspace: URL? = nil, target: [String] = Self.url,
-        token: String? = nil
+        token: String? = nil, during: (@Sendable (Call) -> Void)? = nil
     ) async throws -> Outcome {
         var prepared: [String: [(Int, Data)?]] = [:]
         var table = routes
@@ -197,6 +197,8 @@ import Testing
                 query: request.url?.query ?? "",
                 authorization: request.value(forHTTPHeaderField: "Authorization"), body: body)
             calls.withLock { $0.append(call) }
+            // What another command does while this one waits on the engine.
+            during?(call)
             guard let answers = served[call.route], !answers.isEmpty else {
                 return (Data(#"{"detail":"the stub has no such route"}"#.utf8), 404)
             }
@@ -1661,6 +1663,84 @@ import Testing
             ["branch", "--transcript", "a", "--from", "9", "--to", "c"], workspace: root)
         #expect(far.exitCode == 64)
         #expect(far.code == "turnOutOfRange")
+    }
+
+    /// `say` reads the transcript, waits on the model (minutes, for a long
+    /// answer), and writes the whole transcript back. A turn that a
+    /// researcher edits in that time is not written over by the copy `say`
+    /// read before the edit: the edit stands, and the answer is not lost.
+    @Test func anEditMadeWhileTheModelAnswersIsNotWrittenOver() async throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try await run(
+            ["say", "--transcript", "a", "--text", "original"],
+            routes: [
+                "GET /api/state": [.json(200, Self.state())],
+                Self.generate: [Self.stream(["First."])],
+            ], workspace: root)
+        let url = root.appending(path: "playground/a.json")
+        let outcome = try await run(
+            ["say", "--transcript", "a", "--text", "And then?"],
+            routes: [
+                "GET /api/state": [.json(200, Self.state())],
+                Self.generate: [Self.stream(["Second."])],
+            ], workspace: root,
+            during: { call in
+                guard call.route == Self.generate else { return }
+                // Another command, while the model writes.
+                var read = try! PlaygroundTranscript.read(url)
+                _ = try! read.transcript.edit(
+                    turn: 1, text: "accepted correction", path: url.path)
+                try! read.transcript.save(
+                    to: url, expecting: .bytes(read.bytes), workspaceRoot: root)
+            })
+        #expect(outcome.exitCode == 65)
+        #expect(outcome.code == "transcriptChangedMeanwhile")
+        #expect(outcome.envelope.changed == false)
+        #expect(outcome.envelope.message.contains("written by another command while it did"))
+        #expect(outcome.envelope.error?.repairAction.contains("this answer's `text`") == true)
+        // The answer is in the envelope, and the edit is in the file.
+        #expect(outcome.result("text") == .string("Second."))
+        #expect(outcome.result("transcriptChanged") == .bool(false))
+        let after = try transcript("a", in: root)
+        #expect(after.turns.map(\.text) == ["accepted correction", "First."])
+        #expect(after.turns[0].isEdited)
+
+        // Run again, the turn is asked of the transcript as it is now.
+        let again = try await run(
+            ["say", "--transcript", "a", "--text", "And then?"],
+            routes: [
+                "GET /api/state": [.json(200, Self.state())],
+                Self.generate: [Self.stream(["Second."])],
+            ], workspace: root)
+        #expect(again.exitCode == 0)
+        #expect(
+            try transcript("a", in: root).turns.map(\.text)
+                == ["accepted correction", "First.", "And then?", "Second."])
+    }
+
+    /// Two commands that each found no transcript: the one that writes
+    /// second does not replace what the first created.
+    @Test func aTranscriptAnotherCommandCreatedWhileTheModelAnsweredIsNotReplaced() async throws {
+        let root = try workspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appending(path: "playground/new.json")
+        let outcome = try await run(
+            ["say", "--transcript", "new", "--text", "Hello."],
+            routes: [
+                "GET /api/state": [.json(200, Self.state())],
+                Self.generate: [Self.stream(["Hi."])],
+            ], workspace: root,
+            during: { call in
+                guard call.route == Self.generate else { return }
+                var other = PlaygroundTranscript()
+                try! other.appendWritten(role: .user, text: "seeded meanwhile")
+                try! other.save(to: url, expecting: .absent, workspaceRoot: root)
+            })
+        #expect(outcome.exitCode == 65)
+        #expect(outcome.code == "transcriptChangedMeanwhile")
+        #expect(outcome.result("text") == .string("Hi."))
+        #expect(try transcript("new", in: root).turns.map(\.text) == ["seeded meanwhile"])
     }
 
     @Test func aTranscriptChangedByHandIsRefusedByEveryVerbThatReadsIt() async throws {

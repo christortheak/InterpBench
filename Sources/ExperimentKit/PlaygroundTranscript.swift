@@ -325,6 +325,8 @@ public struct PlaygroundTranscript: Codable, Sendable, Equatable {
         public enum Kind: String, Sendable {
             case notFound, unreadable, newerSchema, editedByHand, outsidePlayground
             case exists, turnOutOfRange, malformedTurn, nothingToContinue, emptyText
+            /// Another command wrote the transcript after this one read it.
+            case changedMeanwhile
         }
         public var kind: Kind
         public var reason: String
@@ -494,14 +496,35 @@ public struct PlaygroundTranscript: Codable, Sendable, Equatable {
 
     /// Read a transcript and check every turn. A missing file is `notFound`.
     public static func load(_ url: URL) throws -> PlaygroundTranscript {
-        guard FileManager.default.fileExists(atPath: url.path) else {
+        try read(url).transcript
+    }
+
+    /// A transcript and the bytes it was read from: one reading of the file.
+    /// The bytes are what a later write names as the file it expects to
+    /// replace (`Expected.bytes`), and what a branch records as its source.
+    public typealias Reading = (transcript: PlaygroundTranscript, bytes: Data)
+
+    /// One reading of the file. A missing file is `notFound`.
+    public static func read(_ url: URL) throws -> Reading {
+        guard let reading = try readIfPresent(url) else {
             throw Refusal(
                 kind: .notFound, reason: "There is no transcript at \(url.path).",
                 repairAction: "Start one with `steerlab-cli playground say` or "
                     + "`playground seed`, which create the transcript they are given.")
         }
+        return reading
+    }
+
+    /// One reading of the file, or nil where there is no file. Whether the
+    /// file is there is learned from the read itself, so a file that comes
+    /// or goes between a look and a read is not read as the other case.
+    public static func readIfPresent(_ url: URL) throws -> Reading? {
         let data: Data
-        do { data = try Data(contentsOf: url) } catch {
+        do { data = try Data(contentsOf: url) } catch let error as CocoaError
+            where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile
+        {
+            return nil
+        } catch {
             throw Refusal(
                 kind: .unreadable,
                 reason: "The transcript at \(url.path) could not be read "
@@ -539,7 +562,7 @@ public struct PlaygroundTranscript: Codable, Sendable, Equatable {
                     + "from an earlier copy, or start a new transcript.")
         }
         try transcript.validate(path: url.path)
-        return transcript
+        return (transcript, data)
     }
 
     /// The file says it is exploratory, and every turn is well formed and
@@ -614,17 +637,29 @@ public struct PlaygroundTranscript: Codable, Sendable, Equatable {
         return data
     }
 
-    /// Write the transcript, replacing the file in one step. `mustBeNew`
-    /// refuses to replace a file that is already there (a branch never
-    /// overwrites).
-    public func save(to url: URL, mustBeNew: Bool = false) throws {
-        if mustBeNew, FileManager.default.fileExists(atPath: url.path) {
-            throw Refusal(
-                kind: .exists,
-                reason: "There is already a file at \(url.path), and a branch never "
-                    + "overwrites a transcript.",
-                repairAction: "Choose another name for --to.")
-        }
+    /// What the file has to be for a write to go ahead: what the writer
+    /// found when it read. A command reads the whole transcript, changes its
+    /// copy, and writes the whole copy back, and between the two (a
+    /// generation can take minutes) another command may have written. The
+    /// write is made only over the file the writer read.
+    public enum Expected: Sendable, Equatable {
+        /// No file was there. The write creates it and never replaces one.
+        case absent
+        /// The file held these bytes.
+        case bytes(Data)
+    }
+
+    /// Write the transcript in one step, over the file `expected` describes
+    /// and no other. Where another command has written since (the file
+    /// holds other bytes, has appeared, or is gone), nothing is written and
+    /// the refusal is `changedMeanwhile`; for a branch (`branch: true`,
+    /// which expects no file) a file that is there is `exists`, as a branch
+    /// never overwrites. The check and the write are made together under a
+    /// lock every playground verb takes, kept beside the workspace's other
+    /// locks and never held while a model generates.
+    public func save(
+        to url: URL, expecting expected: Expected, workspaceRoot: URL, branch: Bool = false
+    ) throws {
         try FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         // The header is the verbs' own on every write.
@@ -632,7 +667,78 @@ public struct PlaygroundTranscript: Codable, Sendable, Equatable {
         written.kind = Self.kind
         written.exploratory = true
         written.notice = Self.notice
-        try written.encoded().write(to: url, options: .atomic)
+        let data = try written.encoded()
+        try Self.withLock(on: url, workspaceRoot: workspaceRoot) {
+            let exists = Refusal(
+                kind: .exists,
+                reason: "There is already a file at \(url.path), and a branch never "
+                    + "overwrites a transcript.",
+                repairAction: "Choose another name for --to.")
+            let changed = Refusal(
+                kind: .changedMeanwhile,
+                reason: "The transcript at \(url.path) was written by another command "
+                    + "after this one read it, so this command's copy was not written "
+                    + "over it.",
+                repairAction: "Run the command again: it reads the transcript as it "
+                    + "is now.")
+            let current: Data?
+            do { current = try Data(contentsOf: url) } catch let error as CocoaError
+                where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile
+            {
+                current = nil
+            }
+            switch expected {
+            case .bytes(let read):
+                guard current == read else { throw changed }
+                try data.write(to: url, options: .atomic)
+            case .absent:
+                guard current == nil else { throw branch ? exists : changed }
+                try Self.create(url, holding: data, orThrow: branch ? exists : changed)
+            }
+        }
+    }
+
+    /// Put `data` at `url` only where no file is there, in one step: the
+    /// bytes are written beside it and linked into place, which the system
+    /// refuses where the name is taken, whoever took it. On a volume that
+    /// has no links, the file is moved into place under the verbs' lock.
+    private static func create(_ url: URL, holding data: Data, orThrow taken: Refusal) throws {
+        let staged = url.deletingLastPathComponent().appending(
+            component: ".\(url.lastPathComponent).\(UUID().uuidString).tmp")
+        try data.write(to: staged)
+        defer { try? FileManager.default.removeItem(at: staged) }
+        if link(staged.path, url.path) == 0 { return }
+        if errno == EEXIST { throw taken }
+        guard !FileManager.default.fileExists(atPath: url.path) else { throw taken }
+        try FileManager.default.moveItem(at: staged, to: url)
+    }
+
+    /// Run `operation` while holding the transcript's lock: a file under the
+    /// workspace's `.steerlab/playground-locks/`, named by the transcript's
+    /// path, as a manifest's lock is. Held for a check and a write, never
+    /// for a generation.
+    static func withLock<T>(
+        on url: URL, workspaceRoot: URL, _ operation: () throws -> T
+    ) throws -> T {
+        let directory = workspaceRoot.appending(components: ".steerlab", "playground-locks")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        // Locks are this machine's running state, not part of a workspace
+        // that is shared or committed.
+        let ignore = directory.appending(component: ".gitignore")
+        if !FileManager.default.fileExists(atPath: ignore.path) {
+            try? Data("*\n".utf8).write(to: ignore)
+        }
+        let name = sha256Hex(path(leadsTo(lexical(url.path))))
+        let descriptor = open(
+            directory.appending(component: name + ".lock").path, O_CREAT | O_RDWR,
+            mode_t(0o600))
+        guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { close(descriptor) }
+        guard flock(descriptor, LOCK_EX) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        defer { flock(descriptor, LOCK_UN) }
+        return try operation()
     }
 
     // MARK: - Operations
