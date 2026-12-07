@@ -170,7 +170,11 @@ def tree(source):
 #: and so are the names that say which folders are runs
 #: (SOURCE_SNAPSHOT_CONSTANTS): the literal "-exp-<name>-run" stood inside
 #: the pinned body, and a function's digest does not see a module constant.
-#: Additions, so that this audit covers what it covered before. The rule
+#: Additions, so that this audit covers what it covered before. Also on
+#: 2026-12-07 (reviewed; the new digest for run_order approved) the stamp is
+#: compared as its time, whichever engine spelled it (stamp_time, pinned
+#: with the rest), so runs made by both engines stand in the order they
+#: were made in. The rule
 #: picks which run folder is read and does no arithmetic on a record; status,
 #: the record parsing, and choose_source are unchanged.
 SOURCE_SNAPSHOT_PINNED = {
@@ -182,7 +186,8 @@ SOURCE_SNAPSHOT_PINNED = {
     'latest_completed_run': '0c02623546324685615def1f7204ded165d1a6a235bd45b39511b83540b5ac5f',
     'choose_source': 'ca54d5672f5b0bcedf9ebc515ca1ce883029bde42745cb715a7e90dc1cd4030b',
     # Which folders are a study's runs, and which of them is newest.
-    'run_order': 'f9a8ffd12919cac1fb456653db78c03fdba2c37edd92b22ecd4e73c41dc85744',
+    'stamp_time': 'd649e655cac2d7ccb225c28d119489d7a62591a95fbf5b8f7c8a04612209ea90',
+    'run_order': '089e7d4b6453bc25d3a1b1051ceb0cbafbd791ca5160ca81405d9e3d07680b18',
     'newest_first': '7eed10aab7f7b3405249263a31906e42135db98825190fb7eb3e0946f19f0788',
     'run_study': 'a6e029a4caed77dbee615ead33d3587399118c96df1cadf2ebbae37ce3ea67cb',
     'study_runs': 'b43b74be50876f175031ba650c8478f15e5de67e411000c8ea01f9c5a216f2c9',
@@ -354,6 +359,10 @@ def main():
                 'source_run or latest_run(name, root)', 1)),
             ("a run's number in its millisecond compared as text", snapshot.replace(
                 'int(match.group(2) or 1)', "match.group(2) or ''", 1)),
+            ("a run's stamp compared as text, not as its time", snapshot.replace(
+                'return stamp_time(match.group(1)), int(', 'return match.group(1), int(', 1)),
+            ("the Mac's spelling of a stamp not read as a time", snapshot.replace(
+                'T([0-9]{9})Z)(?=-|', 'T([0-9]{9})Q)(?=-|', 1)),
             ("another study's run read", snapshot.replace(
                 ' and run_study(directory) in (None, name)', '', 1)),
             ('a panel run analyzed by default', snapshot.replace(
