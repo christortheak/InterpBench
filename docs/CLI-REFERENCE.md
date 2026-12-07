@@ -2949,8 +2949,11 @@ an older engine has to be updated before `playground say` works with it.
 On a cluster the controller announces the ability, and the GPU session's
 worker is the one that keeps it. A session that started before the site's
 engine was updated has a worker that cannot, so the controller does not send
-it the turn (`sessionLacksRequireLoaded`, exit `65`): end the session, start a
-new one, and load the model again. An engine that keeps the rule names the
+it the turn (`sessionLacksRequireLoaded`, exit `65`). A new session runs the
+engine the site has now. Ending the old one ends it for everything that uses
+it, the Mac app included, and starting another spends allocation, so the
+repair is for the researcher to approve: `playground stop`, `playground start
+--allow-gpu-session`, and `playground load` again. An engine that keeps the rule names the
 loaded copy that wrote each turn. One that announces the ability and names
 none did not keep to it, so the turn is not recorded
 (`engineDidNotNameTheModel`, exit `70`, with the text in `result.text`).
@@ -2958,7 +2961,8 @@ none did not keep to it, so the turn is not recorded
 **Waiting.** A session that is queued or starting answers `pending` (exit
 `12`); run `playground status` until it reports the session ready. A session
 that is still ending also answers `pending` to `playground start`
-(`sessionEnding`): a new one starts once it is gone. A session whose state
+(`sessionEnding`), whether `start` finds it before it asks or the cluster
+names it in answer to the request: a new one starts once it is gone. A session whose state
 the controller cannot read answers `degraded` (exit `13`), and `playground
 stop` does not end such a session.
 
@@ -2994,7 +2998,10 @@ each case the transcript is left as it was.
 
 `--revision`, `--thinking`, and `--band-width` do not apply with `--agent`,
 which carries its own. `--prompt-mode` is `chatAssistant` or `rawCompletion`.
-What the command alone decides is checked before any engine is asked.
+What the command and the transcript decide on their own (the transcript's
+name, the flags that go together, the numbers, a turn to answer) is checked
+before `say` looks for an engine, so a turn that cannot be asked for is
+refused the same way whether or not an engine is running.
 
 Strengths are free here because the playground is where a strength is found.
 The rule against raising a strength without approval is for studies.

@@ -360,6 +360,11 @@ import Testing
             (info(nil), "serves a place it does not name"),
             (nil, "what answers there is not this workspace's engine"),
             (Answer.json(401, ["detail": "bad token"]), "asks for a token (HTTP 401)"),
+            // Only a 401 is about a token: a 403 is a refusal for another reason.
+            (
+                Answer.json(403, ["detail": "non-loopback Host header refused"]),
+                "refuses this client (HTTP 403)"
+            ),
             (Answer.unreachable, "nothing answers there"),
         ] {
             let stale = try await status(answer)
@@ -608,6 +613,24 @@ import Testing
         #expect(outcome.exitCode == 12)
         #expect(outcome.envelope.changed == false)
         #expect(outcome.envelope.message.hasPrefix("A GPU session already exists"))
+
+        // The session the cluster names in its answer is one that is ending
+        // (it began to end after `start` looked): the same wait as where
+        // `start` finds it first, and not "already exists" with exit 0.
+        var gone = Self.session("ending")
+        gone["detail"] = "a session already exists"
+        let ending = try await run(
+            ["start", "--allow-gpu-session"], engine: Self.controller,
+            routes: [
+                "GET /api/session": [.json(200, ["session": NSNull()])],
+                "POST /api/session/start": [.json(409, gone)],
+            ])
+        #expect(ending.exitCode == 12)
+        #expect(ending.code == "sessionEnding")
+        #expect(ending.envelope.changed == false)
+        #expect(ending.envelope.message.contains("the cluster started no new session"))
+        #expect(!ending.envelope.message.contains("already exists"))
+        #expect(ending.result("session") != nil)
     }
 
     @Test func statusSaysWhatTheSessionIsDoing() async throws {
@@ -1218,6 +1241,34 @@ import Testing
         let unknown = try await run(["dance"], target: [])
         #expect(unknown.exitCode == 64)
         #expect(unknown.calls.isEmpty)
+
+        // What a turn's command and its transcript decide on their own is
+        // refused before an engine is looked for. With `--local` and no
+        // engine recorded for the workspace, the answer is the command's
+        // (64), and not that no engine is running (66).
+        let none = try await run(
+            ["say", "--transcript", "t", "--text", "Hello."], workspace: root,
+            target: ["--local"])
+        #expect(none.exitCode == 66)
+        #expect(none.code == "localEngineNotRunning")
+        for (flags, phrase) in [
+            (["--text", "Hello.", "--prompt-mode", "raw"], "is not a prompt mode"),
+            (["--text", "Hello.", "--max-tokens", "0"], "--max-tokens 0"),
+            (["--text", "Hello.", "--agent", "a", "--thinking"], "do not apply with --agent"),
+            (["--continue", "--text", "x"], "takes no new text"),
+            ([], "nothing for the model to answer"),
+        ] {
+            let unread = try await run(
+                ["say", "--transcript", "t"] + flags, workspace: root, target: ["--local"])
+            #expect(unread.exitCode == 64, "\(flags)")
+            #expect(unread.envelope.message.contains(phrase), "\(unread.envelope.message)")
+            #expect(unread.calls.isEmpty, "\(flags)")
+        }
+        let outside = try await run(
+            ["say", "--transcript", "../runs/t", "--text", "Hello."], workspace: root,
+            target: ["--local"])
+        #expect(outside.exitCode == 64)
+        #expect(outside.envelope.message.contains("outside it"))
     }
 
     @Test func sayNeedsSomethingToAnswer() async throws {
@@ -1657,9 +1708,16 @@ import Testing
         #expect(outcome.code == "sessionLacksRequireLoaded")
         #expect(outcome.envelope.message.contains("The request was not sent to it."))
         #expect(outcome.envelope.message.hasSuffix("The transcript was not changed."))
+        // Ending a session ends it for everything that uses it, and a new
+        // one spends allocation: the repair is the researcher's to approve,
+        // and its `start` carries the flag without which it answers 11.
         let repair = try #require(outcome.envelope.error?.repairAction)
+        #expect(repair.contains("Once the researcher approves"))
+        #expect(repair.contains("the Mac app included"))
         #expect(repair.contains("playground stop --url http://127.0.0.1:1 --json"))
-        #expect(repair.contains("playground start --url http://127.0.0.1:1 --json"))
+        #expect(
+            repair.contains(
+                "playground start --url http://127.0.0.1:1 --allow-gpu-session --json"))
         #expect(repair.contains("playground load stub/model"))
         #expect(outcome.result("transcriptChanged") == .bool(false))
         #expect(outcome.result("exploratory") == .bool(true))

@@ -387,6 +387,16 @@ public struct PlaygroundTranscript: Codable, Sendable, Equatable {
         if !typed.lowercased().hasSuffix(".json") { typed += ".json" }
         let components = lexical(typed)
         let file = path(components)
+        // A name that is nothing but dots, or that ends at a folder (`.`,
+        // `playground/`), would make a hidden file with no name of its own.
+        let named = components.last ?? ""
+        guard named.dropLast(".json".count).contains(where: { $0 != "." }) else {
+            throw Refusal(
+                kind: .outsidePlayground,
+                reason: "\"\(trimmed)\" names a folder, not a transcript.",
+                repairAction: "Pass --transcript <name>; the file is kept in "
+                    + "\(folderPath) as <name>.json.")
+        }
         func outside(_ place: String) -> Refusal {
             Refusal(
                 kind: .outsidePlayground,

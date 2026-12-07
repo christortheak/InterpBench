@@ -53,12 +53,18 @@ migration that rewrites frozen bytes.
     engine has to be updated to this release first. The other playground
     verbs work with an older engine. On a cluster the GPU session's worker
     keeps the rule, so a session that started before the site's engine was
-    updated is refused too (`sessionLacksRequireLoaded`): end it and start a
-    new one. An engine that announces the rule and does not name the loaded
-    copy that wrote a turn did not keep to it, and the turn is not recorded
-    (`engineDidNotNameTheModel`, exit `70`).
+    updated is refused too (`sessionLacksRequireLoaded`). A new session runs
+    the engine the site has now. Ending the old one ends it for everything
+    that uses it, the Mac app included, and a new one spends allocation, so
+    the repair is the researcher's to approve. An engine that announces the
+    rule and does not name the loaded copy that wrote a turn did not keep to
+    it, and the turn is not recorded (`engineDidNotNameTheModel`, exit `70`).
+    What a turn's command and its transcript decide on their own is checked
+    before `say` looks for an engine.
   - **Waiting and failure are states.** A session that is queued or starting
-    answers `pending` (exit `12`). A session whose state cannot be read
+    answers `pending` (exit `12`), and so does `playground start` while the
+    last session is still ending (`sessionEnding`). A session whose state
+    cannot be read
     answers `degraded` (exit `13`), and `playground stop` does not end it. A
     request the engine turns down is `refused` (exit `65`) with the engine's
     sentence, and an engine that breaks is `failed` (exit `70`). A
@@ -99,8 +105,10 @@ migration that rewrites frozen bytes.
   the ability as `chat.requireLoaded`. Requests without the flag behave as
   before. A controller asks its GPU session's worker whether it has the
   ability before it forwards such a request, and refuses with HTTP `409` and
-  the code `sessionLacksRequireLoaded` where the worker started before the
-  engine was updated: such a worker would load inside the request.
+  the code `sessionLacksRequireLoaded` where the worker does not announce
+  it (one that started before the engine was updated does not, and would
+  load inside the request). A worker that does not answer the question is
+  the controller's usual `502`, and is not sent the request either.
 - **An error inside an engine's event stream says whether the engine turned
   the request down.** The error event of the generate, variant-generate, and
   load streams carries `errorStatus` (`400`, or `409` for a model that is not

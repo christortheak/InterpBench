@@ -519,6 +519,28 @@ import Testing
         }
     }
 
+    /// A name that is nothing but dots, or that ends at a folder, would make
+    /// a hidden file with no name of its own (`playground/..json`,
+    /// `playground/.json`).
+    @Test func aNameThatIsOnlyDotsOrAFolderIsNotATranscript() throws {
+        let root = URL(filePath: "/work/space")
+        for reference in [".", "..", "...", "playground/", "happy/", "happy/.", ".json", "happy/..json"] {
+            #expect("\(reference) was accepted") {
+                _ = try PlaygroundTranscript.location(for: reference, workspaceRoot: root)
+            } throws: {
+                guard let refusal = $0 as? PlaygroundTranscript.Refusal else { return false }
+                return refusal.kind == .outsidePlayground
+            }
+        }
+        // A dot at the start of a real name is still a name.
+        #expect(
+            try PlaygroundTranscript.location(for: ".draft", workspaceRoot: root).path
+                == "/work/space/playground/.draft.json")
+        #expect(
+            try PlaygroundTranscript.location(for: "a..b", workspaceRoot: root).path
+                == "/work/space/playground/a..b.json")
+    }
+
     @Test func aLinkInsideThePlaygroundFolderDoesNotCarryATranscriptOutOfIt() throws {
         let root = temporaryWorkspace()
         defer { try? FileManager.default.removeItem(at: root) }

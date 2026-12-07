@@ -433,8 +433,10 @@ def test_variant_stream_require_loaded_holds_for_a_stored_agent(
 
 def test_stream_error_event_says_whether_the_engine_refused(tmp_path, monkeypatch):
     # A stream has answered 200 by the time generation is refused, so the
-    # error event carries the status the plain route would have given. A
-    # client reads a refusal (the request's to change) apart from a failure.
+    # error event carries a status of its own: 409 for a model that is not
+    # loaded, 400 for a request the engine will not generate from, and none
+    # for a failure. A client reads a refusal (the request's to change) apart
+    # from a failure. (The plain routes are not held to the same table.)
     loads = []
     client, state = _require_loaded_app(tmp_path, monkeypatch, loads)
     state.load("org/model", None, "auto")

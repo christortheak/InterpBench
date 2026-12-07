@@ -1619,21 +1619,27 @@ async def maybe_proxy(request: Request, controller_jobs=None):
             # the engine was updated does not know the key, and would load
             # (and download) inside the stream as it always did. So the
             # worker is asked, and a worker that does not announce the
-            # ability is not sent the request.
+            # ability is not sent the request. A worker that does not answer
+            # the question (unreachable, slow, or failing) is the 502 below,
+            # as for every other request to it, and is not sent it either.
             if (request.url.path == '/api/variant/generate/stream'
                     and isinstance(payload, dict)
                     and payload.get('requireLoaded') is True):
                 response = await client.get(f'http://{node}:{port}/api/capabilities',
                     headers={k: v for k, v in headers.items() if k.lower() not in ('content-length', 'content-type')}, timeout=10.0)
                 response.raise_for_status()
-                answered = response.json()
+                # An answer that is not JSON announces nothing.
+                try:
+                    answered = response.json()
+                except ValueError:
+                    answered = None
                 chat = answered.get('chat') if isinstance(answered, dict) else None
                 if not (isinstance(chat, dict) and chat.get('requireLoaded') is True):
                     await client.aclose()
                     return JSONResponse({'detail': {
                         'code': 'sessionLacksRequireLoaded',
-                        'reason': 'The GPU session\'s worker runs an engine from before requireLoaded, so it cannot be told to generate only with a model that is already loaded. The request was not sent to it.',
-                        'repairAction': 'End the GPU session and start a new one, which runs the engine the site has now. Then load the model and send the request again.'}},
+                        'reason': 'The GPU session\'s worker does not announce that it can be told to generate only with a model that is already loaded, which an engine from before requireLoaded cannot. The request was not sent to it.',
+                        'repairAction': 'A new GPU session runs the engine the site has now. Ending this one ends it for every client that uses it. End it, start a new one, load the model, and send the request again.'}},
                         status_code=409)
             if not payload.get('stripInterventions'):
                 document = payload.get('variant', {})

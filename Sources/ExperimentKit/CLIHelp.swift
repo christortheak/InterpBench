@@ -662,7 +662,7 @@ public enum CLIFlagVocabulary {
         "--cpus": ("<n>", "The session's CPU count; omitted, the site's own default."),
         "--allow-download": (nil, "Authorize a load that downloads the model into the engine's cache first. An engine that cannot say what is in its cache needs it for every load."),
         "--revision": ("<commit>", "The model commit to load or to answer with. `say` answers only where the model is loaded at that revision. Not with --agent, which carries its own."),
-        "--dtype": ("<dtype>", "The precision to load the weights in: auto (the default), bfloat16, float16, or float32 (bf16, fp16, fp32). A model that is already loaded in another precision is not loaded a second time."),
+        "--dtype": ("<dtype>", "The precision to load the weights in: auto (the default), bfloat16, float16, or float32 (bf16, fp16, fp32). A model that is already loaded at the same revision in another precision is not loaded a second time."),
         "--transcript": ("<name>", "The transcript: a name for a file in the workspace's playground/ folder, or a path inside that folder. `say` and `seed` create it when it is not there."),
         "--text": ("<text>", "The turn's text. Whitespace at its two ends is not kept, because the engine does not show it to the model."),
         "--text-file": ("<file>", "Read the turn's text from a UTF-8 file, for a long or multi-line turn."),

@@ -311,10 +311,13 @@ enum PlaygroundCLI {
             if case .badResponse(let status, _)? = error as? ClusterClient.ClientError,
                 status == 401 || status == 403
             {
+                // Only a 401 is about a token. A 403 is a refusal for another
+                // reason, and the app's engine gives this client neither.
                 said =
-                    "what answers there asks for a token (HTTP \(status)), which the "
-                    + "engine the app starts for a workspace does not, so it is not "
-                    + "this workspace's engine"
+                    "what answers there "
+                    + (status == 401 ? "asks for a token" : "refuses this client")
+                    + " (HTTP \(status)), which the engine the app starts for a "
+                    + "workspace does not, so it is not this workspace's engine"
             }
             throw Refusal(
                 state: .notFound, code: "localEngineNotRunning",
@@ -626,6 +629,12 @@ enum PlaygroundCLI {
             case "show": return try show(arguments, sink: sink, workspaceRoot: workspaceRoot)
             default: break
             }
+            // What a turn's command and its transcript decide on their own
+            // is settled before an engine is looked for: a turn that cannot
+            // be asked for is refused the same way whether or not an engine
+            // is there to answer it.
+            let asked = verb == "say"
+                ? try sayCommand(arguments, workspaceRoot: workspaceRoot) : nil
             let target = try await resolveTarget(
                 arguments, sink: sink, workspaceRoot: workspaceRoot,
                 workspaceResolved: workspaceResolved)
@@ -637,8 +646,8 @@ enum PlaygroundCLI {
             case "unload": return try await unload(arguments, target: target, sink: sink)
             default:
                 return try await say(
-                    arguments, target: target, sink: sink, workspaceRoot: workspaceRoot,
-                    now: now)
+                    arguments, asked: asked ?? sayCommand(arguments, workspaceRoot: workspaceRoot),
+                    target: target, sink: sink, workspaceRoot: workspaceRoot, now: now)
             }
         } catch let refusal as PlaygroundTranscript.Refusal {
             throw Refusal(
@@ -718,17 +727,22 @@ enum PlaygroundCLI {
         let existing = try await engine(target, "reading the GPU session") {
             try await target.client.gpuSessionStatus()
         }
-        if let existing, reading(existing) == .ending {
-            // Not a session to use, and not yet room for a new one. `load`
-            // sends a caller here, so the answer is a wait, not a success.
-            payload["session"] = json(existing)
-            throw Refusal(
+        // Not a session to use, and not yet room for a new one. `load`
+        // sends a caller here, so the answer is a wait, not a success.
+        func stillEnding(_ session: GPUSessionRecord, asked: Bool) -> Refusal {
+            var answer = payload
+            answer["session"] = json(session)
+            return Refusal(
                 state: .pending, code: "sessionEnding",
-                reason: "The last \(sessionSentence(existing)), so no new session was "
-                    + "asked for. One can start once it is gone.",
+                reason: "The last \(sessionSentence(session)), so "
+                    + (asked ? "the cluster started no new session" : "no new session was asked for")
+                    + ". One can start once it is gone.",
                 repairAction: "\(program) playground status \(target.flags) --json  "
                     + "(repeat until it reports no session), then run this command again.",
-                payload: payload)
+                payload: answer)
+        }
+        if let existing, reading(existing) == .ending {
+            throw stillEnding(existing, asked: false)
         }
         if let existing, reading(existing) != .none {
             return try sessionAnswer(
@@ -772,6 +786,9 @@ enum PlaygroundCLI {
                     repairAction: "\(program) playground status \(target.flags) --json",
                     payload: payload)
             }
+            // The session the engine names is one that is ending (it began
+            // to end after the look above): the same wait as there.
+            if reading(live) == .ending { throw stillEnding(live, asked: true) }
             record = live
             started = false
         } catch {
@@ -1792,10 +1809,23 @@ enum PlaygroundCLI {
             promptMode: promptMode, systemPrompt: system, thinking: thinking)
     }
 
-    static func say(
-        _ arguments: Arguments, target: Target, sink: ExperimentCLISink, workspaceRoot: URL,
-        now: Date
-    ) async throws -> ExperimentCLIResult {
+    /// What a `say` command asks for, as far as the command and the
+    /// transcript on disk decide it: where the transcript is, the turn to
+    /// answer, and the flags that need no engine to be judged.
+    struct SayCommand {
+        var url: URL
+        var shown: String
+        var continuing: Bool
+        var maxTokens: Int
+        /// Whether the transcript's file was there before this command.
+        var exists: Bool
+        /// The transcript with this command's user turn added, where it
+        /// brought one. Nothing is written until the model has answered.
+        var transcript: PlaygroundTranscript
+    }
+
+    /// Read a `say` command. Nothing here asks an engine anything.
+    static func sayCommand(_ arguments: Arguments, workspaceRoot: URL) throws -> SayCommand {
         let url = try transcriptURL(arguments, workspaceRoot: workspaceRoot)
         let shown = PlaygroundTranscript.displayPath(url, workspaceRoot: workspaceRoot)
         let continuing = arguments.has("--continue")
@@ -1834,6 +1864,18 @@ enum PlaygroundCLI {
                 repairAction: "Pass --text <text> for the next user turn, or --continue "
                     + "to continue the last assistant turn from where it stops.")
         }
+        return SayCommand(
+            url: url, shown: shown, continuing: continuing, maxTokens: maxTokens,
+            exists: exists, transcript: transcript)
+    }
+
+    static func say(
+        _ arguments: Arguments, asked: SayCommand, target: Target, sink: ExperimentCLISink,
+        workspaceRoot: URL, now: Date
+    ) async throws -> ExperimentCLIResult {
+        let (url, shown, continuing) = (asked.url, asked.shown, asked.continuing)
+        let (maxTokens, exists) = (asked.maxTokens, asked.exists)
+        var transcript = asked.transcript
 
         let capabilities = try await engine(target, "reading the engine's capabilities") {
             try await target.client.capabilities()
@@ -1973,12 +2015,15 @@ enum PlaygroundCLI {
                     state: .refused, code: "sessionLacksRequireLoaded",
                     reason: typed.reason + " `playground say` does not generate on such "
                         + "a session. The transcript was not changed.",
-                    repairAction: "End the session and start a new one, which runs the "
-                        + "engine the site has now: \(program) playground stop "
-                        + "\(target.flags) --json, then \(program) playground start "
-                        + "\(target.flags) --json. Then load the model again "
-                        + "(\(program) playground load \(steering.model) \(target.flags) "
-                        + "--json) and run this command.",
+                    repairAction: "A new session runs the engine the site has now. "
+                        + "Ending this one ends it for everything that uses it, the Mac "
+                        + "app included, and starting another spends allocation, so both "
+                        + "are the researcher's to decide. Once the researcher approves: "
+                        + "\(program) playground stop \(target.flags) --json, then "
+                        + "\(program) playground start \(target.flags) "
+                        + "\(allowSessionFlag) --json, then \(program) playground load "
+                        + "\(steering.model) \(target.flags) --json, and run this "
+                        + "command again.",
                     payload: payload)
             }
             do {
