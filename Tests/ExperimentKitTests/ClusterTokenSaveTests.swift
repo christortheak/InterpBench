@@ -94,6 +94,60 @@ struct ClusterTokenSaveTests {
         #expect(store.tokenSaveFailure == Self.refusedA)
     }
 
+    /// The popover saves what its field holds, and an empty field clears the
+    /// token. After a save the Keychain refused, a field filled from the
+    /// Keychain alone was empty, and Connect, which the report says tries
+    /// the save again, cleared the token in use. The field starts with the
+    /// token in use.
+    @Test func thePopoversFieldStartsWithTheTokenInUseWhereTheKeychainHoldsNone() throws {
+        let memory = MemoryTokenKeychain()
+        let store = clusterStore(
+            defaults: try freshDefaults("field"), keychain: memory.keychain)
+        let a = store.addServer(name: "Cluster A", urlString: "http://gpu-a.invalid:8080")
+        let b = store.addServer(name: "Cluster B", urlString: "http://gpu-b.invalid:8443")
+        store.activeWorkspace = .server(a.id)
+        memory.refuseSaves(status: -25308)
+        #expect(store.setStoredToken("tok-a", for: a) == false)
+        #expect(store.storedToken(for: a) == nil)
+        #expect(store.editableToken(for: a) == "tok-a")
+
+        // What the popover does on Connect: it saves its field. The token
+        // stays the one in use, and the save is tried again.
+        #expect(store.setStoredToken(store.editableToken(for: a), for: a) == false)
+        #expect(store.token == "tok-a")
+        memory.refuseSaves(status: nil)
+        #expect(store.setStoredToken(store.editableToken(for: a), for: a))
+        #expect(memory.item("gpu-a.invalid:8080") == "tok-a")
+        #expect(store.tokenSaveFailure == nil)
+
+        // The Keychain's token is the field's where it holds one, and a
+        // server that is not the active one is never given the active one's.
+        memory.seed("tok-stored", key: "gpu-a.invalid:8080")
+        #expect(store.editableToken(for: a) == "tok-stored")
+        #expect(store.editableToken(for: b) == "")
+    }
+
+    /// With no server active, the token key is the first saved server's.
+    /// That server's refused save is not said while the workspace is the
+    /// local one, and is said again once the server is selected.
+    @Test func aSavedServersRefusalIsNotSaidInTheLocalWorkspace() throws {
+        let memory = MemoryTokenKeychain()
+        let store = clusterStore(
+            defaults: try freshDefaults("local"), keychain: memory.keychain)
+        let a = store.addServer(name: "Cluster A", urlString: "http://gpu-a.invalid:8080")
+        store.activeWorkspace = .server(a.id)
+        memory.refuseSaves(status: -25308)
+        #expect(store.setStoredToken("tok-a", for: a) == false)
+        #expect(store.tokenSaveFailure == Self.refusedA + Self.inUse)
+
+        store.activeWorkspace = .local
+        #expect(store.tokenKey == "gpu-a.invalid:8080")
+        #expect(store.tokenSaveFailure == nil)
+
+        store.activeWorkspace = .server(a.id)
+        #expect(store.tokenSaveFailure == Self.refusedA)
+    }
+
     @Test func aRefusalWithNoStatusOrNoSiteNameSaysOnlyWhatIsKnown() {
         #expect(
             ClusterConnectionStore.tokenSaveFailureSentence(
@@ -152,7 +206,9 @@ struct ClusterTokenSaveTests {
         #expect(store.storedHFToken(for: entry) == "hf-1")
         memory.refuseSaves(status: -25308)
         #expect(store.setStoredHFToken("hf-2", for: entry) == false)
-        #expect(store.storedHFToken(for: entry) == "hf-1")
+        // A save removes the old item before it adds the new one, so a
+        // refused save leaves none.
+        #expect(store.storedHFToken(for: entry) == nil)
         // The bearer token's report is its own: this one answers to its caller.
         #expect(store.tokenSaveFailures.isEmpty)
         #expect(store.setStoredHFToken("", for: entry))

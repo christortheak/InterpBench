@@ -816,7 +816,7 @@ private struct ServerEditorView: View {
         guard let existing else { return }
         name = existing.name
         urlString = existing.urlString
-        token = cluster.storedToken(for: existing) ?? ""
+        token = cluster.editableToken(for: existing)
     }
 
     /// All mutation goes through the store (views stay thin): upsert the

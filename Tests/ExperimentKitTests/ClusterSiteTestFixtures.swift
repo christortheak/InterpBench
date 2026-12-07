@@ -32,7 +32,9 @@ func temporarySiteRegistry(
 /// whoever runs the suite, under keys a test picks (`127.0.0.1:8080` is a
 /// key a person may really have). So every store a test builds is handed one
 /// of these: a test's save, read, and delete touch nothing outside it. A
-/// save can be told to fail, with the status the Keychain would give.
+/// save can be told to fail, with the status the Keychain would give. A save
+/// that fails leaves no item under the key, as `ClusterTokenStore.save` does:
+/// it removes the old item before it adds the new one.
 final class MemoryTokenKeychain: @unchecked Sendable {
     private let lock = NSLock()
     private var items: [String: String] = [:]
@@ -46,6 +48,7 @@ final class MemoryTokenKeychain: @unchecked Sendable {
             save: { [self] token, key in
                 try lock.withLock {
                     if let refusal {
+                        items[key] = nil
                         throw ClusterClient.ClientError.badResponse(
                             refusal, "could not save token")
                     }

@@ -313,6 +313,10 @@ public final class ClusterConnectionStore {
     /// connection did succeed; this is said beside it.
     public var tokenSaveFailure: String? {
         guard let failure = tokenSaveFailures[tokenKey] else { return nil }
+        // With no server active, `tokenKey` is the first saved server's.
+        // That server's refused save is not said while the workspace is the
+        // local one: it is said again once the server is selected.
+        if activeServer == nil, failure.siteName != nil { return nil }
         let held = !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return Self.tokenSaveFailureSentence(failure, inUse: held)
     }
@@ -1126,6 +1130,21 @@ public final class ClusterConnectionStore {
     /// popover edits entries that may not be active).
     public func storedToken(for entry: ServerEntry) -> String? {
         keychain.load(Self.tokenKey(forEntry: entry))
+    }
+
+    /// The token the add/edit popover's field starts with: the one the
+    /// Keychain holds for the entry, and where it holds none, the one in use
+    /// for the entry if it is the active server.
+    ///
+    /// The popover saves what its field holds, and an empty field clears the
+    /// token. After a save the Keychain refused, the Keychain holds none, so
+    /// a field filled from it alone was empty, and pressing Connect (which
+    /// the report of the refusal says tries the save again) cleared the
+    /// token that was in use.
+    public func editableToken(for entry: ServerEntry) -> String {
+        if let stored = storedToken(for: entry), !stored.isEmpty { return stored }
+        guard activeWorkspace == .server(entry.id) else { return "" }
+        return token.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Stored Hugging Face token for a saved site (Keychain). The DURABLE

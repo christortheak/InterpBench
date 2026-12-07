@@ -94,7 +94,11 @@ migration that rewrites frozen bytes.
   sentence, with the Keychain's status number and never the token. The
   connection's own state is unchanged, since the connection did succeed.
   The report ends when a save or a clear of that site's token goes through,
-  and each Connect that succeeds tries the save again. The tests hand the
+  and each Connect that succeeds tries the save again. The server popover's
+  token field starts with the token in use where the Keychain holds none:
+  it was filled from the Keychain alone, so after a refused save it was
+  empty, and Connect there cleared the token. A saved server's refused save
+  is not said while the workspace is the local one. The tests hand the
   app's store a Keychain in memory, so no test reads, writes, or deletes an
   item in the Keychain of the person who runs them; a refusal by the real
   Keychain was not exercised.
