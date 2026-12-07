@@ -3129,10 +3129,16 @@ public struct ClusterProvisioningOperations: Sendable {
     /// The word was read with the state and then dropped for every job but
     /// a queued one, so an answer for a job that had ended carried `FAILED`
     /// and not what the scheduler said of the failure.
+    ///
+    /// `askingTheAccounting` is false for a verb that does nothing with how
+    /// long the job ran (`cluster controller start`, which submits because
+    /// it was typed, and the tunnel verbs, which read only where the
+    /// controller runs): the accounting command is then not run. A run time
+    /// that an earlier invocation recorded is used either way.
     public func observeControllerAndReason(
         site: ClusterSiteProfile, configuration: ClusterProvisioningConfiguration,
         recordedJobID: String?, history: ClusterControllerHistory?,
-        daemonHostPresent: Bool, now: Date
+        daemonHostPresent: Bool, now: Date, askingTheAccounting: Bool = true
     ) async -> (
         controller: ClusterControllerObservation, reason: String?,
         runTime: ClusterControllerRunTime?
@@ -3150,10 +3156,61 @@ public struct ClusterProvisioningOperations: Sendable {
             let decides = Self.jobWhoseRunTimeDecides(
                 scheduler, recordedJobID: recordedJobID, history: history)
         else { return (reconciled, reason, nil) }
+        // A job's run time does not change once it has ended. One that an
+        // invocation read and recorded is not asked for again, so a later
+        // failure of the accounting command does not undo what was read.
+        let reading: ClusterControllerRunTime.Reading
+        if let recorded = history?.recordedRunSeconds {
+            reading = .seconds(recorded)
+        } else if askingTheAccounting {
+            reading = Self.settled(
+                await controllerRunTime(site: site, jobID: decides.jobID),
+                endFirstSeenAt: history?.endFirstSeenAt,
+                grace: Self.accountingGrace(site), now: now)
+        } else {
+            return (reconciled, reason, nil)
+        }
         let runTime = ClusterControllerRunTime(
-            jobID: decides.jobID, endState: decides.state,
-            reading: await controllerRunTime(site: site, jobID: decides.jobID))
+            jobID: decides.jobID, endState: decides.state, reading: reading)
         return (Self.heldBackOverAShortRun(reconciled, runTime: runTime), reason, runTime)
+    }
+
+    /// How long an accounting that does not show a job as ended yet is
+    /// waited for: the site's own figure for how far its accounting can be
+    /// behind (`scheduler.slurm.accountingVisibilityGraceSeconds`).
+    static func accountingGrace(_ site: ClusterSiteProfile) -> TimeInterval {
+        guard case .slurm(let slurm) = site.scheduler else { return 0 }
+        return TimeInterval(max(0, slurm.accountingVisibilityGraceSeconds))
+    }
+
+    /// An accounting that does not show the job as ended yet (`awaited`) is
+    /// waited for only for so long: the grace, counted from when an
+    /// invocation first recorded the job as ended, or from now where none
+    /// has. After that the answer is one that could not be read, and the
+    /// job is left as the scheduler gave it. So it is at once on a site
+    /// whose profile gives no grace. Every other reading is as it was given.
+    ///
+    /// Without the wait, a site whose accounting is a minute behind and that
+    /// ends every controller job at startup would get one more job from
+    /// every repeat: each look would ask about the newest job only, which
+    /// the accounting would not show yet.
+    static func settled(
+        _ reading: ClusterControllerRunTime.Reading, endFirstSeenAt: Date?,
+        grace: TimeInterval, now: Date
+    ) -> ClusterControllerRunTime.Reading {
+        guard case .awaited(let reason) = reading else { return reading }
+        guard grace > 0 else {
+            return .unreadable(
+                reason: reason + ", and the site profile gives its accounting no time "
+                    + "to be behind the queue")
+        }
+        let waited = endFirstSeenAt.map { max(0, now.timeIntervalSince($0)) } ?? 0
+        guard waited < grace else {
+            return .unreadable(
+                reason: reason + ", \(Int(waited)) seconds after these records first "
+                    + "showed the job as ended")
+        }
+        return reading
     }
 
     // MARK: A job ended from outside, soon after it started
@@ -3220,30 +3277,49 @@ public struct ClusterProvisioningOperations: Sendable {
         return .endedBeforeServing(jobID: runTime.jobID, state: runTime.endState)
     }
 
-    /// `sacct -n -X -P -j <job> -o JobID,ElapsedRaw`: the job's own row and
-    /// no step's, as `<job>|<seconds>`. The command is the one the site
-    /// profile declares (`scheduler.slurm.commands.accounting`). Nil where
-    /// the site has no such command, the command is not one executable
-    /// name, or the job's number is not a number.
+    /// `sacct -n -X -P -j <job> -o JobID,State,ElapsedRaw`: the job's own
+    /// row and no step's, as `<job>|<state>|<seconds>`. The command is the
+    /// one the site profile declares (`scheduler.slurm.commands.accounting`),
+    /// and the built-in name where the profile leaves it empty. Nil where
+    /// the site has no Slurm scheduler, the command is not one executable
+    /// (a word that begins with `-` would be read by `ssh` on this Mac as
+    /// an option of its own), or the job's number is not a number.
     static func controllerRunTimeArgv(site: ClusterSiteProfile, jobID: String) -> [String]? {
-        guard case .slurm(let slurm) = site.scheduler,
-            ClusterProvisioner.isValidSchedulerCommand(slurm.commands.accounting),
+        guard let command = accountingCommand(site),
             jobID.range(of: #"\A[0-9]+\z"#, options: .regularExpression) != nil
         else { return nil }
         let argv = ClusterProvisioner.sshRemoteArgv(
             site: site,
             remoteWords: [
-                slurm.commands.accounting, "-n", "-X", "-P", "-j", jobID, "-o",
-                "JobID,ElapsedRaw",
+                command, "-n", "-X", "-P", "-j", jobID, "-o", "JobID,State,ElapsedRaw",
             ])
         return argv.isEmpty ? nil : argv
     }
 
-    /// The accounting's answer, read. Only a row that names the job and
-    /// gives a whole number of seconds counts, so a line a login script
-    /// prints is passed over. No such row, or rows that give different
-    /// times, is an answer that could not be read: neither is taken for a
-    /// short run.
+    /// The site's accounting command, where it is one executable.
+    static func accountingCommand(_ site: ClusterSiteProfile) -> String? {
+        guard case .slurm(let slurm) = site.scheduler else { return nil }
+        let declared = slurm.commands.accounting.trimmingCharacters(in: .whitespaces)
+        let command = declared.isEmpty
+            ? ClusterSiteProfile.SlurmSiteData.SchedulerCommands().accounting : declared
+        return isOneExecutable(command) ? command : nil
+    }
+
+    /// The accounting's answer, read. Only a row that names the job counts,
+    /// so a line a login script prints is passed over.
+    ///
+    /// - A row whose state is an end (`CANCELLED by 1000` is the
+    ///   accounting's way of saying who), with a whole number of seconds:
+    ///   that is how long the job ran. The same row twice is one answer.
+    /// - No row for the job, or one row whose state is not an end
+    ///   (`PENDING`, `RUNNING`): the accounting is behind the queue, which
+    ///   showed the job as ended. Its figure is not one to judge by yet
+    ///   (`awaited`): a pending row gives zero for a job that ran, and a
+    ///   running one a figure that still grows.
+    /// - Rows that do not agree, or a row with no whole number of seconds:
+    ///   an answer that could not be read.
+    ///
+    /// Neither of the last two is taken for a short run.
     static func parseControllerRunTime(
         exitCode: Int32, lines: [String], jobID: String
     ) -> ClusterControllerRunTime.Reading {
@@ -3251,19 +3327,38 @@ public struct ClusterProvisioningOperations: Sendable {
             return .unreadable(reason: "the accounting command exited \(exitCode)")
         }
         var seconds: Set<Int> = []
+        var notEnded: [String] = []
+        var rows = 0
+        var unread = false
         for line in lines {
             let fields = line.split(separator: "|", omittingEmptySubsequences: false)
                 .map { $0.trimmingCharacters(in: .whitespaces) }
-            guard fields.count == 2, fields[0] == jobID, let value = Int(fields[1]),
-                value >= 0
-            else { continue }
+            guard fields.count == 3, fields[0] == jobID else { continue }
+            rows += 1
+            let state = fields[1].split(separator: " ").first.map { $0.uppercased() } ?? ""
+            guard endStates.contains(state) else {
+                notEnded.append(
+                    state.isEmpty
+                        ? "the accounting's row for the job gives no state"
+                        : "the accounting shows the job as \(state)")
+                continue
+            }
+            guard let value = Int(fields[2]), value >= 0 else {
+                unread = true
+                continue
+            }
             seconds.insert(value)
         }
-        if seconds.count == 1, let only = seconds.first { return .seconds(only) }
+        if rows == 0 { return .awaited(reason: "the accounting gives no row for the job") }
+        if notEnded.isEmpty, !unread, seconds.count == 1, let only = seconds.first {
+            return .seconds(only)
+        }
+        if rows == 1, let why = notEnded.first { return .awaited(reason: why) }
         return .unreadable(
-            reason: seconds.isEmpty
-                ? "the accounting gave no row for the job"
-                : "the accounting gave more than one run time for the job")
+            reason: rows == 1
+                ? "the accounting's row for the job gives no whole number of seconds"
+                : "the accounting gave more than one row for the job, and they do not "
+                    + "agree")
     }
 
     /// Ask the site's accounting how long a controller job ran. One short
@@ -3273,7 +3368,10 @@ public struct ClusterProvisioningOperations: Sendable {
     ) async -> ClusterControllerRunTime.Reading {
         guard let argv = Self.controllerRunTimeArgv(site: site, jobID: jobID) else {
             return .unreadable(
-                reason: "the site profile declares no accounting command that can be run")
+                reason: Self.accountingCommand(site) == nil
+                    ? "the site profile's accounting command is not one executable that "
+                        + "can be run"
+                    : "the job's id is not a plain number")
         }
         let result = await shell.run(argv)
         return Self.parseControllerRunTime(
@@ -3297,9 +3395,10 @@ public struct ClusterProvisioningOperations: Sendable {
     ///   it, and it says nothing of the jobs before or after it.
     ///
     /// Nil where the site has no controller job, or the records name none.
-    /// "Seen" is the word: only this Mac's `cluster ensure` and `cluster
-    /// connect` see a job serving, so a job that served while neither was
-    /// run is counted.
+    /// "Seen" is the word: a job is seen serving only by this Mac's `cluster
+    /// ensure` or `cluster connect` run as far as the server, or by `cluster
+    /// controller adopt` of a job that serves, so a job that served while
+    /// none of them was run is counted.
     static func controllersNotSeenServingInARow(
         _ controllers: [ClusterControllerHistory], newest: ClusterControllerObservation,
         servingNow: Bool

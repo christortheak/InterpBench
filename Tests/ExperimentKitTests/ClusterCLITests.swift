@@ -2960,20 +2960,34 @@ struct ClusterCLIRunnerTests {
     /// scheduler's word says nothing of the job itself, so how long it ran
     /// decides. Under five minutes it was ended at startup: `ensure` submits
     /// nothing over it, as for a job that ended on its own, and the answer
-    /// says how long it ran.
+    /// says how long it ran. `ensure` records the run time with how the job
+    /// ended, and it is not asked for again: the job stays withheld where
+    /// the accounting fails later, and after the queue has forgotten it.
     @Test func ensureSubmitsNoControllerOverOneThatWasEndedFromOutsideAtStartup()
         async throws
     {
-        let harness = try makeHarness("ensure-controller-short-run")
+        let clock = MovableCLIClock()
+        let harness = try makeHarness("ensure-controller-short-run", clock: clock)
         await scriptHealthySite(harness, controllerState: "CANCELLED|None")
         await harness.shell.on("serverd.host", exit: 1)
         await harness.shell.on("&& sbatch ", exit: 0, lines: ["Submitted batch job 5151"])
-        await harness.shell.on("ElapsedRaw", exit: 0, lines: ["4242|40"])
+        // The accounting says who cancelled the job, after the word.
+        await harness.shell.on("ElapsedRaw", exit: 0, lines: ["4242|CANCELLED by 1000|40"])
         try seedControllerJob(harness)
         let reason = "controller job 4242 ended (CANCELLED) after running for 40 seconds "
             + "without having been seen serving; `cluster ensure` and `cluster connect` "
             + "submit no job to replace it, and a person starts the next one with "
             + "`cluster controller start`"
+
+        // A verb that only reports asks the accounting itself, and records
+        // nothing.
+        let first = await harness.runner.run(invocation(harness, .status))
+        #expect(first.exitCode == 70)
+        #expect(first.envelope.message.hasPrefix(reason))
+        #expect(first.envelope.controllerRunSeconds == 40)
+        #expect(
+            harness.operationStore.lastController(forSite: "test-cluster")?
+                .recordedRunSeconds == nil)
 
         let refused = await harness.runner.run(
             invocation(harness, .ensure, permissions: .allMutations))
@@ -3001,19 +3015,50 @@ struct ClusterCLIRunnerTests {
         // The accounting was asked about that job, and no other.
         let asked = await harness.shell.joinedCalls().filter { $0.contains("ElapsedRaw") }
         #expect(!asked.isEmpty)
-        #expect(asked.allSatisfy { $0.hasSuffix("sacct -n -X -P -j 4242 -o JobID,ElapsedRaw") })
+        #expect(
+            asked.allSatisfy {
+                $0.hasSuffix("sacct -n -X -P -j 4242 -o JobID,State,ElapsedRaw")
+            })
         let document = try #require(
             try JSONSerialization.jsonObject(
                 with: Data(try refused.envelope.jsonText().utf8)) as? [String: Any])
         #expect(document["controllerRunSeconds"] as? Int == 40)
         #expect(document["controllersNotSeenServingInARow"] as? Int == 1)
 
+        // `ensure` recorded how long the job ran, with how it ended.
+        let history = try #require(
+            harness.operationStore.lastController(forSite: "test-cluster"))
+        #expect(history.recordedRunSeconds == 40)
+        #expect(history.lastSeenEndState == "CANCELLED")
+        #expect(history.endFirstSeenAt == Date(timeIntervalSince1970: 1_000))
+
+        // A job's run time does not change once it has ended, so it is not
+        // asked for again. An accounting that fails from here on does not
+        // turn the job into one that a new job may follow, in any verb.
+        await harness.shell.on("ElapsedRaw", exit: 1)
+        for reading in [
+            invocation(harness, .status), invocation(harness, .plan),
+            invocation(harness, .diagnose), invocation(harness, .controllerStatus),
+            invocation(harness, .ensure, permissions: .allMutations),
+            invocation(harness, .connect),
+        ] {
+            let verb = reading.verb.displayName
+            let answer = await harness.runner.run(reading)
+            #expect(answer.exitCode == 70, "\(verb)")
+            #expect(answer.envelope.controllerRunSeconds == 40, "\(verb)")
+            #expect(answer.envelope.controllersNotSeenServingInARow == 1, "\(verb)")
+            #expect(
+                answer.envelope.advisoryDetails?.contains { $0.layer == "controller" } != true,
+                "\(verb)")
+        }
+        #expect(await harness.shell.callCount(containing: "ElapsedRaw") == asked.count)
+        #expect(await harness.shell.callCount(containing: "&& sbatch ") == 0)
+
         // `cluster status` and `cluster controller status` say the same of
         // the job, with how long it ran.
         let status = await harness.runner.run(invocation(harness, .status))
         #expect(status.exitCode == 70)
         #expect(status.envelope.message.hasPrefix(reason))
-        #expect(status.envelope.controllerRunSeconds == 40)
         #expect(
             status.envelope.layers?.first { $0.layer == "controller" }?.state
                 == "ended before serving (4242 CANCELLED)")
@@ -3022,42 +3067,68 @@ struct ClusterCLIRunnerTests {
         #expect(
             controller.envelope.message.hasPrefix(
                 "controller: ended before serving (4242 CANCELLED)"))
-        #expect(controller.envelope.controllerRunSeconds == 40)
-        #expect(controller.envelope.controllersNotSeenServingInARow == 1)
         #expect(controller.envelope.nextAction?.verb == "cluster controller logs")
 
-        // A job that was ended before it started to run says so.
-        await harness.shell.on("ElapsedRaw", exit: 0, lines: ["4242|0"])
-        let unstarted = await harness.runner.run(invocation(harness, .status))
-        #expect(
-            unstarted.envelope.message.hasPrefix(
-                "controller job 4242 ended (CANCELLED) before it started to run without "
-                    + "having been seen serving;"))
-        #expect(unstarted.envelope.controllerRunSeconds == 0)
-
-        // The repair is the same one: a person starts the next job.
+        // Some minutes later the queue has forgotten the job. It is still
+        // the job that was ended at startup.
+        clock.advance(by: 600)
         await harness.shell.on("squeue") { earlier in
             let submitted = earlier.contains { $0.contains("&& sbatch ") }
             return ClusterShellResult(
-                exitCode: 0, lines: [submitted ? "PENDING|Resources" : "CANCELLED|None"])
+                exitCode: 0, lines: submitted ? ["PENDING|Resources"] : [])
         }
+        let later = await harness.runner.run(
+            invocation(harness, .ensure, permissions: .allMutations))
+        #expect(later.exitCode == 70)
+        #expect(later.envelope.error?.code == "controllerEndedBeforeServing")
+        #expect(later.envelope.schedulerState == "CANCELLED")
+        #expect(later.envelope.controllerRunSeconds == 40)
+        #expect(await harness.shell.callCount(containing: "&& sbatch ") == 0)
+
+        // The repair is the same one: a person starts the next job. The
+        // verb submits because it was typed, and does not ask the
+        // accounting.
         let started = await harness.runner.run(invocation(harness, .controllerStart))
         #expect(started.envelope.schedulerJobID == "5151")
         #expect(
             started.envelope.message.hasSuffix(
                 "; it replaces controller job 4242, which ended before serving"))
         #expect(await harness.shell.callCount(containing: "&& sbatch ") == 1)
+        #expect(await harness.shell.callCount(containing: "ElapsedRaw") == asked.count)
+
+        // The accounting gives no second for a job that was ended within a
+        // second of starting, and none for one that was ended before it
+        // started to run. The figure does not say which, so the answer says
+        // both.
+        let unstarted = try makeHarness("ensure-controller-no-second")
+        await scriptHealthySite(unstarted, controllerState: "CANCELLED|None")
+        await unstarted.shell.on("serverd.host", exit: 1)
+        await unstarted.shell.on("ElapsedRaw", exit: 0, lines: ["4242|CANCELLED|0"])
+        try seedControllerJob(unstarted)
+        let noSecond = await unstarted.runner.run(invocation(unstarted, .status))
+        #expect(
+            noSecond.envelope.message.hasPrefix(
+                "controller job 4242 ended (CANCELLED) within a second of starting, or "
+                    + "before it started to run, without having been seen serving;"))
+        #expect(noSecond.envelope.controllerRunSeconds == 0)
     }
 
     /// The same job after a run of five minutes or more is left as the
     /// scheduler gave it, and a new job may follow it. So is one whose run
-    /// time the accounting did not give: an answer that was not given is not
-    /// taken for a short run, and the answer says that it was not read.
+    /// time the accounting could not give: an answer that was not given is
+    /// not taken for a short run, and the answer says that it was not read.
     @Test func aJobEndedFromOutsideAfterALongRunOrAnUnreadOneMayBeFollowed() async throws {
-        let cases: [(name: String, exit: Int32, lines: [String], seconds: Int?)] = [
-            ("long", 0, ["4242|300"], 300),
-            ("unread", 1, [], nil),
-            ("no-row", 0, ["Welcome to the cluster"], nil),
+        let cases: [(name: String, exit: Int32, lines: [String], seconds: Int?, why: String)] = [
+            ("long", 0, ["4242|CANCELLED by 1000|300"], 300, ""),
+            ("unread", 1, [], nil, "the accounting command exited 1"),
+            (
+                "two-rows", 0, ["4242|CANCELLED|40", "4242|CANCELLED|900"], nil,
+                "the accounting gave more than one row for the job, and they do not agree"
+            ),
+            (
+                "no-seconds", 0, ["4242|CANCELLED|"], nil,
+                "the accounting's row for the job gives no whole number of seconds"
+            ),
         ]
         for scripted in cases {
             let name = scripted.name
@@ -3084,19 +3155,20 @@ struct ClusterCLIRunnerTests {
             let sentence = status.envelope.advisories?.first {
                 $0.hasPrefix("controllerRunTimeUnread: ")
             }
+            #expect(
+                status.envelope.advisoryDetails?.contains {
+                    $0.code == "controllerRunTimeAwaited"
+                } != true, "\(name)")
             if scripted.seconds == nil {
                 #expect(unread?.layer == "controller", "\(name)")
                 #expect(unread?.severity == "warning", "\(name)")
                 #expect(
-                    unread?.message.hasPrefix(
-                        "controller job 4242 ended as CANCELLED and was never seen "
-                            + "serving, and how long it ran could not be read from the "
-                            + "site's accounting (") == true, "\(name)")
-                #expect(
-                    unread?.message.contains(
-                        scripted.exit == 0
-                            ? "the accounting gave no row for the job"
-                            : "the accounting command exited 1") == true, "\(name)")
+                    unread?.message
+                        == "controller job 4242 ended as CANCELLED and was never seen "
+                        + "serving, and how long it ran could not be read from the "
+                        + "site's accounting (\(scripted.why)). So it is not known "
+                        + "whether it was ended at startup, and it is read as a job that "
+                        + "a new one may follow", "\(name)")
                 #expect(
                     sentence == unread.map {
                         "controllerRunTimeUnread: \($0.message). \($0.repairAction ?? "")"
@@ -3113,10 +3185,260 @@ struct ClusterCLIRunnerTests {
             let ensured = await harness.runner.run(
                 invocation(harness, .ensure, permissions: .allMutations))
             #expect(ensured.envelope.error?.code != "controllerEndedBeforeServing", "\(name)")
+            #expect(ensured.exitCode == 12, "\(name)")
             #expect(ensured.envelope.schedulerJobID == "5151", "\(name)")
             #expect(
                 await harness.shell.callCount(containing: "&& sbatch ") == 1, "\(name)")
         }
+    }
+
+    /// A site's accounting can be minutes behind its queue. Where it does
+    /// not show yet that the job ended (it gives no row for the job, or a
+    /// row that still reads `PENDING` or `RUNNING`), its figure is not one
+    /// to judge by, and `ensure` neither submits a job nor fails: it waits,
+    /// and a repeat asks again. The wait has an end, which is the site's own
+    /// figure for how far its accounting can be behind, counted from when
+    /// an invocation first recorded the job as ended. After that the run
+    /// time is one that could not be read, and a new job may follow.
+    @Test func anAccountingThatIsBehindTheQueueIsWaitedForAndNotForEver() async throws {
+        let cases: [(name: String, lines: [String], why: String)] = [
+            ("no-row", ["Welcome to the cluster"], "the accounting gives no row for the job"),
+            ("running", ["4242|RUNNING|12"], "the accounting shows the job as RUNNING"),
+            ("pending", ["4242|PENDING|0"], "the accounting shows the job as PENDING"),
+        ]
+        for scripted in cases {
+            let name = scripted.name
+            let clock = MovableCLIClock()
+            let harness = try makeHarness("ensure-controller-awaited-\(name)", clock: clock)
+            await scriptHealthySite(harness, controllerState: "CANCELLED|None")
+            await harness.shell.on("serverd.host", exit: 1)
+            await harness.shell.on("&& sbatch ", exit: 0, lines: ["Submitted batch job 5151"])
+            await harness.shell.on("ElapsedRaw", exit: 0, lines: scripted.lines)
+            await harness.shell.on("squeue") { earlier in
+                let submitted = earlier.contains { $0.contains("&& sbatch ") }
+                return ClusterShellResult(
+                    exitCode: 0, lines: [submitted ? "PENDING|Resources" : "CANCELLED|None"])
+            }
+            try seedControllerJob(harness)
+            let wait = "controller job 4242 ended (CANCELLED) without having been seen "
+                + "serving, and the site's accounting does not show yet how long it ran "
+                + "(\(scripted.why)). How long it ran decides whether a new job may follow "
+                + "it, so none is submitted yet. This is a wait, not a failure: a repeat "
+                + "asks the accounting again, and `cluster controller start`, which a "
+                + "person types, starts a controller without waiting"
+            func sbatchCount() async -> Int {
+                await harness.shell.callCount(containing: "&& sbatch ")
+            }
+
+            // With every permission, and with none: a wait asks for no flag.
+            for permissions in [ClusterLifecyclePermissions.allMutations, []] {
+                let waiting = await harness.runner.run(
+                    invocation(harness, .ensure, permissions: permissions))
+                #expect(waiting.exitCode == 13, "\(name)")
+                #expect(
+                    waiting.envelope.state == ClusterLifecycleState.degraded.rawValue,
+                    "\(name)")
+                #expect(waiting.envelope.step == "controllerWait", "\(name)")
+                #expect(waiting.envelope.error == nil, "\(name)")
+                #expect(waiting.envelope.message.hasPrefix(wait), "\(name)")
+                #expect(waiting.envelope.schedulerJobID == "4242", "\(name)")
+                #expect(waiting.envelope.schedulerState == "CANCELLED", "\(name)")
+                #expect(waiting.envelope.controllerRunSeconds == nil, "\(name)")
+                #expect(waiting.envelope.changed == false, "\(name)")
+                let awaited = waiting.envelope.advisoryDetails?.first {
+                    $0.code == "controllerRunTimeAwaited"
+                }
+                #expect(awaited?.layer == "controller", "\(name)")
+                #expect(awaited?.message.contains("(\(scripted.why))") == true, "\(name)")
+                #expect(
+                    awaited?.repairAction
+                        == "Repeat the command: it asks the accounting again. "
+                        + "`steerlab-cli cluster controller start --site test-cluster`, "
+                        + "which a person types, starts a controller without waiting.",
+                    "\(name)")
+                #expect(
+                    waiting.envelope.advisoryDetails?.contains {
+                        $0.code == "controllerRunTimeUnread"
+                    } != true, "\(name)")
+                #expect(
+                    ClusterCLIRenderer.humanText(waiting.envelope)
+                        .contains("controllerRunTimeAwaited: controller job 4242"),
+                    "\(name)")
+            }
+            #expect(await sbatchCount() == 0, "\(name)")
+            // The first of them recorded the end, and the wait is counted
+            // from there.
+            #expect(
+                harness.operationStore.lastController(forSite: "test-cluster")?
+                    .endFirstSeenAt == Date(timeIntervalSince1970: 1_000), "\(name)")
+
+            // Half the site's grace later it is still a wait.
+            clock.advance(by: 300)
+            let still = await harness.runner.run(
+                invocation(harness, .ensure, permissions: .allMutations))
+            #expect(still.exitCode == 13, "\(name)")
+            #expect(still.envelope.step == "controllerWait", "\(name)")
+            // `connect`, and the reporting verbs that run the validation,
+            // answer the same wait. A plain `status` and a `plan` stand at
+            // the validation, which they do not run, and carry the advisory.
+            var refreshed = invocation(harness, .status)
+            refreshed.refresh = true
+            for reading in [
+                invocation(harness, .connect), refreshed, invocation(harness, .diagnose),
+            ] {
+                let answer = await harness.runner.run(reading)
+                let verb = "\(name) \(reading.verb.displayName)"
+                #expect(answer.exitCode == 13, "\(verb)")
+                #expect(answer.envelope.step == "controllerWait", "\(verb)")
+                #expect(answer.envelope.error == nil, "\(verb)")
+                #expect(answer.envelope.message.hasPrefix(wait), "\(verb)")
+            }
+            let planned = await harness.runner.run(
+                invocation(harness, .plan, permissions: .allMutations))
+            #expect(planned.envelope.step == "validate", "\(name)")
+            #expect(
+                planned.envelope.plan?.first { $0.step == "controllerWait" }?.reason == wait,
+                "\(name)")
+            #expect(
+                planned.envelope.plan?.contains { $0.step == "controllerStart" } != true,
+                "\(name)")
+            #expect(
+                planned.envelope.advisoryDetails?.contains {
+                    $0.code == "controllerRunTimeAwaited"
+                } == true, "\(name)")
+            #expect(await sbatchCount() == 0, "\(name)")
+            let reported = await harness.runner.run(invocation(harness, .status))
+            #expect(
+                reported.envelope.layers?.first { $0.layer == "controller" }?.state
+                    == "failed (4242 CANCELLED)", "\(name)")
+            #expect(
+                reported.envelope.advisoryDetails?.contains {
+                    $0.code == "controllerRunTimeAwaited"
+                } == true, "\(name)")
+
+            switch name {
+            case "running":
+                // The accounting catches up, and shows a run of seconds: the
+                // job was ended at startup, and nothing follows it.
+                await harness.shell.on(
+                    "ElapsedRaw", exit: 0, lines: ["4242|CANCELLED by 1000|40"])
+                let withheld = await harness.runner.run(
+                    invocation(harness, .ensure, permissions: .allMutations))
+                #expect(withheld.exitCode == 70)
+                #expect(withheld.envelope.error?.code == "controllerEndedBeforeServing")
+                #expect(withheld.envelope.controllerRunSeconds == 40)
+                #expect(await sbatchCount() == 0)
+            case "pending":
+                // A person who does not want to wait types the start, which
+                // does not ask the accounting.
+                let asked = await harness.shell.callCount(containing: "ElapsedRaw")
+                let started = await harness.runner.run(
+                    invocation(harness, .controllerStart))
+                #expect(started.envelope.schedulerJobID == "5151")
+                #expect(await sbatchCount() == 1)
+                #expect(await harness.shell.callCount(containing: "ElapsedRaw") == asked)
+            default:
+                // The grace passes, 600 seconds after the first record of
+                // the end, and the accounting still gives no row. The run
+                // time is one that could not be read: the answer says so,
+                // and a new job may follow.
+                clock.advance(by: 300)
+                let status = await harness.runner.run(invocation(harness, .status))
+                let unread = status.envelope.advisoryDetails?.first {
+                    $0.code == "controllerRunTimeUnread"
+                }
+                #expect(
+                    unread?.message.contains(
+                        "(the accounting gives no row for the job, 600 seconds after "
+                            + "these records first showed the job as ended)") == true)
+                #expect(
+                    status.envelope.advisoryDetails?.contains {
+                        $0.code == "controllerRunTimeAwaited"
+                    } != true)
+                let onward = await harness.runner.run(
+                    invocation(harness, .ensure, permissions: .allMutations))
+                #expect(onward.exitCode == 12)
+                #expect(onward.envelope.error == nil)
+                #expect(onward.envelope.schedulerJobID == "5151")
+                #expect(await sbatchCount() == 1)
+            }
+        }
+    }
+
+    /// `ensure` submits a controller, and something outside ends the job at
+    /// once. The accounting is behind the queue, as it is for a job that has
+    /// just ended. A repeat submits nothing while the accounting is waited
+    /// for, and nothing once it shows a run of seconds: a site that ends
+    /// every controller at startup gets one job, and not one more for each
+    /// repeat.
+    @Test func aJobThatIsEndedAtOnceAfterEnsureSubmitsItIsNotFollowedOnEachRepeat()
+        async throws
+    {
+        let clock = MovableCLIClock()
+        let harness = try makeHarness("ensure-controller-ended-at-once", clock: clock)
+        await scriptHealthySite(harness)
+        await harness.shell.on("serverd.host", exit: 1)
+        await harness.shell.on("&& sbatch ", exit: 0, lines: ["Submitted batch job 5151"])
+        // No controller before the submission, and the new job as cancelled
+        // from the first reading after it.
+        await harness.shell.on("squeue") { earlier in
+            let submitted = earlier.contains { $0.contains("&& sbatch ") }
+            return ClusterShellResult(
+                exitCode: 0, lines: submitted ? ["CANCELLED|None"] : [])
+        }
+        await harness.shell.on("ElapsedRaw", exit: 0, lines: [])
+        func ensure() async -> ClusterCLIOutcome {
+            await harness.runner.run(invocation(harness, .ensure, permissions: .allMutations))
+        }
+
+        let submitted = await ensure()
+        #expect(submitted.exitCode == 13)
+        #expect(submitted.envelope.state == ClusterLifecycleState.degraded.rawValue)
+        #expect(submitted.envelope.step == "controllerWait")
+        #expect(submitted.envelope.error == nil)
+        #expect(submitted.envelope.schedulerJobID == "5151")
+        #expect(submitted.envelope.changed)
+        #expect(
+            submitted.envelope.message.hasPrefix(
+                "controller job 5151 ended (CANCELLED) without having been seen serving, "
+                    + "and the site's accounting does not show yet how long it ran (the "
+                    + "accounting gives no row for the job)."))
+        #expect(await harness.shell.callCount(containing: "&& sbatch ") == 1)
+        let asked = await harness.shell.joinedCalls().filter { $0.contains("ElapsedRaw") }
+        #expect(!asked.isEmpty)
+        #expect(
+            asked.allSatisfy {
+                $0.hasSuffix("sacct -n -X -P -j 5151 -o JobID,State,ElapsedRaw")
+            })
+
+        for round in 1...2 {
+            clock.advance()
+            let again = await ensure()
+            #expect(again.exitCode == 13, "round \(round)")
+            #expect(again.envelope.step == "controllerWait", "round \(round)")
+            #expect(!again.envelope.changed, "round \(round)")
+            #expect(
+                await harness.shell.callCount(containing: "&& sbatch ") == 1,
+                "round \(round)")
+        }
+
+        // The accounting catches up: three seconds.
+        await harness.shell.on("ElapsedRaw", exit: 0, lines: ["5151|CANCELLED by 0|3"])
+        for round in 1...2 {
+            clock.advance()
+            let withheld = await ensure()
+            #expect(withheld.exitCode == 70, "round \(round)")
+            #expect(
+                withheld.envelope.error?.code == "controllerEndedBeforeServing",
+                "round \(round)")
+            #expect(
+                withheld.envelope.message.hasPrefix(
+                    "controller job 5151 ended (CANCELLED) after running for 3 seconds "
+                        + "without having been seen serving;"), "round \(round)")
+            #expect(withheld.envelope.controllerRunSeconds == 3, "round \(round)")
+            #expect(withheld.envelope.controllersNotSeenServingInARow == 1, "round \(round)")
+        }
+        #expect(await harness.shell.callCount(containing: "&& sbatch ") == 1)
     }
 
     /// Controller jobs in a row that this Mac's records never saw serving
@@ -3151,9 +3473,10 @@ struct ClusterCLIRunnerTests {
                         + "never seen serving.") == true, "\(verb)")
             #expect(
                 detail?.repairAction
-                    == "Before another controller is started, a person reads what the "
-                    + "last one wrote: `steerlab-cli cluster controller logs --site "
-                    + "test-cluster`.", "\(verb)")
+                    == "Before a controller is started again and again, a person reads "
+                    + "what the last ones wrote: `steerlab-cli cluster controller logs "
+                    + "--site test-cluster` reads the newest job these records name, and "
+                    + "`--job-id <id>` an earlier one.", "\(verb)")
             #expect(
                 answer.envelope.advisories?.filter {
                     $0.hasPrefix("controllersNotSeenServing: the last 2 controller jobs")
@@ -3624,6 +3947,15 @@ struct ClusterCLIRunnerTests {
             /// Whether `ensure` submits a job once the queue has forgotten
             /// this one.
             var isFollowed: Bool
+            /// What the site's accounting answers where `ensure` asks it how
+            /// long the job ran. The answer every row has unless it says
+            /// otherwise is a run of twelve seconds, over which `ensure`
+            /// would submit nothing: a row that is followed all the same is
+            /// one whose run time was not what decided.
+            var accounting = ["4242|CANCELLED by 1000|12"]
+            /// Whether `ensure` asks it: only of a job that something
+            /// outside ended, and that was not stopped from this Mac.
+            var asksTheAccounting = false
         }
         func shows(_ line: String) -> ClusterShellResult {
             ClusterShellResult(exitCode: 0, lines: [line])
@@ -3672,7 +4004,8 @@ struct ClusterCLIRunnerTests {
                 stoppedHere: false, endState: "TIMEOUT",
                 message: "controller job 4242 had already ended (TIMEOUT) before the "
                     + "stop; nothing was cancelled",
-                changed: false, reads: 1, isFollowed: true),
+                changed: false, reads: 1, isFollowed: true,
+                accounting: ["4242|TIMEOUT|86400"], asksTheAccounting: true),
             // Not in the queue before the stop: a job that has ended, or one
             // the queue does not show yet. The queue is read once more after
             // the stop, as for a queue that could not be read. Where it does
@@ -3695,10 +4028,13 @@ struct ClusterCLIRunnerTests {
                     + "that the stop ended it",
                 changed: false, reads: 2, isFollowed: false),
             // A queue that was late in showing the job shows, after the
-            // stop, what the stop did.
+            // stop, what the stop did. The answer says that the job was
+            // cancelled, and the records say that it was stopped from this
+            // Mac: `ensure` does not ask how long it ran, and does not hold
+            // a new job back over a job that a person stopped.
             Case(
                 name: "not shown, then cancelled", before: nothing,
-                after: shows("CANCELLED|None"), stoppedHere: false, endState: "CANCELLED",
+                after: shows("CANCELLED|None"), stoppedHere: true, endState: "CANCELLED",
                 message: cancelled + wasNotShown
                     + ", and it shows the job as CANCELLED after it",
                 reads: 2, isFollowed: true),
@@ -3750,11 +4086,21 @@ struct ClusterCLIRunnerTests {
                 name: "revoked", before: shows("REVOKED|None"), after: nothing,
                 stoppedHere: true, endState: nil, message: cancelled, reads: 1,
                 isFollowed: true),
+            // A job that was already ending was not ended by this stop:
+            // something else cancelled it. How long it ran decides what
+            // `ensure` makes of it.
             Case(
                 name: "ending, then cancelled", before: shows("COMPLETING|None"),
                 after: shows("CANCELLED|None"), stoppedHere: false, endState: "CANCELLED",
                 message: wasEnding() + "The queue shows the job as CANCELLED after the stop",
-                changed: false, reads: 2, isFollowed: true),
+                changed: false, reads: 2, isFollowed: false, asksTheAccounting: true),
+            Case(
+                name: "ending, then cancelled after two hours",
+                before: shows("COMPLETING|None"), after: shows("CANCELLED|None"),
+                stoppedHere: false, endState: "CANCELLED",
+                message: wasEnding() + "The queue shows the job as CANCELLED after the stop",
+                changed: false, reads: 2, isFollowed: true,
+                accounting: ["4242|CANCELLED by 1000|7200"], asksTheAccounting: true),
             Case(
                 name: "ending, and still ending", before: shows("COMPLETING|None"),
                 after: shows("COMPLETING|None"), stoppedHere: false, endState: nil,
@@ -3775,7 +4121,7 @@ struct ClusterCLIRunnerTests {
             // The queue could not be read before the stop.
             Case(
                 name: "unread, then cancelled", before: unread,
-                after: shows("CANCELLED|None"), stoppedHere: false, endState: "CANCELLED",
+                after: shows("CANCELLED|None"), stoppedHere: true, endState: "CANCELLED",
                 message: cancelled + wasUnread
                     + ", and it shows the job as CANCELLED after it",
                 reads: 2, isFollowed: true),
@@ -3797,7 +4143,8 @@ struct ClusterCLIRunnerTests {
                 message: "the queue could not be read before the stop, and it shows "
                     + "controller job 4242 as TIMEOUT after it; a job that a stop ends "
                     + "reads CANCELLED, so nothing was cancelled",
-                changed: false, reads: 2, isFollowed: true),
+                changed: false, reads: 2, isFollowed: true,
+                accounting: ["4242|TIMEOUT|86400"], asksTheAccounting: true),
             // Still there after the stop was sent: it was there to end.
             Case(
                 name: "unread, then running", before: unread, after: shows("RUNNING|None"),
@@ -3824,6 +4171,7 @@ struct ClusterCLIRunnerTests {
             await harness.shell.on("serverd.host", exit: 1)
             await harness.shell.on("scancel", exit: 0, lines: [])
             await harness.shell.on("&& sbatch ", exit: 0, lines: ["Submitted batch job 5151"])
+            await harness.shell.on("ElapsedRaw", exit: 0, lines: item.accounting)
             let before = item.before
             let after = item.after
             await harness.shell.on("squeue") { earlier in
@@ -3854,6 +4202,9 @@ struct ClusterCLIRunnerTests {
                 "\(item.name)")
             #expect(history.wasStoppedHere == item.stoppedHere, "\(item.name)")
             #expect(history.lastSeenEndState == item.endState, "\(item.name)")
+            // The stop does not ask how long the job ran.
+            #expect(
+                await harness.shell.callCount(containing: "ElapsedRaw") == 0, "\(item.name)")
 
             // Some minutes later the queue has forgotten the job.
             clock.advance(by: 600)
@@ -3877,6 +4228,9 @@ struct ClusterCLIRunnerTests {
             #expect(
                 await harness.shell.callCount(containing: "&& sbatch ")
                     == (item.isFollowed ? 1 : 0), "\(item.name)")
+            #expect(
+                (await harness.shell.callCount(containing: "ElapsedRaw") > 0)
+                    == item.asksTheAccounting, "\(item.name)")
         }
     }
 
@@ -4097,15 +4451,19 @@ struct ClusterCLIRunnerTests {
         await scriptHealthySite(harness, controllerState: "CANCELLED|None")
         await harness.shell.on("serverd.host", exit: 1)
         await harness.shell.on("&& sbatch ", exit: 0, lines: ["Submitted batch job 5151"])
+        // The job ran for two hours before it was cancelled.
+        await harness.shell.on("ElapsedRaw", exit: 0, lines: ["4242|CANCELLED by 1000|7200"])
         try seedControllerJob(harness)
 
         // Without the permission the invocation only looks, and records
-        // what it saw.
+        // what it saw: how the job ended, and how long it ran.
         let looked = await harness.runner.run(invocation(harness, .ensure))
         #expect(looked.exitCode == 11)
-        #expect(
-            harness.operationStore.lastController(forSite: "test-cluster")?.lastSeenEndState
-                == "CANCELLED")
+        let seen = try #require(harness.operationStore.lastController(forSite: "test-cluster"))
+        #expect(seen.lastSeenEndState == "CANCELLED")
+        #expect(seen.recordedRunSeconds == 7_200)
+        let asked = await harness.shell.callCount(containing: "ElapsedRaw")
+        #expect(asked > 0)
 
         clock.advance(by: 600)
         await harness.shell.on("squeue") { earlier in
@@ -4119,6 +4477,8 @@ struct ClusterCLIRunnerTests {
         #expect(onward.envelope.error == nil)
         #expect(onward.envelope.schedulerJobID == "5151")
         #expect(await harness.shell.callCount(containing: "&& sbatch ") == 1)
+        // The run time was on record, and was not asked for again.
+        #expect(await harness.shell.callCount(containing: "ElapsedRaw") == asked)
     }
 
     /// `ensure` records how a job ended only where the queue's word is an
@@ -6396,11 +6756,13 @@ struct ClusterCLIRunnerTests {
                 + "4242. These records do not say so. Once the store is writable, "
                 + "repeat `steerlab-cli cluster controller stop --site test-cluster "
                 + "--job-id 4242` while the queue still shows the job, which records "
-                + "how it ended. Where the queue no longer shows it, `cluster ensure` "
-                + "judges the job without this stop: a job that no invocation saw "
-                + "serving then reads, inside its time limit, as one that ended on its "
-                + "own, `ensure` submits none to replace it, and `cluster controller "
-                + "start`, which a person types, starts the next controller")
+                + "how it ended, and not that it was stopped from this Mac. `cluster "
+                + "ensure` then judges the job without this stop: a job that no "
+                + "invocation saw serving reads as one that ended before serving where "
+                + "it ran for less than five minutes, and where the queue no longer "
+                + "shows it, inside its time limit, and nothing is recorded of how it "
+                + "ended. `ensure` submits none to replace such a job, and `cluster "
+                + "controller start`, which a person types, starts the next controller")
         #expect(await stopping.shell.callCount(containing: "scancel") == 1)
         #expect(
             stopping.operationStore.lastController(forSite: "test-cluster")?.wasStoppedHere

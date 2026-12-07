@@ -394,7 +394,11 @@ the controller behind it.) `cluster plan`, `cluster status`, and `cluster
 diagnose` say the same of the controller, and `cluster controller status`
 answers `failed` for the job too. A job that was cancelled, timed out, or
 lost its node within five minutes of starting is read the same way (the
-site's accounting says how long it ran). Each of these answers also carries
+site's accounting says how long it ran). While the accounting does not show
+that job as ended yet, `ensure` and `connect` answer a wait instead
+(`degraded`, exit `13`, step `controllerWait`, advisory
+`controllerRunTimeAwaited`): repeat the command after a minute, and leave
+`cluster controller start` to the person. Each of these answers also carries
 `controllersNotSeenServingInARow`, and at two the advisory
 `controllersNotSeenServing`. A new job would most likely end the same
 way, so

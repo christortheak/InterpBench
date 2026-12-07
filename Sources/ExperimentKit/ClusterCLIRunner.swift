@@ -1368,12 +1368,14 @@ public struct ClusterCLIRunner: Sendable {
         let recorded = operationStore.lastController(forSite: site.id)
         // A job recorded seconds ago that the queue does not show yet is not
         // read as one that ended: this verb submits on what it reads.
+        // It submits because it was typed, whatever the job before it did,
+        // so the accounting is not asked how long that job ran.
         let (read, queueReason, _) = await operations.observeControllerAndReason(
             site: site.profile, configuration: configuration,
             recordedJobID: recorded?.jobID, history: recorded,
             daemonHostPresent: await operations.readDaemonHost(site: site.profile)
                 != nil,
-            now: now())
+            now: now(), askingTheAccounting: false)
         let existing = ClusterProvisioningOperations.leavingANewJobUnjudged(
             read, history: recorded, now: now())
         switch existing {
@@ -1471,7 +1473,8 @@ public struct ClusterCLIRunner: Sendable {
     /// record in light of it, and the queue's reason word for the job,
     /// where the queue showed the job and gave one.
     private func controllerObservation(
-        _ invocation: ClusterCLIInvocation, site: ClusterSiteRecord
+        _ invocation: ClusterCLIInvocation, site: ClusterSiteRecord,
+        askingTheAccounting: Bool = true
     ) async -> ControllerReading {
         let configuration = configuration(invocation, site: site)
         // What the records say of a job's life is said of the job they
@@ -1484,7 +1487,8 @@ public struct ClusterCLIRunner: Sendable {
         // not answered as one that ended.
         let (read, queueReason, runTime) = await operations.observeControllerAndReason(
             site: site.profile, configuration: configuration, recordedJobID: jobID,
-            history: history, daemonHostPresent: host != nil, now: now())
+            history: history, daemonHostPresent: host != nil, now: now(),
+            askingTheAccounting: askingTheAccounting)
         let controller = ClusterProvisioningOperations.leavingANewJobUnjudged(
             read, history: history, now: now())
         let daemonHost = site.profile.topology == .daemonInJob
@@ -2127,9 +2131,16 @@ public struct ClusterCLIRunner: Sendable {
         // The stop found a job that had ended or was already ending, or
         // none in the queue: it is not said to have changed anything.
         var foundNothingToEnd = false
+        // The stop was sent, the queue did not show the job (or could not be
+        // read) before it, and shows the job as cancelled after it: the stop
+        // is recorded as one from this Mac, as its answer says. Without the
+        // mark, `ensure` would ask how long the job ran, and would withhold
+        // the next controller over a job that a person stopped within
+        // minutes of its start.
+        var cancelledAfterTheStop = false
         // Nothing is promised of `ensure` where neither reading says how the
-        // job ended. It reads the queue itself, and a job the queue then
-        // shows as cancelled is one it replaces, where the caller permits it.
+        // job ended. It reads the queue itself, and judges the job by what
+        // it shows then.
         let ensureJudges = "`cluster ensure` judges the job by what the queue shows "
             + "of it at its next reading, and where it submits no job to replace this "
             + "one, its answer says why, and who starts the next controller"
@@ -2185,6 +2196,7 @@ public struct ClusterCLIRunner: Sendable {
             case .ended(let state) where state == Self.cancelledState:
                 endState = state
                 endReason = reasonAfter
+                cancelledAfterTheStop = true
                 outcome.message += "; \(why), and it shows the job as \(state) after it"
             case .ended(let state):
                 // A job that a stop ends reads `CANCELLED`. This one ended
@@ -2238,7 +2250,8 @@ public struct ClusterCLIRunner: Sendable {
             state: outcome.succeeded ? .ready : .failed,
             // A job that was stopped here did not fail: `ensure` may start
             // the next one, where the caller permits it.
-            controllerStoppedJobID: outcome.succeeded && wasThereToEnd ? jobID : nil,
+            controllerStoppedJobID: outcome.succeeded
+                && (wasThereToEnd || cancelledAfterTheStop) ? jobID : nil,
             // How the job had ended, where the queue showed that.
             controllerEndedJobID: endState == nil ? nil : jobID,
             controllerEndedState: endState,
@@ -2260,12 +2273,14 @@ public struct ClusterCLIRunner: Sendable {
                     + "\(outcome.message). These records do not say so. Once the store "
                     + "is writable, repeat `steerlab-cli cluster controller stop --site "
                     + "\(site.id) --job-id \(jobID)` while the queue still shows the "
-                    + "job, which records how it ended. Where the queue no longer shows "
-                    + "it, `cluster ensure` judges the job without this stop: a job "
-                    + "that no invocation saw serving then reads, inside its time "
-                    + "limit, as one that ended on its own, `ensure` submits none to "
-                    + "replace it, and `cluster controller start`, which a person "
-                    + "types, starts the next controller")
+                    + "job, which records how it ended, and not that it was stopped "
+                    + "from this Mac. `cluster ensure` then judges the job without "
+                    + "this stop: a job that no invocation saw serving reads as one "
+                    + "that ended before serving where it ran for less than five "
+                    + "minutes, and where the queue no longer shows it, inside its "
+                    + "time limit, and nothing is recorded of how it ended. `ensure` "
+                    + "submits none to replace such a job, and `cluster controller "
+                    + "start`, which a person types, starts the next controller")
         }
         var envelope = operationEnvelope(
             invocation, site: site, step: .controllerStart,
@@ -2385,7 +2400,11 @@ public struct ClusterCLIRunner: Sendable {
         _ invocation: ClusterCLIInvocation, site: ClusterSiteRecord
     ) async -> (host: String?, daemonHost: ClusterDaemonHostObservation) {
         guard site.profile.topology == .daemonInJob else { return ("localhost", .notApplicable) }
-        let daemonHost = await controllerObservation(invocation, site: site).daemonHost
+        // Only where the controller runs is read here, so the accounting is
+        // not asked how long an ended job ran.
+        let daemonHost = await controllerObservation(
+            invocation, site: site, askingTheAccounting: false
+        ).daemonHost
         if case .current(let host) = daemonHost { return (host, daemonHost) }
         return (nil, daemonHost)
     }

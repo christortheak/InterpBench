@@ -3463,13 +3463,17 @@ depends on what a repeat of that step costs.
   repeat, and where to look (the bootstrap job's log and status file on the
   site, or `cluster controller logs --site <id>`); then the command to
   repeat, what a repeat does, and what a repeat before the cause is
-  corrected does. For a bootstrap, and for a controller job that the
-  scheduler or a person ended (`CANCELLED`, say), that is one more job. For a
-  controller job that ended on its own, or that the queue does not show, a
-  repeat submits nothing ("A controller job that ended before serving",
-  below). The repair for that job says so, says that starting the next
-  controller is a person's decision and that an agent stops and shows the
-  person the answer, and names `cluster controller start --site <id>`.
+  corrected does. For a bootstrap, that is one more job. So it is for a
+  controller job that the scheduler or a person ended (`CANCELLED`, say)
+  where the site's accounting could not say how long the job ran, and the
+  repair says that it could not. For a controller job that ended on its own,
+  that the queue does not show, or that was ended from outside after a run
+  of seconds, a repeat submits nothing ("A controller job that ended before
+  serving", below). The repair for that job says so, says that starting the
+  next controller is a person's decision and that an agent stops and shows
+  the person the answer, and names `cluster controller start --site <id>`.
+  (Where the accounting does not show the job yet, the answer is not this
+  failure but a wait: "The accounting behind the queue", below.)
 
 Before either failure the site is read a second time, after a pause of at
 most three seconds. The view of a site can be late: a queue may not show yet
@@ -3648,12 +3652,21 @@ another.
     cancels it, an account limit, a node that fails each job it is given),
     and a new job would most likely be ended the same way. The run time is
     read from the site's accounting, for that job alone, with the accounting
-    command the site profile declares: `sacct -n -X -P -j <job> -o
-    JobID,ElapsedRaw`. A job that ran for five minutes or more is left as the
-    scheduler gave it, and a new job may follow it. So is one whose run time
-    could not be read (the accounting does not answer, or gives no row for
-    the job): an answer that was not given is not taken for a short run, and
-    the advisory `controllerRunTimeUnread` says that it was not read.
+    command the site profile declares (`sacct` where it declares none; a
+    command that is not one executable name or path is not run): `sacct -n
+    -X -P -j <job> -o JobID,State,ElapsedRaw`. Only the job's own row is
+    read, and only where its state is an end. A job that ran for five
+    minutes or more is left as the scheduler gave it, and a new job may
+    follow it. So is one whose run time could not be read (the command
+    fails, the row gives no whole number of seconds, or the rows for the job
+    do not agree): an answer that was not given is not taken for a short
+    run, and the advisory `controllerRunTimeUnread` says that it was not
+    read. An accounting that does not show the job as ended yet is neither:
+    see "The accounting behind the queue", below. `ensure` and `connect`
+    record the run time they read, with how the job ended, so it is asked
+    for once: a later invocation reads it from the record, and an
+    accounting that fails later does not undo it. `cluster controller
+    start` and the tunnel verbs do not ask the accounting.
 - **The answer.** `failed`, 70, with `error.code`
   `controllerEndedBeforeServing`, no `retryAfterSeconds`, and no
   `nextAction`, with `--allow-controller-start` or without it. It does not
@@ -3670,10 +3683,43 @@ another.
   serving, and too little time has passed for it to have run to its time
   limit; …". Where how long the job ran is what decided, the message says it:
   "controller job 5151 ended (CANCELLED) after running for 40 seconds without
-  having been seen serving; …", or "… ended (CANCELLED) before it started to
-  run without …" for a job that was ended while it was still queued, and the
-  answer carries the run time as `controllerRunSeconds`. The operation record
-  keeps the code and the repair, and records the step as skipped.
+  having been seen serving; …", or "… ended (CANCELLED) within a second of
+  starting, or before it started to run, without …" for a job to which the
+  accounting gives no second (it does not say which of the two it was), and
+  the answer carries the run time as `controllerRunSeconds`. The operation
+  record keeps the code and the repair, and records the step as skipped.
+- **The accounting behind the queue** (after 0.9.25). A site's accounting
+  can be minutes behind its queue, and it usually is for a job that has just
+  ended: it gives no row for the job yet, or a row that still reads
+  `PENDING` or `RUNNING`. Such a figure is not one to judge by (a pending
+  row gives zero seconds for a job that ran). `ensure` and `connect` then
+  neither submit a job nor fail. The answer is a wait: `degraded`, 13, at
+  the step `controllerWait`, with no `error`, with `retryAfterSeconds`, and
+  with the advisory `controllerRunTimeAwaited`. It asks for no permission
+  flag, and a repeat asks the accounting again. The message is "controller
+  job 5151 ended (CANCELLED) without having been seen serving, and the
+  site's accounting does not show yet how long it ran (the accounting gives
+  no row for the job). How long it ran decides whether a new job may follow
+  it, so none is submitted yet. This is a wait, not a failure: a repeat asks
+  the accounting again, and `cluster controller start`, which a person
+  types, starts a controller without waiting". `cluster diagnose` and
+  `cluster status --refresh` answer the same wait. `cluster plan` and a
+  plain `cluster status` stand at the validation they do not run, list the
+  `controllerWait` step, and carry the advisory. `cluster controller status`
+  answers for the job as the queue shows it (`failed`, 70), with the
+  advisory.
+
+  The wait has an end: the site profile's
+  `scheduler.slurm.accountingVisibilityGraceSeconds` (600 where the profile
+  does not say), counted from the first `ensure`, `connect`, or `controller
+  stop` on this Mac that recorded the job as ended. After that the run time
+  is one that could not be read: the advisory is `controllerRunTimeUnread`,
+  its reason ends ", 600 seconds after these records first showed the job as
+  ended", and a new job may follow. A profile whose grace is zero is not
+  waited for. So on a site that ends every controller at startup, a caller
+  that repeats `ensure --allow-controller-start` gets no new job while the
+  accounting is behind, none once it shows the short run, and, where the
+  accounting never shows the job at all, at most one new job per grace.
 - **A step that comes before the controller is answered first.** `ensure`
   takes the steps in order, and a push or a bootstrap may be the correction,
   so this answer is given once those steps are done. Where a push or a
@@ -3743,7 +3789,9 @@ another.
     time limit (`TIMEOUT`, `DEADLINE`), cancelled (`CANCELLED`), preempted
     (`PREEMPTED`), or on a node that failed (`NODE_FAIL`, `BOOT_FAIL`), after
     a run of five minutes or more, or after a run whose length the site's
-    accounting did not give (the fourth case of *Which job*, above).
+    accounting could not give, or still did not show once its grace had
+    passed (the fourth case of *Which job*, and "The accounting behind the
+    queue", above).
     Where the queue has forgotten such a job and none of those three saw
     how it ended, it reads as the third case of *Which job*, above;
   - one that `cluster controller stop` ended from this Mac ("What a stop
@@ -3755,29 +3803,47 @@ another.
 
   Two kinds of job are therefore still followed by a new job on each repeat
   that passes the flag: one that something outside it ends at startup, every
-  time, on a site whose accounting cannot be read (each answer then carries
-  the advisory `controllerRunTimeUnread`), and one that serves, is seen
-  serving, and then ends, every time. A site whose controller time limit is
-  short also gets at most one new job per limit from a caller that repeats
-  for that long over a job nobody saw end. The count of jobs in a row that
-  were never seen serving (below) is said in every case.
+  time, on a site whose accounting command fails or gives an answer that
+  cannot be read (each answer then carries the advisory
+  `controllerRunTimeUnread`), and one that serves, is seen serving, and then
+  ends, every time. Where the accounting answers and never shows the job,
+  the first kind gets at most one new job per accounting grace. A site whose
+  controller time limit is short also gets at most one new job per limit
+  from a caller that repeats for that long over a job nobody saw end. The
+  count of jobs in a row that were never seen serving (below) is said in
+  every case.
+
+  One kind of job that is not at fault is held back. A controller that was
+  preempted, that lost its node, or that someone cancelled on the site,
+  within five minutes of starting or while it was still queued, reads as one
+  that was ended at startup, though the cause may never recur. An unattended
+  `ensure` stops there, with this failure, until a person starts a
+  controller with `cluster controller start`. Five minutes is about what the
+  server needs to start and answer, and nothing shorter tells a job that was
+  unlucky from one that a site rule ends every time.
 - **Jobs in a row that were never seen serving** (after 0.9.25). Every
   answer that reads the controller (`ensure`, `connect`, `plan`, `status`,
   `diagnose`, and `controller status`) carries
   `controllersNotSeenServingInARow`: how many of the site's controller jobs
   in a row, the newest first, this Mac's records never saw serving. The
-  newest job is not counted while it is queued or running, a job that was
-  seen serving ends the row, a job that `controller stop` ended from this Mac
-  is passed over, and a job that a record written before 0.9.25 first named
-  ends the row too. At two or more the answer carries the advisory
+  newest job is not counted while it is queued or running, while the queue
+  shows it under a word that is not an end (`SUSPENDED`, say), or while the
+  queue cannot be read. A job that was seen serving ends the row, a job that
+  `controller stop` ended from this Mac is passed over, and a job that a
+  record written before 0.9.25 first named ends the row too. The count
+  looks at the last 20 controller jobs the records name, so it does not
+  exceed 20. At two or more the answer carries the advisory
   `controllersNotSeenServing` (in `advisories` as a sentence, and in
   `advisoryDetails` under the layer `controller`), whose repair is to read
-  what the last job wrote with `cluster controller logs` before another is
-  started. The count stops nothing, and changes no exit code. Only `ensure`
-  and `connect` run on this Mac see a job serving, so a job that served
-  while neither was run is counted. The field is omitted where the site has
-  no controller job, where the records name none, and for `controller
-  status --job-id` of a job other than the one the records name last.
+  what the last jobs wrote before a controller is started again and again:
+  `cluster controller logs` for the newest job the records name, and with
+  `--job-id` for an earlier one. The count stops nothing, and changes no
+  exit code. A job is seen serving only by `ensure` or `connect` run on this
+  Mac as far as the server, or by `controller adopt` of a job that serves,
+  so a job that served while none of them was run is counted, and the
+  advisory says so. The field is omitted where the site has no controller
+  job, where the records name none, and for `controller status --job-id` of
+  a job other than the one the records name last.
 - **What a stop records.** `cluster controller stop` reads the queue before
   it runs `scancel`, because `scancel` exits with zero for a job that has
   already ended. A job the queue shows as queued, running, suspended, or
@@ -3806,16 +3872,21 @@ another.
   cancelled", carries `changed: false`, and records no stop. The queue is
   read once more after the stop, and an end state it shows then is recorded
   and carried as `schedulerState` ("The queue shows the job as FAILED after
-  the stop"). Where the queue could not be read before the stop, or did not
-  show the job, it is read once more after it. A job it then shows as
-  `CANCELLED` is answered "cancelled controller job 5151; the queue could
-  not be read before the stop, and it shows the job as CANCELLED after it"
-  (or "the queue did not show the job before the stop, and …"). A job it shows under
-  another end word was not ended by the stop, because a job that a stop ends
-  reads `CANCELLED`: the answer is "the queue could not be read before the
-  stop, and it shows controller job 5151 as FAILED after it; a job that a
-  stop ends reads CANCELLED, so nothing was cancelled", with `changed:
-  false`. In both, the end state is recorded, and no stop is. A job the
+  the stop"). One it then shows as `CANCELLED` was cancelled by something
+  other than this stop, so `ensure` judges it by how long it ran (the fourth
+  case of *Which job*, above). Where the queue could not be read before the
+  stop, or did not show the job, it is read once more after it. A job it
+  then shows as `CANCELLED` is answered "cancelled controller job 5151; the
+  queue could not be read before the stop, and it shows the job as CANCELLED
+  after it" (or "the queue did not show the job before the stop, and …").
+  The stop is recorded for it, with the end state (after 0.9.25; 0.9.25
+  recorded the end state alone), so `ensure` does not ask how long the job
+  ran, and may start the next one. A job it shows under another end word
+  was not ended by the stop, because a job that a stop ends reads
+  `CANCELLED`: the answer is "the queue could not be read before the stop,
+  and it shows controller job 5151 as FAILED after it; a job that a stop
+  ends reads CANCELLED, so nothing was cancelled", with `changed: false`.
+  The end state is recorded for it, and no stop is. A job the
   queue shows still queued or running after a first reading that could not
   be read, or that did not show it, was there to end, and the stop is
   recorded. Where the second reading says none of these, the answer says
@@ -3830,17 +3901,19 @@ another.
   queue did not show controller job 5151 before the stop, and it shows the
   job as COMPLETING after it, which does not say how the job ended; these
   records do not say that the stop ended it". `ensure` then judges such a
-  job by what the queue shows of it at its next reading: one the queue shows as cancelled is started again
-  as before, and one it shows as ended on its own, or no longer shows, is
-  answered as above where the job was never seen serving. (Before 0.9.25
+  job by what the queue shows of it at its next reading: one the queue shows
+  as cancelled is judged by how long it ran, as any job that something
+  outside ended, and one it shows as ended on its own, or no longer shows,
+  is answered as above where the job was never seen serving. (Before 0.9.25
   every stop whose `scancel` exited with zero answered "cancelled controller
   job N" with `changed: true`.)
 - **What the records do not know.** Only the command line on this Mac writes
   them, and only `ensure`, `connect`, and `controller adopt` see a server
   answer. These jobs read as never seen serving, and where the queue shows
-  one of them ended on its own, or forgets it before its time limit has
-  passed since it was recorded, the answer is this failure until `cluster
-  controller start` starts the next one:
+  one of them ended on its own, or ended from outside after a run of less
+  than five minutes, or forgets it before its time limit has passed since it
+  was recorded, the answer is this failure until `cluster controller start`
+  starts the next one:
   - a job that served while no `ensure` or `connect` ran here (one that only
     the Mac app connected to, say);
   - a job that `ensure` only ever took as far as `--target
@@ -4062,9 +4135,11 @@ records never saw serving, and at two or more the advisory
 recorded job ran, in seconds, as the site's accounting gives it. It is read,
 and carried, for one kind of job only: one that was never seen serving, that
 was not stopped from this Mac, and that something outside it ended. Where
-the accounting could not be read the field is omitted and the advisory
-`controllerRunTimeUnread` says so. Both are described in §3.9.1 ("A
-controller job that ended before serving").
+the accounting does not show the job as ended yet the field is omitted and
+the advisory `controllerRunTimeAwaited` says so, and where its answer could
+not be read the field is omitted and the advisory `controllerRunTimeUnread`
+says so. Both are described in §3.9.1 ("A controller job that ended before
+serving").
 
 `environmentFile` (from `bootstrap plan`, `bootstrap apply`, `bootstrap
 status`, `status`, `diagnose`, `plan`, and `ensure`) is the environment file

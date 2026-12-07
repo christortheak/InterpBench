@@ -426,6 +426,16 @@ public actor ClusterLifecycleCoordinator {
             .notApplicable:
             break
         }
+        // How long that job ran, where the accounting said. A job's run
+        // time does not change once it has ended, so the record keeps it
+        // with the end word, and a later invocation does not ask again.
+        if let runTime = observed.controllerRunTime, let seconds = runTime.seconds,
+            ClusterProvisioningOperations.endStates.contains(runTime.endState)
+        {
+            record.controllerEndedJobID = runTime.jobID
+            record.controllerEndedState = runTime.endState
+            record.controllerEndedRunSeconds = seconds
+        }
         record.lastDaemonHost = observed.daemonHost.host
         record.lastServerBuild = observed.serverHTTP.serverBuild
         record.localPort = observed.tunnel.localPort
@@ -782,9 +792,22 @@ public actor ClusterLifecycleCoordinator {
         } else if step == .controllerStart {
             let jobID = record.controllerJobID
             job = jobID.map { "controller job \($0)" }
+            // Something outside ended the job. Had the site's accounting
+            // said that it ran for moments, the step would be withheld
+            // (above), and had it not shown the job yet, the plan would be
+            // a wait. So a repeat submits another job, and where that is
+            // because the accounting's answer could not be read, the repair
+            // says so.
+            var unread = ""
+            if let runTime = observed.controllerRunTime, runTime.jobID == jobID,
+                case .unreadable = runTime.reading
+            {
+                unread = ". How long the job ran could not be read from the site's "
+                    + "accounting, so it is not known whether it was ended at startup"
+            }
             whereToLook = "submits another controller job: `steerlab-cli cluster "
                 + "controller logs --site \(site.id)` shows what "
-                + (job ?? "the controller job") + " wrote"
+                + (job ?? "the controller job") + " wrote" + unread
             afterARepeat = "A repeat before the cause is corrected submits another "
                 + "controller job, which leaves the queue as this one did."
         } else if let jobID = record.bootstrapJobID {

@@ -3197,9 +3197,12 @@ struct ClusterProvisioningOperationsTests {
             #expect(read(.seconds(seconds)) == cancelled, "\(seconds)")
             #expect(read(.seconds(seconds), .absent) == .absent, "\(seconds)")
         }
-        // An answer that was not given is not taken for a short run.
+        // An answer that was not given is not taken for a short run. Nor is
+        // one that is waited for: the planner makes the wait of that.
         #expect(read(.unreadable(reason: "the accounting command exited 1")) == cancelled)
         #expect(read(.unreadable(reason: "no row"), .absent) == .absent)
+        #expect(read(.awaited(reason: "no row")) == cancelled)
+        #expect(read(.awaited(reason: "no row"), .absent) == .absent)
     }
 
     /// The accounting is asked for the job's own row and no step's, by the
@@ -3207,25 +3210,32 @@ struct ClusterProvisioningOperationsTests {
     @Test func theRunTimeIsAskedOfTheSitesAccountingForTheJobAlone() {
         typealias Operations = ClusterProvisioningOperations
         let argv = Operations.controllerRunTimeArgv(site: site(), jobID: "4242")
-        #expect(
-            argv?.last == "sacct -n -X -P -j 4242 -o JobID,ElapsedRaw")
+        #expect(argv?.last == "sacct -n -X -P -j 4242 -o JobID,State,ElapsedRaw")
         #expect(argv?.contains("login.test") == true)
-        // The site's own name for the command is the one that is run.
-        var renamed = site()
-        guard case .slurm(var slurm) = renamed.scheduler else {
-            Issue.record("the test site is a Slurm site")
-            return
+        func asked(_ command: String) -> String? {
+            var renamed = site()
+            guard case .slurm(var slurm) = renamed.scheduler else { return nil }
+            slurm.commands.accounting = command
+            renamed.scheduler = .slurm(slurm)
+            return Operations.controllerRunTimeArgv(site: renamed, jobID: "4242")?.last
         }
-        slurm.commands.accounting = "sacct-wrap"
-        renamed.scheduler = .slurm(slurm)
-        #expect(
-            Operations.controllerRunTimeArgv(site: renamed, jobID: "4242")?.last?
-                .hasPrefix("sacct-wrap -n ") == true)
-        // A command that is more than one executable name is not run, and a
-        // job id that is not a number is not asked about.
-        slurm.commands.accounting = "sacct; rm -rf x"
-        renamed.scheduler = .slurm(slurm)
-        #expect(Operations.controllerRunTimeArgv(site: renamed, jobID: "4242") == nil)
+        // The site's own name for the command is the one that is run, and a
+        // path is a name.
+        #expect(asked("sacct-wrap") == "sacct-wrap -n -X -P -j 4242 -o JobID,State,ElapsedRaw")
+        #expect(asked("/opt/slurm/bin/sacct")?.hasPrefix("/opt/slurm/bin/sacct -n ") == true)
+        // A profile that leaves the command empty gets the built-in name.
+        #expect(asked("")?.hasPrefix("sacct -n ") == true)
+        #expect(asked("  ")?.hasPrefix("sacct -n ") == true)
+        // A command that is more than one executable name is not run. Nor is
+        // one that begins with `-`, which `ssh` on this Mac would read as an
+        // option of its own, or one that names a folder.
+        for notOne in [
+            "sacct; rm -rf x", "sacct -D", "-sacct", "--help", "$(sacct)", "sacct\nls", ".",
+            "bin/..",
+        ] {
+            #expect(asked(notOne) == nil, "\(notOne)")
+        }
+        // A job id that is not a number is not asked about.
         for notANumber in ["", "42 ; ls", "4242_1", "4242.batch", "-1", "٤٢"] {
             #expect(
                 Operations.controllerRunTimeArgv(site: site(), jobID: notANumber) == nil,
@@ -3233,37 +3243,143 @@ struct ClusterProvisioningOperationsTests {
         }
     }
 
-    /// Only a row that names the job and gives a whole number of seconds is
-    /// read. No such row, rows that disagree, and a command that failed are
-    /// each an answer that could not be read.
+    /// Only a row that names the job is read, and only a row whose state is
+    /// an end gives a run time. No row, and a row that does not show the job
+    /// as ended, are an accounting that is behind the queue. Rows that do
+    /// not agree, a row with no whole number of seconds, and a command that
+    /// failed are each an answer that could not be read.
     @Test func theAccountingsAnswerIsReadOnlyFromTheJobsOwnRow() {
         typealias Operations = ClusterProvisioningOperations
-        func read(_ lines: [String], exit: Int32 = 0) -> ClusterControllerRunTime.Reading {
+        typealias Reading = ClusterControllerRunTime.Reading
+        func read(_ lines: [String], exit: Int32 = 0) -> Reading {
             Operations.parseControllerRunTime(exitCode: exit, lines: lines, jobID: "4242")
         }
-        #expect(read(["4242|40"]) == .seconds(40))
-        #expect(read(["4242|0"]) == .seconds(0))
-        #expect(read([" 4242 | 3600 "]) == .seconds(3_600))
+        #expect(read(["4242|CANCELLED|40"]) == .seconds(40))
+        #expect(read(["4242|TIMEOUT|86400"]) == .seconds(86_400))
+        #expect(read(["4242|NODE_FAIL|0"]) == .seconds(0))
+        #expect(read([" 4242 | PREEMPTED | 3600 "]) == .seconds(3_600))
+        // The accounting says who cancelled a job, after the word.
+        #expect(read(["4242|CANCELLED by 1000|40"]) == .seconds(40))
+        #expect(read(["4242|cancelled by 1000|40"]) == .seconds(40))
         // What a login script prints, another job's row, and a step's row are
         // passed over.
         #expect(
-            read(["Welcome to the cluster", "4241|7", "4242.batch|39", "4242|40", ""])
-                == .seconds(40))
-        // The same time twice is one answer.
-        #expect(read(["4242|40", "4242|40"]) == .seconds(40))
-        func unreadable(_ reading: ClusterControllerRunTime.Reading) -> String? {
+            read([
+                "Welcome to the cluster", "4241|FAILED|7", "4242.batch|CANCELLED|39",
+                "4242|CANCELLED|40", "",
+            ]) == .seconds(40))
+        // The same row twice is one answer.
+        #expect(read(["4242|CANCELLED|40", "4242|CANCELLED by 1000|40"]) == .seconds(40))
+
+        // Behind the queue: no row for the job. An array task's row, a
+        // heterogeneous job's, and a step's are not the job's own row, and
+        // neither is a row with fewer fields, or more.
+        let noRow = Reading.awaited(reason: "the accounting gives no row for the job")
+        #expect(read([]) == noRow)
+        #expect(read(["Welcome to the cluster"]) == noRow)
+        #expect(
+            read(["4242_1|CANCELLED|40", "4242+0|CANCELLED|40", "4242.0|CANCELLED|40"])
+                == noRow)
+        #expect(read(["4242|40", "4242|CANCELLED|40|x", "4242"]) == noRow)
+        // Behind the queue: a row that does not show the job as ended. A
+        // pending row gives zero for a job that ran, and a running one a
+        // figure that still grows, so neither is read as the run time.
+        for state in ["PENDING", "RUNNING", "COMPLETING", "REQUEUED", "SUSPENDED"] {
+            #expect(
+                read(["4242|\(state)|12"])
+                    == .awaited(reason: "the accounting shows the job as \(state)"),
+                "\(state)")
+        }
+        #expect(
+            read(["4242||12"])
+                == .awaited(reason: "the accounting's row for the job gives no state"))
+
+        // An answer that could not be read.
+        func unreadable(_ reading: Reading) -> String? {
             if case .unreadable(let reason) = reading { return reason }
             return nil
         }
-        #expect(unreadable(read([])) == "the accounting gave no row for the job")
+        for notSeconds in ["", "soon", "-5", "4.5", "00:00:40"] {
+            #expect(
+                unreadable(read(["4242|CANCELLED|\(notSeconds)"]))
+                    == "the accounting's row for the job gives no whole number of seconds",
+                "\(notSeconds)")
+        }
+        let disagree = "the accounting gave more than one row for the job, and they do "
+            + "not agree"
+        #expect(unreadable(read(["4242|CANCELLED|40", "4242|CANCELLED|41"])) == disagree)
+        #expect(unreadable(read(["4242|CANCELLED|40", "4242|RUNNING|41"])) == disagree)
+        #expect(unreadable(read(["4242|CANCELLED|40", "4242|CANCELLED|"])) == disagree)
+        #expect(unreadable(read(["4242|PENDING|0", "4242|RUNNING|4"])) == disagree)
         #expect(
-            unreadable(read(["4242|", "4242|soon", "4242|-5", "4242|40|x", "4242"]))
-                == "the accounting gave no row for the job")
-        #expect(
-            unreadable(read(["4242|40", "4242|41"]))
-                == "the accounting gave more than one run time for the job")
-        #expect(
-            unreadable(read(["4242|40"], exit: 1)) == "the accounting command exited 1")
+            unreadable(read(["4242|CANCELLED|40"], exit: 1))
+                == "the accounting command exited 1")
+    }
+
+    /// An accounting that is behind the queue is waited for, for as long as
+    /// the site says its accounting can be behind, counted from when an
+    /// invocation first recorded the job as ended. After that the answer is
+    /// one that could not be read. Every other reading is left as it was.
+    @Test func anAccountingThatIsBehindIsWaitedForOnlyForTheSitesGrace() {
+        typealias Operations = ClusterProvisioningOperations
+        typealias Reading = ClusterControllerRunTime.Reading
+        let now = Date(timeIntervalSince1970: 10_000)
+        let behind = Reading.awaited(reason: "the accounting gives no row for the job")
+        func settled(
+            _ reading: Reading, seenEndedAgo: TimeInterval?, grace: TimeInterval = 600
+        ) -> Reading {
+            Operations.settled(
+                reading, endFirstSeenAt: seenEndedAgo.map { now.addingTimeInterval(-$0) },
+                grace: grace, now: now)
+        }
+        // No invocation has recorded the end yet: the wait starts now.
+        #expect(settled(behind, seenEndedAgo: nil) == behind)
+        for ago: TimeInterval in [0, 1, 599] {
+            #expect(settled(behind, seenEndedAgo: ago) == behind, "\(ago)")
+        }
+        // A record dated after now (a clock that was set back) is not a
+        // wait that has passed.
+        #expect(settled(behind, seenEndedAgo: -30) == behind)
+        for ago in [600, 86_400] {
+            #expect(
+                settled(behind, seenEndedAgo: TimeInterval(ago))
+                    == .unreadable(
+                        reason: "the accounting gives no row for the job, \(ago) seconds "
+                            + "after these records first showed the job as ended"),
+                "\(ago)")
+        }
+        // A site that gives its accounting no grace is not waited for.
+        for ago: TimeInterval? in [nil, 0, 30] {
+            #expect(
+                settled(behind, seenEndedAgo: ago, grace: 0)
+                    == .unreadable(
+                        reason: "the accounting gives no row for the job, and the site "
+                            + "profile gives its accounting no time to be behind the "
+                            + "queue"))
+        }
+        // What was read, and what could not be, are left as they were.
+        for reading: Reading in [
+            .seconds(40), .seconds(0),
+            .unreadable(reason: "the accounting command exited 1"),
+        ] {
+            #expect(settled(reading, seenEndedAgo: 86_400) == reading)
+            #expect(settled(reading, seenEndedAgo: nil, grace: 0) == reading)
+        }
+
+        // The grace is the site's own figure, and none where the figure is
+        // below zero.
+        #expect(Operations.accountingGrace(site()) == 600)
+        var changed = site()
+        guard case .slurm(var slurm) = changed.scheduler else {
+            Issue.record("the test site is a Slurm site")
+            return
+        }
+        slurm.accountingVisibilityGraceSeconds = 90
+        changed.scheduler = .slurm(slurm)
+        #expect(Operations.accountingGrace(changed) == 90)
+        slurm.accountingVisibilityGraceSeconds = -5
+        changed.scheduler = .slurm(slurm)
+        #expect(Operations.accountingGrace(changed) == 0)
     }
 
     /// The operation reads the queue, and asks the accounting only where the
@@ -3273,7 +3389,8 @@ struct ClusterProvisioningOperationsTests {
         let young = ClusterControllerHistory(
             jobID: "4242", recordedAt: now.addingTimeInterval(-3_600))
         func observe(
-            _ answers: [ClusterShellResult], history: ClusterControllerHistory? = young
+            _ answers: [ClusterShellResult], history: ClusterControllerHistory? = young,
+            asking: Bool = true
         ) async -> (
             controller: ClusterControllerObservation, runTime: ClusterControllerRunTime?,
             calls: [[String]]
@@ -3283,28 +3400,37 @@ struct ClusterProvisioningOperationsTests {
                 shell: shell, secrets: RecordingSecretStore())
             let read = await operations.observeControllerAndReason(
                 site: site(), configuration: configuration(), recordedJobID: "4242",
-                history: history, daemonHostPresent: false, now: now)
+                history: history, daemonHostPresent: false, now: now,
+                askingTheAccounting: asking)
             return (read.controller, read.runTime, await shell.recordedCalls())
         }
         func queue(_ line: String) -> ClusterShellResult {
             ClusterShellResult(exitCode: 0, lines: [line])
         }
+        let forgotten = ClusterShellResult(exitCode: 0, lines: [])
         func accounting(_ lines: [String], exit: Int32 = 0) -> ClusterShellResult {
             ClusterShellResult(exitCode: exit, lines: lines)
         }
+        let cancelled = ClusterControllerObservation.failed(jobID: "4242", state: "CANCELLED")
+        let atStartup = ClusterControllerObservation.endedBeforeServing(
+            jobID: "4242", state: "CANCELLED")
 
         // Cancelled after forty seconds: ended before serving.
-        let short = await observe([queue("CANCELLED|None"), accounting(["4242|40"])])
-        #expect(short.controller == .endedBeforeServing(jobID: "4242", state: "CANCELLED"))
+        let short = await observe([
+            queue("CANCELLED|None"), accounting(["4242|CANCELLED by 1000|40"]),
+        ])
+        #expect(short.controller == atStartup)
         #expect(
             short.runTime
                 == ClusterControllerRunTime(
                     jobID: "4242", endState: "CANCELLED", reading: .seconds(40)))
         #expect(short.calls.count == 2)
-        #expect(short.calls[1].last == "sacct -n -X -P -j 4242 -o JobID,ElapsedRaw")
+        #expect(short.calls[1].last == "sacct -n -X -P -j 4242 -o JobID,State,ElapsedRaw")
 
         // Timed out after a day: as the scheduler gave it.
-        let long = await observe([queue("TIMEOUT|TimeLimit"), accounting(["4242|86400"])])
+        let long = await observe([
+            queue("TIMEOUT|TimeLimit"), accounting(["4242|TIMEOUT|86400"]),
+        ])
         #expect(long.controller == .failed(jobID: "4242", state: "TIMEOUT"))
         #expect(long.runTime?.seconds == 86_400)
 
@@ -3315,6 +3441,61 @@ struct ClusterProvisioningOperationsTests {
         #expect(
             unread.runTime?.reading
                 == .unreadable(reason: "the accounting command exited 1"))
+
+        // The accounting is behind the queue: as the scheduler gave it, and
+        // the reading says that the answer is waited for. No invocation has
+        // recorded the end, so the wait starts now.
+        let behind = await observe([queue("CANCELLED|None"), accounting([])])
+        #expect(behind.controller == cancelled)
+        #expect(
+            behind.runTime?.reading
+                == .awaited(reason: "the accounting gives no row for the job"))
+        // An invocation recorded the end ten minutes ago, which is the
+        // site's grace: the answer is no longer waited for.
+        var seenEnded = young
+        seenEnded.lastSeenEndState = "CANCELLED"
+        seenEnded.endFirstSeenAt = now.addingTimeInterval(-600)
+        let late = await observe(
+            [queue("CANCELLED|None"), accounting(["4242|RUNNING|12"])], history: seenEnded)
+        #expect(late.controller == cancelled)
+        #expect(
+            late.runTime?.reading
+                == .unreadable(
+                    reason: "the accounting shows the job as RUNNING, 600 seconds after "
+                        + "these records first showed the job as ended"))
+        seenEnded.endFirstSeenAt = now.addingTimeInterval(-599)
+        let notYet = await observe(
+            [forgotten, accounting(["4242|RUNNING|12"])], history: seenEnded)
+        #expect(notYet.controller == .absent)
+        #expect(notYet.runTime?.isAwaited == true)
+
+        // A run time that an invocation recorded is the job's, and is not
+        // asked for again: with the queue showing the job, and after it has
+        // forgotten it.
+        var recorded = seenEnded
+        recorded.recordedRunSeconds = 40
+        for answer in [queue("CANCELLED|None"), forgotten] {
+            let again = await observe([answer], history: recorded)
+            #expect(again.controller == atStartup)
+            #expect(again.runTime?.seconds == 40)
+            #expect(again.calls.count == 1)
+        }
+        recorded.recordedRunSeconds = 7_200
+        let ranLong = await observe([forgotten], history: recorded)
+        #expect(ranLong.controller == .absent)
+        #expect(ranLong.runTime?.seconds == 7_200)
+        #expect(ranLong.calls.count == 1)
+
+        // A verb that does nothing with the run time does not ask for it. A
+        // recorded one is used all the same.
+        let unasked = await observe([queue("CANCELLED|None")], asking: false)
+        #expect(unasked.controller == cancelled)
+        #expect(unasked.runTime == nil)
+        #expect(unasked.calls.count == 1)
+        recorded.recordedRunSeconds = 40
+        let known = await observe([queue("CANCELLED|None")], history: recorded, asking: false)
+        #expect(known.controller == atStartup)
+        #expect(known.calls.count == 1)
 
         // A job that ended on its own is withheld by its state, and one that
         // runs has not ended: the accounting is not asked.
@@ -3334,7 +3515,7 @@ struct ClusterProvisioningOperationsTests {
                 jobID: "4242", recordedAt: young.recordedAt, wasStoppedHere: true),
         ] {
             let read = await observe([queue("CANCELLED|None")], history: history)
-            #expect(read.controller == .failed(jobID: "4242", state: "CANCELLED"))
+            #expect(read.controller == cancelled)
             #expect(read.runTime == nil)
             #expect(read.calls.count == 1)
         }
@@ -3399,8 +3580,8 @@ struct ClusterProvisioningOperationsTests {
     }
 
     /// What is said beside the reading of the newest job: the count at two
-    /// or more, and a run time that could not be read. Neither stops
-    /// anything.
+    /// or more, a run time that is waited for, and one that could not be
+    /// read. None of them stops anything: the reading of the job does.
     @Test func theControllerFindingsAreRaisedAsAdvisories() {
         func findings(
             _ count: Int?, _ runTime: ClusterControllerRunTime? = nil
@@ -3419,9 +3600,19 @@ struct ClusterProvisioningOperationsTests {
                 "the last 2 controller jobs this Mac recorded for the site were never "
                     + "seen serving."))
         #expect(
+            two[0].message
+                == "the last 2 controller jobs this Mac recorded for the site were never "
+                + "seen serving. Each one that ran spent an allocation. A job is seen "
+                + "serving only by `cluster ensure` or `cluster connect` run on this Mac "
+                + "as far as the server, or by `cluster controller adopt` of a job that "
+                + "serves, so a job that served while none of them was run is counted "
+                + "here")
+        #expect(
             two[0].repairAction
-                == "Before another controller is started, a person reads what the last "
-                + "one wrote: `steerlab-cli cluster controller logs --site test-cluster`.")
+                == "Before a controller is started again and again, a person reads what "
+                + "the last ones wrote: `steerlab-cli cluster controller logs --site "
+                + "test-cluster` reads the newest job these records name, and `--job-id "
+                + "<id>` an earlier one.")
         #expect(
             two[0].sentence
                 == "controllersNotSeenServing: \(two[0].message). \(two[0].repairAction)")
@@ -3444,6 +3635,25 @@ struct ClusterProvisioningOperationsTests {
                 + "at startup, and it is read as a job that a new one may follow")
         #expect(findings(3, unread).map(\.code)
             == ["controllersNotSeenServing", "controllerRunTimeUnread"])
+        // One that the accounting does not show yet is a wait, and says what
+        // a repeat does.
+        let awaited = ClusterControllerRunTime(
+            jobID: "4242", endState: "CANCELLED",
+            reading: .awaited(reason: "the accounting gives no row for the job"))
+        let waiting = findings(1, awaited)
+        #expect(waiting.map(\.code) == ["controllerRunTimeAwaited"])
+        #expect(
+            waiting[0].message
+                == "controller job 4242 ended as CANCELLED and was never seen serving, "
+                + "and the site's accounting does not show yet how long it ran (the "
+                + "accounting gives no row for the job). How long it ran decides whether "
+                + "a new job may follow it, so `cluster ensure` and `cluster connect` "
+                + "submit none yet")
+        #expect(
+            waiting[0].repairAction
+                == "Repeat the command: it asks the accounting again. `steerlab-cli "
+                + "cluster controller start --site test-cluster`, which a person types, "
+                + "starts a controller without waiting.")
 
         // The observation carries them among its advisories.
         var observed = ClusterObservedState(siteID: "test-cluster", siteName: "Test Cluster")

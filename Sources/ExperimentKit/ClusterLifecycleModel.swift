@@ -370,11 +370,13 @@ public enum ClusterProfileValidationObservation: Sendable, Equatable {
 /// same reason. Both of those license a new controller job where the caller
 /// permits one. This case does not: the job this Mac last recorded for the
 /// site ended on its own, or left the queue before its time limit could have
-/// passed, and no invocation ever saw it serving. A new job would most
-/// likely end the same way, and an unattended caller that repeats `cluster
-/// ensure` would spend one job on every repeat. So `ensure` submits nothing
-/// over it, and a person starts the next one with `cluster controller start`
-/// (see `ClusterProvisioningOperations.reconciledController`).
+/// passed, or was ended from outside within five minutes of starting, and no
+/// invocation ever saw it serving. A new job would most likely end the same
+/// way, and an unattended caller that repeats `cluster ensure` would spend
+/// one job on every repeat. So `ensure` submits nothing over it, and a
+/// person starts the next one with `cluster controller start` (see
+/// `ClusterProvisioningOperations.reconciledController` and
+/// `heldBackOverAShortRun`).
 ///
 /// `present` is a job the queue shows under a word that is neither queued,
 /// running, nor an end: suspended, stopped, requeued, being resized, staging
@@ -440,10 +442,18 @@ public enum ClusterControllerObservation: Sendable, Equatable {
 public struct ClusterControllerRunTime: Sendable, Equatable {
     public enum Reading: Sendable, Equatable {
         /// The job's elapsed time, in seconds. Zero is a job that was ended
-        /// before it started to run.
+        /// within a second of starting, or before it started to run.
         case seconds(Int)
-        /// The accounting could not be asked, or its answer could not be
-        /// read. The job is then left as the scheduler gave it.
+        /// The accounting answered, and does not show the job as ended yet:
+        /// it gives no row for the job, or a row whose state is not an end.
+        /// An accounting can be minutes behind the queue. For as long as
+        /// the site's accounting grace after the job was first seen ended,
+        /// this is a wait: `cluster ensure` and `cluster connect` submit
+        /// nothing and ask again on a repeat.
+        case awaited(reason: String)
+        /// The accounting could not be asked, its answer could not be read,
+        /// or it still did not show the job as ended once the grace had
+        /// passed. The job is then left as the scheduler gave it.
         case unreadable(reason: String)
     }
 
@@ -461,6 +471,11 @@ public struct ClusterControllerRunTime: Sendable, Equatable {
     public var seconds: Int? {
         if case .seconds(let seconds) = reading { return seconds }
         return nil
+    }
+
+    public var isAwaited: Bool {
+        if case .awaited = reading { return true }
+        return false
     }
 }
 
@@ -792,6 +807,7 @@ public struct ClusterObservedState: Sendable, Equatable {
 
     public static let controllersNotSeenServingCode = "controllersNotSeenServing"
     public static let controllerRunTimeUnreadCode = "controllerRunTimeUnread"
+    public static let controllerRunTimeAwaitedCode = "controllerRunTimeAwaited"
 
     /// What is said of the site's controller jobs beside the reading of the
     /// newest one. Neither finding stops anything or changes what a verb
@@ -816,13 +832,28 @@ public struct ClusterObservedState: Sendable, Equatable {
                 ClusterControllerAdvisory(
                     code: Self.controllersNotSeenServingCode,
                     message: "the last \(count) controller jobs this Mac recorded for the "
-                        + "site were never seen serving. Each one spent a queue wait and "
-                        + "an allocation. Only `cluster ensure` and `cluster connect`, run "
-                        + "on this Mac, see a job serving, so a job that served while "
-                        + "neither was run is counted here",
-                    repairAction: "Before another controller is started, a person reads "
-                        + "what the last one wrote: `steerlab-cli cluster controller logs "
-                        + "--site \(siteID)`."))
+                        + "site were never seen serving. Each one that ran spent an "
+                        + "allocation. A job is seen serving only by `cluster ensure` or "
+                        + "`cluster connect` run on this Mac as far as the server, or by "
+                        + "`cluster controller adopt` of a job that serves, so a job that "
+                        + "served while none of them was run is counted here",
+                    repairAction: "Before a controller is started again and again, a "
+                        + "person reads what the last ones wrote: `steerlab-cli cluster "
+                        + "controller logs --site \(siteID)` reads the newest job these "
+                        + "records name, and `--job-id <id>` an earlier one."))
+        }
+        if let runTime, case .awaited(let reason) = runTime.reading {
+            findings.append(
+                ClusterControllerAdvisory(
+                    code: Self.controllerRunTimeAwaitedCode,
+                    message: "controller job \(runTime.jobID) ended as \(runTime.endState) "
+                        + "and was never seen serving, and the site's accounting does not "
+                        + "show yet how long it ran (\(reason)). How long it ran decides "
+                        + "whether a new job may follow it, so `cluster ensure` and "
+                        + "`cluster connect` submit none yet",
+                    repairAction: "Repeat the command: it asks the accounting again. "
+                        + "`steerlab-cli cluster controller start --site \(siteID)`, which "
+                        + "a person types, starts a controller without waiting."))
         }
         if let runTime, case .unreadable(let reason) = runTime.reading {
             findings.append(

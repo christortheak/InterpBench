@@ -22,18 +22,36 @@ migration that rewrites frozen bytes.
   rule, an account limit, a node that fails each job) got one more job from
   every `ensure --allow-controller-start`.
   - The run time is read from the site's accounting, for that job alone
-    (`sacct -n -X -P -j <job> -o JobID,ElapsedRaw`, by the accounting command
-    the site profile declares). The answer carries it as
-    `controllerRunSeconds`, and the message says it: "controller job 5151
-    ended (CANCELLED) after running for 40 seconds without having been seen
-    serving; …".
+    (`sacct -n -X -P -j <job> -o JobID,State,ElapsedRaw`, by the accounting
+    command the site profile declares, or `sacct` where it declares none).
+    The answer carries it as `controllerRunSeconds`, and the message says
+    it: "controller job 5151 ended (CANCELLED) after running for 40 seconds
+    without having been seen serving; …". `ensure` and `connect` record the
+    run time with how the job ended, so it is asked for once.
   - A job that ran for five minutes or more is read as before, and a new job
-    may follow it. So is a job whose run time could not be read: the answer
-    then carries the advisory `controllerRunTimeUnread`, and nothing is held
-    back on an answer that was not given.
+    may follow it. So is a job whose run time could not be read (the command
+    fails, or its answer cannot be read): the answer then carries the
+    advisory `controllerRunTimeUnread`, and nothing is held back on an
+    answer that was not given.
+  - An accounting that is behind the queue is waited for. Where it gives no
+    row for the job yet, or a row that does not show the job as ended,
+    `ensure` and `connect` submit nothing and do not fail: the answer is
+    `degraded`, exit 13, at the step `controllerWait`, with the advisory
+    `controllerRunTimeAwaited`, and a repeat asks the accounting again. The
+    wait ends once the site's `accountingVisibilityGraceSeconds` (600 where
+    the profile does not say) have passed since this Mac first recorded the
+    job as ended. From then on the run time is one that could not be read.
   - A job that `cluster controller stop` ended from this Mac is not asked
-    about, and `cluster controller start` still submits because it was
-    typed.
+    about. That includes a job that the queue did not show, or that could
+    not be read, before the stop, and that it shows as `CANCELLED` after
+    it: the stop is recorded for such a job (0.9.25 recorded only how it
+    ended). `cluster controller start` still submits because it was typed,
+    and does not ask the accounting.
+  - What this holds back that is not at fault: a controller that was
+    preempted, lost its node, or was cancelled on the site within five
+    minutes of starting, or while it was still queued, for a reason that
+    will not recur. An unattended `ensure` stops there until a person
+    starts a controller with `cluster controller start`.
 - **Controller jobs in a row that were never seen serving are counted.**
   `ensure`, `connect`, `plan`, `status`, `diagnose`, and `controller status`
   carry `controllersNotSeenServingInARow`: how many of the site's controller
@@ -42,7 +60,10 @@ migration that rewrites frozen bytes.
   passed over, and the newest is not counted while it is queued or running.
   At two or more the answer carries the advisory `controllersNotSeenServing`
   (layer `controller`), which says to read `cluster controller logs` before
-  another is started. The count stops nothing and changes no exit code.
+  a controller is started again and again. The count looks at the last 20
+  controller jobs, stops nothing, and changes no exit code. A job is seen
+  serving only by `ensure` or `connect` run on this Mac as far as the
+  server, or by `controller adopt` of a job that serves.
 
 ## [0.9.25] — 2026-12-06
 

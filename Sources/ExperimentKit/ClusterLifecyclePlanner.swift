@@ -358,6 +358,7 @@ public enum ClusterLifecyclePlanner {
                         isReadOnly: true, isAsynchronous: true))
             ]
         case .absent:
+            if let wait = accountingWait(observed) { return wait }
             return [
                 ClusterLifecycleTransition(
                     step: .controllerStart,
@@ -365,6 +366,7 @@ public enum ClusterLifecyclePlanner {
                     gating: controllerGating)
             ]
         case .failed(let jobID, let state):
+            if let wait = accountingWait(observed) { return wait }
             return [
                 ClusterLifecycleTransition(
                     step: .controllerStart,
@@ -385,7 +387,7 @@ public enum ClusterLifecyclePlanner {
             let ranFor = observed.controllerRunTime.flatMap { runTime -> String? in
                 guard runTime.jobID == jobID, let seconds = runTime.seconds else { return nil }
                 return seconds == 0
-                    ? " before it started to run"
+                    ? " within a second of starting, or before it started to run,"
                     : " after running for \(seconds) second\(seconds == 1 ? "" : "s")"
             }
             let ended = state.map {
@@ -421,6 +423,32 @@ public enum ClusterLifecyclePlanner {
         requiredPermission: .controllerStart,
         isAsynchronous: true,
         isResourceConsuming: true)
+
+    /// The wait over a job that something outside ended, that was never
+    /// seen serving, and whose run time the site's accounting does not show
+    /// yet. How long the job ran decides whether a new one may follow it,
+    /// so none is planned until the accounting says, or its grace has
+    /// passed (`ClusterProvisioningOperations.settled`). Nil where the
+    /// accounting is not being waited for.
+    private static func accountingWait(
+        _ observed: ClusterObservedState
+    ) -> [ClusterLifecycleTransition]? {
+        guard let runTime = observed.controllerRunTime,
+            case .awaited(let reason) = runTime.reading
+        else { return nil }
+        return [
+            ClusterLifecycleTransition(
+                step: .controllerWait,
+                reason: "controller job \(runTime.jobID) ended (\(runTime.endState)) "
+                    + "without having been seen serving, and the site's accounting does "
+                    + "not show yet how long it ran (\(reason)). How long it ran decides "
+                    + "whether a new job may follow it, so none is submitted yet. This "
+                    + "is a wait, not a failure: a repeat asks the accounting again, and "
+                    + "`cluster controller start`, which a person types, starts a "
+                    + "controller without waiting",
+                gating: ClusterTransitionGating(isReadOnly: true))
+        ]
+    }
 
     // MARK: Rung 6 — tunnel + registration
 

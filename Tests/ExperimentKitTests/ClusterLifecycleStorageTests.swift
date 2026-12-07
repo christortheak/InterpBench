@@ -487,6 +487,7 @@ struct ClusterLifecycleStorageTests {
         record.controllerStoppedJobID = "999"
         record.controllerEndedJobID = "999"
         record.controllerEndedState = "FAILED"
+        record.controllerEndedRunSeconds = 40
         try store.save(record)
         #expect(store.record(siteID: "s", operationID: "op-old") == record)
 
@@ -498,7 +499,7 @@ struct ClusterLifecycleStorageTests {
             try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
         for key in [
             "controllerServingJobID", "controllerStoppedJobID", "controllerEndedJobID",
-            "controllerEndedState", "recordsControllerLife",
+            "controllerEndedState", "controllerEndedRunSeconds", "recordsControllerLife",
         ] {
             #expect(object.removeValue(forKey: key) != nil, "\(key)")
         }
@@ -507,7 +508,62 @@ struct ClusterLifecycleStorageTests {
         #expect(!earlier.recordsControllerLife)
         #expect(earlier.controllerJobID == "999")
         #expect(earlier.controllerEndedState == nil)
+        #expect(earlier.controllerEndedRunSeconds == nil)
         #expect(store.lastController(forSite: "s")?.isRecordedInFull == false)
+    }
+
+    /// When an invocation first recorded a job as ended, and how long the
+    /// job ran, where one read that from the site's accounting. Both are
+    /// that job's, and a later record that names the end without a run time
+    /// does not lose the one that was read.
+    @Test func theLastControllerCarriesWhenItsEndWasFirstSeenAndHowLongItRan() throws {
+        let directory = try temporaryDirectory("operations-controller-end")
+        let store = ClusterOperationStore(rootDirectory: directory)
+        func save(
+            _ id: String, at: TimeInterval, job: String? = nil, ended: String? = nil,
+            ranFor: Int? = nil
+        ) throws {
+            var record = ClusterOperationRecord(
+                operationID: id, siteID: "s", siteProfileHash: "h", target: .connected,
+                startedAt: Date(timeIntervalSince1970: at),
+                updatedAt: Date(timeIntervalSince1970: at))
+            record.controllerJobID = job
+            record.controllerEndedJobID = ended
+            record.controllerEndedState = ended == nil ? nil : "CANCELLED"
+            record.controllerEndedRunSeconds = ranFor
+            record.recordsControllerLife = true
+            try store.save(record)
+        }
+        func last() throws -> ClusterControllerHistory {
+            try #require(store.lastController(forSite: "s"))
+        }
+        try save("op-1", at: 10, job: "100")
+        #expect(try last().endFirstSeenAt == nil)
+        #expect(try last().recordedRunSeconds == nil)
+
+        // Seen ended at 20 and again at 30: the first sighting is the date.
+        try save("op-2", at: 20, job: "100", ended: "100")
+        try save("op-3", at: 30, ended: "100")
+        #expect(try last().endFirstSeenAt == Date(timeIntervalSince1970: 20))
+        #expect(try last().recordedRunSeconds == nil)
+
+        // The run time was read at 40. A later record of the end that gives
+        // none (the accounting was not asked, or did not answer) loses
+        // neither it nor the date.
+        try save("op-4", at: 40, ended: "100", ranFor: 40)
+        try save("op-5", at: 50, ended: "100")
+        #expect(try last().recordedRunSeconds == 40)
+        #expect(try last().endFirstSeenAt == Date(timeIntervalSince1970: 20))
+        #expect(try last().lastSeenEndState == "CANCELLED")
+
+        // A newer job has neither, though a record that names it also names
+        // the end of the one before.
+        try save("op-6", at: 60, job: "200")
+        try save("op-7", at: 70, job: "200", ended: "100")
+        #expect(try last().jobID == "200")
+        #expect(try last().endFirstSeenAt == nil)
+        #expect(try last().recordedRunSeconds == nil)
+        #expect(store.controllers(forSite: "s").map(\.recordedRunSeconds) == [nil, 40])
     }
 
     // MARK: Pending bootstrap jobs (review finding 5)
