@@ -62,6 +62,12 @@ final class ComputeChoiceCoordinator {
     /// finishes, the app switches over without a second click.
     private(set) var wantsThisMacEngine = false
 
+    /// True from the moment this coordinator switches the app to the engine
+    /// on this Mac until that handshake has answered. The connection menu
+    /// reads it, so the engine being picked up as running at the same moment
+    /// does not start a second handshake beside this one.
+    private(set) var isSwitchingToThisMacEngine = false
+
     init(
         workspace: WorkspaceStore, cluster: ClusterConnectionStore,
         service: ChatService, localEngine: LocalEngineProvisioner,
@@ -227,8 +233,10 @@ final class ComputeChoiceCoordinator {
                 name: ClusterConnectionStore.thisMacEngineName,
                 urlString: "http://\(hostLabel)")
         cluster.activeWorkspace = .server(entry.id)
+        isSwitchingToThisMacEngine = true
         Task {
             await service.connectCluster()
+            isSwitchingToThisMacEngine = false
             // Point the engine at THIS workspace if it was serving another
             // (same-machine servers follow the app's workspace).
             cluster.synchronizeServerToLocalWorkspace()

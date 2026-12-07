@@ -40,6 +40,7 @@ struct LocalEngineSetupSheet: View {
     @State private var engineActionInFlight = false
     @State private var confirmingRestart = false
     @State private var restarting = false
+    @State private var stopping = false
     /// The Reinstall Packages confirmation — the moment the download size is
     /// in front of the researcher as they commit to it.
     @State private var confirmingSync = false
@@ -193,11 +194,22 @@ struct LocalEngineSetupSheet: View {
                 Button(restarting ? "Restarting…" : "Restart Engine…") {
                     confirmingRestart = true
                 }
-                .disabled(restarting || engine.isBusy)
+                .disabled(restarting || stopping || engine.isBusy)
                 .help(
                     "terminate the engine process and provision + start it "
                         + "again — the recovery of last resort when a slot "
                         + "is wedged")
+                // The sheet that starts the engine also stops it: a field
+                // report found a running engine and no way to end it.
+                Button(stopping ? "Stopping…" : "Stop Engine") {
+                    Task { await stopEngine() }
+                }
+                .disabled(restarting || stopping || engine.isBusy)
+                .help(
+                    "ends the engine process on this Mac — every resident "
+                        + "model is unloaded and anything it was computing "
+                        + "is lost; files already in the workspace stay. "
+                        + "Set Up starts it again")
                 Spacer()
             }
             if let note = engineControlNote {
@@ -283,6 +295,26 @@ struct LocalEngineSetupSheet: View {
     private func restartEngine() async {
         restarting = true
         defer { restarting = false }
+        guard await stopRunningEngine() else { return }
+        engineState = nil
+        engineControlNote = "engine stopped — starting it again"
+        engine.run(host: service)
+    }
+
+    private func stopEngine() async {
+        stopping = true
+        defer { stopping = false }
+        guard await stopRunningEngine() else { return }
+        engineState = nil
+        engineControlNote = nil
+        // The steps above still read as they did while it ran: look again,
+        // so the sheet says the engine is not running and offers Set Up.
+        await engine.refreshPlan()
+    }
+
+    /// Ends the engine process and answers whether it is gone. On a failure
+    /// the reason is left in `engineControlNote`.
+    private func stopRunningEngine() async -> Bool {
         // The provisioner does not retain the server process; the
         // controller's identity-gated stop is the one safe terminate. An
         // engine started AFTER app launch is adopted from its pidfile first.
@@ -300,11 +332,9 @@ struct LocalEngineSetupSheet: View {
             engineControlNote = "the engine did not stop "
                 + "(\(server.statusLine)) — stop it from the terminal that "
                 + "started it, then Re-verify"
-            return
+            return false
         }
-        engineState = nil
-        engineControlNote = "engine stopped — starting it again"
-        engine.run(host: service)
+        return true
     }
 
     // MARK: Downloads

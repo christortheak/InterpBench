@@ -93,13 +93,20 @@ struct ClusterConnectionDot: View {
         // here, or adopted from an earlier launch), connect to it — the
         // researcher never hand-types 127.0.0.1:8080. Once per running
         // episode; the reset arm re-arms it for a restart.
-        .onChange(of: localServer.phase, initial: true) { _, phase in
+        .onChange(of: localServer.phase, initial: true) { was, phase in
             if phase == .running {
                 guard !localServerAutoConnectAttempted else { return }
                 localServerAutoConnectAttempted = true
                 autoConnectLocalServer()
             } else {
                 localServerAutoConnectAttempted = false
+            }
+            // The engine was up and is gone — stopped here, or ended on its
+            // own. Nothing asks a server reached by its address whether it is
+            // still there, so without this the toolbar went on reading
+            // "Connected". (A start that never got going is not this case.)
+            if phase == .idle, was == .running || was == .stopping {
+                cluster.noteThisMacEngineStopped(port: localServer.port)
             }
         }
         .task { installHealthProbeIfNeeded() }
@@ -216,19 +223,16 @@ struct ClusterConnectionDot: View {
                             + "the resulting connection is reused for 8 hours")
             }
             if cluster.activeWorkspace != .local {
-                if showsDisconnect {
-                    Button("Disconnect") { disconnect() }
-                        .help(
-                            "closes the SSH tunnel to this site; queued and "
-                                + "running cluster jobs keep going, and "
-                                + "Connect reopens it")
-                } else {
-                    Button("Connect") { connect() }
-                        .help(
-                            "opens the transport if this site needs one and "
-                                + "asks the server for its capabilities — the "
-                                + "handshake every server-side panel waits on")
+                // One control, titled by what it would do now: "Connect"
+                // under a toolbar reading "Connected" was a field report.
+                let action = connectionMenuAction
+                Button(action.title) {
+                    switch action {
+                    case .connect, .reconnect: connect()
+                    case .disconnect: disconnect()
+                    }
                 }
+                .help(action.help)
             }
         }
     }
@@ -525,12 +529,10 @@ struct ClusterConnectionDot: View {
         }
     }
 
-    private var showsDisconnect: Bool {
-        guard cluster.activeSite?.isSSHTransport == true else { return false }
-        switch tunnel.state {
-        case .up, .opening, .degraded: return true
-        case .idle, .needsAuth, .closed: return false
-        }
+    private var connectionMenuAction: ConnectionMenuAction {
+        ConnectionMenuAction.offered(
+            isSSHTransport: cluster.activeSite?.isSSHTransport == true,
+            tunnel: tunnel.state, phase: cluster.connectionPhase)
     }
 
     // MARK: Actions (thin — store/tunnel own the logic)
@@ -594,39 +596,41 @@ struct ClusterConnectionDot: View {
     /// DIFFERENT active server, and an ADOPTED server never steals the
     /// Local (MLX) workspace at launch — those cases register the entry and
     /// say why in the status line instead. The outcome (connected-or-why-not)
-    /// lands in the menu's local-server status line.
+    /// lands in the menu's local-server status line. The rule itself is
+    /// `LocalEngineAutoConnect.decision`; this only carries it out.
     private func autoConnectLocalServer() {
         let hostLabel = "127.0.0.1:\(localServer.port)"
-        let urlString = "http://\(hostLabel)"
         let existing = cluster.servers.first { $0.hostLabel == hostLabel }
-        if case .server(let activeID) = cluster.activeWorkspace,
-            existing?.id != activeID
-        {
-            _ = existing
-                ?? cluster.addServer(
-                    name: ClusterConnectionStore.thisMacEngineName, urlString: urlString)
-            localServer.noteAutoConnectOutcome(
-                "not auto-connected: \(cluster.substrateLabel) is the active "
-                    + "site — pick the local server in the Site menu to switch")
-            return
-        }
-        if localServer.wasAdopted, cluster.activeWorkspace == .local {
-            _ = existing
-                ?? cluster.addServer(
-                    name: ClusterConnectionStore.thisMacEngineName, urlString: urlString)
-            localServer.noteAutoConnectOutcome(
-                "select it in the Site menu to connect")
-            return
-        }
+        let decision = LocalEngineAutoConnect.decision(
+            activeWorkspace: cluster.activeWorkspace,
+            engineEntryID: existing?.id,
+            wasAdopted: localServer.wasAdopted,
+            activeSiteLabel: cluster.substrateLabel,
+            // The engine setup's own switch counts: it starts its handshake
+            // a moment after the engine is picked up here.
+            connectionUnderWay: compute.isSwitchingToThisMacEngine
+                || cluster.isConnecting
+                || cluster.connectionPhase == .connected)
+        if decision == .alreadyThere { return }
+        // One name for the engine's entry, whichever way it came up.
         let entry = existing
-            ?? cluster.addServer(name: "Local Python Server", urlString: urlString)
-        cluster.activeWorkspace = .server(entry.id)
-        Task {
-            await service.connectCluster()
-            localServer.noteAutoConnectOutcome(
-                cluster.status == "connected"
-                    ? "connected"
-                    : "auto-connect: \(cluster.status ?? "no connection status")")
+            ?? cluster.addServer(
+                name: ClusterConnectionStore.thisMacEngineName,
+                urlString: "http://\(hostLabel)")
+        switch decision {
+        case .alreadyThere:
+            return
+        case .registerOnly(let why):
+            localServer.noteAutoConnectOutcome(why)
+        case .connect:
+            cluster.activeWorkspace = .server(entry.id)
+            Task {
+                await service.connectCluster()
+                localServer.noteAutoConnectOutcome(
+                    cluster.status == "connected"
+                        ? "connected"
+                        : "auto-connect: \(cluster.status ?? "no connection status")")
+            }
         }
     }
 

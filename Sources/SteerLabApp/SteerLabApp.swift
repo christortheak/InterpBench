@@ -303,8 +303,16 @@ struct SteerLabApp: App {
                         && compute.sheetHosts.isEmpty))
             // A setup the researcher started from a compute choice: when it
             // finishes, switch the app to the engine without a second click.
-            .onChange(of: localEngine.phase) { _, _ in
+            .onChange(of: localEngine.phase) { _, phase in
                 compute.engineStateChanged()
+                // The setup starts the engine's server itself and keeps no
+                // handle to it. Hand it to the controller that owns Stop as
+                // soon as the setup settles, or the connection menu reads
+                // "not running" beside a live engine and offers no Stop.
+                // After the switch above, so the menu sees that switch.
+                if phase != .unknown, !phase.isRunning {
+                    localServer.adoptIfRunning()
+                }
             }
             // Floor: sidebar + section controls (≥560 for the dense panels)
             // + viewer (≥420). Below this the sidebar collapses and section

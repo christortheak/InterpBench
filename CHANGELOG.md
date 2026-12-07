@@ -12,6 +12,37 @@ migration that rewrites frozen bytes.
 
 ## [Unreleased]
 
+- **The Mac app's connection menu says what the engine on this Mac is doing,
+  and can stop it.** A researcher started the Python engine on this Mac from
+  the app. The toolbar read "Connected", the menu under it still offered
+  "Connect", and nothing in the menu stopped the engine.
+  - **Stop appears for an engine the setup started.** Choosing This Mac,
+    full capabilities starts the engine from its setup sheet, and until now
+    the connection menu only knew about an engine started from its own Start
+    item or found running when the app opened. It read "not running" beside
+    a live engine and offered Start. The menu now picks the engine up as
+    soon as its setup settles, by the same identity checks it uses at launch,
+    and offers Stop the Engine on This Mac. The setup sheet has a Stop Engine
+    button too, beside Restart Engine.
+  - **A connected server offers Reconnect.** For a server reached by its
+    address, which the engine on this Mac is, the menu's connect item now
+    reads Reconnect once the server has answered. It asks the server for its
+    capabilities, models, and agents again. An SSH site is unchanged: it
+    offers Disconnect while its tunnel is open.
+  - **Stopping the engine ends the connection to it.** The toolbar used to go
+    on reading "Connected" to an engine that had been stopped, because
+    nothing asks a server reached by its address whether it is still there.
+    It now reads "Not Connected", the menu says the engine is stopped, and
+    the app stays on the engine so that starting it again reconnects. The
+    same happens when the engine ends on its own, a crash or a stop from
+    Terminal: the menu notices within a few seconds, where it used to show a
+    running engine and a Stop item until the app was reopened.
+  - **Restart Engine reconnects.** After a restart from the setup sheet the
+    app connects to the new engine without a second click.
+  - The engine's saved entry is named "Python engine on this Mac" whichever
+    way it came up. An entry an earlier build saved as "Local Python Server"
+    keeps its name.
+
 ## [0.9.25] — 2026-12-07
 
 - **The playground from the command line (`steerlab-cli playground`).** The

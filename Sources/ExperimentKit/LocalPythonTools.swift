@@ -51,7 +51,7 @@ public enum LocalPythonRuntime {
     /// absent.
     public static let setupHint =
         "the local Python environment (Server/.venv.nosync) is not set up yet — "
-        + "use Start Local Python Server (connection dot menu, top right), "
+        + "use Start the Engine on This Mac (connection menu, top right), "
         + "which creates it on first run. The first install pulls "
         + "torch/transformers and can take many minutes."
 
@@ -425,6 +425,33 @@ public enum LocalServerPidfile {
 
 // MARK: - One-click local Python server
 
+/// What `LocalServerController` asks the live system: is a server running for
+/// this workspace, and may its pidfile go. A value rather than two static
+/// calls so a test can hand the controller a server it started itself.
+public struct LocalServerProbe {
+    public var adoption: @MainActor () -> LocalServerPidfile.Adoption
+    public var cleanPidfile: @MainActor () -> Void
+
+    public init(
+        adoption: @escaping @MainActor () -> LocalServerPidfile.Adoption,
+        cleanPidfile: @escaping @MainActor () -> Void
+    ) {
+        self.adoption = adoption
+        self.cleanPidfile = cleanPidfile
+    }
+
+    /// The app's current workspace, read at the moment of asking.
+    @MainActor public static var live: LocalServerProbe {
+        LocalServerProbe(
+            adoption: {
+                LocalServerPidfile.adoption(workspaceRoot: VectorCatalog.projectRoot)
+            },
+            cleanPidfile: {
+                LocalServerPidfile.cleanIfStale(workspaceRoot: VectorCatalog.projectRoot)
+            })
+    }
+}
+
 /// Lifecycle owner for the LOCAL Python SteerLab server, started through
 /// `scripts/start-local-server.sh` so the terminal path and the app button
 /// are the same tested code path. Output streams into the shared live-log /
@@ -432,6 +459,11 @@ public enum LocalServerPidfile {
 /// connection-dot menu (running/stopped + a Stop affordance). At init the
 /// controller ADOPTS a server left running by an earlier launch via the
 /// workspace-root pidfile (`LocalServerPidfile`) — Stop then works by pid.
+/// The same adoption runs again whenever the engine setup settles
+/// (`adoptIfRunning`): the setup starts the server itself and keeps no handle
+/// to it, so until it is adopted the menu reads "not running" beside a live
+/// server and offers no Stop. An adopted server is watched, so one that ends
+/// on its own stops reading as running.
 ///
 /// The script serves the app's CURRENT data workspace
 /// (`VectorCatalog.projectRoot`) via an explicit `serve --root`, binding
@@ -467,8 +499,21 @@ public final class LocalServerController {
     /// signals this directly.
     private var adoptedPID: Int32?
     private var monitor: Task<Void, Never>?
+    /// Looks at an adopted server now and then. There is no `Process` handle
+    /// to report its exit, so nothing else would notice it had gone.
+    private var adoptedWatch: Task<Void, Never>?
+    /// How the status line opens while the server runs: an adopted server
+    /// found at launch says it was started earlier.
+    private var runningLead = "running at "
 
-    public init() {
+    private let probe: LocalServerProbe
+    private let watchInterval: Duration
+
+    public init(
+        probe: LocalServerProbe = .live, watchInterval: Duration = .seconds(2)
+    ) {
+        self.probe = probe
+        self.watchInterval = watchInterval
         // Adoption across relaunch: the pidfile at the workspace root names
         // a live, listening server started earlier — surface it as running
         // (with Stop working) instead of "not running" beside a live server.
@@ -479,14 +524,12 @@ public final class LocalServerController {
         // serves server B, must never hand the user a Stop button that
         // SIGTERMs the wrong process. A stale pidfile is cleaned silently
         // inside `adoption`.
-        switch LocalServerPidfile.adoption(workspaceRoot: VectorCatalog.projectRoot) {
+        switch probe.adoption() {
         case .adopt(let pid, let adoptedPort):
-            adoptedPID = pid
-            port = adoptedPort
-            wasAdopted = true
-            phase = .running
-            statusLine = "running (started earlier) at "
-                + "http://127.0.0.1:\(adoptedPort) — Stop terminates it"
+            // `statusLine` has to hold something before a method may be
+            // called on `self`; `adopt` writes the real sentence.
+            statusLine = ""
+            adopt(pid: pid, port: adoptedPort, lead: "running (started earlier) at ")
         case .portInUse(let busyPort):
             // Identity failed: phase stays .idle (no Stop; `stop()` has
             // nothing to signal), and the one status line says what is
@@ -517,23 +560,49 @@ public final class LocalServerController {
         }
     }
 
-    /// Re-run the init-time pidfile adoption on demand. The engine sheet's
-    /// Restart needs it: a server the provisioner started AFTER app launch
-    /// wrote the adoption pidfile, but this controller only adopts in
-    /// `init`, so without a re-check `stop()` would have nothing to signal.
-    /// Same identity gates as launch adoption — a pid that fails them is
-    /// never handed to Stop.
+    /// Re-run the init-time pidfile adoption on demand: a server started
+    /// AFTER the app opened by something other than `start` — the engine
+    /// setup, which keeps no handle to the server it starts — wrote the
+    /// adoption pidfile, and until this runs the controller reads "not
+    /// running" and `stop()` has nothing to signal. The app calls it each
+    /// time the engine setup settles, and the engine sheet before it stops
+    /// or restarts the engine. Same identity gates as launch adoption — a
+    /// pid that fails them is never handed to Stop.
     public func adoptIfRunning() {
         guard phase == .idle, process == nil else { return }
-        if case .adopt(let pid, let adoptedPort) = LocalServerPidfile.adoption(
-            workspaceRoot: VectorCatalog.projectRoot)
-        {
-            adoptedPID = pid
-            port = adoptedPort
-            wasAdopted = true
-            phase = .running
-            statusLine = "running (started earlier) at "
-                + "http://127.0.0.1:\(adoptedPort) — Stop terminates it"
+        if case .adopt(let pid, let adoptedPort) = probe.adoption() {
+            adopt(pid: pid, port: adoptedPort, lead: "running at ")
+        }
+    }
+
+    private func adopt(pid: Int32, port adoptedPort: Int, lead: String) {
+        adoptedPID = pid
+        port = adoptedPort
+        wasAdopted = true
+        runningLead = lead
+        phase = .running
+        statusLine = lead + "http://127.0.0.1:\(adoptedPort) — Stop terminates it"
+        watchAdopted(pid)
+    }
+
+    /// An adopted server that ends on its own — a crash, or stopped from
+    /// Terminal — must stop reading as running with a Stop beside it.
+    private func watchAdopted(_ pid: Int32) {
+        adoptedWatch?.cancel()
+        adoptedWatch = Task { [weak self, watchInterval] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: watchInterval)
+                guard !Task.isCancelled, let self,
+                    self.adoptedPID == pid, self.phase == .running
+                else { return }
+                guard !LocalServerPidfile.processIsAlive(pid) else { continue }
+                self.probe.cleanPidfile()
+                self.adoptedPID = nil
+                self.phase = .idle
+                self.statusLine = "stopped — the engine process ended on its "
+                    + "own (it was not stopped from here)"
+                return
+            }
         }
     }
 
@@ -541,8 +610,7 @@ public final class LocalServerController {
     /// menu's one status line says connected-or-why-not.
     public func noteAutoConnectOutcome(_ outcome: String) {
         guard phase == .running else { return }
-        let base = wasAdopted ? "running (started earlier) at " : "running at "
-        statusLine = base + "http://127.0.0.1:\(port) — " + outcome
+        statusLine = runningLead + "http://127.0.0.1:\(port) — " + outcome
     }
 
     /// Launches the server; progress streams into `host`'s Activity pane.
@@ -594,7 +662,9 @@ public final class LocalServerController {
 
         self.process = process
         adoptedPID = nil
+        adoptedWatch?.cancel()
         wasAdopted = false
+        runningLead = "running at "
         phase = .starting
         statusLine = LocalPythonRuntime.venvExists
             ? "starting — output streams in the Activity pane"
@@ -673,10 +743,10 @@ public final class LocalServerController {
                 self.phase = .running
                 self.statusLine = "did not stop: pid \(adoptedPID) is still "
                     + "running — stop it from the terminal that started it"
+                self.watchAdopted(adoptedPID)
                 return
             }
-            LocalServerPidfile.cleanIfStale(
-                workspaceRoot: VectorCatalog.projectRoot)
+            self.probe.cleanPidfile()
             self.adoptedPID = nil
             self.phase = .idle
             self.statusLine = "stopped"
