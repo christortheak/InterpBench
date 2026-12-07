@@ -518,9 +518,9 @@ public enum ClusterLifecyclePlanner {
                 transitions.append(
                     ClusterLifecycleTransition(
                         step: .tunnelOpen,
-                        reason: "127.0.0.1:\(localPort) is taken (\(reason)) — the "
-                            + "forward must move to a free port and the ONE saved "
-                            + "registration follow it",
+                        reason: "127.0.0.1:\(localPort) is held by a forward that is "
+                            + "not this site's (\(reason)): the forward step does not "
+                            + "adopt it, and says what holds the port",
                         gating: ClusterTransitionGating()))
             case .notApplicable:
                 transitions.append(

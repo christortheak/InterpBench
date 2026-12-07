@@ -95,6 +95,33 @@ migration that rewrites frozen bytes.
   app's store a Keychain in memory, so no test reads, writes, or deletes an
   item in the Keychain of the person who runs them; a refusal by the real
   Keychain was not exercised.
+- **A forward that is another site's is not adopted, and nothing is asked
+  through it with this site's token.** Two SSH sites that are used in turn
+  can come to remember the same local port, because the second opens its
+  forward on the port that the first one's closed forward left free. A
+  SteerLab server answers through that forward, and it is the other site's.
+  `cluster tunnel open`, `ensure`, and `connect` adopted it as this site's
+  forward, the next reading asked through it with this site's token, and
+  the other site's server was registered as this site's.
+  - Before a listening port is read as this site's forward, the forward
+    records that name it are read. A port that another site's command-line
+    record names (with its SSH master alive, and not leading to this site's
+    server), or that only records of the Mac app's through another host
+    name, is `conflicted`, with whose forward it is. This site's own record
+    with its master alive still stands first. A site that is used alone runs
+    no added command.
+  - No endpoint is taken from such a port: `status` reads the server as
+    `unreachable`, `controller adopt` verifies by the queue alone, and a
+    `remote` verb given `--site` answers `siteNotConnected` (13).
+  - Where a server answers through it, `ensure` and `connect` answer
+    `failed` (70, `tunnelOpenFailed`) and `tunnel open` answers `degraded`
+    (13), with where that forward points, where this site's server is, and
+    what frees the port: `cluster tunnel close` for the other site, or
+    Disconnect in the Mac app. The forward is left as it is.
+  - Not settled by this: while one site's forward holds a port that two
+    sites remember, the other is not opened on another port. A listener
+    that no SteerLab record names is still adopted where a SteerLab server
+    answers through it.
 
 ## [0.9.25] — 2026-12-06
 

@@ -2377,6 +2377,62 @@ struct ClusterCLIRunnerTests {
                         + "test-cluster` again."))
     }
 
+    /// The remembered port is held by a forward that the records say is
+    /// another site's. Nothing is asked through it with this site's token:
+    /// the observation derives no endpoint from it, so the server layer is
+    /// "unreachable" and the token stays "present", where a probe through
+    /// the port would have had it accepted. The plan says why the forward
+    /// step is next, and `connect` fails at that step with what holds the
+    /// port.
+    @Test func aPortAnotherSitesForwardHoldsIsNotAskedWithThisSitesToken() async throws {
+        let others = "another site's forward: this command line's forward to node7:8080 "
+            + "through other.example.edu, whose SSH session is alive"
+        let harness = try makeHarness(
+            "held-by-another-site", storedToken: Self.secretToken,
+            tunnel: .conflicted(localPort: 8712, reason: others))
+        await scriptHealthySite(harness)
+        try seedControllerJob(harness)
+
+        var refreshed = invocation(harness, .status)
+        refreshed.refresh = true
+        let status = await harness.runner.run(refreshed)
+        func layer(_ name: String) -> String? {
+            status.envelope.layers?.first { $0.layer == name }?.state
+        }
+        #expect(layer("tunnel") == "conflicted (8712: \(others))")
+        #expect(layer("serverHTTP") == "unreachable")
+        // The fake server accepts every token it is shown. It was shown none.
+        #expect(layer("bearerToken") == "present")
+        #expect(status.envelope.endpoint == nil)
+
+        let planned = await harness.runner.run(invocation(harness, .plan))
+        #expect(
+            planned.envelope.plan?.first { $0.step == "tunnelOpen" }?.reason
+                == "127.0.0.1:8712 is held by a forward that is not this site's (\(others)): "
+                + "the forward step does not adopt it, and says what holds the port")
+
+        let message = "127.0.0.1:8712 is held by \(others). A SteerLab server answers "
+            + "through it, and this site's server is at c4-12:8080 through login.test. "
+            + "The forward was not adopted for this site, and was left as it is."
+        let close = " `steerlab-cli cluster tunnel close` for the site that forward serves "
+            + "closes it and frees the port, and a repeat then opens this site's own "
+            + "forward."
+        harness.tunnel.cannotOpen = ClusterTunnelOpenOutcome(
+            observation: .conflicted(localPort: 8712, reason: message),
+            message: message + close)
+        let connected = await harness.runner.run(invocation(harness, .connect))
+        try expectFailedStep(
+            connected, harness, step: "tunnelOpen", code: "tunnelOpenFailed",
+            message: message + close,
+            repair: "Find the cause first: the message says what kept the forward from "
+                + "opening. Correct it on this Mac, where the forward listens. Then run "
+                + "`steerlab-cli cluster connect --site test-cluster` again, with any "
+                + "other option this invocation was given, which opens the forward "
+                + "again. A repeat before the cause is corrected fails the same way.")
+        // Nothing was registered, and the token the Keychain holds is as it was.
+        #expect(try harness.repository.site(id: "test-cluster")?.lastEndpoint == nil)
+    }
+
     /// `cluster tunnel open` for a forward it left as it is, because what
     /// answers behind it is not this site's server. The forward is up, so
     /// the state stays `ready`, exit 0, with the endpoint. It used to say
@@ -7032,6 +7088,24 @@ struct ClusterRemoteSiteResolutionTests {
         } catch let error as ClusterCLIError {
             #expect(error.code == "siteNotConnected")
             #expect(error.reason.contains("stale"))
+        }
+
+        // The remembered port is held by a forward that the records say is
+        // another site's. A request sent there would carry this site's token
+        // to that site's server: no endpoint and no token are given.
+        let others = "another site's forward: this command line's forward to node7:8080 "
+            + "through other.example.edu, whose SSH session is alive"
+        let (held, heldSecrets, heldTunnel) = try harness(
+            "held-by-another", tunnel: .conflicted(localPort: 8712, reason: others))
+        do {
+            _ = try await ClusterRemoteSiteResolver.resolve(
+                reference: "test-cluster", repository: held, secrets: heldSecrets,
+                tunnel: heldTunnel)
+            Issue.record("expected a refusal")
+        } catch let error as ClusterCLIError {
+            #expect(error.code == "siteNotConnected")
+            #expect(
+                error.reason.hasSuffix("127.0.0.1:8712 is held by something else (\(others))"))
         }
 
         // Connected, but no token: refuse rather than send an unauthenticated
