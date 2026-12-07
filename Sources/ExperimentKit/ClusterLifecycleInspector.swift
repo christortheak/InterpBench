@@ -32,10 +32,10 @@ public struct ClusterTunnelOpenOutcome: Sendable, Equatable {
     /// forward that is up, and a caller that reports the forward alone says
     /// this beside it.
     public var notThisSitesServer: String?
-    /// The port is held by another site's command-line forward, a server
-    /// answers through it, and the forward was not adopted. Waiting changes
-    /// nothing, and the message says what frees the port. False for every
-    /// other outcome.
+    /// The port is held by another site's command-line forward, and the
+    /// forward was not adopted, whatever answered through it. Waiting
+    /// changes nothing, and the message says what frees the port. False for
+    /// every other outcome.
     public var heldByAnotherSitesForward: Bool
 
     /// What the Mac app's own forward record says of a listener that did not
@@ -572,6 +572,10 @@ public struct SSHClusterTunnelController: ClusterTunnelControlling {
         } else if answer.failureClass == .answeredAsSomethingElse {
             answers = "What answers through it is not a SteerLab server in working "
                 + "order\(detail)"
+        } else if answer.httpStatus != nil {
+            // An HTTP answer that a wait may change (a gateway's 502, say):
+            // something answered, and it was not a SteerLab server.
+            answers = "No SteerLab server answers through it\(detail)"
         } else {
             answers = "Nothing answered through it\(detail)"
         }

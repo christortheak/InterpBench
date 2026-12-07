@@ -157,10 +157,10 @@ migration that rewrites frozen bytes.
     cannot be connected at once. Where the process that listens cannot be
     read, this site's own leftover record with its master alive still stands
     first, and the other site's server can then still be adopted. So it can
-    for two profiles through one SSH host whose records both named the port
-    before this version. A listener that no SteerLab record names is still
-    adopted where a SteerLab server answers through it. None of this was run
-    against a real SSH session.
+    for two profiles through one SSH host whose records both name the port
+    because an earlier version installed the later forward. A listener that
+    no SteerLab record names is still adopted where a SteerLab server
+    answers through it. None of this was run against a real SSH session.
 - **`cluster controller adopt` says where to look when the endpoint is what
   refused.** Where a forward is up and what answers through it is not this
   site's server, the adoption is refused. The reason said "the endpoint

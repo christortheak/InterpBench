@@ -1323,7 +1323,15 @@ struct ClusterTunnelControllerTests {
         let notAServer = "What answers through it is not a SteerLab server in working "
             + "order (HTTP 404: Not Found)"
         let nothing = "Nothing answered through it (no answer)"
-        for (probe, answers) in [(notFound, notAServer), (Self.silent, nothing)] {
+        // An HTTP answer that a wait may change is an answer, and is not
+        // said as nothing.
+        let badGateway = ClusterEndpointProbeResult(
+            reachable: false, detail: "HTTP 502: Bad Gateway", httpStatus: 502,
+            failure: .mayChangeByWaiting)
+        let noServer = "No SteerLab server answers through it (HTTP 502: Bad Gateway)"
+        for (probe, answers) in [
+            (notFound, notAServer), (Self.silent, nothing), (badGateway, noServer),
+        ] {
             let runner = await twoSessions(listening: [Self.othersSession])
             let store = bothRecords()
             let outcome = await makeController(runner: runner, probe: probe, store: store)

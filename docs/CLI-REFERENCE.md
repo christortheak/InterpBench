@@ -4011,7 +4011,9 @@ answers through it, and this site's server is at c4-15:8080 through
 login.test. The forward was not adopted for this site, and was left as it
 is." The second sentence says what answered: a SteerLab server, a server
 that refuses a request made without a token, something that "is not a
-SteerLab server in working order", or "Nothing answered through it". For
+SteerLab server in working order", an HTTP answer that a wait may change
+("No SteerLab server answers through it", with the status), or "Nothing
+answered through it". For
 another site's command-line forward the message goes on to what frees the
 port, and `tunnel open` gives no `retryAfterSeconds`. For the app's forward
 the repair is the act in the app (below), and where no SteerLab server
@@ -4064,10 +4066,11 @@ What this does not settle:
   server can then still be adopted, and asked with this site's token.
 - Two profiles through one SSH host, to different remote ports, share one
   SSH session, so the process that listens does not say which of their
-  forwards holds a port. A record is cleared when another site's forward is
-  installed on its port, so the two records name one port only where both
-  were written before this version. There this site's own record stands
-  first, and the other profile's server can still be adopted.
+  forwards holds a port. A record is cleared when this version's command
+  line installs another site's forward on its port, so the two records name
+  one port only where the later forward was installed by an earlier version.
+  There this site's own record stands first, and the other profile's server
+  can still be adopted.
 - Where what listens is none of the recorded sessions, the records are still
   read, and a site whose SSH session is alive is named though its session is
   not what listens. `cluster disconnect` for that site does not then free
