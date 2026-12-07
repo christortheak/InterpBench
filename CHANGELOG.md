@@ -75,6 +75,71 @@ migration that rewrites frozen bytes.
   - The engine's saved entry is named "Python engine on this Mac" whichever
     way it came up. An entry an earlier build saved under another name keeps
     it.
+- **An analysis and an export read the same newest run when two runs were
+  made in one millisecond.** A run folder is named
+  `<stamp>-exp-<study>-run`, and the writer adds `-2`, `-3`, and so on when
+  that name is taken in the same millisecond. With no run named, the Python
+  engine's `experiment analyze` admitted only the plain name, `results
+  export` and the Mac admitted the numbered names too, and every reader
+  sorted the names as text, which puts `-run-10` below `-run-2`. So for two
+  completed runs of one study made in one millisecond, the analysis read the
+  first and the export read the second, and the two gave different results.
+  One rule now finds a study's runs and orders them, on both engines: newest
+  by stamp, then by the number as a number, with the plain name counting
+  as 1.
+  - The rule answers for `experiment analyze`, `experiment evaluate`, and
+    `experiment rescore-style` with no `--run`, for `results export`,
+    `results report`, and `results check-choices`, for the Mac app's results
+    list (whose first run the page selects, exports, and hands to the paired
+    judge), and for the folder a Mac task reports after writing one.
+  - A folder whose own files name another study is not read for this one.
+    The export and the Mac already checked that. The Python engine's
+    analysis did not, so a run of a study named `warm-exp-tone` could be
+    analyzed as a run of `tone`.
+  - As before: with no completed run, an analysis reads the newest run that
+    holds records and says so, and an export refuses and names the `--run`
+    command.
+  - Reading earlier work: an analysis records the run it read as
+    `sourceRun`. An analysis made by the Python engine with no source named,
+    of a study that has a numbered run folder, read the plain-named run of
+    that millisecond or an older one. Compare its `sourceRun` with the run
+    the export names.
+  - Not changed: the stamp is compared as text, and the two engines spell
+    it differently (`20261004T…` on the Python engine, `2026-10-04T…Z` on
+    the Mac). In a workspace that holds runs of one study from both engines,
+    "newest" follows the spelling and not the time: a Python-engine run
+    always stands above a Mac run of the same year. Name the run with
+    `--run` there.
+- **A record of a raw-completion turn says `on` or `off` for thinking,
+  never a level.** An agent may use raw completion, which bypasses the
+  model's chat template. All a raw completion can say about thinking is a
+  switch appended to the text (` /think` or ` /no_think`), so an agent that
+  declares `low` and one that declares `high` send the model the same
+  input. Their records still said `low` and `high`: the stamp was read by
+  the chat template's rule whatever the mode. The stamp now follows the
+  renderer the turn went through. In raw completion it is `on`, or `off`
+  for an agent with thinking off and for a model with no thinking switch.
+  Through the chat template it is what it was.
+  - This is `agentReasoningEffort` on a study record, `reasoningEffort` on a
+    panel turn, on the chat route's answer, and on its last stream event,
+    and so `sampling.reasoningEffort` in a playground transcript. A chat
+    request that names a prompt mode of its own is stamped by the mode the
+    request used.
+  - `experiment verify` says so before the run, on both command lines
+    (advisory `agentLevelRunsAsOn`): "this agent uses raw completion, which
+    can only switch thinking on or off, so its level high runs as on, and
+    its records say on." It names the arm, or the panel seat. It is an
+    advisory, and the study runs.
+  - The level the agent declares is not lost. It stays in the agent file,
+    which a study record names by path and hash.
+  - Reading earlier records: a study record whose `promptMode` is
+    `rawCompletion` and whose `agentReasoningEffort` is `low`, `medium`,
+    `high`, or `xhigh` ran as `on`. Arms that differ only in that level,
+    under raw completion, received the same input, and a difference between
+    them is not an effect of the level.
+  - Not changed: a panel turn played as thinking never records `off`. Where
+    the model has no thinking switch to carry it, the turn records `on`, in
+    raw completion as through the chat template.
 - **The repair for a refused download names the workspace for `--local`.**
   `steerlab-cli playground load --local` without `--allow-download` exits
   `11` and gives the command to run with the flag added. That command kept
@@ -257,10 +322,11 @@ migration that rewrites frozen bytes.
     read the run an export reads. Where no run of the study is completed,
     they read the newest run that holds its records and its report, as
     before, and the analysis records the run's status.
-  - Which folders count as a study's runs is not yet one rule. With no run
-    named, an export also reads a panel run (`-multi-agent-run`) and a
-    numbered run (`-run-2`), and the Python engine's analysis reads neither
-    as its default.
+  - Which folders count as a study's runs, and which is newest, is one rule
+    too (the entry on two runs made in one millisecond, below). One
+    difference is kept and declared: with no run named, an export reads a
+    panel run made by the Mac engine (`-multi-agent-run`), and an analysis
+    reads one only when it is named.
   - A run that is named with `--run`, holds its records and its report, and
     is not completed is still exported, and is said to be what it is:
     `methods.md`, the readable page, the manifest (`runStatus`), and the
