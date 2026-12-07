@@ -45,9 +45,9 @@ struct ClusterConnectionDot: View {
     @State private var importConfirmation: SiteImportConfirmation?
     @State private var siteEditTarget: SiteEditTarget?
     @State private var hfTokenTarget: SiteEditTarget?
-    /// One auto-connect attempt per running episode of the local server —
-    /// reset when it stops, so a restart connects again.
-    @State private var localServerAutoConnectAttempted = false
+    /// One auto-connect per running episode of the local server, and one
+    /// notice when an engine that was up is gone (`LocalEngineEpisode`).
+    @State private var engineEpisode = LocalEngineEpisode()
     /// Terminal could not be opened for the interactive login: the command is
     /// shown so the researcher can run it themselves (UI audit 2026-09-06).
     @State private var authFailure: AuthTerminalFailure?
@@ -106,19 +106,14 @@ struct ClusterConnectionDot: View {
         // here, or adopted from an earlier launch), connect to it — the
         // researcher never hand-types 127.0.0.1:8080. Once per running
         // episode; the reset arm re-arms it for a restart.
-        .onChange(of: localServer.phase, initial: true) { was, phase in
-            if phase == .running {
-                guard !localServerAutoConnectAttempted else { return }
-                localServerAutoConnectAttempted = true
-                autoConnectLocalServer()
-            } else {
-                localServerAutoConnectAttempted = false
-            }
+        .onChange(of: localServer.phase, initial: true) { _, phase in
+            let step = engineEpisode.observe(phase)
+            if step.autoConnect { autoConnectLocalServer() }
             // The engine was up and is gone — stopped here, or ended on its
             // own. Nothing asks a server reached by its address whether it is
             // still there, so without this the toolbar went on reading
-            // "Connected". (A start that never got going is not this case.)
-            if phase == .idle, was == .running || was == .stopping {
+            // "Connected".
+            if step.engineGone {
                 cluster.noteThisMacEngineStopped(port: localServer.port)
             }
         }
@@ -225,9 +220,13 @@ struct ClusterConnectionDot: View {
             .help(sentence)
     }
 
-    /// The app is on the Python engine on this Mac.
+    /// The app is on the engine these controls start and stop: the active
+    /// entry is this Mac's engine on that engine's port. Another server on
+    /// this Mac, on another port, is a connection of its own and keeps its
+    /// own section.
     private var engineIsTheConnection: Bool {
-        cluster.activeComputeChoice == .macFullCapabilities
+        guard let active = cluster.activeServer else { return false }
+        return cluster.thisMacEngineEntry(port: localServer.port)?.id == active.id
     }
 
     @ViewBuilder
@@ -355,7 +354,10 @@ struct ClusterConnectionDot: View {
             .help(
                 "opens the Compute section, whose Activity pane holds "
                     + "the engine's output: its start, each request it "
-                    + "logs, and the reason for a start that failed")
+                    + "logs, and the reason for a start that failed. An "
+                    + "engine that was already running when this app "
+                    + "opened shows nothing there: its output went to "
+                    + "the app that started it")
     }
 
     @ViewBuilder
@@ -472,7 +474,9 @@ struct ClusterConnectionDot: View {
         guard case .server = cluster.activeWorkspace, let site = cluster.activeSite else {
             // Quick start runs in this app. The engine below has its own
             // line, so its status is not repeated here.
-            return "none needed — quick start runs in this app"
+            return cluster.activeWorkspace == .local
+                ? "none needed — quick start runs in this app"
+                : "not connected — the site this app was on is no longer saved"
         }
         if site.isSSHTransport { return tunnel.state.displayDescription }
         return cluster.status ?? "not connected"
@@ -636,17 +640,17 @@ struct ClusterConnectionDot: View {
     /// `LocalEngineAutoConnect.decision`; this only carries it out.
     private func autoConnectLocalServer() {
         let hostLabel = "127.0.0.1:\(localServer.port)"
-        let existing = cluster.servers.first { $0.hostLabel == hostLabel }
+        let existing = cluster.thisMacEngineEntry(port: localServer.port)
         let decision = LocalEngineAutoConnect.decision(
             activeWorkspace: cluster.activeWorkspace,
             engineEntryID: existing?.id,
             wasAdopted: localServer.wasAdopted,
             activeSiteLabel: cluster.substrateLabel,
             // The engine setup's own switch counts: it starts its handshake
-            // a moment after the engine is picked up here.
+            // a moment after the engine is picked up here. A connection that
+            // only reads as up does not: it may be to an engine that is gone.
             connectionUnderWay: compute.isSwitchingToThisMacEngine
-                || cluster.isConnecting
-                || cluster.connectionPhase == .connected)
+                || cluster.isConnecting)
         if decision == .alreadyThere { return }
         // One name for the engine's entry, whichever way it came up.
         let entry = existing

@@ -92,7 +92,7 @@ steerlab-cli playground stop --site <id> --json
   `--allow-download`. Ask the researcher before passing either. Without the
   flag the answer is `needsApproval` (exit `11`), and its repair is the same
   command with the flag added: run that one, so the settings stay the ones
-  that were approved.
+  that were approved. For `--local` it also names the workspace.
 - **A turn needs a loaded model.** `playground say` never loads one: it
   answers `modelNotLoaded` (exit `65`) until `playground load` has. On an
   engine older than this command line it answers `engineLacksRequireLoaded`,

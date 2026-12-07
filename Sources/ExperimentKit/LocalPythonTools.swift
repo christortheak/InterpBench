@@ -388,11 +388,15 @@ public enum LocalServerPidfile {
         responseIdentifiesSteerLab(fetchInfoResponse(port: port))
     }
 
-    /// Read + adoption decision against the live system; a STALE pidfile is
-    /// removed silently on the way out (as before). A `.portInUse` or
+    /// Read + adoption decision against the live system; a pidfile whose
+    /// process is GONE is removed silently on the way out. A `.portInUse` or
     /// `.unbound` pidfile is left alone — the recorded pid may be a SteerLab
     /// server that is not answering yet, and the start script cleans
-    /// dead-pid files itself.
+    /// dead-pid files itself. So is one whose process is alive and whose
+    /// port is still silent: an engine spends its first seconds, a minute on
+    /// a cold start, importing before it listens, and its pidfile is the
+    /// only thing that lets Stop find it once it does. Removing it then left
+    /// a running engine that nothing in the app could adopt or stop.
     public static func adoption(workspaceRoot: URL) -> Adoption {
         let file = url(workspaceRoot: workspaceRoot)
         guard let contents = try? String(contentsOf: file, encoding: .utf8) else {
@@ -406,13 +410,14 @@ public enum LocalServerPidfile {
             portIsListening: portIsListening,
             endpointIsSteerLab: endpointIsSteerLab)
         if decision == .stale {
-            try? FileManager.default.removeItem(at: file)
+            cleanIfStale(workspaceRoot: workspaceRoot)
         }
         return decision
     }
 
-    /// Remove the pidfile iff its process is gone (silent stale cleanup —
-    /// called after a server this app started exits).
+    /// Remove the pidfile iff its process is gone, or it names none (silent
+    /// stale cleanup — called after a server this app started exits, and by
+    /// `adoption` for a file it found nothing to adopt from).
     public static func cleanIfStale(workspaceRoot: URL) {
         let file = url(workspaceRoot: workspaceRoot)
         guard let contents = try? String(contentsOf: file, encoding: .utf8) else {
@@ -537,9 +542,7 @@ public final class LocalServerController {
             // identify — its 401 shape is recognized — so landing here
             // means the listener really did not answer as SteerLab.)
             port = busyPort
-            statusLine = "another program is using port \(busyPort) — it did "
-                + "not identify as a SteerLab server, so Stop is unavailable; "
-                + "stop it yourself or start on another port"
+            statusLine = Self.portInUseSentence(busyPort)
         case .unbound(let busyPort):
             // The pid is a SteerLab server, but its command line is not
             // bound to this pidfile's port/root — a different local server,
@@ -547,11 +550,7 @@ public final class LocalServerController {
             // binding. Never stoppable from here: with several servers,
             // Stop could kill the wrong one.
             port = busyPort
-            statusLine = "a SteerLab server is alive but its command line "
-                + "does not name port \(busyPort) for this workspace (another "
-                + "server's port/root, or a start script from before port "
-                + "binding) — Stop is unavailable; stop it once from the "
-                + "terminal that started it, then start it from here"
+            statusLine = Self.unboundSentence(busyPort)
         case .stale:
             statusLine = LocalPythonRuntime.venvExists
                 ? "not running"
@@ -570,9 +569,44 @@ public final class LocalServerController {
     /// pid that fails them is never handed to Stop.
     public func adoptIfRunning() {
         guard phase == .idle, process == nil else { return }
-        if case .adopt(let pid, let adoptedPort) = probe.adoption() {
+        switch probe.adoption() {
+        case .adopt(let pid, let adoptedPort):
             adopt(pid: pid, port: adoptedPort, lead: "running at ")
+        // Something is there and may not be adopted. Say what, as at launch:
+        // left unsaid, the menu kept "not running" and Start ran into it.
+        case .portInUse(let busyPort):
+            port = busyPort
+            statusLine = Self.portInUseSentence(busyPort)
+        case .unbound(let busyPort):
+            port = busyPort
+            statusLine = Self.unboundSentence(busyPort)
+        case .stale:
+            break
         }
+    }
+
+    /// The engine setup's phase moved. The setup starts the engine's server
+    /// itself and keeps no handle to it, so each time it SETTLES — ready,
+    /// failed, cancelled, or a look that found steps to run — the server it
+    /// may have left running is picked up here. Not while it is working: a
+    /// step in flight is still starting or checking that server.
+    public func engineSetupSettled(_ setup: LocalEngineProvisioner.Phase) {
+        guard setup != .unknown, !setup.isRunning else { return }
+        adoptIfRunning()
+    }
+
+    nonisolated static func portInUseSentence(_ port: Int) -> String {
+        "another program is using port \(port) — it did not identify as a "
+            + "SteerLab server, so Stop is unavailable; stop it yourself or "
+            + "start on another port"
+    }
+
+    nonisolated static func unboundSentence(_ port: Int) -> String {
+        "a SteerLab server is alive but its command line does not name port "
+            + "\(port) for this workspace (another server's port/root, or a "
+            + "start script from before port binding) — Stop is unavailable; "
+            + "stop it once from the terminal that started it, then start it "
+            + "from here"
     }
 
     private func adopt(pid: Int32, port adoptedPort: Int, lead: String) {
@@ -728,7 +762,11 @@ public final class LocalServerController {
             // The port was taken. If what holds it is this workspace's own
             // engine, which came up between the look above and the launch,
             // that is a running engine and not a failed start.
-            if process.terminationStatus == 3 { self.adoptIfRunning() }
+            if process.terminationStatus == 3 {
+                self.adoptIfRunning()
+                // Start was pressed: connect as after any start.
+                if self.phase == .running { self.wasAdopted = false }
+            }
             // The script wrote a pidfile for adoption; the server is gone
             // now, so it is stale — cleaned silently.
             LocalServerPidfile.cleanIfStale(workspaceRoot: workspaceRoot)
@@ -746,7 +784,7 @@ public final class LocalServerController {
             process.terminate()
             return
         }
-        guard let adoptedPID, phase == .running else { return }
+        guard let adoptedPID, adoptedPID > 0, phase == .running else { return }
         phase = .stopping
         statusLine = "stopping…"
         kill(adoptedPID, SIGTERM)

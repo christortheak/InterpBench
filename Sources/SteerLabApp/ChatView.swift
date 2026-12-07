@@ -58,7 +58,10 @@ struct ChatView: View {
         .navigationTitle("SteerLab")
         .navigationSubtitle(subtitle)
         // The engine's log is in the Activity pane, which Compute shows.
+        // Asked for by name, so a pinned viewer steps aside: left pinned, it
+        // would stand where the log is meant to appear.
         .onChange(of: compute?.engineLogRequests) { _, _ in
+            viewerPin.unpin()
             section = .compute
         }
         // Form's platform-default borderless fields disappear into our light

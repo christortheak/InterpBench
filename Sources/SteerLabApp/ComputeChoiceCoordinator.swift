@@ -235,7 +235,7 @@ final class ComputeChoiceCoordinator {
     private func connectToThisMacEngine() {
         wantsThisMacEngine = false
         let hostLabel = "127.0.0.1:\(localEngine.port)"
-        let entry = cluster.servers.first { $0.hostLabel == hostLabel }
+        let entry = cluster.thisMacEngineEntry(port: localEngine.port)
             ?? cluster.addServer(
                 name: ClusterConnectionStore.thisMacEngineName,
                 urlString: "http://\(hostLabel)")

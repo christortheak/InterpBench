@@ -105,15 +105,24 @@ struct MenuLineTests {
         #expect(sentence.dropFirst(kept.count).first == " ")
     }
 
-    @Test func everySentenceTheEngineCanSayFitsTheMenu() {
-        var sentences = [ClusterConnectionStore.thisMacEngineStoppedStatus]
-        for code: Int32 in [0, 3, 4, 7, 15, 143] {
-            sentences.append(
-                LocalServerController.exitSummary(code: code, wasStopping: false, port: 8080))
+    @Test func aRowWithALabelLeavesRoomForIt() {
+        // The menu's rows carry a label ("Connection: "), and the line as
+        // shown, label included, has to fit.
+        let label = "Connection: "
+        let whole = ClusterConnectionStore.thisMacEngineStoppedStatus
+        let shown = label + MenuLine.short(whole, limit: MenuLine.limit - label.count)
+        #expect(shown.count <= MenuLine.limit)
+        #expect(shown == "Connection: the engine on this Mac is stopped …")
+    }
+
+    @Test func anOddLimitOrSentenceNeverTraps() {
+        for limit in [0, 1, 2, 3] {
+            #expect(!MenuLine.short("a sentence longer than that", limit: limit).isEmpty)
         }
-        for sentence in sentences {
-            #expect(MenuLine.short(sentence).count <= MenuLine.limit, "\(sentence)")
-        }
+        let unbroken = String(repeating: "x", count: 200)
+        #expect(MenuLine.short(unbroken).count == MenuLine.limit)
+        #expect(MenuLine.short(" — " + unbroken).hasSuffix("…"))
+        #expect(MenuLine.short("").isEmpty)
     }
 }
 
@@ -168,6 +177,18 @@ struct LocalEngineAutoConnectTests {
         #expect(why.contains("Site menu"))
     }
 
+    @Test func aConnectionThatOnlyReadsAsUpIsAskedAgain() {
+        // The store can go on reading "connected" to an engine that has
+        // gone: nothing asks a server reached by its address whether it is
+        // still there. So "connected" is not "under way", and the engine
+        // that has just come up is asked.
+        #expect(
+            LocalEngineAutoConnect.decision(
+                activeWorkspace: .server(engine), engineEntryID: engine,
+                wasAdopted: false, activeSiteLabel: "Python engine on this Mac",
+                connectionUnderWay: false) == .connect)
+    }
+
     @Test func aConnectionAlreadyUnderWayIsNotStartedTwice() {
         // The compute choice switches to the engine the moment its setup
         // finishes. The engine being picked up a moment later must not start
@@ -215,12 +236,16 @@ struct LocalServerControllerAdoptionTests {
     private final class Found {
         var answer: LocalServerPidfile.Adoption = .stale
         var cleaned = 0
+        var asked = 0
     }
 
     private func controller(_ found: Found) -> LocalServerController {
         LocalServerController(
             probe: LocalServerProbe(
-                adoption: { found.answer }, cleanPidfile: { found.cleaned += 1 }),
+                adoption: {
+                    found.asked += 1
+                    return found.answer
+                }, cleanPidfile: { found.cleaned += 1 }),
             watchInterval: .milliseconds(20))
     }
 
@@ -314,15 +339,164 @@ struct LocalServerControllerAdoptionTests {
     @Test func nothingIsPickedUpWhenNothingIsRunning() {
         let found = Found()
         let server = controller(found)
+        let before = server.statusLine
         server.adoptIfRunning()
         #expect(server.phase == .idle)
-        // A listener that did not identify is never handed to Stop.
+        #expect(server.statusLine == before)
+        // A listener that did not identify is never handed to Stop, and the
+        // menu says what is there: left unsaid, it read "not running" and
+        // Start ran into the busy port.
         found.answer = .portInUse(port: 8096)
         server.adoptIfRunning()
         #expect(server.phase == .idle)
+        #expect(server.statusLine.contains("another program is using port 8096"))
         found.answer = .unbound(port: 8096)
         server.adoptIfRunning()
         #expect(server.phase == .idle)
+        #expect(server.statusLine.contains("does not name port 8096"))
+        // Nothing to signal: Stop does nothing.
+        server.stop()
+        #expect(server.phase == .idle)
+    }
+
+    /// The field report's cause, as a rule: the engine setup starts the
+    /// server and keeps no handle to it, so the server is picked up each
+    /// time the setup settles, and left alone while a step is in flight.
+    @Test func theEngineIsPickedUpWhenItsSetupSettles() async throws {
+        let found = Found()
+        let server = controller(found)
+        let asked = found.asked
+        let pid = try startStandIn()
+        defer { kill(pid, SIGKILL) }
+        found.answer = .adopt(pid: pid, port: 8098)
+
+        // Working, or not looked at yet: the server is still being started
+        // or checked, and is not asked after.
+        for busy: LocalEngineProvisioner.Phase in [
+            .unknown, .planning, .running(LocalEngineStep.allCases[0]),
+        ] {
+            server.engineSetupSettled(busy)
+            #expect(server.phase == .idle, "\(busy)")
+        }
+        #expect(found.asked == asked)
+
+        server.engineSetupSettled(.ready("ready"))
+        #expect(server.phase == .running)
+        #expect(server.port == 8098)
+
+        // Every way of settling asks, when nothing is running yet.
+        for settled: LocalEngineProvisioner.Phase in [
+            .needsSetup(actionCount: 1), .failed("the server did not answer"), .cancelled,
+        ] {
+            let other = Found()
+            let fresh = controller(other)
+            let second = try startStandIn()
+            defer { kill(second, SIGKILL) }
+            other.answer = .adopt(pid: second, port: 8099)
+            fresh.engineSetupSettled(settled)
+            #expect(fresh.phase == .running, "\(settled)")
+        }
+    }
+
+    /// An engine spends its first seconds importing before it listens. Its
+    /// pidfile is the only thing that lets Stop find it afterwards, so a
+    /// look taken in those seconds must not remove it.
+    @Test func aLiveEngineThatHasNotBoundItsPortYetKeepsItsPidfile() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(component: "engine-menu-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = LocalServerPidfile.url(workspaceRoot: root)
+
+        // A port nothing listens on: bound here and released.
+        let quiet = try unusedPort()
+        try #require(!LocalServerPidfile.portIsListening(quiet))
+        let pid = try startStandIn()
+        try "\(pid) \(quiet)\n".write(to: file, atomically: true, encoding: .utf8)
+        #expect(LocalServerPidfile.adoption(workspaceRoot: root) == .stale)
+        #expect(FileManager.default.fileExists(atPath: file.path))
+
+        // Once the process is gone, the file goes.
+        kill(pid, SIGKILL)
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(15))
+        while LocalServerPidfile.processIsAlive(pid), clock.now < deadline {
+            usleep(20_000)
+        }
+        #expect(LocalServerPidfile.adoption(workspaceRoot: root) == .stale)
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+
+        // And a file that names no process never stays.
+        try "not a pidfile\n".write(to: file, atomically: true, encoding: .utf8)
+        #expect(LocalServerPidfile.adoption(workspaceRoot: root) == .stale)
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+    }
+
+    private func unusedPort() throws -> Int {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        try #require(fd >= 0)
+        defer { close(fd) }
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = 0
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let bound = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        try #require(bound == 0)
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let named = withUnsafeMutablePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                getsockname(fd, $0, &length)
+            }
+        }
+        try #require(named == 0)
+        return Int(UInt16(bigEndian: address.sin_port))
+    }
+}
+
+/// What the menu does as the engine's phase moves.
+struct LocalEngineEpisodeTests {
+    private typealias Step = LocalEngineEpisode.Step
+    private let nothing = LocalEngineEpisode.Step(autoConnect: false, engineGone: false)
+
+    @Test func theEngineIsConnectedToOnceAndItsStopEndsTheConnection() {
+        var episode = LocalEngineEpisode()
+        // What the view sees first, with nothing running.
+        #expect(episode.observe(.idle) == nothing)
+        #expect(episode.observe(.starting) == nothing)
+        #expect(episode.observe(.running) == Step(autoConnect: true, engineGone: false))
+        #expect(episode.observe(.stopping) == nothing)
+        #expect(episode.observe(.idle) == Step(autoConnect: false, engineGone: true))
+        // A restart connects again.
+        #expect(episode.observe(.running) == Step(autoConnect: true, engineGone: false))
+        // An engine that ends on its own goes straight from running to idle.
+        #expect(episode.observe(.idle) == Step(autoConnect: false, engineGone: true))
+        #expect(episode.observe(.idle) == nothing)
+    }
+
+    @Test func aStartThatNeverGotGoingEndsNoConnection() {
+        // The app may be connected to another engine at that address.
+        var failed = LocalEngineEpisode()
+        #expect(failed.observe(.starting) == nothing)
+        #expect(failed.observe(.idle) == nothing)
+        // Stopped while it was still installing.
+        var stopped = LocalEngineEpisode()
+        #expect(stopped.observe(.starting) == nothing)
+        #expect(stopped.observe(.stopping) == nothing)
+        #expect(stopped.observe(.idle) == nothing)
+    }
+
+    @Test func aStopThatFailedDoesNotConnectAgain() {
+        // Back to running after "did not stop": connecting again would write
+        // over the sentence that says so.
+        var episode = LocalEngineEpisode()
+        #expect(episode.observe(.running).autoConnect)
+        #expect(episode.observe(.stopping) == nothing)
+        #expect(episode.observe(.running) == nothing)
+        #expect(episode.observe(.idle).engineGone)
     }
 }
 
@@ -361,6 +535,41 @@ struct ThisMacEngineStoppedTests {
         #expect(store.status == ClusterConnectionStore.thisMacEngineStoppedStatus)
         // The app stays on the engine, so starting it again reconnects.
         #expect(store.activeWorkspace == .server(engine.id))
+    }
+
+    /// The engine listens on 127.0.0.1, and an entry typed as `localhost`
+    /// is the same engine. Every place that asks which entry is the engine's
+    /// asks one lookup: by one spelling only, an entry saved under the other
+    /// was recognised when the engine stopped and not when it started, and a
+    /// second entry was saved beside it.
+    @Test func theEnginesEntryIsFoundByEitherNameOfThisMac() throws {
+        let store = clusterStore(defaults: try freshDefaults("names"))
+        let typed = store.addServer(name: "localhost", urlString: "http://LocalHost:8080")
+        let workstation = store.addServer(name: "Lab GPU", urlString: "http://gpu-a:8080")
+        #expect(store.thisMacEngineEntry(port: 8080)?.id == typed.id)
+        #expect(store.thisMacEngineEntry(port: 8081) == nil)
+
+        store.activeWorkspace = .server(typed.id)
+        store.capabilities = try capabilities()
+        store.noteThisMacEngineStopped(port: 8080)
+        #expect(store.connectionPhase == .idle)
+        #expect(store.status == ClusterConnectionStore.thisMacEngineStoppedStatus)
+
+        // Two entries for one engine: the one the app is on is the answer.
+        let numeric = store.addServer(
+            name: ClusterConnectionStore.thisMacEngineName,
+            urlString: "http://127.0.0.1:8080")
+        #expect(store.thisMacEngineEntry(port: 8080)?.id == typed.id)
+        store.activeWorkspace = .server(numeric.id)
+        #expect(store.thisMacEngineEntry(port: 8080)?.id == numeric.id)
+        store.activeWorkspace = .server(workstation.id)
+        #expect(store.thisMacEngineEntry(port: 8080) != nil)
+
+        // Only the addresses the engine is reached at.
+        #expect(ClusterConnectionStore.thisMacEnginePort(urlString: "http://127.0.0.1:9000") == 9000)
+        #expect(ClusterConnectionStore.thisMacEnginePort(urlString: "http://localhost") == 80)
+        #expect(ClusterConnectionStore.thisMacEnginePort(urlString: "http://[::1]:8080") == nil)
+        #expect(ClusterConnectionStore.thisMacEnginePort(urlString: "http://gpu-a:8080") == nil)
     }
 
     @Test func anotherPortOrAnotherMachineIsLeftAlone() throws {

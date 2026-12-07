@@ -310,9 +310,7 @@ struct SteerLabApp: App {
                 // soon as the setup settles, or the connection menu reads
                 // "not running" beside a live engine and offers no Stop.
                 // After the switch above, so the menu sees that switch.
-                if phase != .unknown, !phase.isRunning {
-                    localServer.adoptIfRunning()
-                }
+                localServer.engineSetupSettled(phase)
             }
             // Floor: sidebar + section controls (≥560 for the dense panels)
             // + viewer (≥420). Below this the sidebar collapses and section

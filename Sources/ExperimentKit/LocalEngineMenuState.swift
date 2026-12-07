@@ -25,7 +25,7 @@ public enum MenuLine {
     /// does not, followed by an ellipsis.
     public static func short(_ sentence: String, limit: Int = MenuLine.limit) -> String {
         guard sentence.count > limit else { return sentence }
-        let room = limit - more.count
+        let room = max(limit - more.count, 1)
         var kept = ""
         for clause in sentence.components(separatedBy: clauseBreak) {
             let next = kept.isEmpty ? clause : kept + clauseBreak + clause
@@ -116,8 +116,10 @@ public enum LocalEngineAutoConnect: Equatable, Sendable {
     ///   - wasAdopted: the engine was found running, not started by a Start
     ///     click in this session.
     ///   - activeSiteLabel: the active site's name, for the sentence.
-    ///   - connectionUnderWay: a connection to the active site is up, in
-    ///     flight, or about to be started by the compute choice.
+    ///   - connectionUnderWay: a handshake with the active site is in
+    ///     flight, or about to be started by the compute choice. A connection
+    ///     that merely reads as up does not count: it may describe an engine
+    ///     that has since gone, and asking again costs one request.
     public static func decision(
         activeWorkspace: ClusterConnectionStore.Workspace,
         engineEntryID: ClusterConnectionStore.ServerEntry.ID?,
@@ -159,8 +161,7 @@ extension ClusterConnectionStore {
     /// a cluster whose tunnel happens to answer on the same local port.
     public func noteThisMacEngineStopped(port: Int) {
         guard case .server = activeWorkspace, let entry = activeServer,
-            runsOnThisMac(entry), entry.hostLabel == "127.0.0.1:\(port)"
-                || entry.hostLabel == "localhost:\(port)"
+            entry.id == thisMacEngineEntry(port: port)?.id
         else { return }
         capabilities = nil
         remoteState = nil
@@ -170,5 +171,76 @@ extension ClusterConnectionStore {
         // Stopped on purpose is not a failed connect.
         lastConnectFailure = nil
         status = Self.thisMacEngineStoppedStatus
+    }
+}
+
+extension ClusterConnectionStore {
+
+    /// The saved entry for the engine this Mac serves on `port`: direct
+    /// transport to this Mac's own address, by either of its names. The
+    /// engine listens on 127.0.0.1, and an entry typed as `localhost` is the
+    /// same engine. One lookup for every place that asks, so the menu, the
+    /// compute choice, and the stop notice cannot disagree about which entry
+    /// that is: looked up by one spelling only, an entry saved under the
+    /// other was recognised when the engine stopped and not when it started.
+    /// The active entry wins when more than one matches.
+    public func thisMacEngineEntry(port: Int) -> ServerEntry? {
+        let matches = servers.filter {
+            runsOnThisMac($0) && Self.thisMacEnginePort(urlString: $0.urlString) == port
+        }
+        return matches.first { $0.id == activeServer?.id } ?? matches.first
+    }
+
+    /// The port of an address that names this Mac the way its engine is
+    /// reached (`127.0.0.1` or `localhost`), or nil for any other address.
+    nonisolated static func thisMacEnginePort(urlString: String) -> Int? {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = endpointURL(from: trimmed),
+            let host = url.host()?.lowercased(),
+            ["127.0.0.1", "localhost"].contains(host)
+        else { return nil }
+        return url.port ?? (url.scheme?.lowercased() == "https" ? 443 : 80)
+    }
+}
+
+/// What the connection menu does as the engine's phase moves: connect once
+/// when it comes up, and end the connection when an engine that WAS up is
+/// gone. Kept as a value so the rule is tested and not view code.
+public struct LocalEngineEpisode: Equatable, Sendable {
+    /// The engine has been running since it was last idle.
+    public private(set) var wasUp = false
+    private var autoConnectTried = false
+
+    public init() {}
+
+    public struct Step: Equatable, Sendable {
+        /// The engine has just come up: decide whether to connect to it.
+        public var autoConnect: Bool
+        /// An engine that was up is gone: its connection is over.
+        public var engineGone: Bool
+    }
+
+    public mutating func observe(_ phase: LocalServerController.Phase) -> Step {
+        switch phase {
+        case .running:
+            wasUp = true
+            // Once per episode. A stop that failed returns to running, and
+            // must not run the connect again over the sentence that says so.
+            guard !autoConnectTried else {
+                return Step(autoConnect: false, engineGone: false)
+            }
+            autoConnectTried = true
+            return Step(autoConnect: true, engineGone: false)
+        case .idle:
+            // Only an engine that had been up. A start that never got going,
+            // or one stopped while it was still installing, ends no
+            // connection: the app may be on another engine at that address.
+            let gone = wasUp
+            wasUp = false
+            autoConnectTried = false
+            return Step(autoConnect: false, engineGone: gone)
+        case .starting, .stopping:
+            return Step(autoConnect: false, engineGone: false)
+        }
     }
 }

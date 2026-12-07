@@ -326,6 +326,17 @@ struct LocalEngineSetupSheet: View {
         // controller's identity-gated stop is the one safe terminate. An
         // engine started AFTER app launch is adopted from its pidfile first.
         server.adoptIfRunning()
+        // Nothing this app may stop, and an engine still answers: say so at
+        // once. Waiting out the loop below for a stop that was never sent
+        // read as a stop that hung.
+        if server.phase == .idle,
+            LocalServerPidfile.endpointIsSteerLab(port: engine.port)
+        {
+            engineControlNote = "an engine answers on port \(engine.port), and "
+                + "it is not one this app can stop (\(server.statusLine)) — "
+                + "stop it from the terminal that started it, then Re-verify"
+            return false
+        }
         server.stop()
         for _ in 0 ..< 240 {
             if server.phase == .idle,

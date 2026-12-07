@@ -23,7 +23,10 @@ migration that rewrites frozen bytes.
     a live engine and offered Start. The menu now picks the engine up as
     soon as its setup settles, by the same identity checks it uses at launch,
     and offers Stop the Engine on This Mac. The setup sheet has a Stop Engine
-    button too, beside Restart Engine.
+    button too, beside Restart Engine. A look taken while an engine is still
+    starting, before it listens on its port, no longer removes the file that
+    lets Stop find it. A port held by a program that is not this workspace's
+    engine is said in the menu, where it used to read "not running".
   - **A connected server offers Reconnect.** For a server reached by its
     address, which the engine on this Mac is, the menu's connect item now
     reads Reconnect once the server has answered. It asks the server for its
@@ -33,36 +36,53 @@ migration that rewrites frozen bytes.
     on reading "Connected" to an engine that had been stopped, because
     nothing asks a server reached by its address whether it is still there.
     It now reads "Not Connected", the menu says the engine is stopped, and
-    the app stays on the engine so that starting it again reconnects. The
-    same happens when the engine ends on its own, a crash or a stop from
-    Terminal: the menu notices within a few seconds, where it used to show a
-    running engine and a Stop item until the app was reopened.
+    the app stays on the engine so that starting it again reconnects. That
+    holds for an entry saved as `localhost` as much as one saved as
+    `127.0.0.1`. The same happens when an engine this app started or picked
+    up ends on its own, a crash or a stop from Terminal: the menu notices
+    within a few seconds, where it used to show a running engine and a Stop
+    item until the app was reopened. An engine the app never picked up is
+    not watched.
   - **Restart Engine reconnects.** After a restart from the setup sheet the
     app connects to the new engine without a second click.
   - **Start looks before it starts.** With the menu reading "not running",
     Start was pressed against the engine that was already up, and the answer
     was a failed start: the port was in use. Start now picks up an engine
-    that is already running for the workspace, starts nothing, and connects
-    to it.
+    that is already running for the workspace and starts nothing. It then
+    connects to it, unless the app is on another site: that site stays the
+    active one, and the status says to pick the engine in the Site menu.
   - **A status line is short, and the whole sentence can be read.** A menu
     cuts a wide line in the middle, so a long status showed its first words,
     an ellipsis, and its last, with no way to read the rest. Each status line
-    now says what it describes (`Connection:`, `Engine:`, `Setup:`) and is
-    kept to its leading clause, marked `…` when there is more. The whole
-    sentence is the line's hover text, and the engine sheet shows the engine
-    process's sentence in full.
+    now says what it describes (`Connection:`, `Engine:`, `Setup:`) and
+    keeps as many of the sentence's leading clauses as fit, or is cut at a
+    word, marked `…` when there is more. The whole sentence is the line's
+    hover text, and the engine sheet shows the engine process's sentence in
+    full.
   - **The engine's log is one click away.** A status that said "details in
     the Activity pane" did not say that only some sections show that pane.
     The menu has Show the Engine's Log, which opens the Compute section, and
-    the sentences name it.
+    the sentences that report how the engine ended name that section. The log
+    holds what an engine printed since this app started it. An engine that
+    was already running when the app opened has printed nothing here.
   - **One section when the engine is the connection.** Connected to the
     engine on this Mac, the menu had a section named for the entry's address
     ("localhost") and another named This Mac, full capabilities, and nothing
     said they were one engine. They are now one section under the second
-    name. Connected to another machine, the menu keeps the two.
+    name, when the entry is the engine these controls manage, at its port.
+    Connected to another machine, or to another server on this Mac, the menu
+    keeps the two.
   - The engine's saved entry is named "Python engine on this Mac" whichever
     way it came up. An entry an earlier build saved under another name keeps
     it.
+- **The repair for a refused download names the workspace for `--local`.**
+  `steerlab-cli playground load --local` without `--allow-download` exits
+  `11` and gives the command to run with the flag added. That command kept
+  `--local` and dropped the workspace, so run from another folder, or with
+  `STEERLAB_WORKSPACE` naming another study, it asked a different engine, or
+  none. The repair command now carries `--workspace <folder>`, quoted for the
+  shell. A site or a URL names its own engine, and those commands are
+  unchanged.
 
 ## [0.9.25] — 2026-12-07
 
@@ -103,8 +123,9 @@ migration that rewrites frozen bytes.
     The repair is the command that was refused with the flag added: it
     repeats the GPU, partition, time, memory, processors, and idle time of a
     `playground start`, and the revision and precision of a `playground
-    load`. `--local` never starts an engine, and uses one only after it has
-    said that it serves this workspace.
+    load`. For `--local` it also names the workspace, so the repair reaches
+    the same engine from any folder. `--local` never starts an engine, and
+    uses one only after it has said that it serves this workspace.
   - **A turn needs a loaded model, and an engine of this release.**
     `playground say` never loads a model. It sends every turn marked "a
     loaded model only", and the engine refuses a turn whose model is not
