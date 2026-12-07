@@ -76,13 +76,18 @@ def token_ids_sha256(ids) -> str:
 
 
 def render_inputs(eff) -> dict:
-    """The :func:`prompt_render.render` keywords one condition's generations use,
-    spelled exactly as ``execute_condition`` hands them to ``generate``: the
-    effort is passed only when the arm declares a reasoning budget, and
-    otherwise the thinking boolean decides."""
+    """The :func:`prompt_render.render` keywords one condition's generations use.
+
+    The effort is read from the keywords ``execute_condition`` hands to
+    ``generate`` (``EffectiveCondition.reasoning_kwargs``), never decided
+    here a second time: it is passed under a reasoning budget, and for an
+    agent whose level the legacy boolean cannot say, and otherwise the
+    thinking boolean decides. A span resolved on other inputs than the prompt
+    was rendered with is refused (``spanRenderMismatch``), so the two must be
+    one reading."""
     return {"prompt_mode": eff.prompt_mode, "system_prompt": eff.system_prompt,
             "qwen_thinking_enabled": eff.qwen_thinking_enabled,
-            "reasoning_effort": eff.reasoning_effort if eff.reasoning_max_tokens else None}
+            "reasoning_effort": eff.reasoning_kwargs().get("reasoning_effort")}
 
 
 class SpanResolutions:

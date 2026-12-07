@@ -4768,6 +4768,11 @@ def build_router(state: ServiceState) -> APIRouter:
         # event (``loadedModel``), since several slots can hold one model.
         require_loaded = body.get("requireLoaded") is True
         used_slot: dict = {}
+        # What the ``done`` event says about the turn beyond its text, known
+        # only once the model is in hand: ``reasoningEffort``, the effort the
+        # agent's prompt was rendered at, read from the model that generated
+        # (the field the synchronous route's body carries).
+        turn: dict = {}
         if require_loaded:
             _refuse_controller_resident_load()
             if state.registry.loaded(model_id, variant.base_revision) is None:
@@ -4788,6 +4793,8 @@ def build_router(state: ServiceState) -> APIRouter:
                         model_id, variant.base_revision) as (active_model, slot):
                     resolved_model_id = active_model.model_id
                     used_slot.update(slot)
+                    turn["reasoningEffort"] = variant_chat.effective_reasoning_effort(
+                        active_model, variant)
                     yield from variant_chat.stream_with_variant(
                         active_model, variant, request, should_stop=stop)
 
@@ -4797,6 +4804,7 @@ def build_router(state: ServiceState) -> APIRouter:
                     "loadedModel": {
                         key: used_slot.get(key)
                         for key in ("modelID", "revision", "dtype", "device")},
+                    **turn,
                 }
 
             return StreamingResponse(_locked_sse(produce_loaded, done_loaded),
@@ -4830,11 +4838,13 @@ def build_router(state: ServiceState) -> APIRouter:
                     # attributable (second live round, 2026-07-17).
                     yield {"status": f"model {active_model.model_id} ready — "
                                      "generating"}
+                turn["reasoningEffort"] = variant_chat.effective_reasoning_effort(
+                    active_model, variant)
                 yield from variant_chat.stream_with_variant(
                     active_model, variant, request, should_stop=stop)
 
         def done_extra():
-            return {"modelID": resolved_model_id, "variant": metadata}
+            return {"modelID": resolved_model_id, "variant": metadata, **turn}
 
         return StreamingResponse(_locked_sse(produce, done_extra, preamble),
                                  media_type="text/event-stream")

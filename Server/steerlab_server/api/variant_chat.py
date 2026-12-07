@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Iterator
 
-from ..experiment import model_variant, paths
+from ..experiment import agent_identity, model_variant, paths, prompt_render
 from ..experiment.generate import (
     generate,
     generate_messages,
@@ -109,6 +109,47 @@ def render_chat_text(text: str | None, messages: list[dict] | None) -> str:
     return "\n".join(lines)
 
 
+def thinking_kwargs(variant: model_variant.ModelVariant) -> dict:
+    """How hard a chat turn thinks, as the keywords generation takes: the
+    thinking boolean every call carries, and the agent's level when a study
+    would hand it over too.
+
+    The level is resolved by the one reading
+    (``agent_identity.variant_reasoning_effort``) and handed over exactly
+    when an ordinary study with no reasoning budget hands it over
+    (``agent_identity.generation_reasoning_kwargs``). So an agent that
+    declares ``low``, ``medium``, ``high``, or ``on`` chats at that level, as
+    it runs in a study, and not at the boolean's meaning (the template's
+    default, xhigh). An agent that is off or at xhigh, and every agent file
+    that carries only the legacy boolean, gets the boolean and nothing more:
+    the call it always had. No reasoning budget is passed here: a budget is
+    a study's.
+
+    The level is the agent's prompt setting, not one of its interventions, so
+    a turn that strips the interventions keeps it; the request has no field
+    that overrides it."""
+    effort = agent_identity.variant_reasoning_effort(variant)
+    return {"qwen_thinking_enabled": effort != prompt_render.REASONING_OFF,
+            **agent_identity.generation_reasoning_kwargs(
+                effort, None, agent_backed=True)}
+
+
+def effective_reasoning_effort(model, variant: model_variant.ModelVariant) -> str:
+    """The effort a chat turn with this agent on this model is rendered at:
+    what the answer names as ``reasoningEffort``.
+
+    The agent's level as the loaded model's own chat template renders it
+    (``agent_identity.rendered_effort``, the rule behind a study record's
+    ``agentReasoningEffort``): ``off`` on a template with no thinking switch,
+    ``on`` for a level the template ignores, and the level itself otherwise.
+    A legacy boolean-only agent names ``xhigh`` or ``off``."""
+    return agent_identity.rendered_effort(
+        agent_identity.variant_reasoning_effort(variant), model.model_id,
+        prompt_render.capabilities_for(
+            model.model_id, tokenizer=getattr(model, "tokenizer", None),
+            revision=getattr(model, "revision", None)))
+
+
 def _require_messages_for_continuation(request: VariantChatRequest) -> None:
     if request.continue_final_message and request.messages is None:
         raise ValueError(
@@ -130,8 +171,8 @@ def generate_with_variant(model, variant: model_variant.ModelVariant,
             prompt_mode=request.prompt_mode or variant.prompt_mode,
             system_prompt=(request.system_prompt if request.system_prompt is not None
                            else variant.system_prompt),
-            qwen_thinking_enabled=variant.qwen_thinking_enabled,
             on_chunk=on_chunk,
+            **thinking_kwargs(variant),
         )
         from ..experiment import policy_execution
         policy = policy_execution.create(variant if not request.strip_interventions else None,
@@ -151,6 +192,9 @@ def generate_with_variant(model, variant: model_variant.ModelVariant,
         "variant": variant.to_dict(),
         "stripInterventions": request.strip_interventions,
         "prompt": prompt,
+        # The effort this turn was rendered at (the stream's final event
+        # carries the same field).
+        "reasoningEffort": effective_reasoning_effort(model, variant),
     }
     if policy is not None: result['interventionDecisions'] = policy.result(policy_ids)
     # Provenance in the response record: which transcript turns were
@@ -236,8 +280,8 @@ def stream_with_variant(model, variant: model_variant.ModelVariant,
             prompt_mode=request.prompt_mode or variant.prompt_mode,
             system_prompt=(request.system_prompt if request.system_prompt is not None
                            else variant.system_prompt),
-            qwen_thinking_enabled=variant.qwen_thinking_enabled,
             should_stop=should_stop,
+            **thinking_kwargs(variant),
         )
         from ..experiment import policy_execution
         policy = policy_execution.create(variant if not request.strip_interventions else None,
