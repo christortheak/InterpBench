@@ -101,6 +101,34 @@ def effort_reaches_renderer(effort: str, reasoning_max_tokens: int | None) -> bo
                           prompt_render.LEGACY_THINKING_EFFORT)
 
 
+def generation_reasoning_kwargs(effort: str, reasoning_max_tokens: int | None,
+                                *, agent_backed: bool) -> dict:
+    """The reasoning keywords one generation is handed, beside the thinking
+    boolean every call carries: the ONE rule for every owner that renders an
+    arm's prompt, so what one of them renders is what the others render.
+
+    - With a reasoning budget (the study's declared protocol): the effort and
+      the budget, for any arm.
+    - Without one, for an arm backed by an agent whose level the legacy
+      boolean cannot say (:func:`effort_reaches_renderer`): the effort alone.
+    - Otherwise nothing, so the call is the call it always was and the
+      boolean decides.
+
+    Read by ``condition_execution.execute_condition`` (what ``generate``
+    receives), ``condition_execution.run_arm_render_settings`` (the prompt
+    lengths a run states), ``policy_spans.render_inputs`` (the prompt a span
+    is resolved on before anything is generated), and both playground chat
+    owners in ``api.variant_chat`` (which pass no budget: a reasoning budget
+    is a study's). A renderer reads the ``reasoning_effort`` entry, absent
+    meaning ``None``."""
+    if reasoning_max_tokens:
+        return {"reasoning_effort": effort,
+                "reasoning_max_tokens": reasoning_max_tokens}
+    if agent_backed and effort_reaches_renderer(effort, None):
+        return {"reasoning_effort": effort}
+    return {}
+
+
 def variant_effort_violations(variant: ModelVariant, capabilities=None) -> list[str]:
     """The template rule a study's ``set-sampling --reasoning-effort``
     applies, for this agent's declared effort: a non-off effort needs a

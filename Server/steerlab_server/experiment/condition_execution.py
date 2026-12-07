@@ -516,6 +516,21 @@ class EffectiveCondition:
     # identity (external review round 10).
     verified_identity: dict | None = None
 
+    def reasoning_kwargs(self) -> dict:
+        """The reasoning keywords this arm's generations hand to ``generate``
+        beside the thinking boolean
+        (:func:`agent_identity.generation_reasoning_kwargs`): the effort and
+        the budget under a reasoning budget, the effort alone for an agent
+        whose level the legacy boolean cannot say, and otherwise nothing.
+
+        :func:`execute_condition` passes exactly this, and
+        ``policy_spans.render_inputs`` reads its ``reasoning_effort``, so the
+        prompt a span is resolved on before anything is generated is the
+        prompt generation reads."""
+        return agent_identity.generation_reasoning_kwargs(
+            self.reasoning_effort, self.reasoning_max_tokens,
+            agent_backed=self.variant is not None)
+
 
 def effective_ordinary_condition(condition, bundles, manifest) -> EffectiveCondition:
     """Baseline and concept conditions execute under the manifest's own
@@ -709,24 +724,27 @@ def run_arm_render_settings(manifest, root) -> list[dict]:
     renders its task prompts with, distinct, in emission order: the study's
     own (baseline, concept, and SAE latent arms), then each agent arm's.
 
-    Spelled as ``execute_condition`` hands them to ``generate`` (the effort
-    only when the arm declares a reasoning budget), so the prompt lengths the
-    run's prompt-reading record states are the lengths generation reads.
+    Spelled as ``execute_condition`` hands them to ``generate``, by the rule
+    it reads (:func:`agent_identity.generation_reasoning_kwargs`: the effort
+    under a reasoning budget, or for an agent whose level the legacy boolean
+    cannot say), so the prompt lengths the run's prompt-reading record states
+    are the lengths generation reads.
     Like :func:`run_arm_system_prompts` it reads only each agent artifact's
     prompt settings, never its vectors; an agent that will not load is
     skipped, since the condition loop owns that failure."""
     from . import model_variant
 
-    def render(prompt_mode, system_prompt, thinking, effort, budget) -> dict:
+    def render(prompt_mode, system_prompt, thinking, effort, budget, *,
+               agent_backed) -> dict:
         return {"prompt_mode": prompt_mode, "system_prompt": system_prompt,
                 "qwen_thinking_enabled": thinking,
-                "reasoning_effort": (effort if agent_identity.effort_reaches_renderer(
-                    effort, budget) else None)}
+                "reasoning_effort": agent_identity.generation_reasoning_kwargs(
+                    effort, budget, agent_backed=agent_backed).get("reasoning_effort")}
 
     frame = manifest.system_prompt
     settings = [render(manifest.prompt_mode, system_prompt_mod.compose(None, frame),
                        manifest.qwen_thinking_enabled, manifest.reasoning_effort,
-                       study_arm_budget(manifest))]
+                       study_arm_budget(manifest), agent_backed=False)]
     for vc in manifest.variant_conditions:
         try:
             variant = (model_variant.ModelVariant.from_dict(vc.artifact)
@@ -741,7 +759,8 @@ def run_arm_render_settings(manifest, root) -> list[dict]:
             variant.prompt_mode,
             system_prompt_mod.compose(variant.system_prompt, frame),
             thinking, effort,
-            manifest.reasoning_max_tokens if thinking else None)
+            manifest.reasoning_max_tokens if thinking else None,
+            agent_backed=True)
         if setting not in settings:
             settings.append(setting)
     return settings
@@ -882,23 +901,19 @@ def execute_condition(model, eff: EffectiveCondition, prompts, writer, *,
     # The declared reasoning protocol, threaded as kwargs ONLY when this arm
     # carries a reasoning budget (exactly as transcript_kwargs is): every
     # other arm's generate() call stays byte-for-byte unchanged, so the test
-    # fakes built against it keep working. The `</think>` id is the split the
-    # finish reason is read at, resolved once per condition.
-    reasoning_kwargs = {}
+    # fakes built against it keep working. One more case reaches the
+    # template: an agent that declares a level the legacy boolean cannot
+    # express (`medium`, `on`) in a study with no reasoning budget thinks at
+    # its own level rather than at the boolean's xhigh. Off and xhigh arms
+    # keep their exact historical call. The rule is
+    # `EffectiveCondition.reasoning_kwargs`, which the span preflight reads
+    # too. The `</think>` id is the split the finish reason is read at,
+    # resolved once per condition.
+    reasoning_kwargs = eff.reasoning_kwargs()
     think_close_id = None
     if eff.reasoning_max_tokens:
-        reasoning_kwargs = {"reasoning_effort": eff.reasoning_effort,
-                            "reasoning_max_tokens": eff.reasoning_max_tokens}
         think_close_id = truncation_gate.think_close_token_id(
             getattr(model, "tokenizer", None))
-    elif eff.variant is not None and agent_identity.effort_reaches_renderer(
-            eff.reasoning_effort, None):
-        # An agent that declares a level the legacy boolean cannot express
-        # (`medium`, `on`) in a study with no reasoning budget: the level
-        # reaches the template, so the agent thinks at its own level rather
-        # than at the boolean's xhigh. Off and xhigh arms keep their exact
-        # historical call.
-        reasoning_kwargs = {"reasoning_effort": eff.reasoning_effort}
     # Threaded as kwargs ONLY for a latent condition, exactly as
     # transcript_kwargs and readout_kwargs are: every other condition's
     # generate/score_options call signature stays byte-for-byte unchanged, so
