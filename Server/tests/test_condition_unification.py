@@ -264,8 +264,13 @@ def test_instrument_runs_under_variant_adapter_with_identical_injections(
     calls = []
     _patch(monkeypatch, _fake_generate(log=calls), _fake_score_options(log=calls))
     variant_cells = [CellInjection(layer=1, vector=[1.0, 0.0], alpha=2.0)]
+    # `root` is accepted and recorded here too: the agent's vectors are read
+    # from the root the run was handed, as its adapter is.
+    injection_roots = []
     monkeypatch.setattr(model_variant, "variant_injections",
-                        lambda variant: list(variant_cells))
+                        lambda variant, *, root=None, **kwargs: (
+                            injection_roots.append(root),
+                            list(variant_cells))[-1])
     adapter_events = []
     # `root` is accepted AND recorded: a stub that omitted it is what let the
     # run loop load an adapter from a different workspace than the one it
@@ -283,6 +288,10 @@ def test_instrument_runs_under_variant_adapter_with_identical_injections(
 
     run_dir = tasks.run("uni3", prompts, root, model_provider=_fake_model,
                         log=lambda *_: None)
+    # The agent's vectors and its adapter were both asked for under the root
+    # the run was handed.
+    assert injection_roots and set(injection_roots) == {root}
+    assert adapter_roots and set(adapter_roots) == {root}
     records = _records(run_dir)
     base_sampled, base_instruments = _split(records, "baseline")
     var_sampled, var_instruments = _split(records, "v-steered")
@@ -440,8 +449,8 @@ def test_analyze_extracts_variant_endpoints_like_ordinary_ones(
                              variant_name="v-steered")
     _patch(monkeypatch, _fake_generate(), _fake_score_options())
     monkeypatch.setattr(model_variant, "variant_injections",
-                        lambda variant: [CellInjection(layer=1, vector=[1.0, 0.0],
-                                                       alpha=2.0)])
+                        lambda variant, *, root=None, **kwargs: [
+                            CellInjection(layer=1, vector=[1.0, 0.0], alpha=2.0)])
     run_dir = tasks.run("unianalyze", prompts, root, model_provider=_fake_model,
                         log=lambda *_: None)
     out = tasks.analyze("unianalyze", root=root, source_run=run_dir)

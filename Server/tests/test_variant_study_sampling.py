@@ -339,8 +339,8 @@ def test_variant_injections_reach_every_sampled_generation(tmp_path,
     real_injections = model_variant.variant_injections
     monkeypatch.setattr(
         model_variant, "variant_injections",
-        lambda variant: (list(cells) if variant.injections
-                         else real_injections(variant)))
+        lambda variant, **kwargs: (list(cells) if variant.injections
+                                   else real_injections(variant, **kwargs)))
     run_dir = tasks.run("vss-hooks", prompts, root, model_provider=_fake_model,
                         log=lambda *_: None)
     # The injection configuration is armed for EVERY sampled draw of the
