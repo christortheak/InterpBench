@@ -969,24 +969,38 @@ struct CommandLineUpdateTests {
     }
 
     /// An install that failed records no approval: the new version is not
-    /// in place, so there is no first launch for it to cover.
+    /// in place, so there is no first launch for it to cover. The failure
+    /// here is the last one there is, at the swap itself: the download and
+    /// its first check passed, and the copy fails its check again just
+    /// before it would replace the app.
     @Test func anInstallThatFailedRecordsNoApproval() async throws {
         let stage = try Stage()
         defer { stage.remove() }
         let domain = Domain()
         defer { domain.remove() }
         let engine = stage.scratch.root.appending(component: "Engine")
-        let env = stage.environment(
-            domain: domain, signing: Installer.FakeSigning(accept: false),
-            context: { app in
-                var context = Installer.context(app: app)
-                context.managedEngineRoot = engine
-                return context
-            })
-        let plan = try await Self.plan(env)
+        let withEngine: @Sendable (URL) -> UpdateInstallContext = { app in
+            var context = Installer.context(app: app)
+            context.managedEngineRoot = engine
+            return context
+        }
+        let plan = try await Self.plan(stage.environment(context: withEngine))
         #expect(plan.steps.contains { $0.contains("Python engine") })
+
+        let signing = Installer.FakeSigning()
+        let calls = Counter()
+        // The plan inside apply, then the check before the download, then
+        // the check after it: from there on the signature is refused.
+        let env = stage.environment(
+            domain: domain, signing: signing, context: withEngine,
+            inside: { _ in
+                if calls.next() >= 3 { signing.accepting.withLock { $0 = false } }
+                return []
+            })
         let error = await Self.refusal { try await CommandLineUpdate.apply(env, expected: plan.digest) }
         #expect(error?.code == "updateRejected")
+        #expect(!stage.transport.opened.withLock { $0 }.isEmpty, "the download itself went through")
+        #expect(LiveUpdateFileSystem().bundleInfo(at: stage.scratch.installed).version == "0.9.8")
         #expect(env.preferences?.enginePackagesApprovedVersion == nil)
     }
 
