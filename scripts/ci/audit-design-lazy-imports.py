@@ -230,6 +230,23 @@ for module in ('model_variant', 'multi_agent'):
                  '                           if declared else range(vectors.layer_count))',
                  'layer_range = ablation_layers.covered(\n'
                  '                variant.name, inj.get("concept"), declared, vectors.layer_count)'),
+                # Steering layers (approved by the maintainer 2026-12-08): a
+                # steering layer the vector does not have refuses instead of
+                # being moved to the vector's nearest layer, by one rule and
+                # one sentence shared with the Swift engine
+                # (steering_layers.center; behaviour in
+                # test_steering_layer_refusal.py). The band around a layer the
+                # vector has is computed as before.
+                ('from . import ablation_layers, neutral, paths',
+                 'from . import ablation_layers, neutral, paths, steering_layers'),
+                ('        center = min(max(0, int(inj["layer"])), vectors.layer_count - 1)\n',
+                 ''),
+                ('        else:\n'
+                 '            layer_range = range(max(0, center - half),',
+                 '        else:\n'
+                 '            center = steering_layers.center(\n'
+                 '                variant.name, inj.get("concept"), inj["layer"], vectors.layer_count)\n'
+                 '            layer_range = range(max(0, center - half),'),
             ):
                 assert expected.count(before_text) == 1, f'approved change no longer applies: {before_text!r}'
                 expected = expected.replace(before_text, after_text, 1)
