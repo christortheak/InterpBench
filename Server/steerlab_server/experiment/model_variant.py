@@ -17,7 +17,7 @@ import json
 import os
 from dataclasses import dataclass, field
 
-from . import ablation_layers, neutral, paths
+from . import ablation_layers, neutral, paths, steering_layers
 from ..steering import residual_norm_convention
 from ..steering import vector_math as vm
 from ..steering import vector_store
@@ -170,7 +170,6 @@ def variant_injections(variant: ModelVariant, *,
         # UI said ablate.
         is_ablation = str(inj.get("mode") or "add") == "ablate"
         declared = inj.get("layers")
-        center = min(max(0, int(inj["layer"])), vectors.layer_count - 1)
         if is_ablation:
             # Exactly the listed layers, ascending and once each; a listed
             # layer the vector does not have refuses (one rule and one
@@ -178,6 +177,11 @@ def variant_injections(variant: ModelVariant, *,
             layer_range = ablation_layers.covered(
                 variant.name, inj.get("concept"), declared, vectors.layer_count)
         else:
+            # A steering layer the vector does not have refuses too. It used
+            # to be moved to the last layer, and the run then reported as
+            # steered at a layer nobody declared (see steering_layers).
+            center = steering_layers.center(
+                variant.name, inj.get("concept"), inj["layer"], vectors.layer_count)
             layer_range = range(max(0, center - half),
                                 min(vectors.layer_count - 1, center + half) + 1)
         # Ablation-direction centering — declared per injection, never silent.

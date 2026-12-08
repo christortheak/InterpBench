@@ -3025,7 +3025,17 @@ public enum ExperimentTasks {
             let directory = vectorURL.deletingLastPathComponent()
             let (vectors, sidecar) = try SteeringVectorStore.load(from: directory, name: name)
             let isAblation = injection.effectiveMode == .ablate
-            let center = min(max(0, injection.layer), vectors.layerCount - 1)
+            // A steering layer the vector does not have refuses. It used to
+            // be moved to the last layer, and the run then reported as
+            // steered at a layer nobody declared
+            // (`InjectionRef.steeringLayerProblem`; server twin
+            // `steering_layers.center`).
+            if let problem = injection.steeringLayerProblem(layerCount: vectors.layerCount) {
+                throw ExperimentError(
+                    reason: "variant '\(variant.name)': \(problem); "
+                        + ModelVariantArtifact.InjectionRef.steeringLayerRepair)
+            }
+            let center = injection.layer
             // An ablation covers exactly the layers it declares, every layer
             // when it declares none (`InjectionRef.resolvedLayers`; server
             // twin `model_variant.variant_injections`). A declared list is a

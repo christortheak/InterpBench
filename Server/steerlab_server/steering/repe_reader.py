@@ -125,9 +125,11 @@ MINIMUM_HELD_OUT_PAIRS_FOR_SIGN_SELECTION = 2
 DEFAULT_ORIENTATION_SEED = 231_001_405
 
 #: The three SPLIT ROLES a dataset row can take, and what each one is allowed
-#: to touch. Swift twin owed: ``RepEReader`` knows only train / not-train, so
-#: it would read a ``finalTest`` row as HELD OUT — a dataset that uses the
-#: role must be fitted on this engine until that parity lands (brief, §3).
+#: to touch. Both engines read them the same way. Swift twin:
+#: ``RepEReader.Dataset`` (``train`` / ``heldOut`` / ``finalTest``), with
+#: ``ReaderEvidenceRoleTests`` holding the two to one answer. (Until that
+#: twin landed this note said it was owed, and a ``finalTest`` row was read
+#: as held out on the Mac.)
 #:
 #: - ``"train"`` (the default, and what an absent ``split`` means) — fits PC1
 #:   and the probe's center/scale.

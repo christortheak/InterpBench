@@ -192,6 +192,31 @@ public struct ModelVariantArtifact: Codable, Sendable, Equatable {
                 + "validate and freeze it"
         }
 
+        /// Why this steering injection cannot run on a vector of
+        /// `layerCount` layers, or nil when it can (and for an ablation,
+        /// whose `layer` is not where it acts): the vector does not have
+        /// its layer.
+        ///
+        /// Refused, never moved. Until 2026-12-08 a run moved such a layer
+        /// to the vector's last one and reported as steered at a layer
+        /// nobody declared. `verify` and `freeze` already refused it
+        /// (`injectionProblems`), so the move was reached only by paths
+        /// that skip them. One rule and one sentence on both engines
+        /// (server twin: `steering_layers.problem`).
+        public func steeringLayerProblem(layerCount: Int) -> String? {
+            guard effectiveMode != .ablate, !(0..<layerCount).contains(layer)
+            else { return nil }
+            return "its injection of '\(concept)' is at layer \(layer), "
+                + "which its vector does not have (layers 0 to \(layerCount - 1))"
+        }
+
+        /// What to do about it, said after the problem wherever a run
+        /// refuses (server twin: `steering_layers.REPAIR`).
+        public static let steeringLayerRepair =
+            "set the injection's layer to one the vector has; in a frozen study, save "
+            + "the corrected agent as a new agent, duplicate the study, attach the new "
+            + "agent to the copy, then validate and freeze it"
+
         /// The layers this ref actually covers, given the model's depth.
         /// Steering answers with its single declared layer (the caller
         /// widens it by the variant's band); ablation answers with every
@@ -1357,9 +1382,12 @@ extension ModelVariantArtifact {
                 }
                 continue
             }
-            guard (0..<count).contains(injection.layer) else {
-                problems.append("its injection of '\(concept)' is at layer \(injection.layer), "
-                    + "which its vector does not have (layers 0 to \(count - 1))")
+            // The run's own rule and sentence (`ExperimentTasks.injections`
+            // refuses with it), said here first so it is met before any queue.
+            var named = injection
+            named.concept = concept
+            if let problem = named.steeringLayerProblem(layerCount: count) {
+                problems.append(problem)
                 continue
             }
             guard alphaInNormUnits else { continue }

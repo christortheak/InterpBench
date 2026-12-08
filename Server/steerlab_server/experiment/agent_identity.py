@@ -580,7 +580,7 @@ def cast_agent_problems(label: str, artifact: dict, *, model_id: str, capabiliti
 
 
 def _injection_problems(artifact: dict, root: str | None) -> list[str]:
-    from . import ablation_layers, paths
+    from . import ablation_layers, paths, steering_layers
     from ..steering import residual_norm_convention
     problems: list[str] = []
     norm_units = bool(artifact.get("alphaInNormUnits", False))
@@ -611,10 +611,11 @@ def _injection_problems(artifact: dict, root: str | None) -> list[str]:
             except ValueError as exc:
                 problems.append(str(exc).split(": ", 1)[-1])
             continue
-        if not 0 <= layer < count:
-            problems.append(
-                f"its injection of '{concept}' is at layer {layer}, which its vector "
-                f"does not have (layers 0 to {count - 1})")
+        # The run's own rule and sentence (`variant_injections` refuses with
+        # it), said here first so it is met before any queue.
+        outside = steering_layers.problem(concept, layer, count)
+        if outside:
+            problems.append(outside)
             continue
         if not norm_units:
             continue

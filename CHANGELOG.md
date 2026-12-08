@@ -63,6 +63,20 @@ migration that rewrites frozen bytes.
   their own lines with a Copy button; they were inside a sentence of small
   text. A checkout whose commit cannot be read is said to be unreadable, not
   called a match or a difference. SteerLab still never changes a checkout.
+- **A steering layer the vector does not have stops the run.** Validating
+  and freezing a study already refused an agent whose steering injection
+  names a layer its vector does not have. The run itself did not: both
+  engines moved the layer to the vector's last one (or its first, for a
+  negative layer) and ran, and the results read as steered at a layer nobody
+  declared. That could be reached where nothing checks the agent against
+  the vector first, for example a saved agent used in a Playground turn on
+  the Python engine, or a frozen study run on an engine whose copy of the
+  vector has fewer layers. Both engines now refuse there with one sentence,
+  which names the agent, the layer, and the layers the vector has, and says
+  how to repair it. A run of an agent whose layers are in range is
+  unchanged, and the band around a layer is still cut at the vector's ends.
+  A study that sets a direction and layer on a condition directly, without
+  an agent, is not covered by this change.
 
 ## [0.9.25] — 2026-12-07
 
