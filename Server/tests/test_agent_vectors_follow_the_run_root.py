@@ -483,3 +483,24 @@ def test_the_parked_panel_run_is_refused_under_the_run_root_before_the_model_loa
         run_preflight.panel_resume_admission(
             str(run_dir), manifest=manifest, shard=None,
             check_experiment_hash=False, root=str(target))
+
+
+@pytest.mark.parametrize("resident", [True, False])
+def test_continuing_a_parked_panel_run_is_refused_from_the_run_entry(
+        tmp_path, monkeypatch, resident):
+    """Both routes into a panel run (a resident model, and the one a
+    command-line run loads) hand the admission the run's root."""
+    from steerlab_server.experiment import resume, tasks
+    target, scenario, run_dir, _ = _parked_thinking_panel(tmp_path, monkeypatch)
+    (target / "experiments").mkdir(parents=True, exist_ok=True)
+    (target / "experiments/panel.json").write_text(json.dumps({
+        "name": "panel", "modelID": THINKER, "modelRevision": REVISION,
+        "studyKind": "multiAgent",
+        "multiAgentScenarioPath": "prompts/panels/p.json",
+        "samplesPerItem": 1, "temperature": 0.0, "seeds": [0]}))
+    monkeypatch.setattr(resume, "require_resumable", lambda *a, **k: {})
+    provider = {"model_provider": _panel_model} if resident else {}
+    with pytest.raises(resume.ResumeRefusal,
+                       match="the reasoning of seat 'Ava' was passed on"):
+        tasks.run("panel", None, str(target), run_directory=str(run_dir),
+                  log=lambda *_: None, **provider)
