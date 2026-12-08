@@ -269,7 +269,11 @@ def _run_impl(name, manifest, model, root, prompts_file, should_cancel, _log,
     # Swift twin: runImpl's `ConditionSlotLayers.refuseAgainstVectors`.
     if machinery:
         from . import condition_slot_layers
-        condition_slot_layers.refuse_against_vectors(manifest.conditions, bundles)
+        from .manifest import effective_conditions
+        # The conditions this run executes: one with agent arms carries its
+        # declared conditions without running them.
+        condition_slot_layers.refuse_against_vectors(
+            effective_conditions(manifest), bundles)
     # LOUD when inert (2026-08-11): a legal agent-comparison run that
     # carries concepts/conditions it will not execute must say so at start
     # and stamp it — a baseline-only result that looks completed and

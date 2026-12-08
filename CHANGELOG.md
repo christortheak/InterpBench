@@ -128,8 +128,12 @@ migration that rewrites frozen bytes.
       already holds for that model and revision agree on one. With no such
       vectors, with vectors that disagree, or for a reader-derived concept
       (whose vector stops at its reader's layer), nothing is said here and
-      the check at run start decides. The refusal says which files the
-      layers were read from.
+      the check at run start decides. A study with agent arms runs its
+      baseline and its agents only, so the conditions it carries are not
+      checked. The refusal says where the layers were read from: the pinned
+      vector file, or the workspace's vectors for the model. On an engine
+      that keeps its runs in a folder of its own, those are the vectors in
+      that folder.
     - *When the condition is written.* `experiment declare-condition` on
       both clients refuses such a slot on the same terms and writes
       nothing, and so does the Mac app's condition editor. Capturing a

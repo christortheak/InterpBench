@@ -2481,8 +2481,11 @@ def declare_condition(name: str, condition: dict, root: str | None = None) -> di
     conditions go through :func:`add_conditions` unjudged: their cells come
     from the vectors themselves. Swift twin: ``ExperimentStore.upsertCondition``."""
     from . import condition_slot_layers
-    condition_slot_layers.refuse_declared(
-        name, load_raw(name, root), [_condition_entry(condition)], root)
+    document = load_raw(name, root)
+    # A study that is no longer a draft is refused as that, by the write.
+    if (document.get("status") or "draft") == "draft":
+        condition_slot_layers.refuse_declared(
+            name, document, [_condition_entry(condition)], root)
     return add_condition(name, condition, root)
 
 

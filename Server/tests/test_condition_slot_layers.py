@@ -30,6 +30,11 @@ REVISION = "a" * 40
 OUTSIDE = ("condition 'steered': its slot for 'fear' is at layer 4, which its "
            "vector does not have (layers 0 to 3)")
 
+#: An agent arm the study's own sweep will promote.
+FORWARD_AGENT = {"name": "agent", "artifactPath": "", "artifactHash": "",
+                 "artifact": {"name": "", "baseModelID": "", "promptMode": ""},
+                 "fromPromotion": {"concept": "fear"}}
+
 
 def _vector(root, layers, *, run="20261208T000000000-extract", name="fear",
             model=MODEL, revision=REVISION, method=None, runs=None):
@@ -148,6 +153,33 @@ def test_conditions_the_study_type_keeps_inert_are_not_judged(tmp_path):
     assert _sentences(manifest, tmp_path) == []
 
 
+def test_conditions_carried_beside_agent_arms_do_not_run_and_are_not_judged(tmp_path):
+    """A study with agent arms runs its baseline and its agents. The
+    conditions it carries are not run, so their slots are not refused."""
+    from steerlab_server.experiment.manifest import concept_machinery_operative
+    _vector(tmp_path, 4)
+    manifest = _study(tmp_path, ("fear", 40, 0.2))
+    assert len(_sentences(manifest, tmp_path)) == 1
+    # An agent its own sweep will promote: the concept machinery stays
+    # operative, and the declared conditions are still not run.
+    manifest.raw["variantConditions"] = [FORWARD_AGENT]
+    assert concept_machinery_operative(manifest.raw)
+    assert _sentences(manifest, tmp_path) == []
+
+
+def test_a_vector_file_the_catalog_cannot_read_decides_nothing(tmp_path):
+    """Its layer count is not a number. Validating a draft with a steering
+    slot must not fail on a file that is not the study's."""
+    _vector(tmp_path, 4)
+    path = tmp_path / "runs" / "20261208T000000000-extract" / "fear.json"
+    sidecar = json.loads(path.read_text())
+    sidecar["layerCount"] = None
+    path.write_text(json.dumps(sidecar))
+    manifest = _study(tmp_path, ("fear", 40, 0.2))
+    assert _sentences(manifest, tmp_path) == []
+    assert not [v for v in manifest.verify(str(tmp_path)) if "layer 40" in v]
+
+
 # -- verify, freeze, submission, run start ---------------------------------------
 
 def test_verify_names_it_on_a_draft(tmp_path):
@@ -165,8 +197,9 @@ def test_a_run_or_submission_is_refused_with_the_repair(tmp_path):
     assert refusal.repair_action == (
         "declare the condition again with a layer its vector has (the same "
         "name replaces it): on your authoring client: steerlab-cli experiment "
-        "declare-condition study <condition> --slots <concept>:<layer>:<alpha>  "
-        "(Mac command line), or steerlab experiment declare-condition study "
+        "declare-condition study <condition> --slots <concept>:<layer>:<alpha> "
+        "--alpha-units norm|raw  (Mac command line), or steerlab experiment "
+        "declare-condition study "
         "<condition> --slots <concept>:<layer>:<alpha> --alpha-units norm|raw  "
         "(cross-platform client) (the layers are read from the vectors this "
         "workspace holds for test/model)")
@@ -220,6 +253,16 @@ def test_declaring_a_slot_the_model_has_writes_it(tmp_path):
     inside = dict(STEERED, slots=[{"concept": "fear", "layer": 3, "alpha": 0.2}])
     document = store.declare_condition("study", inside, str(tmp_path))
     assert document["conditions"][-1]["slots"] == inside["slots"]
+
+
+def test_declaring_into_a_frozen_study_is_refused_as_frozen(tmp_path):
+    """The write's own refusal, not a repair that says to declare it again."""
+    _vector(tmp_path, 4)
+    _study(tmp_path, status="frozen")
+    with pytest.raises(ExperimentStoreError) as refused:
+        store.declare_condition("study", STEERED, str(tmp_path))
+    assert "is at layer 4" not in str(refused.value)
+    assert "frozen" in str(refused.value)
 
 
 def test_declaring_with_no_known_depth_writes_it(tmp_path):
@@ -346,6 +389,35 @@ def test_a_run_refuses_such_a_slot_before_it_measures_the_conditions_before_it(
         "condition 'outside': its slot for 'fear' is at layer 1, which its "
         "vector does not have (layers 0 to 0); ")
     assert list(tmp_path.rglob("generations.jsonl")) == []
+
+
+def test_a_run_with_agent_arms_is_not_refused_for_a_condition_it_does_not_run(
+        tmp_path, monkeypatch):
+    """The run-start check is given the conditions the run executes."""
+    from steerlab_server.experiment import run_workflow, vector_materialization
+    from test_agent_effort_paths import MODEL as TINY, PROMPT, REVISION as TINY_REVISION
+    from test_agent_effort_paths import effort_llama
+    monkeypatch.setenv("STEERLAB_ROOT", str(tmp_path))
+    store.create("study", model_id=TINY, revision=TINY_REVISION, root=str(tmp_path))
+    raw = store.load_raw("study", str(tmp_path))
+    raw["concepts"] = [{"name": "fear", "stimulusSetHash": "h" * 64}]
+    raw["conditions"] = [{"name": "outside", "alphaInNormUnits": False,
+                          "slots": [{"concept": "fear", "layer": 1, "alpha": 0.2}]}]
+    raw["variantConditions"] = [FORWARD_AGENT]
+    raw.update({"seeds": [0], "maxTokens": 2, "temperature": 0.0})
+    store.save_raw(raw, str(tmp_path))
+    monkeypatch.setattr(vector_materialization, "extract_all",
+                        lambda model, manifest, root: {"fear": _bundle(1)})
+    prompts = tmp_path / "prompts.jsonl"
+    prompts.write_text(json.dumps({"id": "item-0", "prompt": PROMPT}) + "\n")
+    raised = None
+    try:
+        run_workflow._run_impl(
+            "study", Manifest.load("study", str(tmp_path)), effort_llama(),
+            str(tmp_path), str(prompts), None, lambda _: None)
+    except Exception as exc:  # noqa: BLE001 - only the slot sentence is asked about
+        raised = exc
+    assert "is at layer 1" not in str(raised), raised
 
 
 # -- the wiring: every caller reaches the check ------------------------------------

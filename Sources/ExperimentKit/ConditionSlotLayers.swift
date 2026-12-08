@@ -77,7 +77,12 @@ public enum ConditionSlotLayers {
         _ manifest: ExperimentManifest, workspaceRoot: URL = ExperimentStore.workspaceRoot,
         conditions: [ExperimentManifest.Condition]? = nil
     ) -> [Finding] {
-        guard ExperimentStore.conceptMachineryOperative(manifest) else { return [] }
+        // Only conditions a run executes (`ExperimentTasks.runImpl`): a
+        // study with agent arms runs its baseline and its agents, and
+        // carries its conditions without running them.
+        guard manifest.variantConditions.isEmpty,
+            ExperimentStore.conceptMachineryOperative(manifest)
+        else { return [] }
         var modelDepth: Int??
         func depth(of concept: String) -> (Int, String)? {
             guard let ref = manifest.concepts.first(where: { $0.name == concept }) else {
@@ -97,7 +102,12 @@ public enum ConditionSlotLayers {
                     manifest.modelID.isEmpty
                         ? nil
                         : SweepPanelModel.cachedLayerCount(
-                            modelID: manifest.modelID, revision: manifest.modelRevision))
+                            modelID: manifest.modelID,
+                            // An empty revision is no revision, as on the
+                            // server.
+                            revision: manifest.modelRevision.flatMap {
+                                $0.isEmpty ? nil : $0
+                            }))
             }
             guard let known = modelDepth ?? nil, known > 0 else { return nil }
             return (known, workspaceSource(manifest.modelID))
@@ -136,7 +146,7 @@ public enum ConditionSlotLayers {
         let target = frozen ? "\(name)-v2" : name
         let again =
             "\(program) experiment declare-condition \(target) <condition> "
-            + "--slots <concept>:<layer>:<alpha>"
+            + "--slots <concept>:<layer>:<alpha> --alpha-units norm|raw"
         if frozen {
             return "duplicate the study, declare the condition again in the copy "
                 + "with a layer its vector has, then validate and freeze the copy: "

@@ -194,6 +194,38 @@ import Testing
         }
     }
 
+    /// A study with agent arms runs its baseline and its agents. The
+    /// conditions it carries are not run, so their slots are not refused.
+    @Test func conditionsCarriedBesideAgentArmsDoNotRunAndAreNotJudged() throws {
+        try withTempRoot { root in
+            try vector(root, 4)
+            var manifest = try study([slot(40)])
+            #expect(sentences(manifest, root).count == 1)
+            // An agent its own sweep will promote: the concept machinery
+            // stays operative, and the declared conditions are still not run.
+            manifest.variantConditions = [
+                .init(
+                    name: "agent", artifactPath: "", artifactHash: "",
+                    artifact: .init(
+                        name: "", baseModelID: "", promptMode: "",
+                        qwenThinkingEnabled: false, temperature: 0, systemPrompt: ""),
+                    fromPromotion: .init(concept: "fear"))
+            ]
+            #expect(ExperimentStore.conceptMachineryOperative(manifest))
+            #expect(sentences(manifest, root).isEmpty)
+        }
+    }
+
+    /// An empty revision is no revision, as on the server: every vector for
+    /// the model is a witness.
+    @Test func anEmptyRevisionIsNoRevision() throws {
+        try withTempRoot { root in
+            try vector(root, 4)
+            let manifest = try study([slot(4)]) { $0.modelRevision = "" }
+            #expect(sentences(manifest, root) == [Self.outside])
+        }
+    }
+
     // MARK: verify, freeze, submission, run start
 
     @Test func verifyNamesItOnADraft() throws {
@@ -215,8 +247,9 @@ import Testing
                 refusal.lifecycleRefusal?.repairAction
                     == "declare the condition again with a layer its vector has (the same "
                     + "name replaces it): steerlab-cli experiment declare-condition study "
-                    + "<condition> --slots <concept>:<layer>:<alpha> (the layers are read "
-                    + "from the vectors this workspace holds for test/model)")
+                    + "<condition> --slots <concept>:<layer>:<alpha> --alpha-units "
+                    + "norm|raw (the layers are read from the vectors this workspace "
+                    + "holds for test/model)")
             // Submission, as every client site asks it: a step that runs the
             // study is refused, and one that does not is not.
             let submitted = try #require(
@@ -377,8 +410,9 @@ import Testing
                 refused.envelope.error?.repairAction
                     == "declare the condition again with a layer its vector has (the same "
                     + "name replaces it): steerlab-cli experiment declare-condition demo "
-                    + "<condition> --slots <concept>:<layer>:<alpha> (the layers are read "
-                    + "from the vectors this workspace holds for test/model)")
+                    + "<condition> --slots <concept>:<layer>:<alpha> --alpha-units "
+                    + "norm|raw (the layers are read from the vectors this workspace "
+                    + "holds for test/model)")
             #expect(try ExperimentStore.load(name: "demo").conditions.isEmpty)
             let written = await invoke([
                 "declare-condition", "demo", "steered", "--slots", "french:3:0.2",

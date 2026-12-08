@@ -100,8 +100,13 @@ class _Depths:
             from . import experiment_store
             self._scanned = True
             if self._model_id:
-                self._model_depth = experiment_store.cached_depth(
-                    self._model_id, self._root, revision=self._revision).depth
+                try:
+                    self._model_depth = experiment_store.cached_depth(
+                        self._model_id, self._root, revision=self._revision).depth
+                except (OSError, TypeError, ValueError):
+                    # A sidecar the catalog cannot read (a layer count that is
+                    # not a number): this check was never the place to say so.
+                    self._model_depth = None
         if not self._model_depth:
             return None
         return self._model_depth, workspace_source(self._model_id)
@@ -114,7 +119,10 @@ def findings(document: dict, root: str | None, *,
     shape) at a layer its vector will not have. Empty when nothing is known
     to be outside."""
     from .manifest import concept_machinery_operative
-    if not concept_machinery_operative(document):
+    # Only conditions a run executes (``manifest.effective_conditions``): a
+    # study with agent arms runs its baseline and its agents, and carries
+    # its conditions without running them.
+    if document.get("variantConditions") or not concept_machinery_operative(document):
         return []
     depths = _Depths(document, root)
     found: list[tuple[str, str]] = []
@@ -149,9 +157,9 @@ def repair(name: str, found: list[tuple[str, str]], *, frozen: bool) -> str:
     from . import command_vocabulary as vocabulary
     sources = list(dict.fromkeys(source for _, source in found))
     read_from = "the layers are read from " + " and ".join(sources)
-    declare = (f"experiment declare-condition {name + '-v2' if frozen else name} "
-               "<condition> --slots <concept>:<layer>:<alpha>")
-    again = vocabulary.authoring((declare, declare + " --alpha-units norm|raw"))
+    again = vocabulary.authoring(
+        f"experiment declare-condition {name + '-v2' if frozen else name} "
+        "<condition> --slots <concept>:<layer>:<alpha> --alpha-units norm|raw")
     if frozen:
         return ("duplicate the study, declare the condition again in the copy "
                 "with a layer its vector has, then validate and freeze the copy: "
