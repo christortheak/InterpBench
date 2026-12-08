@@ -192,6 +192,31 @@ import Testing
         let state = LocalEngineDecisions.environmentState(drifted)
         #expect(state.actions.isEmpty)
         #expect(state.advisory?.contains("Reinstall Packages") == true)
+
+        // Asked and answered with the update: the confirmation said this
+        // version's packages are downloaded, and the person approved it. Then
+        // the same reinstall is a step, with its download in the preamble.
+        var approved = drifted
+        approved.packageDownloadApproved = true
+        #expect(LocalEngineDecisions.environmentState(approved).actions == [offer])
+        #expect(
+            LocalEngineDecisions.downloadPreamble(LocalEngineDecisions.plan(approved))
+                .contains(offer.title + " — up to about 2.0 GB"))
+        #expect(
+            !LocalEngineDecisions.downloadPreamble(LocalEngineDecisions.plan(drifted))
+                .contains { $0.contains(offer.title) })
+        // Never under a running engine, whatever was approved.
+        var running = approved
+        running.serverAnswering = true
+        #expect(LocalEngineDecisions.environmentState(running).actions.isEmpty)
+        // And never for a checkout's environment, which is the developer's.
+        var checkout = approved
+        checkout.source = .checkout(path: "/code")
+        #expect(LocalEngineDecisions.environmentState(checkout).actions.isEmpty)
+        // An approval changes nothing where the packages already match.
+        var matching = approved
+        matching.venvLockStamp = stamp(sha: "cccc3333")
+        #expect(LocalEngineDecisions.environmentState(matching).actions.isEmpty)
         // The first install's estimate, stated as a ceiling.
         #expect(offer.estimatedDownloadBytes == LocalEngineAction.lockInstallEstimatedBytes)
         #expect(
@@ -318,15 +343,29 @@ import Testing
         #expect(same.advisory == nil)
         #expect(same.actions.isEmpty)
 
+        // A running engine: stated, and never refreshed under itself.
         let different = LocalEngineDecisions.engineSourceState(
-            observation(source: .engineRoot(path: "/fixture/Engine", stampRevision: "old99999")))
-        #expect(different.actions.isEmpty)  // non-blocking: never a forced refresh
+            observation(
+                source: .engineRoot(path: "/fixture/Engine", stampRevision: "old99999"),
+                serverAnswering: true))
+        #expect(different.actions.isEmpty)
+        #expect(!different.isBlocked)
         #expect(different.advisory?.contains("old99999") == true)
         #expect(different.advisory?.contains("app12345") == true)
 
         let unstamped = LocalEngineDecisions.engineSourceState(
-            observation(source: .engineRoot(path: "/fixture/Engine", stampRevision: nil)))
+            observation(
+                source: .engineRoot(path: "/fixture/Engine", stampRevision: nil),
+                serverAnswering: true))
         #expect(unstamped.advisory?.contains("no engine stamp") == true)
+
+        // A build with no revision of its own cannot tell, and does nothing.
+        let unknown = LocalEngineDecisions.engineSourceState(
+            LocalEngineObservation(
+                source: .engineRoot(path: "/fixture/Engine", stampRevision: "old99999"),
+                appRevision: nil))
+        #expect(unknown.actions.isEmpty)
+        #expect(unknown.advisory == nil)
     }
 
     @Test func noSourceAtAllIsBlockedWithALayoutReason() {
@@ -697,8 +736,19 @@ private struct FakeEngineEnvironment: LocalEngineEnvironment {
     var lockSHA: String? = "aaaa1111"
     var stamp: LocalEngineLockStamp?
     var answering = false
+    /// Read the engine root's stamp from disk on every look, as the real
+    /// environment does, so a refresh the provisioner made is what the next
+    /// plan sees.
+    var readsEngineStampFromDisk = false
 
-    func engineSource() -> CodeResources.LocalEngineSource? { source }
+    func engineSource() -> CodeResources.LocalEngineSource? {
+        guard readsEngineStampFromDisk, case .engineRoot(let engine)? = source else {
+            return source
+        }
+        return .engineRoot(
+            CodeResources.EngineRoot(
+                root: engine.root, stamp: CodeResources.engineStamp(at: engine.root)))
+    }
     func materializationPlan() -> (destination: URL, payload: URL)? { materialization }
     func unavailabilityReason() -> String { reason }
     func locateSystemUV() async -> LocalEngineTool? { systemTool }
@@ -935,8 +985,15 @@ private final class RecordingShell: ClusterShellRunner, @unchecked Sendable {
     private func engineRootEnvironment() throws -> (environment: FakeEngineEnvironment, root: URL) {
         let root = FileManager.default.temporaryDirectory.appending(
             component: "steerlab-sync-\(UUID().uuidString)")
+        // Stamped by this build (the fake's `appRevision`): these tests are
+        // about the packages, and an engine another build copied would also
+        // be refreshed.
         let source = CodeResources.LocalEngineSource.engineRoot(
-            CodeResources.EngineRoot(root: root, stamp: nil))
+            CodeResources.EngineRoot(
+                root: root,
+                stamp: CodeResources.EngineStamp(
+                    sourceRevision: "app12345", appVersion: "0.0.0",
+                    materializedAt: "2026-08-20T00:00:00Z", fileCount: 1)))
         try FileManager.default.createDirectory(
             at: source.serverDirectory.appending(component: ".venv.nosync"),
             withIntermediateDirectories: true)
@@ -1183,5 +1240,256 @@ private final class RecordingShell: ClusterShellRunner, @unchecked Sendable {
         await provisioner.syncEnvironment()
         #expect(shell.commands.isEmpty)
         #expect(provisioner.statusLine.contains("nothing to reinstall"))
+    }
+}
+
+// MARK: - The app's own engine follows the app
+
+/// After an update the engine on this Mac is brought to the new build without
+/// being asked: at launch (`followApp`), and as a step of the plan when it
+/// next starts. These run the real copy, against a staged app payload and an
+/// engine tree in a temporary folder.
+@Suite(.serialized) struct LocalEngineFollowTests {
+
+    /// An engine tree an earlier build copied, with its environment, and the
+    /// payload of the build running now.
+    private struct Stage {
+        let root: URL
+        var engine: URL { root.appending(component: "Engine") }
+        var server: URL { engine.appending(component: "Server") }
+        var venvPython: URL { server.appending(components: ".venv.nosync", "bin", "python") }
+        var bundle: URL { root.appending(component: "Bundle") }
+
+        init(stampedBy revision: String? = "old99999") throws {
+            root = FileManager.default.temporaryDirectory
+                .appending(component: "steerlab-follow-\(UUID().uuidString)")
+            let fm = FileManager.default
+            try fm.createDirectory(
+                at: server.appending(component: "steerlab_server"),
+                withIntermediateDirectories: true)
+            try Data("old".utf8).write(
+                to: server.appending(components: "steerlab_server", "__init__.py"))
+            try fm.createDirectory(
+                at: venvPython.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("python".utf8).write(to: venvPython)
+            if let revision {
+                let stamp = CodeResources.EngineStamp(
+                    sourceRevision: revision, appVersion: "0.9.9",
+                    materializedAt: "2026-08-20T00:00:00Z", fileCount: 1)
+                try JSONEncoder().encode(stamp).write(
+                    to: engine.appending(component: CodeResources.EngineStamp.fileName))
+            }
+            let payload = bundle.appending(components: "ServerPayload", "steerlab_server")
+            try fm.createDirectory(at: payload, withIntermediateDirectories: true)
+            try Data("new".utf8).write(to: payload.appending(component: "__init__.py"))
+            try Data("lock".utf8).write(
+                to: bundle.appending(components: "ServerPayload", LocalEngineLayout.lockFileName))
+        }
+
+        func remove() { try? FileManager.default.removeItem(at: root) }
+
+        var engineCode: String {
+            (try? String(
+                contentsOf: server.appending(components: "steerlab_server", "__init__.py"),
+                encoding: .utf8)) ?? ""
+        }
+        var stampRevision: String? { CodeResources.engineStamp(at: engine)?.sourceRevision }
+        var packagesKept: Bool { FileManager.default.fileExists(atPath: venvPython.path) }
+
+        /// The environment as the app sees this Mac: its own engine, set up,
+        /// and not running.
+        func environment(
+            installedLock: String = "aaaa1111", treeLock: String = "aaaa1111",
+            answering: Bool = false
+        ) -> FakeEngineEnvironment {
+            FakeEngineEnvironment(
+                source: .engineRoot(
+                    CodeResources.EngineRoot(
+                        root: engine, stamp: CodeResources.engineStamp(at: engine))),
+                managedTool: LocalEngineTool(
+                    path: LocalEngineLayout.managedUV.path, version: "0.12.5"),
+                pythonInstalled: true, venvExists: true, lockSHA: treeLock,
+                stamp: LocalEngineLockStamp(
+                    lockFile: LocalEngineLayout.lockFileName, lockSHA256: installedLock,
+                    installedAt: "2026-08-20T00:00:00Z"),
+                answering: answering, readsEngineStampFromDisk: true)
+        }
+    }
+
+    /// Run `body` with the staged bundle standing in for the app's own.
+    @MainActor
+    private func withPayload<T>(_ stage: Stage, _ body: () async throws -> T) async rethrows -> T {
+        ExperimentRootOverrideLock.acquire()
+        CodeResources.bundleOverrideForTesting = stage.bundle
+        CodeResources.modeOverrideForTesting = .release
+        defer {
+            CodeResources.bundleOverrideForTesting = nil
+            CodeResources.modeOverrideForTesting = nil
+            ExperimentRootOverrideLock.release()
+        }
+        return try await body()
+    }
+
+    @MainActor
+    @Test func anEngineAnEarlierBuildCopiedIsBroughtToThisBuildAtLaunch() async throws {
+        let stage = try Stage()
+        defer { stage.remove() }
+        let shell = RecordingShell()
+        let provisioner = LocalEngineProvisioner(
+            environment: stage.environment(), shell: shell,
+            downloader: SubstitutedArtifactDownloader())
+        let outcome = await withPayload(stage) { await provisioner.followApp() }
+
+        #expect(outcome == .updated(codeRefreshed: true, packages: .matching))
+        #expect(stage.engineCode == "new")
+        #expect(stage.stampRevision == "app12345")
+        #expect(stage.packagesKept, "a refresh keeps the installed packages")
+        // A local copy out of the app: nothing was run, so nothing was fetched.
+        #expect(shell.commands.isEmpty)
+        // And nothing is left to offer.
+        #expect(provisioner.refreshOffer == nil)
+
+        // A second launch finds nothing to do.
+        let again = await withPayload(stage) { await provisioner.followApp() }
+        #expect(again == .current)
+    }
+
+    /// A tree with no stamp cannot be compared, so it is brought to this
+    /// build too, which makes it knowable.
+    @MainActor
+    @Test func anUnstampedEngineIsBroughtToThisBuildToo() async throws {
+        let stage = try Stage(stampedBy: nil)
+        defer { stage.remove() }
+        let provisioner = LocalEngineProvisioner(
+            environment: stage.environment(), shell: RecordingShell(),
+            downloader: SubstitutedArtifactDownloader())
+        let outcome = await withPayload(stage) { await provisioner.followApp() }
+        #expect(outcome == .updated(codeRefreshed: true, packages: .matching))
+        #expect(stage.stampRevision == "app12345")
+    }
+
+    /// A running engine is left running: nothing on disk changes under it.
+    @MainActor
+    @Test func aRunningEngineIsLeftAsItIs() async throws {
+        let stage = try Stage()
+        defer { stage.remove() }
+        let shell = RecordingShell()
+        let provisioner = LocalEngineProvisioner(
+            environment: stage.environment(installedLock: "bbbb2222", answering: true),
+            shell: shell, downloader: SubstitutedArtifactDownloader())
+        provisioner.packageDownloadApproved = true
+        let outcome = await withPayload(stage) { await provisioner.followApp() }
+        #expect(outcome == .waitingForStop)
+        #expect(stage.engineCode == "old")
+        #expect(stage.stampRevision == "old99999")
+        #expect(shell.commands.isEmpty)
+        // The approval is kept for when the engine next starts.
+        #expect(provisioner.packageDownloadApproved)
+    }
+
+    /// The new build pins different packages, and no download was approved:
+    /// the code is copied, and the reinstall stays an offer.
+    @MainActor
+    @Test func aPackageDownloadNobodyApprovedIsOnlyOffered() async throws {
+        let stage = try Stage()
+        defer { stage.remove() }
+        let shell = RecordingShell()
+        let provisioner = LocalEngineProvisioner(
+            environment: stage.environment(installedLock: "bbbb2222", treeLock: "cccc3333"),
+            shell: shell, downloader: SubstitutedArtifactDownloader())
+        let outcome = await withPayload(stage) { await provisioner.followApp() }
+        #expect(outcome == .updated(codeRefreshed: true, packages: .offered))
+        #expect(stage.engineCode == "new")
+        #expect(shell.commands.isEmpty, "no package was installed unasked")
+        #expect(provisioner.environmentSyncOffer != nil)
+    }
+
+    /// The update's confirmation said the packages that changed are
+    /// downloaded, and the person approved it: the reinstall runs, and the
+    /// approval is used up.
+    @MainActor
+    @Test func aPackageDownloadApprovedWithTheUpdateRunsAndIsSpent() async throws {
+        let stage = try Stage()
+        defer { stage.remove() }
+        let shell = RecordingShell()
+        let provisioner = LocalEngineProvisioner(
+            environment: stage.environment(installedLock: "bbbb2222", treeLock: "cccc3333"),
+            shell: shell, downloader: SubstitutedArtifactDownloader())
+        provisioner.packageDownloadApproved = true
+        var spent = 0
+        provisioner.packageApprovalSpent = { spent += 1 }
+        let outcome = await withPayload(stage) { await provisioner.followApp() }
+
+        #expect(outcome == .updated(codeRefreshed: true, packages: .reinstalled))
+        #expect(stage.engineCode == "new")
+        #expect(shell.commands.contains { $0.contains("sync") && $0.contains("pip") })
+        let stamp = LocalEngineLockStamp.read(
+            venv: stage.server.appending(component: ".venv.nosync"))
+        #expect(stamp?.lockSHA256 == "cccc3333")
+        #expect(stamp?.incomplete == nil)
+        #expect(!provisioner.packageDownloadApproved)
+        #expect(spent == 1)
+    }
+
+    /// An engine and packages that already match leave an approval nothing to
+    /// cover, so it ends there.
+    @MainActor
+    @Test func anApprovalWithNothingToCoverEnds() async throws {
+        let stage = try Stage(stampedBy: "app12345")
+        defer { stage.remove() }
+        let shell = RecordingShell()
+        let provisioner = LocalEngineProvisioner(
+            environment: stage.environment(), shell: shell,
+            downloader: SubstitutedArtifactDownloader())
+        provisioner.packageDownloadApproved = true
+        var spent = 0
+        provisioner.packageApprovalSpent = { spent += 1 }
+        let outcome = await withPayload(stage) { await provisioner.followApp() }
+        #expect(outcome == .current)
+        #expect(stage.engineCode == "old", "nothing was copied over a matching engine")
+        #expect(shell.commands.isEmpty)
+        #expect(!provisioner.packageDownloadApproved)
+        #expect(spent == 1)
+    }
+
+    /// A code checkout is the developer's tree: nothing is copied into it and
+    /// nothing is installed for it, whatever was approved.
+    @MainActor
+    @Test func aCheckoutIsNeverTouched() async throws {
+        let stage = try Stage()
+        defer { stage.remove() }
+        var environment = stage.environment(installedLock: "bbbb2222", treeLock: "cccc3333")
+        environment.source = .checkout(
+            CodeResources.ExecutableCheckout(root: stage.engine, origin: .compiledCheckout))
+        let shell = RecordingShell()
+        let provisioner = LocalEngineProvisioner(
+            environment: environment, shell: shell, downloader: SubstitutedArtifactDownloader())
+        provisioner.packageDownloadApproved = true
+        let outcome = await withPayload(stage) { await provisioner.followApp() }
+        #expect(outcome == .current)
+        #expect(stage.engineCode == "old")
+        #expect(shell.commands.isEmpty)
+    }
+
+    /// Set Up on an engine an earlier build copied refreshes it as its first
+    /// step, and that refresh keeps the installed packages: copying the tree
+    /// wholesale there would delete them. The run stops at the next step this
+    /// fixture blocks (a tree with no lock), which is far enough.
+    @MainActor
+    @Test func setUpRefreshesAStoppedEngineAndKeepsItsPackages() async throws {
+        let stage = try Stage()
+        defer { stage.remove() }
+        var environment = stage.environment()
+        environment.lockSHA = nil
+        let provisioner = LocalEngineProvisioner(
+            environment: environment, shell: RecordingShell(),
+            downloader: SubstitutedArtifactDownloader())
+        await withPayload(stage) { await provisioner.runAwaitingCompletion() }
+
+        #expect(provisioner.progress[.engineSource] == "done")
+        #expect(stage.engineCode == "new")
+        #expect(stage.stampRevision == "app12345")
+        #expect(stage.packagesKept, "the plan's refresh keeps the installed packages")
+        #expect(provisioner.progress[.environment] == "blocked")
     }
 }

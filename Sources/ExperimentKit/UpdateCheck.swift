@@ -934,6 +934,29 @@ public struct UpdateCheckPreferences: @unchecked Sendable {
         }
     }
 
+    /// The version whose package download the person approved when they
+    /// approved installing it: the update sheet and the command line's plan
+    /// both say, before anything is fetched, that the Python engine on this
+    /// Mac is updated with the app and may download the packages that
+    /// changed. Written when that update is approved, read by the first
+    /// launch of that version, and removed once used. It covers that version
+    /// only: a record for any other version approves nothing.
+    public var enginePackagesApprovedVersion: String? {
+        get { defaults.string(forKey: UpdateAfterInstall.enginePackagesApprovedVersionKey) }
+        nonmutating set {
+            if let newValue {
+                defaults.set(newValue, forKey: UpdateAfterInstall.enginePackagesApprovedVersionKey)
+            } else {
+                defaults.removeObject(forKey: UpdateAfterInstall.enginePackagesApprovedVersionKey)
+            }
+        }
+    }
+
+    /// Whether that approval is for `version`, the one running now.
+    public func enginePackagesApproved(for version: SemanticVersion) -> Bool {
+        enginePackagesApprovedVersion == version.releaseDescription
+    }
+
     public var shouldRunAutomaticCheck: Bool {
         UpdateCheckPolicy.shouldRunAutomaticCheck(
             enabled: automaticChecksEnabled, lastCheck: lastCheck, now: now())

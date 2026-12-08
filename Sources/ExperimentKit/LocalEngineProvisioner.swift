@@ -270,8 +270,10 @@ public enum LocalEngineAction: Sendable, Equatable {
     case createVenv(path: String)
     case installLock(lock: String, editableTarget: String)
     /// Reinstall Packages: bring an EXISTING, stamped venv in line with the
-    /// lock the tree now carries. Offered, never planned (see
-    /// `LocalEngineDecisions.environmentSyncOffer`).
+    /// lock the tree now carries. Offered (see
+    /// `LocalEngineDecisions.environmentSyncOffer`), and part of the plan only
+    /// once the person approved this version's download on the update's
+    /// confirmation (`LocalEngineObservation.packageDownloadApproved`).
     case syncEnvironment(
         lock: String, editableTarget: String, installedSHA256: String, lockSHA256: String)
     case startServer(port: Int)
@@ -416,6 +418,12 @@ public struct LocalEngineObservation: Sendable, Equatable {
     /// True when something on `port` answers AND identifies as SteerLab.
     public var serverAnswering: Bool
     public var port: Int
+    /// The person approved downloading this app version's packages when they
+    /// approved the update that installed it (the update sheet, or the
+    /// command line's plan, says so before the download of the app itself).
+    /// Not something read off the machine: the provisioner sets it from the
+    /// app's record, so the plan stays a function of one value.
+    public var packageDownloadApproved: Bool
 
     public init(
         source: SourceState, appRevision: String? = nil,
@@ -423,7 +431,8 @@ public struct LocalEngineObservation: Sendable, Equatable {
         managedPythonInstalled: Bool = false, venvPythonExists: Bool = false,
         venvLockStamp: LocalEngineLockStamp? = nil,
         lockFileSHA256: String? = nil, lockFilePath: String? = nil,
-        serverAnswering: Bool = false, port: Int = 8080
+        serverAnswering: Bool = false, port: Int = 8080,
+        packageDownloadApproved: Bool = false
     ) {
         self.source = source
         self.appRevision = appRevision
@@ -436,6 +445,7 @@ public struct LocalEngineObservation: Sendable, Equatable {
         self.lockFilePath = lockFilePath
         self.serverAnswering = serverAnswering
         self.port = port
+        self.packageDownloadApproved = packageDownloadApproved
     }
 }
 
@@ -500,33 +510,38 @@ public enum LocalEngineDecisions {
                 "running from the code checkout at \(path) — the richest tier; "
                     + "nothing to materialize")
         case .engineRoot(let path, let stampRevision):
-            // Skew is STATED and non-blocking: an engine one build behind the
-            // app usually still works, and stopping the researcher because two
-            // short shas differ would be theatre. Offering the refresh (never
-            // performing it silently) is the honest middle.
+            // The managed engine follows the app (2026-12-07). It is the
+            // app's own copy of the engine, so a tree another build copied
+            // is brought to this build before anything is started on it: a
+            // local copy out of the app, with no download, that keeps the
+            // installed packages. Before, this was an advisory and a button,
+            // and an update left the engine one version behind until the
+            // person found both. Only a RUNNING engine waits: its files
+            // cannot be replaced under it, and stopping it is the person's
+            // decision, so that case stays an advisory that says what
+            // happens next.
             guard let appRevision = observation.appRevision else {
                 return .satisfied("managed engine at \(path)")
             }
-            guard let stampRevision else {
-                return .satisfiedWithAdvisory(
-                    "managed engine at \(path)",
-                    advisory: "this tree carries no engine stamp, so its "
-                        + "revision cannot be compared with the app's "
-                        + "(\(appRevision)) — choose Refresh Engine to make "
-                        + "the two knowable (installed packages are kept)")
-            }
             if stampRevision == appRevision {
                 return .satisfied(
-                    "managed engine at \(path), stamped \(stampRevision) — "
+                    "managed engine at \(path), stamped \(appRevision) — "
                         + "same revision as this app build")
             }
+            guard observation.serverAnswering else {
+                return .act([
+                    .refreshEngine(destination: path, from: stampRevision, to: appRevision)
+                ])
+            }
+            let found = stampRevision.map { "engine stamped \($0), app built \(appRevision)" }
+                ?? "this tree carries no engine stamp, so its revision cannot be "
+                + "compared with the app's (\(appRevision))"
             return .satisfiedWithAdvisory(
                 "managed engine at \(path)",
-                advisory: "engine stamped \(stampRevision), app built "
-                    + "\(appRevision) — the engine was copied by a "
-                    + "different build (an update does this); choose "
-                    + "Refresh Engine when convenient (installed packages "
-                    + "are kept)")
+                advisory: found + " — the running engine was copied by a different "
+                    + "build (an update does this). It is brought to this build the "
+                    + "next time it starts: choose Restart Engine, or stop it and "
+                    + "start it again (installed packages are kept)")
         case .materializable(let destination, _):
             return .act([.materializeEngine(destination: destination)])
         case .unavailable(let reason):
@@ -548,10 +563,12 @@ public enum LocalEngineDecisions {
         return engine.stamp?.sourceRevision != appRevision
     }
 
-    /// Refresh Engine — OFFERED, never part of the plan and never performed
-    /// unasked: the materialized engine was copied by a different app build
-    /// (after an update, always) or carries no stamp to compare. Nil for a
-    /// checkout, a matching stamp, or no tree yet.
+    /// Refresh Engine: the materialized engine was copied by a different app
+    /// build (after an update, always) or carries no stamp to compare. Nil
+    /// for a checkout, a matching stamp, or no tree yet. The same refresh is
+    /// a step of the plan whenever the engine is not running
+    /// (`engineSourceState`) and runs on its own at launch (`followApp`);
+    /// the offer stays for the setup sheet's button.
     public static func refreshOffer(_ observation: LocalEngineObservation)
         -> LocalEngineAction?
     {
@@ -712,7 +729,20 @@ public enum LocalEngineDecisions {
                 "\(observation.venvPathForDisplay) matches \(stamp.lockFile) "
                     + "(sha256 \(String(stamp.lockSHA256.prefix(8))))")
         }
-        // Still an advisory, never an action: the researcher decides when
+        // An action only where the researcher already decided: the update's
+        // confirmation said this version's packages are downloaded when they
+        // differ, and they approved it. Only for the app's own engine, and
+        // never under a running one.
+        if observation.packageDownloadApproved, !observation.serverAnswering,
+            case .engineRoot = observation.source
+        {
+            return .act([
+                .syncEnvironment(
+                    lock: lockPath, editableTarget: observation.serverDirectoryForDisplay,
+                    installedSHA256: stamp.lockSHA256, lockSHA256: lockSHA)
+            ])
+        }
+        // Otherwise an advisory, never an action: the researcher decides when
         // gigabytes move, through the offered Reinstall Packages — offered
         // only for the app's own engine (see environmentSyncOffer), so a
         // checkout's advisory names the developer's own repair instead.
@@ -1059,6 +1089,39 @@ public enum LocalEngineError: Error, Sendable, Equatable, CustomStringConvertibl
     }
 }
 
+// MARK: - Following the app
+
+/// What `LocalEngineProvisioner.followApp` found or did.
+public enum LocalEngineFollowOutcome: Sendable, Equatable {
+    /// Nothing to do: no managed engine on this Mac (none yet, or the engine
+    /// runs from a code checkout), or it matches this app build and its
+    /// packages match its lock.
+    case current
+    /// The engine is answering, and its files and packages cannot be replaced
+    /// under it. The plan brings it to this build when it next starts.
+    case waitingForStop
+    /// Setup or an offered action was running, which looks after the engine
+    /// itself.
+    case busy
+    /// The engine's code now matches this build (copied just now when
+    /// `codeRefreshed`), and its packages are as `packages` says.
+    case updated(codeRefreshed: Bool, packages: Packages)
+    /// The copy could not be made; the engine is as it was.
+    case failed(String)
+
+    public enum Packages: Sendable, Equatable {
+        /// Installed from the lock this build carries.
+        case matching
+        /// Reinstalled just now, under the approval given with the update.
+        case reinstalled
+        /// This build pins different packages and no download was approved:
+        /// Reinstall Packages is offered.
+        case offered
+        /// An approved reinstall did not finish.
+        case failed(String)
+    }
+}
+
 // MARK: - The provisioner
 
 /// Drives the five steps, streaming into the Activity feed, cancellable
@@ -1124,6 +1187,13 @@ public final class LocalEngineProvisioner {
     public var isBusy: Bool { phase.isRunning || offeredActionInFlight != nil }
     public private(set) var statusLine = "not checked yet"
     public var port = 8080
+    /// The person approved downloading this app version's packages when they
+    /// approved the update (see `LocalEngineObservation.packageDownloadApproved`).
+    /// Set by the app from its record at launch. It ends with the first
+    /// reinstall that finishes, or once the packages are found to match.
+    public var packageDownloadApproved = false
+    /// Called when that approval has been used, so the app forgets its record.
+    @ObservationIgnored public var packageApprovalSpent: (@MainActor () -> Void)?
 
     private let environment: any LocalEngineEnvironment
     private let shell: any ClusterShellRunner
@@ -1153,11 +1223,24 @@ public final class LocalEngineProvisioner {
 
     // MARK: Planning
 
+    /// What the machine holds now, with the one fact that is not read off it.
+    private func observe() async -> LocalEngineObservation {
+        var observation = await environment.observe(port: port)
+        observation.packageDownloadApproved = packageDownloadApproved
+        return observation
+    }
+
+    private func spendPackageApproval() {
+        guard packageDownloadApproved else { return }
+        packageDownloadApproved = false
+        packageApprovalSpent?()
+    }
+
     /// Observe and decide, touching nothing. Safe to call on every sheet open.
     public func refreshPlan() async {
         phase = .planning
         statusLine = "checking what is already set up…"
-        let observation = await environment.observe(port: port)
+        let observation = await observe()
         let plan = LocalEngineDecisions.plan(observation)
         self.plan = plan
         refreshOffer = LocalEngineDecisions.refreshOffer(observation)
@@ -1283,7 +1366,7 @@ public final class LocalEngineProvisioner {
         guard work == nil, !isBusy else { return false }
         offeredActionInFlight = "Refresh Engine"
         defer { offeredActionInFlight = nil }
-        let observation = await environment.observe(port: port)
+        let observation = await observe()
         guard let offer = LocalEngineDecisions.refreshOffer(observation),
             case .refreshEngine(let destination, _, _) = offer
         else {
@@ -1341,7 +1424,7 @@ public final class LocalEngineProvisioner {
         guard work == nil, !isBusy else { return }
         offeredActionInFlight = "Reinstall Packages"
         defer { offeredActionInFlight = nil }
-        let observation = await environment.observe(port: port)
+        let observation = await observe()
         guard let offer = LocalEngineDecisions.environmentSyncOffer(observation) else {
             environmentSyncOffer = nil
             statusLine = "nothing to reinstall — the installed packages are not "
@@ -1378,6 +1461,7 @@ public final class LocalEngineProvisioner {
         do {
             try await perform(offer, step: .environment, observation: observation)
             emit("Reinstall Packages: done — the packages match the engine's lock")
+            spendPackageApproval()
             await refreshPlan()
             return
         } catch let error as LocalEngineError {
@@ -1393,8 +1477,59 @@ public final class LocalEngineProvisioner {
         statusLine = failure
     }
 
+    /// The managed engine follows the app: bring the engine on this Mac to
+    /// THIS app build, without being asked. Called once at launch; the plan
+    /// does the same for an engine that was running then, when it next starts.
+    ///
+    /// The engine's code is copied from the app (no download; the installed
+    /// packages are kept). Packages are reinstalled only when
+    /// `packageDownloadApproved` is set: that is a download, and the person
+    /// approved it on the update's confirmation or not at all. Nothing is
+    /// done to an engine that is answering, to a code checkout (it is the
+    /// developer's tree), or while setup or an offered action is running.
+    public func followApp(host: ChatService? = nil) async -> LocalEngineFollowOutcome {
+        guard work == nil, !isBusy else { return .busy }
+        let observation = await observe()
+        guard case .engineRoot = observation.source else { return .current }
+        let refresh = LocalEngineDecisions.refreshOffer(observation)
+        let sync = LocalEngineDecisions.environmentSyncOffer(observation)
+        guard refresh != nil || sync != nil else {
+            // The engine and its packages match this build: an approval for
+            // this version's download has nothing left to cover.
+            spendPackageApproval()
+            return .current
+        }
+        if observation.serverAnswering { return .waitingForStop }
+        var refreshed = false
+        if refresh != nil {
+            guard await refreshEngine(host: host) else {
+                return isBusy ? .busy : .failed(statusLine)
+            }
+            refreshed = true
+        } else {
+            environmentSyncOffer = sync
+        }
+        // `refreshEngine` ended on a fresh plan, so the offer is read against
+        // the lock this build just copied.
+        guard environmentSyncOffer != nil else {
+            spendPackageApproval()
+            return .updated(codeRefreshed: refreshed, packages: .matching)
+        }
+        guard packageDownloadApproved else {
+            return .updated(codeRefreshed: refreshed, packages: .offered)
+        }
+        await syncEnvironment(host: host)
+        if case .failed(let reason) = phase {
+            return .updated(codeRefreshed: refreshed, packages: .failed(reason))
+        }
+        guard environmentSyncOffer == nil else {
+            return .updated(codeRefreshed: refreshed, packages: .failed(statusLine))
+        }
+        return .updated(codeRefreshed: refreshed, packages: .reinstalled)
+    }
+
     private func execute() async throws {
-        var observation = await environment.observe(port: port)
+        var observation = await observe()
         var plan = LocalEngineDecisions.plan(observation)
         self.plan = plan
         downloadPreamble = LocalEngineDecisions.downloadPreamble(plan)
@@ -1406,7 +1541,7 @@ public final class LocalEngineProvisioner {
             // Re-decide from a FRESH observation at every step: the previous
             // step just changed the world, and a plan computed before it ran
             // would be describing a machine that no longer exists.
-            observation = await environment.observe(port: port)
+            observation = await observe()
             plan = LocalEngineDecisions.plan(observation)
             self.plan = plan
             let state = plan.first { $0.step == step }?.state
@@ -1430,6 +1565,7 @@ public final class LocalEngineProvisioner {
                     }
                     emit("\(step.title): \(action.title)")
                     try await perform(action, step: step, observation: observation)
+                    if case .syncEnvironment = action { spendPackageApproval() }
                 }
                 progress[step] = "done"
             }
@@ -1448,8 +1584,14 @@ public final class LocalEngineProvisioner {
         observation: LocalEngineObservation
     ) async throws {
         switch action {
-        case .materializeEngine(let destination), .refreshEngine(let destination, _, _):
+        case .materializeEngine(let destination):
             try await materialize(to: URL(filePath: destination), step: step)
+        case .refreshEngine(let destination, _, _):
+            // A refresh replaces the engine's sources and keeps
+            // `Server/.venv.nosync`: copying the tree wholesale here would
+            // delete the installed packages.
+            try await materialize(
+                to: URL(filePath: destination), step: step, preservingEnvironment: true)
         case .downloadUV:
             try await installPinnedUV(step: step)
         case .installCPython(let minor):

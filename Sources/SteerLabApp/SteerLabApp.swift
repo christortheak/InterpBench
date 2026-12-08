@@ -343,6 +343,10 @@ struct SteerLabApp: App {
                 }
                 updates.noteLaunch(
                     hasClusterSites: (try? cluster.siteRegistry.sites().isEmpty) == false)
+                // The app's own Python engine follows the app. Not awaited:
+                // a package reinstall the update's confirmation approved can
+                // take minutes, and the release check does not wait for it.
+                Task { await updates.followEngine(localEngine, host: service) }
                 await updates.runAutomaticCheckIfDue()
             }
             .updateInstallSheet(updates)

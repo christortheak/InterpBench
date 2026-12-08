@@ -3,8 +3,9 @@ import SwiftUI
 
 /// Install Update's confirmation, progress, and outcome. Says what will
 /// happen before anything is fetched: the new version, the download size,
-/// where the running version is kept, that the app quits and reopens, and
-/// what to bring up to date afterwards. Install stays disabled while anything
+/// where the running version is kept, that the app quits and reopens, what
+/// becomes of the Python engine on this Mac, and what to bring up to date
+/// afterwards. Install stays disabled while anything
 /// is running, and the last step (the one that quits) waits for idle again.
 struct UpdateInstallSheet: View {
     let model: UpdateSignpostModel
@@ -46,7 +47,8 @@ struct UpdateInstallSheet: View {
                 newVersion: release.version, currentVersion: model.currentVersion,
                 downloadSize: model.installAssets?.archive.size,
                 previousCopy: model.previousCopy,
-                sourceCheckout: model.installTarget?.sourceCheckout)
+                sourceCheckout: model.installTarget?.sourceCheckout,
+                managedEngineRoot: model.installTarget?.managedEngineRoot)
             ForEach(Array(facts.enumerated()), id: \.offset) { index, item in
                 fact(item.symbol, item.text)
                 // The release notes link sits right after what is downloaded.

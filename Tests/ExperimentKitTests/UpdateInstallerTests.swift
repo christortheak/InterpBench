@@ -330,14 +330,37 @@ struct UpdateInstallerTests {
         #expect(UpdateInstallReview.olderCopiesLine.contains("Trash"))
         #expect(withClone.contains(UpdateAfterInstall.clusterLine))
 
-        let plain = UpdateInstallReview.facts(
+        // The app's own engine: the sheet says it is updated with the app,
+        // and names the download that approving the update approves.
+        let managed = UpdateInstallReview.facts(
+            newVersion: SemanticVersion("1.0.0")!, currentVersion: SemanticVersion("0.9.9")!,
+            downloadSize: nil, previousCopy: previous, sourceCheckout: nil,
+            managedEngineRoot: URL(filePath: "/opt/lab/My SteerLab/Engine")
+        ).map(\.text)
+        #expect(managed.contains(UpdateAfterInstall.managedEngineLineBefore))
+        #expect(UpdateAfterInstall.managedEngineLineBefore.contains("updated with the app"))
+        #expect(UpdateAfterInstall.managedEngineLineBefore.contains("up to about 2.0 GB"))
+        #expect(UpdateAfterInstall.managedEngineLineBefore.contains("left running"))
+        #expect(!managed.contains { $0.contains("choose Refresh Engine") })
+        #expect(!managed.contains { $0.contains("code checkout") })
+        #expect(managed.contains(UpdateInstallReview.olderCopiesLine))
+
+        // No engine on this Mac yet: nothing to say about one.
+        let none = UpdateInstallReview.facts(
             newVersion: SemanticVersion("1.0.0")!, currentVersion: SemanticVersion("0.9.9")!,
             downloadSize: nil, previousCopy: previous, sourceCheckout: nil
         ).map(\.text)
-        #expect(plain.contains { $0.contains("Refresh Engine") })
-        #expect(plain.contains { $0.contains("offers Reinstall Packages") })
-        #expect(!plain.contains { $0.contains("code checkout") })
-        #expect(plain.contains(UpdateInstallReview.olderCopiesLine))
+        #expect(!none.contains { $0.contains("Python engine") })
+        #expect(none.contains(UpdateAfterInstall.clusterLine))
+
+        // A checkout runs the engine when there is one, so it is the one named.
+        let both = UpdateInstallReview.facts(
+            newVersion: SemanticVersion("1.0.0")!, currentVersion: SemanticVersion("0.9.9")!,
+            downloadSize: nil, previousCopy: previous, sourceCheckout: clone,
+            managedEngineRoot: URL(filePath: "/opt/lab/My SteerLab/Engine")
+        ).map(\.text)
+        #expect(both.contains { $0.contains("code checkout") })
+        #expect(!both.contains(UpdateAfterInstall.managedEngineLineBefore))
     }
 
     @Test func translocationIsRecognizedByItsMountPath() {
@@ -1306,85 +1329,168 @@ struct UpdateInstallerTests {
         #expect(work.submissions == 0)
     }
 
-    @Test func theFirstLaunchAfterAnUpdateSaysHowToGoBackAndWhatToRefresh() throws {
+    private func notice(
+        _ engine: UpdateEngineFollow, previous: String? = nil, cluster: Bool = false,
+        last: String? = "0.9.9"
+    ) -> UpdateAfterInstallNotice? {
+        UpdateAfterInstall.notice(
+            lastLaunched: last, current: SemanticVersion("1.0.0")!, appName: "SteerLab.app",
+            previousCopyName: previous, engine: engine, hasClusterSites: cluster)
+    }
+
+    @Test func theFirstLaunchAfterAnUpdateSaysHowToGoBackAndWhatBecameOfTheEngine() throws {
         let notice = try #require(
-            UpdateAfterInstall.notice(
-                lastLaunched: "0.9.9", current: SemanticVersion("1.0.0")!, appName: "SteerLab.app",
-                previousCopyName: "SteerLab-0.9.9-previous.app", engineIsStale: true, hasClusterSites: true))
+            notice(
+                .updated(codeRefreshed: true, packages: .matching),
+                previous: "SteerLab-0.9.9-previous.app", cluster: true))
         #expect(notice.headline == "SteerLab was updated from 0.9.9 to 1.0.0.")
         #expect(notice.lines.count == 3)
         #expect(notice.lines[0].contains("rename SteerLab-0.9.9-previous.app to SteerLab.app"))
-        #expect(notice.lines[1].contains("Refresh Engine"))
+        #expect(notice.lines[1].contains("was brought to this version"))
+        #expect(notice.lines[1].contains("packages were kept"))
         #expect(notice.lines[2].contains("push the engine there again"))
-        #expect(notice.offersEngineSetup)
-
-        // With a clone beside the app, the engine runs from it: the notice
-        // gives the commands for this release instead of Refresh Engine.
-        let withClone = try #require(
-            UpdateAfterInstall.notice(
-                lastLaunched: "0.9.9", current: SemanticVersion("1.0.0")!, appName: "SteerLab.app",
-                previousCopyName: nil, engineIsStale: false, hasClusterSites: false,
-                sourceCheckout: URL(filePath: "/opt/lab/SteerLab/InterpBench")))
-        #expect(withClone.lines.count == 1)
-        #expect(withClone.lines[0].contains("git -C '/opt/lab/SteerLab/InterpBench' checkout v1.0.0"))
-        #expect(!withClone.lines[0].contains("Refresh Engine"))
+        // Nothing is left for the person to do, so no button and no command.
+        #expect(!notice.offersEngineSetup)
+        #expect(notice.commands.isEmpty)
+        // The engine is the app's to bring along: the notice never tells the
+        // person to refresh it by hand when that worked.
+        #expect(!notice.lines.contains { $0.contains("choose Refresh Engine") })
 
         // Same version, an older one, or no record: nothing to say.
         for last in ["1.0.0", "1.0.1", nil] as [String?] {
-            #expect(
-                UpdateAfterInstall.notice(
-                    lastLaunched: last, current: SemanticVersion("1.0.0")!, appName: "SteerLab.app",
-                    previousCopyName: nil, engineIsStale: true, hasClusterSites: true) == nil)
+            #expect(self.notice(.working, cluster: true, last: last) == nil)
         }
-        let quiet = try #require(
-            UpdateAfterInstall.notice(
-                lastLaunched: "0.9.9", current: SemanticVersion("1.0.0")!, appName: "SteerLab.app",
-                previousCopyName: nil, engineIsStale: false, hasClusterSites: false))
+        let quiet = try #require(self.notice(.nothing))
         #expect(quiet.lines.isEmpty)
         #expect(!quiet.offersEngineSetup)
     }
 
-    /// When this version pins different packages from the ones installed, the
-    /// notice says Reinstall Packages follows Refresh Engine, and how much it
-    /// can download, instead of promising that the packages are simply kept.
-    @Test func theFirstLaunchAfterAnUpdateSaysWhenThePackagesNeedReinstalling() throws {
-        let both = try #require(
-            UpdateAfterInstall.notice(
-                lastLaunched: "0.9.13", current: SemanticVersion("0.9.14")!, appName: "SteerLab.app",
-                previousCopyName: nil, engineIsStale: true, packagesNeedReinstall: true,
-                hasClusterSites: false))
-        #expect(both.lines == [UpdateAfterInstall.engineAndPackagesLine])
-        #expect(both.lines[0].contains("Refresh Engine, then Reinstall Packages"))
-        #expect(both.lines[0].contains("up to about 2.0 GB"))
-        #expect(both.offersEngineSetup)
+    /// Each thing that can become of the app's own engine has its own line,
+    /// and the button to the setup is there exactly when something is left
+    /// for the person.
+    @Test func theNoticeSaysWhatBecameOfTheAppsOwnEngine() throws {
+        func line(_ engine: UpdateEngineFollow) throws -> (String, Bool) {
+            let notice = try #require(self.notice(engine))
+            #expect(notice.lines.count == 1)
+            #expect(notice.commands.isEmpty)
+            return (notice.lines[0], notice.offersEngineSetup)
+        }
+        let working = try line(.working)
+        #expect(working.0.contains("is being brought to this version"))
+        #expect(!working.1)
 
-        // The engine is current, but the packages are not.
-        let packagesOnly = try #require(
-            UpdateAfterInstall.notice(
-                lastLaunched: "0.9.13", current: SemanticVersion("0.9.14")!, appName: "SteerLab.app",
-                previousCopyName: nil, engineIsStale: false, packagesNeedReinstall: true,
-                hasClusterSites: false))
-        #expect(packagesOnly.lines == [UpdateAfterInstall.packagesLine])
-        #expect(!packagesOnly.lines[0].contains("Refresh Engine"))
-        #expect(packagesOnly.offersEngineSetup)
+        let reinstalled = try line(.updated(codeRefreshed: true, packages: .reinstalled))
+        #expect(reinstalled.0.contains("was brought to this version"))
+        #expect(reinstalled.0.contains("packages this version pins were installed"))
+        #expect(!reinstalled.1)
 
-        // The lock did not move: the original line, which keeps the packages.
-        let engineOnly = try #require(
-            UpdateAfterInstall.notice(
-                lastLaunched: "0.9.13", current: SemanticVersion("0.9.14")!, appName: "SteerLab.app",
-                previousCopyName: nil, engineIsStale: true, packagesNeedReinstall: false,
-                hasClusterSites: false))
-        #expect(engineOnly.lines == [UpdateAfterInstall.engineLine])
-        #expect(!engineOnly.lines[0].contains("Reinstall Packages"))
+        // No approval came with the update: the download is still asked for,
+        // and its ceiling is said.
+        let offered = try line(.updated(codeRefreshed: true, packages: .offered))
+        #expect(offered.0.contains("was brought to this version"))
+        #expect(offered.0.contains("choose Reinstall Packages"))
+        #expect(offered.0.contains("up to about 2.0 GB"))
+        #expect(offered.1)
 
-        // A checkout runs the engine: its commands, never the engine lines.
-        let withClone = try #require(
-            UpdateAfterInstall.notice(
-                lastLaunched: "0.9.13", current: SemanticVersion("0.9.14")!, appName: "SteerLab.app",
-                previousCopyName: nil, engineIsStale: false, packagesNeedReinstall: true,
-                hasClusterSites: false, sourceCheckout: URL(filePath: "/opt/lab/SteerLab/InterpBench")))
-        #expect(withClone.lines.count == 1)
-        #expect(!withClone.lines[0].contains("Reinstall Packages"))
-        #expect(!withClone.offersEngineSetup)
+        // The engine was already this version's; only the packages are not.
+        let packagesOnly = try line(.updated(codeRefreshed: false, packages: .offered))
+        #expect(!packagesOnly.0.contains("was brought to this version"))
+        #expect(packagesOnly.0.contains("choose Reinstall Packages"))
+        #expect(packagesOnly.1)
+
+        let unfinished = try line(.updated(codeRefreshed: true, packages: .failed("uv exited 2")))
+        #expect(unfinished.0.contains("could not be installed (uv exited 2)"))
+        #expect(unfinished.0.contains("Reinstall Packages to finish"))
+        #expect(unfinished.1)
+
+        // A running engine is left running, and the notice says what is next.
+        let running = try line(.waitingForStop)
+        #expect(running.0.contains("still runs the earlier version"))
+        #expect(running.0.contains("Restart Engine"))
+        #expect(running.1)
+
+        let failed = try line(.failed("the disk is full"))
+        #expect(failed.0.contains("could not be brought to this version (the disk is full)"))
+        #expect(failed.1)
+    }
+
+    /// A code checkout is the developer's tree: it is looked at, and it is
+    /// mentioned only when it is not at the commit this app was built from.
+    /// Through 0.9.25 the notice said "still holds the earlier version" to
+    /// every checkout, without looking, and gave its commands inside a
+    /// sentence of small text.
+    @Test func aCheckoutIsMentionedOnlyWhenItDiffersAndItsCommandsStandAlone() throws {
+        let clone = URL(filePath: "/opt/lab/My SteerLab/InterpBench")
+        let release = "06f928bcf5d114e8612c9de2f74e8693173d10a1"
+
+        // At the release: nothing to say.
+        #expect(
+            UpdateEngineFollow.comparing(
+                checkout: clone, appRevision: "06f928bc", head: { _ in release }) == .nothing)
+        // An app with no revision of its own has nothing to compare.
+        #expect(
+            UpdateEngineFollow.comparing(
+                checkout: clone, appRevision: nil, head: { _ in release }) == .nothing)
+
+        let behind = UpdateEngineFollow.comparing(
+            checkout: clone, appRevision: "06f928bc",
+            head: { _ in "db56e646afdd83893f12df428b15dd46b9feae80" })
+        #expect(
+            behind
+                == .checkoutDiffers(
+                    checkout: clone, head: "db56e646afdd83893f12df428b15dd46b9feae80",
+                    appRevision: "06f928bc"))
+        let notice = try #require(self.notice(behind, previous: "SteerLab-0.9.9-previous.app", cluster: true))
+        // The checkout's line is last, so its commands follow it directly.
+        #expect(notice.lines.count == 3)
+        #expect(notice.lines[1].contains("push the engine there again"))
+        #expect(notice.lines[2].contains("is at db56e646, and this app was built from 06f928bc"))
+        #expect(notice.lines[2].hasSuffix("then restart the engine:"))
+        #expect(!notice.lines[2].contains("git -C"))
+        #expect(!notice.lines[2].contains("still holds the earlier version"))
+        #expect(
+            notice.commands == [
+                "git -C '/opt/lab/My SteerLab/InterpBench' fetch --tags",
+                "git -C '/opt/lab/My SteerLab/InterpBench' checkout v1.0.0",
+            ])
+        // The setup's Refresh Engine would contradict the commands.
+        #expect(!notice.offersEngineSetup)
+
+        // A checkout that cannot be read is not called a match or a difference.
+        let unread = UpdateEngineFollow.comparing(
+            checkout: clone, appRevision: "06f928bc", head: { _ in nil })
+        let unreadNotice = try #require(self.notice(unread))
+        #expect(unreadNotice.lines[0].contains("could not read which commit"))
+        #expect(unreadNotice.lines[0].contains("If it is not at this release"))
+        #expect(unreadNotice.commands.count == 2)
+    }
+
+    @Test func whatTheEngineSetupDidBecomesWhatTheNoticeSays() {
+        #expect(UpdateEngineFollow(.current) == .nothing)
+        #expect(UpdateEngineFollow(.busy) == .nothing)
+        #expect(UpdateEngineFollow(.updated(codeRefreshed: false, packages: .matching)) == .nothing)
+        #expect(UpdateEngineFollow(.waitingForStop) == .waitingForStop)
+        #expect(UpdateEngineFollow(.failed("x")) == .failed("x"))
+        #expect(
+            UpdateEngineFollow(.updated(codeRefreshed: true, packages: .reinstalled))
+                == .updated(codeRefreshed: true, packages: .reinstalled))
+        #expect(
+            UpdateEngineFollow(.updated(codeRefreshed: false, packages: .offered))
+                == .updated(codeRefreshed: false, packages: .offered))
+    }
+
+    /// The approval for a package download belongs to one version.
+    @Test func anApprovalOfThePackageDownloadCoversItsVersionOnly() {
+        let name = "steerlab.update-installer.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        let preferences = UpdateCheckPreferences(defaults: defaults)
+        #expect(!preferences.enginePackagesApproved(for: SemanticVersion("1.0.0")!))
+        preferences.enginePackagesApprovedVersion = "1.0.0"
+        #expect(preferences.enginePackagesApproved(for: SemanticVersion("1.0.0")!))
+        #expect(!preferences.enginePackagesApproved(for: SemanticVersion("1.0.1")!))
+        preferences.enginePackagesApprovedVersion = nil
+        #expect(!preferences.enginePackagesApproved(for: SemanticVersion("1.0.0")!))
+        #expect(defaults.object(forKey: UpdateAfterInstall.enginePackagesApprovedVersionKey) == nil)
     }
 }

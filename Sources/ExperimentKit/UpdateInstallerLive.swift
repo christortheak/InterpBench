@@ -259,6 +259,7 @@ public enum UpdateInstallContextReader {
             bundleIdentifier: Bundle.main.bundleIdentifier,
             signature: isApp ? codeSigning.runningAppSignature() : .unsigned,
             sourceCheckout: sourceCheckout(),
+            managedEngineRoot: managedEngineRoot(),
             isTranslocated: isTranslocated(bundle),
             isOnReadOnlyVolume: readOnly,
             canWriteParentFolder: FileManager.default.isWritableFile(
@@ -278,7 +279,8 @@ public enum UpdateInstallContextReader {
             SecurityFrameworkCodeSigning().signature(ofBundleAt: $0)
         },
         fileSystem: any UpdateFileSystem = LiveUpdateFileSystem(),
-        sourceCheckout: URL? = sourceCheckout()
+        sourceCheckout: URL? = sourceCheckout(),
+        managedEngineRoot: URL? = managedEngineRoot()
     ) -> UpdateInstallContext {
         let bundle = app.standardizedFileURL
         let isApp = bundle.pathExtension == "app"
@@ -290,6 +292,7 @@ public enum UpdateInstallContextReader {
             bundleIdentifier: fileSystem.bundleInfo(at: bundle).identifier,
             signature: isApp ? signature(bundle) : .unsigned,
             sourceCheckout: sourceCheckout,
+            managedEngineRoot: managedEngineRoot,
             isTranslocated: isTranslocated(bundle),
             isOnReadOnlyVolume: readOnly,
             canWriteParentFolder: FileManager.default.isWritableFile(
@@ -301,6 +304,16 @@ public enum UpdateInstallContextReader {
     /// home). Read only; nothing in the tree is read or written.
     public static func sourceCheckout() -> URL? {
         try? CodeResources.executableCheckout().get().root
+    }
+
+    /// The app's own copy of the Python engine, when that is what the local
+    /// engine runs from: the same resolver, which answers a checkout first.
+    /// Read only.
+    public static func managedEngineRoot() -> URL? {
+        guard case .engineRoot(let engine)? = CodeResources.localEngineSource() else {
+            return nil
+        }
+        return engine.root
     }
 
     /// Gatekeeper's App Translocation runs a quarantined app opened in place

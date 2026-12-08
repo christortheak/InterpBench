@@ -49,7 +49,8 @@ final class UpdateSignpostModel {
     private(set) var installState: InstallState = .reviewing
     /// What is still running, refreshed while the sheet is open.
     private(set) var busy = UpdateBusyState()
-    /// The one-time notice on the first launch of a newer version.
+    /// The one-time notice on the first launch of a newer version. Built
+    /// again as the engine's line changes (`engineFollowed`).
     private(set) var afterInstallNotice: UpdateAfterInstallNotice?
 
     enum InstallState: Equatable {
@@ -64,8 +65,8 @@ final class UpdateSignpostModel {
 
     /// Supplied by the app: what is running right now.
     @ObservationIgnored var busyProbe: (@MainActor () async -> UpdateBusyState)?
-    /// Supplied by the app: opens the local engine setup (Refresh Engine,
-    /// Reinstall Packages).
+    /// Supplied by the app: opens the local engine setup (Restart Engine,
+    /// Refresh Engine, Reinstall Packages).
     @ObservationIgnored var openEngineSetup: (@MainActor () -> Void)?
 
     private var lastAvailability: UpdateAvailability?
@@ -76,6 +77,18 @@ final class UpdateSignpostModel {
     @ObservationIgnored private var installer: UpdateInstaller?
     @ObservationIgnored private var staged: UpdateStagedApp?
     @ObservationIgnored private var launchNoted = false
+    @ObservationIgnored private var engineFollowed = false
+    /// What the notice was built from, kept so it can be built again when
+    /// the engine's line changes. Nil when this launch has no notice, and
+    /// once the notice is dismissed.
+    @ObservationIgnored private var noticeInputs: NoticeInputs?
+
+    private struct NoticeInputs {
+        var lastLaunched: String
+        var appName: String
+        var previousCopyName: String?
+        var hasClusterSites: Bool
+    }
     /// Bumped by every Install and every Cancel: work that finishes for an
     /// attempt that is no longer current does nothing.
     @ObservationIgnored private var installGeneration = 0
@@ -126,18 +139,76 @@ final class UpdateSignpostModel {
                 FileManager.default.fileExists(
                     atPath: app.deletingLastPathComponent().appending(component: $0).path)
             } ?? false
-            afterInstallNotice = UpdateAfterInstall.notice(
-                lastLaunched: last, current: current, appName: app.lastPathComponent,
-                previousCopyName: previousExists ? previousName : nil,
-                engineIsStale: LocalEngineDecisions.materializedEngineIsFromAnotherBuild(),
-                packagesNeedReinstall: LocalEngineDecisions.materializedEnvironmentLockMoved(),
-                hasClusterSites: hasClusterSites(),
-                sourceCheckout: UpdateInstallContextReader.sourceCheckout())
+            if let last {
+                noticeInputs = NoticeInputs(
+                    lastLaunched: last, appName: app.lastPathComponent,
+                    previousCopyName: previousExists ? previousName : nil,
+                    hasClusterSites: hasClusterSites())
+            }
+            buildAfterInstallNotice(engine: engineAtLaunch())
         }
         preferences.lastLaunchedVersion = current.releaseDescription
+        // An approval covers the version it was given for and no other.
+        if let approved = preferences.enginePackagesApprovedVersion,
+            approved != current.releaseDescription
+        {
+            preferences.enginePackagesApprovedVersion = nil
+        }
     }
 
-    func dismissAfterInstallNotice() { afterInstallNotice = nil }
+    /// What the notice can say about the engine before anything has run. A
+    /// code checkout is looked at, and only one that is not at this app's
+    /// commit is mentioned. The app's own engine, when another build copied
+    /// it or its packages predate this version's lock, is about to be
+    /// brought along (`followEngine`).
+    private func engineAtLaunch() -> UpdateEngineFollow {
+        if let checkout = UpdateInstallContextReader.sourceCheckout() {
+            return .comparing(
+                checkout: checkout, appRevision: CodeResources.bundleSourceRevision)
+        }
+        return LocalEngineDecisions.materializedEngineIsFromAnotherBuild()
+            || LocalEngineDecisions.materializedEnvironmentLockMoved()
+            ? .working : .nothing
+    }
+
+    private func buildAfterInstallNotice(engine: UpdateEngineFollow) {
+        guard let inputs = noticeInputs else { return }
+        afterInstallNotice = UpdateAfterInstall.notice(
+            lastLaunched: inputs.lastLaunched, current: service.version,
+            appName: inputs.appName, previousCopyName: inputs.previousCopyName,
+            engine: engine, hasClusterSites: inputs.hasClusterSites)
+    }
+
+    func dismissAfterInstallNotice() {
+        afterInstallNotice = nil
+        noticeInputs = nil
+    }
+
+    // MARK: The engine follows the app
+
+    /// Whether the person approved downloading this version's packages when
+    /// they approved the update that installed it.
+    var enginePackagesApproved: Bool {
+        preferences.enginePackagesApproved(for: service.version)
+    }
+
+    func forgetEnginePackagesApproval() {
+        preferences.enginePackagesApprovedVersion = nil
+    }
+
+    /// Once per launch, after `noteLaunch`: bring the app's own Python engine
+    /// to this build, and say in the notice what came of it. Nothing is done
+    /// to a code checkout, to an engine that is running, or in a build
+    /// script's launch check.
+    func followEngine(_ engine: LocalEngineProvisioner, host: ChatService) async {
+        guard !LaunchCheckMode.isActive, !engineFollowed else { return }
+        engineFollowed = true
+        guard UpdateInstallContextReader.sourceCheckout() == nil else { return }
+        engine.packageDownloadApproved = enginePackagesApproved
+        engine.packageApprovalSpent = { [weak self] in self?.forgetEnginePackagesApproval() }
+        let outcome = await engine.followApp(host: host)
+        buildAfterInstallNotice(engine: UpdateEngineFollow(outcome))
+    }
 
     // MARK: Checking
 
@@ -386,6 +457,15 @@ final class UpdateSignpostModel {
             installState = .failed(error)
             return
         }
+        // The confirmation said the Python engine on this Mac is updated
+        // with the app, and that the packages that changed are downloaded.
+        // Recorded for the new version's first launch, which is when that
+        // happens, and only now that the new version is in place.
+        if installer.target.sourceCheckout == nil, installer.target.managedEngineRoot != nil,
+            let version = installableRelease?.version
+        {
+            preferences.enginePackagesApprovedVersion = version.releaseDescription
+        }
         do {
             try UpdateRelaunch.launchWaiter(for: installer.target.appBundle)
         } catch {
@@ -540,13 +620,37 @@ private struct AfterInstallBanner: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                // Commands stand on their own lines, in a fixed-width face
+                // that can be selected, with a button that copies them:
+                // run into a sentence of small text they could not be read,
+                // let alone typed.
+                if !notice.commands.isEmpty {
+                    HStack(alignment: .top, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach(notice.commands, id: \.self) { command in
+                                Text(command)
+                                    .font(.callout.monospaced())
+                                    .textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        Button("Copy") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(
+                                notice.commands.joined(separator: "\n"), forType: .string)
+                        }
+                        .controlSize(.small)
+                        .help("copy these commands, one to a line, to paste into Terminal")
+                    }
+                    .padding(.top, 2)
+                }
             }
             Spacer(minLength: 8)
             if notice.offersEngineSetup, let open = model.openEngineSetup {
                 Button("Open Engine Setup…") { open() }
                     .help(
-                        "the local Python engine's setup, where Refresh Engine and "
-                            + "Reinstall Packages bring it up to date")
+                        "the local Python engine's setup, where Restart Engine, "
+                            + "Refresh Engine, and Reinstall Packages are")
             }
             Button {
                 model.dismissAfterInstallNotice()

@@ -22,14 +22,39 @@ struct LocalEngineTreeRefreshTests {
         #expect(
             LocalEngineDecisions.refreshOffer(stale)
                 == .refreshEngine(destination: "/fixture/Engine", from: "old99999", to: "new12345"))
-        // Still never a step of the plan: the setup does not force it.
-        #expect(LocalEngineDecisions.engineSourceState(stale).actions.isEmpty)
-        #expect(LocalEngineDecisions.engineSourceState(stale).advisory?.contains("Refresh Engine") == true)
+        // And a step of the plan: the app's own engine follows the app, so a
+        // start brings it to this build first.
+        #expect(
+            LocalEngineDecisions.engineSourceState(stale).actions
+                == [.refreshEngine(destination: "/fixture/Engine", from: "old99999", to: "new12345")])
 
         let unstamped = observation(.engineRoot(path: "/fixture/Engine", stampRevision: nil))
         #expect(
             LocalEngineDecisions.refreshOffer(unstamped)
                 == .refreshEngine(destination: "/fixture/Engine", from: nil, to: "new12345"))
+        #expect(
+            LocalEngineDecisions.engineSourceState(unstamped).actions
+                == [.refreshEngine(destination: "/fixture/Engine", from: nil, to: "new12345")])
+    }
+
+    /// The one case that waits: a running engine's files cannot be replaced
+    /// under it, and stopping it is the person's decision. It stays an
+    /// advisory that says what happens next.
+    @Test func aRunningEngineIsNotRefreshedUnderItself() {
+        var running = observation(.engineRoot(path: "/fixture/Engine", stampRevision: "old99999"))
+        running.serverAnswering = true
+        let state = LocalEngineDecisions.engineSourceState(running)
+        #expect(state.actions.isEmpty)
+        #expect(state.advisory?.contains("old99999") == true)
+        #expect(state.advisory?.contains("new12345") == true)
+        #expect(state.advisory?.contains("the next time it starts") == true)
+        #expect(state.advisory?.contains("Restart Engine") == true)
+
+        var unstamped = observation(.engineRoot(path: "/fixture/Engine", stampRevision: nil))
+        unstamped.serverAnswering = true
+        let unknown = LocalEngineDecisions.engineSourceState(unstamped)
+        #expect(unknown.actions.isEmpty)
+        #expect(unknown.advisory?.contains("no engine stamp") == true)
     }
 
     @Test func nothingIsOfferedWhenThereIsNothingToRefresh() {

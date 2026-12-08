@@ -901,6 +901,72 @@ struct CommandLineUpdateTests {
         #expect(sentence.contains("the next one runs 0.9.9"))
     }
 
+    /// The app's own Python engine follows the app, and that can mean a
+    /// download. So the plan says it among the sentences that are approved,
+    /// binds it into the digest, and a finished install records the approval
+    /// for the new version's first launch.
+    @Test func thePlanSaysTheEngineIsUpdatedAndTheInstallRecordsTheApproval() async throws {
+        let stage = try Stage()
+        defer { stage.remove() }
+        let domain = Domain()
+        defer { domain.remove() }
+        let engine = stage.scratch.root.appending(component: "Engine")
+        let withEngine: @Sendable (URL) -> UpdateInstallContext = { app in
+            var context = Installer.context(app: app)
+            context.managedEngineRoot = engine
+            return context
+        }
+
+        // No engine on this Mac: nothing is said about one, and nothing is
+        // recorded.
+        let plain = try await Self.plan(stage.environment())
+        #expect(!plain.steps.contains { $0.contains("Python engine") })
+        #expect(!plain.afterInstall.contains { $0.contains("Python engine") })
+
+        let env = stage.environment(domain: domain, context: withEngine)
+        let plan = try await Self.plan(env)
+        let step = try #require(plan.steps.first { $0.contains("Python engine") })
+        #expect(step.contains(engine.path))
+        #expect(step.contains("updated with the app"))
+        #expect(step.contains("up to about 2.0 GB"))
+        #expect(step.contains("Approving this plan approves that download"))
+        #expect(!plan.afterInstall.contains { $0.contains("Refresh Engine") })
+        // An engine that appeared after the review is a different plan.
+        #expect(plan.digest != plain.digest)
+
+        // A checkout runs the engine instead: its commands come afterwards,
+        // nothing about a download is approved, and the digest is the plain one.
+        let clone = stage.scratch.root.appending(component: "InterpBench")
+        let withClone = try await Self.plan(
+            stage.environment(context: { app in
+                var context = Installer.context(app: app)
+                context.sourceCheckout = clone
+                context.managedEngineRoot = engine
+                return context
+            }))
+        #expect(!withClone.steps.contains { $0.contains("Python engine") })
+        #expect(withClone.afterInstall.contains { $0.contains("git -C") })
+        #expect(withClone.digest == plain.digest)
+
+        // Nothing is recorded by a plan, only by the install it approves.
+        #expect(env.preferences?.enginePackagesApprovedVersion == nil)
+        _ = try await CommandLineUpdate.apply(env, expected: plan.digest)
+        #expect(env.preferences?.enginePackagesApprovedVersion == "0.9.9")
+        #expect(env.preferences?.enginePackagesApproved(for: SemanticVersion("0.9.9")!) == true)
+    }
+
+    /// An install with no engine of the app's own records no approval.
+    @Test func anInstallWithNoEngineOfTheAppsOwnRecordsNoApproval() async throws {
+        let stage = try Stage()
+        defer { stage.remove() }
+        let domain = Domain()
+        defer { domain.remove() }
+        let env = stage.environment(domain: domain)
+        let plan = try await Self.plan(env)
+        _ = try await CommandLineUpdate.apply(env, expected: plan.digest)
+        #expect(env.preferences?.enginePackagesApprovedVersion == nil)
+    }
+
     @Test func theInstallRefusesAPlanThatMoved() async throws {
         let stage = try Stage()
         defer { stage.remove() }

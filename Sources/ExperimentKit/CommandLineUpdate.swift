@@ -792,20 +792,45 @@ public enum CommandLineUpdate {
                         + "this copy's command line by its full path: "
                         + CommandLineLink.shellQuoted(helper.path) + ".")
             }
+            if let managedEngineStep { steps.append(managedEngineStep) }
             steps.append(
                 "Your workspaces, studies, and models are not touched, and SteerLab is not "
                     + "opened afterwards.")
             return steps
         }
 
+        /// The app's own Python engine on this Mac follows the app, and that
+        /// can mean a download, so it is one of the sentences approved, never
+        /// an afterthought. Nil with no such engine, and with a code checkout,
+        /// which runs the engine instead and is never changed.
+        var managedEngineStep: String? {
+            guard target.sourceCheckout == nil, let engine = target.managedEngineRoot else {
+                return nil
+            }
+            return "The Python engine on this Mac (\(engine.path)) is updated with the "
+                + "app, the next time SteerLab opens: it copies this version's engine and "
+                + "keeps the installed packages, and if this version pins different "
+                + "packages it downloads the ones that changed (up to about "
+                + LocalEngineDecisions.describeBytes(LocalEngineAction.lockInstallEstimatedBytes)
+                + "). Approving this plan approves that download. An engine that is "
+                + "running is left running, and is updated when it next starts."
+        }
+
         /// What to bring up to date afterwards, in the app's own words.
         public var afterInstall: [String] {
-            [
-                UpdateInstallReview.engineLine(
-                    newVersion: release.version, sourceCheckout: target.sourceCheckout),
+            var lines: [String] = []
+            // A checkout is the developer's to move; the app's own engine is
+            // in `steps`, because the update brings it along.
+            if let checkout = target.sourceCheckout {
+                lines.append(
+                    UpdateAfterInstall.checkoutLineBefore(
+                        checkout: checkout, version: release.version))
+            }
+            lines += [
                 CommandLineUpdate.clusterStagingLine(executable: CommandLineLink.shellQuoted(helper.path)),
                 CommandLineUpdate.identityCheckLine,
             ]
+            return lines
         }
     }
 
@@ -837,7 +862,7 @@ public enum CommandLineUpdate {
 
     /// The fields the digest binds, in a fixed encoding.
     struct Binding: Codable {
-        var schema = "steerlab-cli-update-plan/1"
+        var schema = "steerlab-cli-update-plan/2"
         var currentVersion: String
         var installLocation: String
         var bundleIdentifier: String
@@ -852,6 +877,10 @@ public enum CommandLineUpdate {
         var archiveURL: String
         var checksumName: String
         var checksumURL: String
+        /// The app's own Python engine the update brings along, with the
+        /// download the plan's approval covers. An engine that appears or
+        /// goes between the review and the install is a different plan.
+        var managedEngineRoot: String?
     }
 
     static func digest(_ binding: Binding) -> String {
@@ -938,7 +967,9 @@ public enum CommandLineUpdate {
             archiveName: assets.archive.name, archiveSize: assets.archive.size,
             archiveURL: assets.archive.downloadURL.absoluteString,
             checksumName: assets.checksum.name,
-            checksumURL: assets.checksum.downloadURL.absoluteString)
+            checksumURL: assets.checksum.downloadURL.absoluteString,
+            managedEngineRoot: target.sourceCheckout == nil
+                ? target.managedEngineRoot?.path : nil)
         return .plan(
             Plan(
                 currentVersion: env.version, release: release, assets: assets, target: target,
@@ -1052,6 +1083,14 @@ public enum CommandLineUpdate {
         switch outcome {
         case .failure(let error): throw installRefusal(error)
         case .success(let receipt): installed = receipt
+        }
+        // The plan that was approved said the engine's packages are
+        // downloaded when this version pins different ones. Recorded for the
+        // new version's first launch, which is when it happens, and only
+        // now that the new version is in place.
+        if plan.managedEngineStep != nil {
+            env.preferences?.enginePackagesApprovedVersion =
+                plan.release.version.releaseDescription
         }
         let link = linkState(directory: env.linkDirectory)
         var linkedVersion: String?

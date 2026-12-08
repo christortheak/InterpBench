@@ -244,6 +244,10 @@ public struct UpdateInstallContext: Sendable, Equatable {
     /// release beside a clone is the home layout AGENTS.md prescribes. It is
     /// carried so the sheet and the notice can say how to bring it along.
     public var sourceCheckout: URL?
+    /// The app's own copy of the Python engine on this Mac (`~/SteerLab/Engine`),
+    /// when there is one and no checkout runs the engine instead. An update
+    /// brings it along, so the confirmation says so.
+    public var managedEngineRoot: URL?
     /// macOS is running the app from a randomized read-only mount because it
     /// was opened straight from a quarantined download.
     public var isTranslocated: Bool
@@ -252,13 +256,15 @@ public struct UpdateInstallContext: Sendable, Equatable {
 
     public init(
         appBundle: URL?, bundleIdentifier: String?, signature: RunningAppSignature,
-        sourceCheckout: URL? = nil, isTranslocated: Bool, isOnReadOnlyVolume: Bool,
+        sourceCheckout: URL? = nil, managedEngineRoot: URL? = nil,
+        isTranslocated: Bool, isOnReadOnlyVolume: Bool,
         canWriteParentFolder: Bool
     ) {
         self.appBundle = appBundle
         self.bundleIdentifier = bundleIdentifier
         self.signature = signature
         self.sourceCheckout = sourceCheckout
+        self.managedEngineRoot = managedEngineRoot
         self.isTranslocated = isTranslocated
         self.isOnReadOnlyVolume = isOnReadOnlyVolume
         self.canWriteParentFolder = canWriteParentFolder
@@ -339,14 +345,19 @@ public struct UpdateInstallTarget: Sendable, Equatable {
     public let teamID: String
     /// The code checkout the local engine runs from, when there is one.
     public let sourceCheckout: URL?
+    /// The app's own copy of the Python engine, when there is one and no
+    /// checkout runs the engine instead.
+    public let managedEngineRoot: URL?
 
     public init(
-        appBundle: URL, bundleIdentifier: String, teamID: String, sourceCheckout: URL? = nil
+        appBundle: URL, bundleIdentifier: String, teamID: String, sourceCheckout: URL? = nil,
+        managedEngineRoot: URL? = nil
     ) {
         self.appBundle = appBundle
         self.bundleIdentifier = bundleIdentifier
         self.teamID = teamID
         self.sourceCheckout = sourceCheckout
+        self.managedEngineRoot = managedEngineRoot
     }
 }
 
@@ -383,7 +394,8 @@ public enum UpdateInstallEligibility {
         return .success(
             UpdateInstallTarget(
                 appBundle: app, bundleIdentifier: identifier, teamID: team,
-                sourceCheckout: context.sourceCheckout))
+                sourceCheckout: context.sourceCheckout,
+                managedEngineRoot: context.managedEngineRoot))
     }
 }
 
@@ -1586,7 +1598,8 @@ public enum UpdateInstallReview {
 
     public static func facts(
         newVersion: SemanticVersion, currentVersion: SemanticVersion,
-        downloadSize: Int64?, previousCopy: URL?, sourceCheckout: URL?
+        downloadSize: Int64?, previousCopy: URL?, sourceCheckout: URL?,
+        managedEngineRoot: URL? = nil
     ) -> [Fact] {
         let size = downloadSize.map {
             ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) + " "
@@ -1616,25 +1629,31 @@ public enum UpdateInstallReview {
                         + "kept copy to SteerLab.app."))
             facts.append(Fact(symbol: "trash", text: olderCopiesLine))
         }
-        facts.append(
-            Fact(
-                symbol: "server.rack",
-                text: engineLine(newVersion: newVersion, sourceCheckout: sourceCheckout)))
+        if let line = engineLine(
+            newVersion: newVersion, sourceCheckout: sourceCheckout,
+            managedEngineRoot: managedEngineRoot)
+        {
+            facts.append(Fact(symbol: "server.rack", text: line))
+        }
         facts.append(Fact(symbol: "network", text: UpdateAfterInstall.clusterLine))
         return facts
     }
 
-    /// What to do about the Python engine on this Mac, said before an update
-    /// (the sheet, and the command line's `install update-plan`).
-    public static func engineLine(newVersion: SemanticVersion, sourceCheckout: URL?) -> String {
+    /// What becomes of the Python engine on this Mac, said before an update
+    /// (the sheet, and the command line's `install update-plan`). Nil when
+    /// this Mac has no engine yet: a later setup copies whichever version is
+    /// installed then.
+    public static func engineLine(
+        newVersion: SemanticVersion, sourceCheckout: URL?, managedEngineRoot: URL? = nil
+    ) -> String? {
+        // A checkout runs the engine when there is one, whatever else is
+        // on disk (`CodeResources.localEngineSource`).
         if let sourceCheckout {
             return UpdateAfterInstall.checkoutLineBefore(
                 checkout: sourceCheckout, version: newVersion)
         }
-        return "If you use the Python engine on this Mac, open its setup after "
-            + "the update and choose Refresh Engine; its installed packages are "
-            + "kept. If the new version pins different packages, the setup then "
-            + "offers Reinstall Packages and says the most it will download."
+        guard managedEngineRoot != nil else { return nil }
+        return UpdateAfterInstall.managedEngineLineBefore
     }
 }
 
@@ -1644,15 +1663,77 @@ public enum UpdateInstallReview {
 public struct UpdateAfterInstallNotice: Sendable, Equatable {
     public let headline: String
     public let lines: [String]
-    /// The local engine was copied from the earlier version, or its packages
-    /// from an earlier lock; the notice offers to open the engine setup,
-    /// where Refresh Engine and Reinstall Packages bring it up to date.
+    /// Commands for Terminal, one each, that the last of `lines` introduces.
+    /// Shown on their own lines, to be copied; never run by the app.
+    public let commands: [String]
+    /// Something about the local engine is left for the person (a running
+    /// engine to restart, packages to reinstall, a copy that failed); the
+    /// notice offers to open the engine setup, where that is done.
     public let offersEngineSetup: Bool
+
+    public init(
+        headline: String, lines: [String], commands: [String] = [], offersEngineSetup: Bool
+    ) {
+        self.headline = headline
+        self.lines = lines
+        self.commands = commands
+        self.offersEngineSetup = offersEngineSetup
+    }
+}
+
+/// What became of the Python engine on this Mac on the first launch of a
+/// newer version, as the notice says it. The app's own engine follows the
+/// app (`LocalEngineProvisioner.followApp`); a code checkout is the
+/// developer's, so it is only compared.
+public enum UpdateEngineFollow: Sendable, Equatable {
+    /// Nothing to say: no engine on this Mac, or one that already matches.
+    case nothing
+    /// The app is bringing its engine to this version now.
+    case working
+    /// The engine's code matches this version (copied just now when
+    /// `codeRefreshed`), and its packages are as `packages` says.
+    case updated(codeRefreshed: Bool, packages: LocalEngineFollowOutcome.Packages)
+    /// The engine is running the earlier version, and is brought to this one
+    /// when it next starts.
+    case waitingForStop
+    /// The copy could not be made.
+    case failed(String)
+    /// The engine runs from a code checkout that is not at the commit this
+    /// app was built from. `head` is nil when it could not be read.
+    case checkoutDiffers(checkout: URL, head: String?, appRevision: String)
+
+    public init(_ outcome: LocalEngineFollowOutcome) {
+        switch outcome {
+        case .current, .busy, .updated(codeRefreshed: false, packages: .matching):
+            self = .nothing
+        case .waitingForStop: self = .waitingForStop
+        case .updated(let codeRefreshed, let packages):
+            self = .updated(codeRefreshed: codeRefreshed, packages: packages)
+        case .failed(let reason): self = .failed(reason)
+        }
+    }
+
+    /// A checkout, compared with the commit the app was built from. Nothing
+    /// to say when they are the same commit, or when this app carries no
+    /// revision to compare with.
+    public static func comparing(
+        checkout: URL, appRevision: String?,
+        head: (URL) -> String? = CheckoutRevision.head(of:)
+    ) -> UpdateEngineFollow {
+        guard let appRevision, !appRevision.isEmpty else { return .nothing }
+        let found = head(checkout)
+        if let found, CheckoutRevision.matches(head: found, revision: appRevision) {
+            return .nothing
+        }
+        return .checkoutDiffers(checkout: checkout, head: found, appRevision: appRevision)
+    }
 }
 
 public enum UpdateAfterInstall {
     /// The version the app last launched as, on this Mac.
     public static let lastLaunchedVersionKey = "UpdateLastLaunchedVersion"
+    /// See `UpdateCheckPreferences.enginePackagesApprovedVersion`.
+    public static let enginePackagesApprovedVersionKey = "UpdateEnginePackagesApprovedVersion"
 
     /// Shared with the notice and the confirmation sheet so the two never
     /// disagree. Worded from the cluster status's own advisory ("server-side
@@ -1697,20 +1778,33 @@ public enum UpdateAfterInstall {
             + "checkout, commit them or set them aside first."
     }
 
-    /// For the first launch after the update.
-    public static func checkoutLineAfter(checkout: URL, version: SemanticVersion) -> String {
-        "The Python engine on this Mac runs from the code checkout at \(checkout.path), "
-            + "which still holds the earlier version. Bring it to this release: in "
-            + "Terminal, run " + checkoutCommands(checkout: checkout, version: version)
-            + ", then restart the engine. Until then the engine runs the earlier "
-            + "version's code, and its setup reports that the engine and the app were "
-            + "built from different revisions."
+    /// The same two commands, one each, for the notice to show on their own
+    /// lines.
+    public static func checkoutCommandList(checkout: URL, version: SemanticVersion) -> [String] {
+        let path = shellQuoted(checkout.path)
+        return [
+            "git -C \(path) fetch --tags",
+            "git -C \(path) checkout v\(version.releaseDescription)",
+        ]
     }
 
-    public static let engineLine =
-        "The Python engine on this Mac still holds the earlier version's code. Open the "
-        + "engine setup and choose Refresh Engine: it copies this version's engine and "
-        + "keeps the packages already installed."
+    /// For the first launch after the update, and only when the checkout was
+    /// looked at and is not at the commit this app was built from. Before
+    /// 0.9.26 this line was said without looking, as "still holds the earlier
+    /// version", to a checkout that was already at the release. The commands
+    /// follow it on their own lines (`checkoutCommandList`).
+    public static func checkoutLineAfter(checkout: URL, head: String?, appRevision: String)
+        -> String
+    {
+        let found = head.map {
+            "That checkout is at \($0.prefix(8)), and this app was built from "
+                + "\(appRevision). To bring it to this release"
+        } ?? "SteerLab could not read which commit that checkout is at; this app was "
+            + "built from \(appRevision). If it is not at this release"
+        return "The Python engine on this Mac runs from the code checkout at "
+            + "\(checkout.path), not from the app. \(found), run these in Terminal, "
+            + "then restart the engine:"
+    }
 
     /// The most a package reinstall can download, in the setup's own words.
     private static var reinstallCeiling: String {
@@ -1718,62 +1812,99 @@ public enum UpdateAfterInstall {
             + LocalEngineDecisions.describeBytes(LocalEngineAction.lockInstallEstimatedBytes)
     }
 
-    /// The engine is stale AND this version pins different packages from the
-    /// ones installed: Refresh Engine alone would leave them behind.
-    public static var engineAndPackagesLine: String {
-        "The Python engine on this Mac still holds the earlier version's code, and this "
-            + "version pins different packages from the ones installed. Open the engine "
-            + "setup and choose Refresh Engine, then Reinstall Packages when the setup "
-            + "offers it: the first copies this version's engine, and the second "
-            + "downloads the packages that changed (\(reinstallCeiling))."
+    /// For the confirmation sheet and the command line's plan, before the
+    /// update, when the app's own engine is on this Mac. Approving the update
+    /// approves what this says, the download included.
+    public static var managedEngineLineBefore: String {
+        "The Python engine on this Mac is updated with the app. When SteerLab reopens, "
+            + "it copies this version's engine and keeps the installed packages. If this "
+            + "version pins different packages, it also downloads the ones that changed "
+            + "(\(reinstallCeiling)). An engine that is running is left running, and is "
+            + "updated when it next starts."
     }
 
-    /// The engine is current, but its packages were installed from another lock.
-    public static var packagesLine: String {
-        "The packages installed for the Python engine on this Mac were made from a "
-            + "different lock than this version's. Open the engine setup and choose "
-            + "Reinstall Packages: it downloads the packages that changed "
-            + "(\(reinstallCeiling))."
+    /// What the notice says about the engine, or nil for nothing.
+    public static func engineLine(_ engine: UpdateEngineFollow) -> String? {
+        let brought = "The Python engine on this Mac was brought to this version"
+        switch engine {
+        case .nothing:
+            return nil
+        case .working:
+            return "The Python engine on this Mac is being brought to this version. "
+                + "The steps are in the Activity pane."
+        case .waitingForStop:
+            return "The Python engine on this Mac is running, and it still runs the "
+                + "earlier version. Open the engine setup and choose Restart Engine: "
+                + "it is brought to this version as it starts, and its installed "
+                + "packages are kept."
+        case .failed(let reason):
+            return "The Python engine on this Mac could not be brought to this version "
+                + "(\(reason)). Open the engine setup and choose Refresh Engine."
+        case .updated(_, .matching):
+            return brought + ". Its installed packages were kept."
+        case .updated(true, .reinstalled):
+            return brought + ", and the packages this version pins were installed."
+        case .updated(false, .reinstalled):
+            return "The packages this version pins were installed for the Python engine "
+                + "on this Mac."
+        case .updated(let codeRefreshed, .offered):
+            return (codeRefreshed ? brought + ". " : "")
+                + "This version pins different packages from the ones installed for "
+                + (codeRefreshed ? "it" : "the Python engine on this Mac")
+                + ". Open the engine setup and choose Reinstall Packages: it downloads "
+                + "the packages that changed (\(reinstallCeiling))."
+        case .updated(let codeRefreshed, .failed(let reason)):
+            return (codeRefreshed ? brought + ". " : "")
+                + "The packages this version pins could not be installed (\(reason)). "
+                + "Open the engine setup and choose Reinstall Packages to finish."
+        case .checkoutDiffers(let checkout, let head, let appRevision):
+            return checkoutLineAfter(checkout: checkout, head: head, appRevision: appRevision)
+        }
     }
 
     /// - Parameters:
     ///   - lastLaunched: the recorded version of the previous launch (nil on
     ///     a first launch, or after a version that did not record one).
     ///   - previousCopyName: the kept copy beside the app, when one exists.
-    ///   - engineIsStale: the materialized engine's stamp names a different
-    ///     build from this app's.
-    ///   - packagesNeedReinstall: the materialized engine's packages are
-    ///     stamped with a different lock from the one this build ships
-    ///     (`LocalEngineDecisions.materializedEnvironmentLockMoved`). Never
-    ///     true for an unstamped environment.
+    ///   - engine: what became of the Python engine on this Mac. The app
+    ///     builds the notice again as this changes (from `working` to an
+    ///     outcome).
     public static func notice(
         lastLaunched: String?, current: SemanticVersion, appName: String,
-        previousCopyName: String?, engineIsStale: Bool,
-        packagesNeedReinstall: Bool = false, hasClusterSites: Bool,
-        sourceCheckout: URL? = nil
+        previousCopyName: String?, engine: UpdateEngineFollow = .nothing,
+        hasClusterSites: Bool
     ) -> UpdateAfterInstallNotice? {
         guard let lastLaunched, let earlier = SemanticVersion(lastLaunched),
             current > earlier
         else { return nil }
         var lines: [String] = []
+        var commands: [String] = []
         if let previousCopyName {
             lines.append(goingBackLine(previousCopyName: previousCopyName, appName: appName))
         }
-        if let sourceCheckout {
-            lines.append(checkoutLineAfter(checkout: sourceCheckout, version: current))
-        } else if engineIsStale {
-            lines.append(packagesNeedReinstall ? engineAndPackagesLine : engineLine)
-        } else if packagesNeedReinstall {
-            lines.append(packagesLine)
+        let engineLine = engineLine(engine)
+        if case .checkoutDiffers(let checkout, _, _) = engine {
+            // Last, so the commands it introduces follow it directly.
+            if hasClusterSites { lines.append(clusterLine) }
+            if let engineLine { lines.append(engineLine) }
+            commands = checkoutCommandList(checkout: checkout, version: current)
+        } else {
+            if let engineLine { lines.append(engineLine) }
+            if hasClusterSites { lines.append(clusterLine) }
         }
-        if hasClusterSites { lines.append(clusterLine) }
+        let offersEngineSetup: Bool
+        switch engine {
+        case .waitingForStop, .failed, .updated(_, .offered), .updated(_, .failed):
+            offersEngineSetup = true
+        // With a checkout, the line gives git commands; a button to the
+        // setup's Refresh Engine would contradict it.
+        case .nothing, .working, .updated(_, .matching), .updated(_, .reinstalled),
+            .checkoutDiffers:
+            offersEngineSetup = false
+        }
         return UpdateAfterInstallNotice(
             headline: "SteerLab was updated from \(earlier.releaseDescription) to "
                 + "\(current.releaseDescription).",
-            // With a checkout, the line above gives git commands; a button to
-            // the setup's Refresh Engine would contradict it.
-            lines: lines,
-            offersEngineSetup: sourceCheckout == nil
-                && (engineIsStale || packagesNeedReinstall))
+            lines: lines, commands: commands, offersEngineSetup: offersEngineSetup)
     }
 }
