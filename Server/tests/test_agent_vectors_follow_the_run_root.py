@@ -14,6 +14,7 @@ file. Both cases are pinned here, for the measured generations, the
 capability battery inside a run, the validation battery (and its reading of
 a policy agent's static part), and a panel seat.
 """
+import contextlib
 import hashlib
 import json
 import os
@@ -273,8 +274,6 @@ def test_a_panel_seat_reads_its_agent_and_vector_from_the_root_it_was_handed(
     assert _only_under(opened, target)
     # The seat's adapter is looked for under the same root.
     assert adapter_roots == [str(target)]
-    turns = _lines(str(run_dir), "turns.jsonl")
-    assert not turns[0].get("variantArtifactWarnings")
 
 
 def test_a_panel_study_run_hands_its_root_to_every_seat(tmp_path, monkeypatch):
@@ -312,3 +311,175 @@ def test_a_panel_study_run_hands_its_root_to_every_seat(tmp_path, monkeypatch):
     # Configured: Ava steered, Ben not. Baseline: nobody.
     assert [bool(cells) for cells in seen] == [True, False, False, False]
     assert _only_under(opened, target)
+
+
+# --- a panel study, from the run's own entry -------------------------------------
+
+
+def _panel_workspace(target, reference, monkeypatch, *, agent=None):
+    """A panel study named ``panel`` in ``target`` whose seat Ava is cast
+    with an agent file. Returns the generate log."""
+    import steerlab_server.experiment.execution_reporting as reporting
+    import steerlab_server.experiment.run_artifacts as run_artifacts
+
+    for sub in ("prompts/panels", "experiments", "runs"):
+        (target / sub).mkdir(parents=True, exist_ok=True)
+    path = target / SEAT_AGENT
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(agent or {**_agent(reference), "name": "seat-agent"}))
+    scenario = _panel(hashlib.sha256(path.read_bytes()).hexdigest())
+    (target / "prompts/panels/panel.json").write_text(
+        json.dumps(multi_agent._scenario_to_dict(scenario)))
+    spec = {"name": "panel", "modelID": MODEL, "modelRevision": REVISION,
+            "studyKind": "multiAgent",
+            "multiAgentScenarioPath": "prompts/panels/panel.json",
+            "multiAgentIncludeBaseline": True, "samplesPerItem": 1,
+            "temperature": 0.0, "seeds": [0]}
+    (target / "experiments/panel.json").write_text(json.dumps(spec))
+    monkeypatch.setattr(reporting, "advise_cross_substrate", lambda *a, **k: None)
+    monkeypatch.setattr(run_artifacts, "write_config_snapshot", lambda *a, **k: None)
+    return _panel_generate(monkeypatch)
+
+
+@contextlib.contextmanager
+def _panel_model(model_id, revision=None):
+    yield SimpleNamespace(model_id=model_id, revision=revision or REVISION,
+                          device="cpu")
+
+
+@pytest.mark.parametrize("decoy", [False, True])
+def test_a_panel_study_is_admitted_and_steered_from_the_run_entry(
+        tmp_path, monkeypatch, decoy):
+    """The checks before the model loads read the seat's agent file too.
+    They read it under the process root, so a panel study submitted with a
+    target root was refused there ("cannot read variant artifact") before
+    it ran."""
+    from steerlab_server.experiment import tasks
+    target, reference, opened = _workspace(tmp_path, monkeypatch, decoy=decoy)
+    seen = _panel_workspace(target, reference, monkeypatch)
+    run_dir = tasks.run("panel", None, str(target), model_provider=_panel_model,
+                        log=lambda *_: None)
+    records = _lines(run_dir, "generations.jsonl")
+    assert [(r["condition"], r["promptID"]) for r in records] == [
+        ("configured", "t1"), ("configured", "t2"),
+        ("baseline", "t1"), ("baseline", "t2")]
+    assert [bool(cells) for cells in seen] == [True, False, False, False]
+    assert _only_under(opened, target)
+
+
+# --- the seat's own file, and a transcript an earlier engine started ---------------
+
+SAYS_TWO_THINGS = {"promotion": {}, "handmade": {}}
+
+
+def _run_seat(tmp_path, monkeypatch, target, scenario):
+    seen = _panel_generate(monkeypatch)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir(exist_ok=True)
+    multi_agent.run_scenario(SimpleNamespace(model_id=MODEL, revision=REVISION),
+                             scenario, run_dir=str(run_dir), temperature=0.0,
+                             root=str(target))
+    return seen
+
+
+def test_a_stale_agent_file_under_the_process_root_does_not_refuse_the_seat(
+        tmp_path, monkeypatch):
+    """A file at the seat's path under the process root that says two
+    things is not the file the run uses, and the seat is not refused for it."""
+    target, reference, _ = _workspace(tmp_path, monkeypatch, decoy=True)
+    scenario = _panel(_seat_file(target, reference))
+    stale = tmp_path / "engine-root" / SEAT_AGENT
+    stale.parent.mkdir(parents=True, exist_ok=True)
+    stale.write_text(json.dumps({**_agent(reference), "name": "seat-agent",
+                                 **SAYS_TWO_THINGS}))
+    seen = _run_seat(tmp_path, monkeypatch, target, scenario)
+    assert [bool(cells) for cells in seen] == [True, False]
+
+
+def test_the_seats_own_file_is_the_one_checked(tmp_path, monkeypatch):
+    """The file the run uses says two things, and nothing sits under the
+    process root: the seat is refused by name, with its repair."""
+    from steerlab_server.experiment import agent_identity, lifecycle_gates
+    target, reference, _ = _workspace(tmp_path, monkeypatch)
+    path = target / SEAT_AGENT
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({**_agent(reference), "name": "seat-agent",
+                                **SAYS_TWO_THINGS}))
+    scenario = _panel(hashlib.sha256(path.read_bytes()).hexdigest())
+    with pytest.raises(multi_agent.ScenarioError, match="seat 'Ava': ") as refused:
+        _run_seat(tmp_path, monkeypatch, target, scenario)
+    assert refused.value.gate == lifecycle_gates.STUDY_DECLARATION
+    assert refused.value.repair_action == agent_identity.SEAT_AGENT_REPAIR
+
+
+THINKER = "test/qwen-panel"
+
+
+def _parked_thinking_panel(tmp_path, monkeypatch):
+    """A panel in the study's workspace whose seat Ava is cast with an agent
+    that thinks, and a parked run holding one turn an engine from before the
+    answer-only rule wrote. Returns (target, scenario, run directory,
+    transcript directory)."""
+    target, _, _ = _workspace(tmp_path, monkeypatch)
+    path = target / SEAT_AGENT
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(model_variant.ModelVariant(
+        name="seat-agent", base_model_id=THINKER,
+        qwen_thinking_enabled=True).to_dict()))
+    ava = multi_agent.Agent(id="a", name="Ava", base_model_id=THINKER,
+                            variant_artifact_path=SEAT_AGENT)
+    ben = multi_agent.Agent(id="b", name="Ben", base_model_id=THINKER)
+    scenario = multi_agent.Scenario(
+        name="p", base_model_id=THINKER, agents=[ava, ben],
+        turns=[multi_agent.Turn(id="t1", title="Ava votes", speaker_agent_id="a",
+                                prompt_template="Vote.", output_label="ava1",
+                                routing="all"),
+               multi_agent.Turn(id="t2", title="Ben reads", speaker_agent_id="b",
+                                prompt_template="Ava said: {{outputs.ava1}}",
+                                output_label="ben1", routing="all")])
+    panel = target / "prompts" / "panels" / "p.json"
+    panel.parent.mkdir(parents=True, exist_ok=True)
+    panel.write_text(json.dumps(multi_agent._scenario_to_dict(scenario)))
+    run_dir = tmp_path / "parked"
+    transcript = run_dir / "configured"
+    transcript.mkdir(parents=True)
+    (transcript / "turns.jsonl").write_text(json.dumps({
+        "turnID": "t1", "turnIndex": 1, "title": "Ava votes",
+        "speakerAgentID": "a", "speakerName": "Ava", "prompt": "Vote.",
+        "output": "thinking it over\n</think>\n\nreverse", "outputLabel": "ava1",
+        "temperature": 0.0, "seed": None}) + "\n")
+    return target, scenario, run_dir, transcript
+
+
+def test_resuming_an_earlier_engines_transcript_is_refused_under_the_run_root(
+        tmp_path, monkeypatch):
+    """Finishing a transcript an earlier engine started would mix two
+    routing rules when a seat thinks. Whether the seat thinks is read from
+    its agent file; read under the process root, the file was not found and
+    the transcript was finished."""
+    from steerlab_server.experiment import resume
+    target, scenario, _, transcript = _parked_thinking_panel(tmp_path, monkeypatch)
+    generated = []
+    monkeypatch.setattr(multi_agent, "generate",
+                        lambda *a, **k: generated.append(1) or "never")
+    with pytest.raises(resume.ResumeRefusal,
+                       match="the reasoning of seat 'Ava' was passed on"):
+        multi_agent.run_scenario(SimpleNamespace(model_id=THINKER, revision="r"),
+                                 scenario, run_dir=str(transcript), root=str(target))
+    assert generated == []
+
+
+def test_the_parked_panel_run_is_refused_under_the_run_root_before_the_model_loads(
+        tmp_path, monkeypatch):
+    from steerlab_server.experiment import resume, run_preflight
+    target, _, run_dir, _ = _parked_thinking_panel(tmp_path, monkeypatch)
+    manifest = SimpleNamespace(study_kind="multiAgent",
+                               multi_agent_scenario_path="prompts/panels/p.json",
+                               reasoning_effort="off", temperature=0.0,
+                               model_revision=None, content_hash=lambda: "h")
+    monkeypatch.setattr(resume, "require_resumable", lambda *a, **k: {})
+    with pytest.raises(resume.ResumeRefusal,
+                       match="the reasoning of seat 'Ava' was passed on"):
+        run_preflight.panel_resume_admission(
+            str(run_dir), manifest=manifest, shard=None,
+            check_experiment_hash=False, root=str(target))

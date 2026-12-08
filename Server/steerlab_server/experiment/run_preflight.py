@@ -200,7 +200,7 @@ def artifact_preflight(manifest, root, _log) -> None:
                 continue
             try:
                 variant = model_variant.ModelVariant.from_file(
-                    paths.resolve_artifact(agent.variant_artifact_path))
+                    paths.resolve_artifact(agent.variant_artifact_path, root))
             except (OSError, KeyError, ValueError) as exc:
                 problems.append(
                     f"agent '{agent.name}': cannot read variant artifact "
@@ -647,8 +647,12 @@ def prompt_reading_admission(run_directory, *, name, reading, counts=None,
 
 
 def panel_resume_admission(run_directory, *, manifest, shard,
-                            check_experiment_hash: bool = True) -> None:
+                            check_experiment_hash: bool = True,
+                            root: str | None = None) -> None:
     """The panel path's twin of :func:`resume_admission`.
+
+    ``root`` is the workspace the run was handed: the panel file and the
+    agent files its seats are cast with are read under it.
 
     Same admissions, same order, different sentences (a panel refusal names
     the directory's basename and speaks of turns) — the wording is the
@@ -692,6 +696,6 @@ def panel_resume_admission(run_directory, *, manifest, shard,
     # would finish under a different routing rule (the panel twin of
     # `seed_rule_admission`): refused before the model loads.
     from . import multi_agent
-    problem = multi_agent.run_resume_rule_problem(run_directory, manifest)
+    problem = multi_agent.run_resume_rule_problem(run_directory, manifest, root)
     if problem is not None:
         raise problem

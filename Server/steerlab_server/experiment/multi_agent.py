@@ -1809,7 +1809,7 @@ def run_scenario(model, scenario: Scenario, *, run_dir: str,
         problem = resume_rule_problem(
             scenario, done, strip_interventions=strip_interventions,
             study_effort=reasoning_effort, study_temperature=effective_temperature,
-            study_revision=default_revision)
+            study_revision=default_revision, root=root)
         if problem is not None:
             raise problem
 
@@ -1841,7 +1841,7 @@ def run_scenario(model, scenario: Scenario, *, run_dir: str,
         # name, with the Mac engine's sentence, before the file is read as
         # an agent (``ModelVariant.from_file`` would refuse it unnamed).
         from . import agent_identity
-        seat_problem = agent_identity.seat_file_problem(speaker)
+        seat_problem = agent_identity.seat_file_problem(speaker, root)
         if seat_problem is not None:
             raise ScenarioError(seat_problem, gate=lifecycle_gates.STUDY_DECLARATION,
                                 repair=agent_identity.SEAT_AGENT_REPAIR)

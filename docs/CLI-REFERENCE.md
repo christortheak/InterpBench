@@ -1153,8 +1153,8 @@ engine's [`steerlab-server` form (§4.3)](#43-experiment-verb-name) requires onl
 contract for the product being invoked.
 
 Two spellings the synopsis above cannot show: `declare-condition … --baseline`
-takes no `--slots` (it is the explicit no-intervention arm) but still requires
-`--alpha-units`, and
+takes no `--slots` (it is the explicit no-intervention arm) and needs no
+`--alpha-units`, which an arm with `--slots` requires, and
 `set-sweep-selection … --objective ""` clears the declaration, after which the
 sweep resolves to the historical `markerDensity` rule.
 

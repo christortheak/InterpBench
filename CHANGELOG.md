@@ -152,23 +152,29 @@ migration that rewrites frozen bytes.
   agent's steering from the engine's root instead of the run's: the measured
   generations of an agent arm, the capability battery inside a run, the
   validation battery, its reading of a policy agent without its policy, and
-  a panel seat cast with an agent. A panel run also looked for the seat's
-  agent file and adapter under the engine's root. With no file at the same
-  path there, a study's agent arm was recorded as an error and the run
+  a panel seat cast with an agent. With no file at the same path under the
+  engine's root, a study's agent arm was recorded as an error and the run
   finished without it. With a file there, the agent was steered by that
-  file, and nothing on the record said so. All of these now read the run's
-  own workspace. A run submitted without a target root is unchanged, and
-  the Mac app never names one. Playground chat with a saved agent and a
-  panel played outside a study have no run root and still use the engine's.
+  file, and nothing on the record said so. A panel study also read the
+  seat's agent file and adapter under the engine's root, in the check before
+  the model loads, in the check that the file does not say two things, in
+  the check made before a run is continued, and when the seat spoke. With
+  no file there, the study was refused before it ran. All of these now read
+  the run's own workspace. A run submitted without a target root is
+  unchanged, and the Mac app never names one. Playground chat with a saved
+  agent and a panel played outside a study have no run root and still use
+  the engine's.
 - **The Mac's "declare an arm" repairs name the α unit.**
   `steerlab-cli experiment declare-condition … --slots` requires
   `--alpha-units norm|raw`, and the commands SteerLab printed for it left
   that out, so a command typed as printed was refused as malformed. The
-  repairs for a study with no measured arm, the validation message for
-  one, the next step after `pin-prompts`, and the Python client's pointer
-  to the Mac verb now include it, and so do the examples in the study guide
-  and the onboarding guide. The study guide called `norm` the default;
-  there is no default.
+  repairs for a study with no measured arm, the sentence `experiment
+  verify` writes for one, the next step after `pin-prompts`, and the Python
+  engine's pointer to the Mac verb now include it, and so do the examples
+  in the study guide and the onboarding guide. The study guide called
+  `norm` the default, and so did the answer to a malformed strength. There
+  is no default for an arm that steers. The command reference said a
+  baseline arm requires the flag; it does not.
 
 ## [0.9.25] — 2026-12-07
 

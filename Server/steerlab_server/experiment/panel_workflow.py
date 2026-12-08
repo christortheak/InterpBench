@@ -325,7 +325,8 @@ def run_multi_agent_study(name, manifest, model, root, model_provider=None,
         # different shard range into someone else's partial. `run` runs this
         # same gate before acquiring the model (§16 repair 2); the call here
         # is what admits a direct caller identically.
-        run_preflight.panel_resume_admission(run_directory, manifest=manifest, shard=shard)
+        run_preflight.panel_resume_admission(run_directory, manifest=manifest, shard=shard,
+                                             root=root)
         run_preflight.prompt_reading_admission(
             run_directory, name=name, reading=reading,
             shard_stamp=sharding_mod.read_shard_stamp(run_directory), log=log)

@@ -6298,8 +6298,8 @@ public struct ExperimentCLIRunner: Sendable {
             guard let alpha = Double(parts[2]) else {
                 throw ExperimentError(
                     reason: "bad alpha '\(parts[2])' in slot '\(field)' — a "
-                        + "number, in residual-norm units unless "
-                        + "--alpha-units raw")
+                        + "number, in the unit --alpha-units names "
+                        + "(norm or raw)")
             }
             var mode: InterventionPlan.Mode?
             if parts.count == 4 {

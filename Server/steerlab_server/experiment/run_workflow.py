@@ -173,7 +173,8 @@ def run(name: str, prompts_file: str | None = None, root: str | None = None,
         if manifest.study_kind == "multiAgent":
             run_preflight.panel_resume_admission(run_directory, manifest=manifest,
                                     shard=shard,
-                                    check_experiment_hash=_epoch_stable)
+                                    check_experiment_hash=_epoch_stable,
+                                    root=root)
         else:
             run_preflight.resume_admission(run_directory, name=name, manifest=manifest,
                               shard=shard,
