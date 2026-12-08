@@ -3124,6 +3124,20 @@ public final class ExperimentPanel {
                             name: concept, stimulusSetHash: stimuli.hash,
                             options: options))
                 }
+                // A steering row at a layer its own vector does not have is
+                // not captured: the study's run would refuse it. The row can
+                // hold one because restoring a saved agent copies the
+                // agent's layer into it.
+                let captured = ExperimentManifest.Condition.Slot(
+                    concept: concept, layer: Int(slot.layer), alpha: slot.alpha,
+                    mode: slot.mode == .ablate ? .ablate : nil)
+                if let problem = captured.steeringLayerProblem(
+                    layerCount: artifact.sidecar.layerCount)
+                {
+                    throw ExperimentError(
+                        reason: "condition '\(name)': \(problem); set the row's layer "
+                            + "to one the vector has, then capture again")
+                }
                 // An ablation row is captured as an ablation: without the
                 // mode it became a steering condition at α = λ. Steering
                 // stays absent, so a captured steering condition's bytes

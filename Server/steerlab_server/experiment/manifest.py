@@ -1608,6 +1608,12 @@ class Manifest:
             # ExperimentStore.verify, same sentences.
             from . import agent_identity
             violations += agent_identity.manifest_arm_problems(self, root)
+            # A condition's own steering slot at a layer its vector will not
+            # have, where the depth is known before the run: a DRAFT only, by
+            # the same pattern (``study_admission.settings_refusal`` for a
+            # study frozen before the rule). Swift twin: ExperimentStore.verify.
+            from . import condition_slot_layers
+            violations += condition_slot_layers.problems(self, root)
 
         from . import experiment_store, multiconcept
 

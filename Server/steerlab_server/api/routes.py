@@ -5378,7 +5378,7 @@ def build_router(state: ServiceState) -> APIRouter:
     def authoring_condition(name: str, body: dict):
         _safe_name(name)
         from ..experiment import experiment_store
-        return _authoring(lambda n: experiment_store.add_condition(n, body), name)
+        return _authoring(lambda n: experiment_store.declare_condition(n, body), name)
 
     @router.post("/api/authoring/{name}/condition/remove")
     def authoring_condition_remove(name: str, body: dict):

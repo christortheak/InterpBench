@@ -72,7 +72,10 @@ def settings_refusal(manifest: Manifest,
     * ``samplesPerItem > 1`` at temperature 0 (``sampling.
       greedy_samples_problem``);
     * ``ordinalScale`` without a known ``ordinalAggregation``
-      (``task_inputs.resolve_ordinal_aggregation``).
+      (``task_inputs.resolve_ordinal_aggregation``);
+    * an attached agent arm's settings (:func:`agent_arm_refusal`);
+    * a condition's own steering slot at a layer its vector will not have,
+      where that depth is known before the run (:func:`slot_layer_refusal`).
 
     A panel (``multiAgent``) runs none of these rules' paths; it is refused
     here only for the agents its seats are cast with
@@ -104,7 +107,7 @@ def settings_refusal(manifest: Manifest,
             repair=(f"{duplicate}declare ordinalAggregation 'expectedValue' "
                     "or 'argmax' in the study's settings "
                     f"{vocabulary.authoring_place()}, and run it again"))
-    return agent_arm_refusal(manifest, root)
+    return agent_arm_refusal(manifest, root) or slot_layer_refusal(manifest, root)
 
 
 def agent_arm_refusal(manifest: Manifest,
@@ -128,6 +131,19 @@ def agent_arm_refusal(manifest: Manifest,
         repair=agent_identity.arm_problems_repair(
             manifest, findings, frozen=manifest.status != "draft",
             authoring=vocabulary.authoring, root=root))
+
+
+def slot_layer_refusal(manifest: Manifest,
+                       root: str | None = None) -> lifecycle_gates.LifecycleError | None:
+    """The refusal a condition's own steering slot gives when it names a layer
+    its vector will not have and that depth is known before the run
+    (``condition_slot_layers``), or None. A verify violation on a draft, so
+    freeze refuses it; a study frozen before the rule meets it here, at
+    submission and at run start, before the queue and the model load. The
+    run checks every slot again against the vectors themselves before it
+    measures anything."""
+    from . import condition_slot_layers
+    return condition_slot_layers.refusal(manifest, root)
 
 
 def declare_an_arm_repair(name: str) -> str:

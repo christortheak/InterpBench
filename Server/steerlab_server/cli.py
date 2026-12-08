@@ -2473,6 +2473,12 @@ def _experiment(args: list[str]):
             if arm_note:
                 sys.stderr.write(f"ADVISORY: {arm_note}\n")
                 verified_advisories.append(advisory("refusedWhenRun", arm_note))
+            # …and a condition's steering slot outside its vector, the same way.
+            from .experiment import condition_slot_layers as _slot_layers
+            slot_note = _slot_layers.frozen_advisory(manifest, root)
+            if slot_note:
+                sys.stderr.write(f"ADVISORY: {slot_note}\n")
+                verified_advisories.append(advisory("refusedWhenRun", slot_note))
             # An agent revision the spelling cannot check is said, not refused.
             for note in _agent_identity.manifest_arm_notes(manifest):
                 sys.stderr.write(f"ADVISORY: {note}\n")

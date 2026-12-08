@@ -4496,6 +4496,14 @@ public struct ExperimentCLIRunner: Sendable {
                     sink.err("ADVISORY: \(note)\n")
                     capabilityAdvisories.append(.init(CLIAdvisory.refusedWhenRun, note))
                 }
+                // …and a condition's steering slot outside its vector, the
+                // same way.
+                if let note = ConditionSlotLayers.frozenAdvisory(
+                    manifest, workspaceRoot: ExperimentStore.workspaceRoot)
+                {
+                    sink.err("ADVISORY: \(note)\n")
+                    capabilityAdvisories.append(.init(CLIAdvisory.refusedWhenRun, note))
+                }
                 // An agent revision the spelling cannot check is said, not
                 // refused. Server twin: the client's `verify`.
                 for note in ModelVariantArtifact.manifestArmNotes(manifest) {

@@ -3589,6 +3589,14 @@ public enum ExperimentTasks {
         {
             throw refusal
         }
+        // …and one with a condition whose own steering slot names a layer
+        // its vector will not have, where that depth is known before the
+        // run. Server twin: `study_admission.slot_layer_refusal`.
+        if let refusal = ConditionSlotLayers.refusal(
+            manifest, workspaceRoot: ExperimentStore.workspaceRoot)
+        {
+            throw refusal
+        }
         // Set only once the run is going ahead: the refusals above are
         // about measurements this engine does not take, and a refused run
         // has no business touching the GPU runtime at all.
@@ -3718,6 +3726,14 @@ public enum ExperimentTasks {
             writeCancellationNote(task: "study run", to: runDirectory)
             print("study run cancelled by user — no generations were produced")
             return runDirectory
+        }
+        // Every condition's steering slot against the vector it will steer
+        // with, now that the run has its vectors and before anything is
+        // measured. The same refusal used to come when the run reached that
+        // condition, after the conditions before it had been measured.
+        // Server twin: `condition_slot_layers.refuse_against_vectors`.
+        try ConditionSlotLayers.refuseAgainstVectors(conditions) {
+            extractions[$0]?.result.vectors.layerCount
         }
         try RunInterventionScope.write(experiment: manifest.name,
             entries: conditions.map { condition in

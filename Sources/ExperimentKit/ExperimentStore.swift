@@ -2976,6 +2976,10 @@ public enum ExperimentStore {
                             + "'\(experimentName)' — attach (pin) it first")
                 }
             }
+            // A steering slot at a layer its vector will not have, where
+            // that depth is known, is refused where it is written. Server
+            // twin: `experiment_store.declare_condition`.
+            try ConditionSlotLayers.refuseDeclared(condition, in: manifest)
             manifest.conditions.removeAll { $0.name == name }
             manifest.conditions.append(condition)
             if !condition.slots.isEmpty {
@@ -3792,6 +3796,12 @@ public enum ExperimentStore {
         // (`ModelVariantArtifact.armRefusal`). Server twin: Manifest.verify.
         if manifest.status == .draft {
             violations += ModelVariantArtifact.manifestArmProblems(
+                manifest, workspaceRoot: workspaceRoot)
+            // A condition's own steering slot at a layer its vector will not
+            // have, where the depth is known before the run: a DRAFT only,
+            // by the same pattern (`ConditionSlotLayers.refusal` for a study
+            // frozen before the rule). Server twin: Manifest.verify.
+            violations += ConditionSlotLayers.problems(
                 manifest, workspaceRoot: workspaceRoot)
         }
         // The declared prompt reading (issue #6): a block outside the

@@ -273,7 +273,10 @@ public enum SubstrateRouting {
                 chain.stages.contains("run")
             else { return nil }
         }
+        // …or when a condition's own steering slot names a layer its vector
+        // will not have, where that depth is known before the run.
         return ModelVariantArtifact.armRefusal(manifest, workspaceRoot: workspaceRoot)
+            ?? ConditionSlotLayers.refusal(manifest, workspaceRoot: workspaceRoot)
     }
 
     /// Whether submitting `verb` needs an engine with

@@ -89,7 +89,7 @@ migration that rewrites frozen bytes.
   unchanged, and the band around a layer is still cut at the vector's ends.
   - **The same for a condition that steers without an agent.** A study
     condition can set a direction and layer on a slot of its own. Neither
-    validating nor freezing checks that layer against the vector, and the
+    validating nor freezing checked that layer against the vector, and the
     two engines did different things with one the vector does not have. The
     Python engine moved it to the nearest end and ran. The Mac engine left
     it where it was declared: a band that still overlapped the vector
@@ -107,18 +107,39 @@ migration that rewrites frozen bytes.
     stops at it on both engines. The Python engine used to treat it as it
     treats an agent it cannot load: an error recorded for that agent's
     condition, the conditions after it measured, and the run finished.
-    A condition's slot has no check before the run yet, so it is refused
-    when the run reaches that condition, after the conditions before it
-    have been measured, and the run stops there. `experiment
-    declare-condition` on either client writes a layer above the vector as
-    it is given (the Python client a negative one too), and neither
-    validating nor freezing compares a slot's layer with the vector. A
-    sweep's winning cell is always inside the vector. A run that was
-    started before this change with such a slot, and is continued after
-    it, stops when it reaches that condition again, whether or not the
-    condition had been finished at the moved layer.
-  - Not covered, and still moved to the nearest layer: the Mac app's
-    Playground, which copies a saved agent's layer into its own slot.
+  - **A condition's slot is checked before the run, in three places.** With
+    the run's own refusal alone, such a slot would be met when the run
+    reached its condition, after the conditions before it had been
+    measured.
+    - *When the run starts.* Once the run has its vectors, and before it
+      measures anything, every condition's slot is compared with the vector
+      it will steer with, on both engines. This check is exact and always
+      runs. A run that was started before this change with such a slot, and
+      is continued after it, is refused when it is continued, whether or
+      not the condition had been finished at the moved layer.
+    - *When a study is validated, frozen, submitted, or started.* Where the
+      vector's layers are known before the run, validating a draft names
+      the slot, so freezing refuses it. A study frozen before this change
+      still validates, with a `refusedWhenRun` advisory, and is refused
+      when its run is submitted and when it starts, before the queue and
+      before the model loads. The layers are known in two cases. A concept
+      pinned to a vector file has that file's layers. A concept the run
+      derives again has the model's depth, when the vectors the workspace
+      already holds for that model and revision agree on one. With no such
+      vectors, with vectors that disagree, or for a reader-derived concept
+      (whose vector stops at its reader's layer), nothing is said here and
+      the check at run start decides. The refusal says which files the
+      layers were read from.
+    - *When the condition is written.* `experiment declare-condition` on
+      both clients refuses such a slot on the same terms and writes
+      nothing, and so does the Mac app's condition editor. Capturing a
+      Playground row as a study condition is refused when the row's layer
+      is outside its own vector. The Python client's `declare-condition`
+      also refuses a negative layer as malformed, as the Mac command line
+      already did. A condition a sweep writes for its winning cell is not
+      checked here: that cell comes from the vectors the sweep ran on.
+  - Not covered, and still moved to the nearest layer: steering in the Mac
+    app's Playground, which copies a saved agent's layer into its own slot.
 
 ## [0.9.25] — 2026-12-07
 

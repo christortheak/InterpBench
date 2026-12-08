@@ -2473,6 +2473,19 @@ def add_condition(name: str, condition: dict, root: str | None = None) -> dict:
     return add_conditions(name, [condition], root)
 
 
+def declare_condition(name: str, condition: dict, root: str | None = None) -> dict:
+    """:func:`add_condition` for a condition a person or an agent DECLARES
+    (the client's ``experiment declare-condition`` and the authoring route),
+    refusing first a steering slot at a layer its vector will not have, where
+    that depth is known (``condition_slot_layers``). A sweep's projected
+    conditions go through :func:`add_conditions` unjudged: their cells come
+    from the vectors themselves. Swift twin: ``ExperimentStore.upsertCondition``."""
+    from . import condition_slot_layers
+    condition_slot_layers.refuse_declared(
+        name, load_raw(name, root), [_condition_entry(condition)], root)
+    return add_condition(name, condition, root)
+
+
 def add_conditions(name: str, conditions: list[dict],
                    root: str | None = None) -> dict:
     """All-or-nothing projection of several conditions: one load, one save

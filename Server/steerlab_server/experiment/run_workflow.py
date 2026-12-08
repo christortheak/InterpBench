@@ -262,6 +262,14 @@ def _run_impl(name, manifest, model, root, prompts_file, should_cancel, _log,
     from .manifest import concept_machinery_operative, inert_machinery_note
     machinery = concept_machinery_operative(manifest.raw)
     bundles = vector_materialization.extract_all(model, manifest, root) if machinery else {}
+    # Every condition's steering slot against the vector it will steer with,
+    # now that the run has its vectors and before anything is measured. The
+    # same refusal used to come when the run reached that condition, after
+    # the conditions before it had been measured (`condition_slot_layers`).
+    # Swift twin: runImpl's `ConditionSlotLayers.refuseAgainstVectors`.
+    if machinery:
+        from . import condition_slot_layers
+        condition_slot_layers.refuse_against_vectors(manifest.conditions, bundles)
     # LOUD when inert (2026-08-11): a legal agent-comparison run that
     # carries concepts/conditions it will not execute must say so at start
     # and stamp it — a baseline-only result that looks completed and

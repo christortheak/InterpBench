@@ -1376,6 +1376,15 @@ def _parse_slots(spec_text: str) -> list:
                 reason=(f"slot {chunk!r} has a non-numeric layer or alpha"),
                 repair_action=("--slots <concept>:<layer>:<alpha> — layer is "
                                "an integer, alpha a number")) from None
+        if slots[-1]["layer"] < 0:
+            # The Mac's `declare-condition` has always refused this at its
+            # parse; here it was written, and met only by the run.
+            raise ClientRefusal(
+                code=USAGE_CODE,
+                reason=(f"slot {chunk!r} has a negative layer — a layer is a "
+                        "block index, 0 or more"),
+                repair_action=("--slots <concept>:<layer>:<alpha> — layer is "
+                               "an integer, 0 or more"))
     return slots
 
 
@@ -1896,7 +1905,7 @@ def _experiment(invocation: Invocation) -> CLIResult:
             units = True
         if units is not None:
             condition["alphaInNormUnits"] = units
-        document = store.add_condition(name, condition)
+        document = store.declare_condition(name, condition)
         entry = next((c for c in document.get("conditions") or []
                       if c.get("name") == condition_name), {})
         line = (f"declared {condition_name!r} on {name!r} "
@@ -2321,6 +2330,12 @@ def _experiment(invocation: Invocation) -> CLIResult:
             if arm_note:
                 sys.stderr.write(f"ADVISORY: {arm_note}\n")
                 advisories.append(_advisory("refusedWhenRun", arm_note))
+            # …and a condition's steering slot outside its vector, the same way.
+            from .experiment import condition_slot_layers as _slot_layers
+            slot_note = _slot_layers.frozen_advisory(manifest, None)
+            if slot_note:
+                sys.stderr.write(f"ADVISORY: {slot_note}\n")
+                advisories.append(_advisory("refusedWhenRun", slot_note))
             # An agent revision the spelling cannot check is said, not refused.
             for note in _agent_identity.manifest_arm_notes(manifest):
                 sys.stderr.write(f"ADVISORY: {note}\n")
@@ -4641,10 +4656,13 @@ def _run(invocation: Invocation) -> CLIResult:
                 name, frozen=status != "draft"),
             common=common, stage_facts={"status": status})
     # …and so is one whose attached agent arms break a settings-only rule
-    # (public issues #16, #17): refused here, before anything is uploaded.
+    # (public issues #16, #17), or with a condition's steering slot at a
+    # layer its vector will not have: refused here, before anything is
+    # uploaded.
     if _seed_rule.submission_runs_the_study(manifest, study_verb):
         from .experiment import study_admission as _admission
-        arm_refusal = _admission.agent_arm_refusal(manifest, None)
+        arm_refusal = (_admission.agent_arm_refusal(manifest, None)
+                       or _admission.slot_layer_refusal(manifest, None))
         if arm_refusal is not None:
             raise _die(
                 stages, "load", code=lifecycle_gates.STUDY_DECLARATION,

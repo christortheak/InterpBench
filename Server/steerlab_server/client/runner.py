@@ -304,11 +304,13 @@ def require_greedy_seed_list(staged, verb, workspace_root) -> None:
             problem, code=lifecycle_gates.STUDY_DECLARATION,
             repair_action=sampling.greedy_seed_list_repair(
                 name, frozen=manifest.status != "draft"))
-    # The agent-arm rules (FR6-B round 2) ride the same evidence rule. Swift
-    # twin: InstrumentationSupport.requireGreedySeedList.
+    # The agent-arm rules (FR6-B round 2) ride the same evidence rule, and
+    # so does a condition's steering slot outside its vector. Swift twin:
+    # InstrumentationSupport.requireGreedySeedList.
     if sampling.submission_runs_the_study(manifest, verb):
         from ..experiment import study_admission
-        arm_refusal = study_admission.agent_arm_refusal(manifest, workspace_root)
+        arm_refusal = (study_admission.agent_arm_refusal(manifest, workspace_root)
+                       or study_admission.slot_layer_refusal(manifest, workspace_root))
         if arm_refusal is not None:
             raise RunnerRefusal(str(arm_refusal), code=lifecycle_gates.STUDY_DECLARATION,
                                 repair_action=arm_refusal.repair_action)

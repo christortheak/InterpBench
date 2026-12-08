@@ -16,12 +16,11 @@ A study CONDITION that sets a direction and layer on a slot of its own, with
 no agent, has the same rule (:func:`slot_center`). There the engines did not
 even agree: this one moved the layer to the nearest end, and the Swift engine
 left it where it was declared, steered whatever part of the band still
-overlapped the vector, and ended the process when none did. Neither client's
-``verify`` or ``freeze`` checks a slot's layer, so the run is where it is
-caught. Swift twin: ``ExperimentManifest.Condition.Slot.steeringLayerProblem``.
+overlapped the vector, and ended the process when none did. Swift twin:
+``ExperimentManifest.Condition.Slot.steeringLayerProblem``.
 
-Not covered, and still moved to the nearest layer: the Mac app's Playground,
-which copies a saved agent's layer into its own slot.
+Not covered, and still moved to the nearest layer: steering in the Mac app's
+Playground, which copies a saved agent's layer into its own slot.
 
 A study run stops at either refusal, on both engines. For an agent that is
 the backstop: a study's agents are checked against their vectors' sidecars at
@@ -31,8 +30,11 @@ before anything is measured. Where that check did not see it, this engine's
 run loop used to treat the refusal as it treats an agent it cannot load: an
 error record for that agent's condition, and on to the next. It is its own
 class (:class:`Refusal`) so the loop can tell the two apart and stop
-(``run_workflow``), as the Swift engine does. A condition's slot has no check
-before the run yet, so the run is where it stops.
+(``run_workflow``), as the Swift engine does. A condition's slot is met
+before the run too (:mod:`.condition_slot_layers`): where it is written, at
+``verify`` and ``freeze``, at submission, and at run start, the last against
+the run's own vectors before anything is measured. :func:`slot_center` in the
+run loop is the backstop behind those.
 
 One rule and one sentence on both engines. Swift twin:
 ``ModelVariantArtifact.InjectionRef.steeringLayerProblem``. An ablating

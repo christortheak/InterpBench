@@ -618,8 +618,8 @@ public struct ExperimentManifest: Codable, Sendable, Equatable {
             /// to the nearest end and ran, and this engine left it where it
             /// was declared, steered whatever part of the band still
             /// overlapped the vector, and ended the process when none did.
-            /// Neither client's `verify` or `freeze` checks a slot's layer,
-            /// so the run is where it is caught. One rule and one sentence
+            /// `ConditionSlotLayers` says the same sentence before the run,
+            /// where the vector's layers are known. One rule and one sentence
             /// on both engines (server twin: `steering_layers.slot_problem`).
             public func steeringLayerProblem(layerCount: Int) -> String? {
                 guard effectiveMode != .ablate, !(0..<layerCount).contains(layer)
