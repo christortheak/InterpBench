@@ -640,13 +640,42 @@ public enum LocalEngineDecisions {
     /// Pure for tests. The setup starts the engine by that absolute path
     /// (`serveArgv`), so its process is found while it loads and when it has
     /// stopped answering; a process started through a relative path is not.
+    ///
+    /// One folder has more than one spelling: `/tmp/x` and `/private/tmp/x`
+    /// are the same place, and a process shows whichever it was started
+    /// with (measured 2026-12-07: a process started through Foundation
+    /// showed `/tmp/…` for a path given as `/private/tmp/…`). Every spelling
+    /// of the SERVER FOLDER is tried. The Python inside it is not resolved:
+    /// it is a link to an interpreter other environments share.
     public static func commandLinesNameEnginePython(
         _ commandLines: [String], serverDirectory: String
     ) -> Bool {
         guard !serverDirectory.isEmpty else { return false }
-        let python = URL(filePath: serverDirectory)
-            .appending(components: ".venv.nosync", "bin", "python").path
-        return commandLines.contains { $0.hasPrefix(python) }
+        let pythons = folderSpellings(serverDirectory).map {
+            URL(filePath: $0).appending(components: ".venv.nosync", "bin", "python").path
+        }
+        return commandLines.contains { line in pythons.contains { line.hasPrefix($0) } }
+    }
+
+    /// The ways one folder's path may be written: as given, standardized,
+    /// with its links resolved, and each of those with and without the
+    /// `/private` that macOS puts in front of `/tmp`, `/var`, and `/etc`.
+    static func folderSpellings(_ folder: String) -> [String] {
+        let url = URL(filePath: folder)
+        var spellings: [String] = []
+        func add(_ path: String) {
+            guard !path.isEmpty, !spellings.contains(path) else { return }
+            spellings.append(path)
+        }
+        for path in [folder, url.standardizedFileURL.path, url.resolvingSymlinksInPath().path] {
+            add(path)
+            if path.hasPrefix("/private/") {
+                add(String(path.dropFirst("/private".count)))
+            } else if ["/tmp/", "/var/", "/etc/"].contains(where: { path.hasPrefix($0) }) {
+                add("/private" + path)
+            }
+        }
+        return spellings
     }
 
     /// Why an offered action that replaces what a running engine has loaded

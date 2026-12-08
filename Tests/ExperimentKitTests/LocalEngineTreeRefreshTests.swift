@@ -94,6 +94,20 @@ struct LocalEngineTreeRefreshTests {
         #expect(!found(["/usr/bin/tail -f " + python]))
         #expect(!found([]))
         #expect(!LocalEngineDecisions.commandLinesNameEnginePython([python], serverDirectory: ""))
+
+        // One folder, two spellings: a process shows `/tmp/…` for an engine
+        // whose path was given as `/private/tmp/…`, and the other way round.
+        let short = "/tmp/lab/Engine/Server/.venv.nosync/bin/python -m steerlab_server.cli serve"
+        let long = "/private" + short
+        #expect(
+            LocalEngineDecisions.commandLinesNameEnginePython(
+                [short], serverDirectory: "/private/tmp/lab/Engine/Server"))
+        #expect(
+            LocalEngineDecisions.commandLinesNameEnginePython(
+                [long], serverDirectory: "/tmp/lab/Engine/Server"))
+        #expect(
+            !LocalEngineDecisions.commandLinesNameEnginePython(
+                [short], serverDirectory: "/private/tmp/lab/Engine2/Server"))
     }
 
     @Test func nothingIsOfferedWhenThereIsNothingToRefresh() {
