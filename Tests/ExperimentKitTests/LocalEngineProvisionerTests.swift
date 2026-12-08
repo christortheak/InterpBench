@@ -1465,10 +1465,16 @@ private final class RecordingShell: ClusterShellRunner, @unchecked Sendable {
         let provisioner = LocalEngineProvisioner(
             environment: environment, shell: shell, downloader: SubstitutedArtifactDownloader())
         provisioner.packageDownloadApproved = true
+        var spent = 0
+        provisioner.packageApprovalSpent = { spent += 1 }
         let outcome = await withPayload(stage) { await provisioner.followApp() }
         #expect(outcome == .current)
         #expect(stage.engineCode == "old")
         #expect(shell.commands.isEmpty)
+        // Not even the record of an approval is touched: it was given for
+        // the app's own engine, and this is not one.
+        #expect(provisioner.packageDownloadApproved)
+        #expect(spent == 0)
     }
 
     /// Set Up on an engine an earlier build copied refreshes it as its first

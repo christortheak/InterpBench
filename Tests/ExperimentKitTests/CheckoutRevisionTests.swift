@@ -81,9 +81,15 @@ import Testing
         // A branch with no ref anywhere (a repository with no commit yet).
         try write("ref: refs/heads/main\n", root.appending(path: ".git/HEAD"))
         #expect(CheckoutRevision.head(of: root) == nil)
-        // A ref that would lead out of the git folder is not followed.
+        // A ref that would lead out of the git folder is not followed, though
+        // a file with a commit's name in it is there to be found.
+        try FileManager.default.createDirectory(
+            at: root.appending(path: ".git/refs"), withIntermediateDirectories: true)
         try write("ref: refs/../../outside\n", root.appending(path: ".git/HEAD"))
         try write(commit + "\n", root.appending(component: "outside"))
+        #expect(
+            (try? String(contentsOf: root.appending(path: ".git/refs/../../outside"), encoding: .utf8))
+                == commit + "\n")
         #expect(CheckoutRevision.head(of: root) == nil)
         // Something that is not a ref or an object name.
         try write("not a head\n", root.appending(path: ".git/HEAD"))

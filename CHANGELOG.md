@@ -12,6 +12,46 @@ migration that rewrites frozen bytes.
 
 ## [Unreleased]
 
+- **The Python engine on this Mac is updated with the app.** After an update,
+  the app's own engine stayed on the earlier version until you opened its
+  setup and chose Refresh Engine, and then Reinstall Packages when the new
+  version pinned different packages. Now the first launch of the new version
+  copies its engine out of the app and keeps the installed packages. Nothing
+  is downloaded for that, and the update notice says what was done.
+  - **One approval covers the packages.** When the new version pins different
+    packages, the ones that changed are a download of up to about 2 GB. The
+    Install Update sheet says so before anything is fetched, and so does
+    `install update-plan`, as one of the steps the plan's digest binds
+    (`steerlab-cli-update-plan/2`). Installing the update records that
+    approval for the new version, and its first launch reinstalls the
+    packages without asking again. With no such record (the app was replaced
+    by hand, or the update was installed by 0.9.25 or earlier), nothing is
+    downloaded: the notice offers the engine setup, where Reinstall Packages
+    states its download and waits for you to confirm, as before.
+  - **A running engine is left running.** Its files cannot be replaced under
+    it, so the notice says it still runs the earlier version. It is brought
+    to the new version when it next starts: Restart Engine… in its setup does
+    both.
+  - **The same refresh is a step of Set Up.** An engine that another build
+    copied, and that is not running, is refreshed as the first step of the
+    setup's plan. It was an advisory and a button. Refresh Engine is still
+    there.
+  - **The first update to do this is the one after 0.9.26.** Moving from
+    0.9.25 to 0.9.26, the new version's first launch refreshes the engine;
+    if 0.9.26 pinned different packages, their reinstall would be offered,
+    since the 0.9.25 sheet could not record an approval.
+- **A code checkout is looked at before the update notice mentions it.** With
+  a SteerLab code checkout beside the app, the engine runs from the checkout,
+  and the first launch after an update said the checkout "still holds the
+  earlier version" without reading it. A checkout already at the release was
+  told to move. SteerLab now reads the commit the checkout is at, from its
+  `.git` files and without running `git`, and compares it with the commit the
+  app was built from. A checkout at that commit is not mentioned. One that
+  differs gets one line saying both commits, and the two commands stand on
+  their own lines with a Copy button; they were inside a sentence of small
+  text. A checkout whose commit cannot be read is said to be unreadable, not
+  called a match or a difference. SteerLab still never changes a checkout.
+
 ## [0.9.25] — 2026-12-07
 
 - **The playground from the command line (`steerlab-cli playground`).** The

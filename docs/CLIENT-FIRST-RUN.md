@@ -290,7 +290,8 @@ In the app, choose **Check for Updates…** in the SteerLab menu, or wait for
 the notice at the top of the window; the app checks at most once a day.
 When a newer release is out, **Install Update…** shows what will happen
 before anything is downloaded: the new version, the download size, a link to
-the release notes, and where your current version will be kept. SteerLab
+the release notes, where your current version will be kept, and what becomes
+of the Python engine on this Mac. SteerLab
 then downloads the release from GitHub, checks it (its checksum, Apple's
 notarization, and that it comes from the same developer as your copy), and
 quits and reopens as the new version. It does not proceed while a study, a
@@ -319,7 +320,8 @@ can see the same update and, with your approval, install it:
   advisory names it), shows what the update would do and downloads nothing but
   the release lookup: the release, the file and its size, where its checksum
   comes from, what is checked, which copy is replaced, where the current one
-  is kept, and what to bring up to date afterwards.
+  is kept, what becomes of the Python engine on this Mac, and what to bring up
+  to date afterwards.
 - Once you approve that plan, the assistant runs the command its `apply` field
   gives (`install update --expect <planSHA256> --yes --json`, by the same full
   path). It looks the plan up again and refuses if anything in it changed,
@@ -333,27 +335,37 @@ can see the same update and, with your approval, install it:
 
 After an update:
 
-- If you use **This Mac, full capabilities**, choose **Open Engine Setup…**
-  on the notice the first launch after an update shows (or **Engine
-  Details…** in the toolbar's connection menu), then **Refresh Engine**. It
-  copies the new version's Python engine and keeps the packages already
-  installed. If the new version pins different packages, the setup then
-  offers **Reinstall Packages**, says the most it will download, and waits
-  for you to confirm.
+- If you use **This Mac, full capabilities**, the Python engine on this Mac
+  is updated with the app (from 0.9.26). When SteerLab reopens, it copies the
+  new version's engine and keeps the packages already installed, and the
+  notice says so. Nothing is downloaded for that.
+  - If the new version pins different packages, SteerLab also downloads the
+    ones that changed (up to about 2 GB). The update's confirmation says this
+    before anything is fetched, so approving the update approves it. Where
+    no such approval was given (the app was replaced by hand, or the update
+    was installed by 0.9.25 or earlier), the notice offers **Open Engine
+    Setup…**, where **Reinstall Packages** says the most it will download
+    and waits for you to confirm.
+  - An engine that is running is left running, on the earlier version. The
+    notice says so. Choose **Restart Engine…** in its setup (**Engine
+    Details…** in the toolbar's connection menu), and it is brought to the
+    new version as it starts.
 - If a SteerLab code checkout sits beside the app (or in your SteerLab
   folder), the Python engine on this Mac runs from that checkout rather than
-  from the app. Bring it to the new release in Terminal, then restart the
-  engine:
+  from the app, and SteerLab never changes it. On the first launch after an
+  update, SteerLab compares the commit the checkout is at with the commit the
+  app was built from. When they are the same, it says nothing. When they
+  differ, the notice gives these two commands, with your checkout's path and
+  the version filled in and a **Copy** button; run them in Terminal, then
+  restart the engine:
 
   ```sh
   git -C <checkout> fetch --tags
   git -C <checkout> checkout v<version>
   ```
 
-  The confirmation sheet and the first launch afterwards show these with
-  your checkout's path and the version filled in. Until you run them, the
-  engine runs the earlier version's code and its setup says the two were
-  built from different revisions.
+  Until then the engine runs the checkout's code, and its setup says the two
+  were built from different revisions.
 - If you run studies on a cluster, push the engine there again (the cluster
   setup's Push step, or `steerlab-cli cluster push --site <site>`). When the
   release notes say the dependency lock or bootstrap changed (as in 0.9.15),
