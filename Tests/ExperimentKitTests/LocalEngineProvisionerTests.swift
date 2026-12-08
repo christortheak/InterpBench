@@ -1375,7 +1375,8 @@ private final class RecordingShell: ClusterShellRunner, @unchecked Sendable {
         let outcome = await withPayload(stage) {
             await provisioner.followApp(packagesApproved: true)
         }
-        #expect(outcome == .current)
+        // Said, never silent: the notice tells the person it was left.
+        #expect(outcome == .leftAsItIs(.noStamp))
         #expect(stage.engineCode == "old")
         #expect(stage.stampRevision == nil)
         #expect(shell.commands.isEmpty)
@@ -1461,8 +1462,9 @@ private final class RecordingShell: ClusterShellRunner, @unchecked Sendable {
         #expect(stamp?.lockSHA256 == "cccc3333")
         #expect(stamp?.incomplete == nil)
 
-        // The approval was this call's: a later launch that finds packages
-        // to reinstall again offers them, and runs nothing.
+        // A launch with no approval to pass (the update's is taken once,
+        // `anApprovalIsTakenOnce`, and the provisioner keeps none) offers
+        // the packages it finds to reinstall, and runs nothing.
         var later = stage.environment(installedLock: "cccc3333", treeLock: "dddd4444")
         later.stamp = nil
         let next = LocalEngineProvisioner(
@@ -1527,11 +1529,19 @@ private final class RecordingShell: ClusterShellRunner, @unchecked Sendable {
             environment: stage.environment(), shell: RecordingShell(),
             downloader: SubstitutedArtifactDownloader())
         let outcome = await withPayload(stage) { await provisioner.followApp() }
-        guard case .failed(let reason) = outcome else {
-            Issue.record("expected a refusal, got \(outcome)")
-            return
-        }
-        #expect(reason.contains("is a link to another folder"))
+        // Said as left, not as a failure to retry at every launch.
+        #expect(outcome == .leftAsItIs(.serverIsLink))
+        // Set Up and Restart Engine can still start it: the engine step is
+        // an advisory, never a refresh that can only fail, and Refresh
+        // Engine is not offered.
+        let observed = await withPayload(stage) { await stage.environment().observe(port: 8080) }
+        #expect(observed.serverIsLink)
+        let state = LocalEngineDecisions.engineSourceState(observed)
+        #expect(state.actions.isEmpty)
+        #expect(state.advisory?.contains("is a link to another folder") == true)
+        #expect(LocalEngineDecisions.refreshOffer(observed) == nil)
+        let refreshed = await withPayload(stage) { await provisioner.refreshEngine() }
+        #expect(!refreshed)
         // The folder the link names is as it was, packages and all.
         #expect(
             (try? String(

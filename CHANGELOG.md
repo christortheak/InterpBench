@@ -36,14 +36,25 @@ migration that rewrites frozen bytes.
     stops it, copies the new version's engine, and starts it. Its packages
     are kept, and a reinstall is then offered if the new version pins
     different ones. An engine counts as running when it answers, or when a
-    process started from its own Python is alive, so one that is still
-    loading is not replaced either. Refresh Engine and Reinstall Packages
-    refuse on the same test; before, they asked only whether it answered.
-  - **Only an engine SteerLab copied is replaced on its own.** Every copy it
-    makes carries a stamp. An engine folder with no stamp keeps its advisory
-    and the Refresh Engine button, as before. An engine folder whose
-    `Server` is a link to another folder is not refreshed at all, by the
-    button or otherwise: the refusal says to remove the link.
+    process started from its own Python by that Python's full path is alive
+    (which is how the setup starts it), so one that is still loading is not
+    replaced either. A process started another way, such as `python` typed
+    in a shell with the environment activated, is not seen. Refresh Engine
+    and Reinstall Packages refuse on the same test; before, they asked only
+    whether it answered. When nothing answers and such a process is still
+    alive (a model download the engine started can outlive it), there is
+    nothing for Restart Engine to stop: the setup says a process is still
+    running, an engine started then runs the earlier version, and the
+    engine is brought to the new one once that process has ended.
+  - **Only an engine SteerLab copied is replaced on its own.** A release
+    stamps every engine it copies. An engine folder with no stamp keeps its
+    advisory and the Refresh Engine button, as before; the Install Update
+    sheet does not promise to update it, no package download is approved
+    for it, and the notice after the update says it was left as it is. An
+    engine folder whose `Server` is a link to another folder is never
+    replaced, and Refresh Engine is not offered for it: it starts as it did
+    before, running the code the link points to, and the setup and the
+    notice say so.
   - **The same refresh is a step of Set Up.** An engine that another build
     copied, and that is not running, is refreshed as the first step of the
     setup's plan. It was an advisory and a button. Refresh Engine is still
@@ -75,8 +86,10 @@ migration that rewrites frozen bytes.
   which names the agent, the layer, and the layers the vector has, and says
   how to repair it. A run of an agent whose layers are in range is
   unchanged, and the band around a layer is still cut at the vector's ends.
-  A study that sets a direction and layer on a condition directly, without
-  an agent, is not covered by this change.
+  Not covered by this change, and still moved to the nearest layer: a study
+  that sets a direction and layer on a condition directly, without an agent,
+  and the Mac app's Playground, which copies a saved agent's layer into its
+  own slot.
 
 ## [0.9.25] — 2026-12-07
 

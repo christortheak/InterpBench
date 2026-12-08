@@ -20,11 +20,13 @@ is therefore a CPU job schedulable anywhere, never a GPU one.
 
 **Fails closed.** If the lens's source layers plus the proven identity target
 do not cover the full runtime depth, nothing is written. The consumer-side
-guards that would make a partial artifact safe do not exist:
-``variant_injections`` silently CLAMPS an out-of-range layer and silently SKIPS
-a zero-norm row, so a partial artifact yields a run that completes, reports as
-steered, and produces a null indistinguishable from a real no-effect result
-(plan §6.1).
+guards that would make a partial artifact safe do not all exist:
+``variant_injections`` silently SKIPS a zero-norm row, and the paths that
+steer without an agent still move an out-of-range layer to the nearest one
+(an agent's own out-of-range layer refuses since 2026-12-08, see
+``experiment.steering_layers``). So a partial artifact can yield a run that
+completes, reports as steered, and produces a null indistinguishable from a
+real no-effect result (plan §6.1).
 """
 
 from __future__ import annotations
@@ -299,9 +301,9 @@ def derive_direction(lens_id: str, token_id: int, *, model_id: str,
         raise JLensError(
             f"lens '{lens_id}' covers layers {defined[0]}..{defined[-1]} "
             f"({len(defined)} of {n_layers}) — refusing to write a partial "
-            f"artifact. Injection silently clamps an out-of-range layer and "
-            f"silently skips a zero-norm row, so a partial direction would "
-            f"produce a clean-looking null instead of an error.")
+            f"artifact. Injection silently skips a zero-norm row, so a "
+            f"partial direction would produce a clean-looking null instead "
+            f"of an error.")
     for layer, vec in rows.items():
         if not torch.isfinite(vec).all():
             raise JLensError(f"derived row for layer {layer} is not finite")

@@ -184,10 +184,9 @@ def test_the_math_is_J_transpose_times_the_gain_folded_row(env):
 
 
 def test_partial_coverage_fails_closed_and_writes_nothing(env, tmp_path):
-    """Injection silently CLAMPS an out-of-range layer and silently SKIPS a
-    zero-norm row, so a partial artifact yields a clean-looking null rather
-    than an error. Refusing to write it is the only guard that works without
-    changing those consumers first."""
+    """Injection silently SKIPS a zero-norm row, so a partial artifact yields
+    a clean-looking null rather than an error. Refusing to write it is the
+    only guard that works without changing that consumer first."""
     root = str(tmp_path / "ws2")
     # Sources 1..2 with target 3 on a 4-layer model: the target-layer check
     # passes (3 == n_layers-1) and layer 0 is simply uncovered, which is the

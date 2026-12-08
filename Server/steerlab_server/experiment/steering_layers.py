@@ -7,8 +7,14 @@ completed and reported as steered at a layer nobody declared. ``verify`` and
 ``freeze`` already refused such an agent on both clients
 (:func:`agent_identity` and ``ModelVariantArtifact.injectionProblems``), so
 the move was reached only where nothing had checked the agent against the
-vector (a saved agent in a Playground turn, a study whose vector has fewer
-layers on the engine that runs it), which is where nobody is watching.
+vector (a saved agent in a Playground turn on this engine, a study whose
+vector has fewer layers on the engine that runs it), which is where nobody is
+watching.
+
+Not covered, and still moved to the nearest layer: a study that sets a
+direction and layer on a condition without an agent
+(``condition_execution``), and the Mac app's Playground, which copies a saved
+agent's layer into its own slot.
 
 One rule and one sentence on both engines. Swift twin:
 ``ModelVariantArtifact.InjectionRef.steeringLayerProblem``. An ablating
@@ -38,7 +44,12 @@ def problem(concept, layer: int, layer_count: int) -> str | None:
 def center(variant: str, concept, layer, layer_count: int) -> int:
     """The layer a steering injection of ``variant`` is centred on. Raises
     ``ValueError`` (which the routes map to a 400) when the vector does not
-    have it."""
+    have it.
+
+    ``layer`` is read with ``int()``, as it was before the refusal: a
+    stored ``"7"`` or ``7.0`` is layer 7, and a value ``int()`` cannot read
+    raises what ``int()`` raises. The Swift engine cannot decode an agent
+    file whose layer is not an integer, so the two differ there, and did."""
     declared = int(layer)
     found = problem(concept, declared, layer_count)
     if found:

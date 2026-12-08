@@ -310,10 +310,12 @@ public enum UpdateInstallContextReader {
     /// engine runs from: the same resolver, which answers a checkout first.
     /// Read only.
     public static func managedEngineRoot() -> URL? {
-        guard case .engineRoot(let engine)? = CodeResources.localEngineSource() else {
-            return nil
-        }
-        return engine.root
+        // Only an engine the app brings along: the confirmation's sentence
+        // about the engine, and the approval recorded with it, are about
+        // that and nothing else. An engine with no stamp, or whose `Server`
+        // is a link, is left as it is, and the notice after the update says
+        // so (`LocalEngineFollowOutcome.leftAsItIs`).
+        LocalEngineDecisions.engineThisAppFollows()?.root
     }
 
     /// Gatekeeper's App Translocation runs a quarantined app opened in place

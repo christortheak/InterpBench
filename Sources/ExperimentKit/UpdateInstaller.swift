@@ -1698,6 +1698,8 @@ public enum UpdateEngineFollow: Sendable, Equatable {
     case waitingForStop
     /// The copy could not be made.
     case failed(String)
+    /// The engine is one this app does not replace unasked, and is as it was.
+    case leftAsItIs(LocalEngineFollowOutcome.LeftAsItIs)
     /// The engine runs from a code checkout that is not at the commit this
     /// app was built from. `head` is nil when it could not be read.
     case checkoutDiffers(checkout: URL, head: String?, appRevision: String)
@@ -1710,6 +1712,7 @@ public enum UpdateEngineFollow: Sendable, Equatable {
         case .updated(let codeRefreshed, let packages):
             self = .updated(codeRefreshed: codeRefreshed, packages: packages)
         case .failed(let reason): self = .failed(reason)
+        case .leftAsItIs(let why): self = .leftAsItIs(why)
         }
     }
 
@@ -1843,6 +1846,16 @@ public enum UpdateAfterInstall {
         case .failed(let reason):
             return "The Python engine on this Mac could not be brought to this version "
                 + "(\(reason)). Open the engine setup and choose Refresh Engine."
+        case .leftAsItIs(.noStamp):
+            return "The Python engine on this Mac was not brought to this version: its "
+                + "folder carries no engine stamp, so SteerLab did not copy it and "
+                + "cannot tell which version it holds. To replace it with this "
+                + "version's engine, open the engine setup and choose Refresh Engine. "
+                + "Its installed packages are kept."
+        case .leftAsItIs(.serverIsLink):
+            return "The Python engine on this Mac was not brought to this version: its "
+                + "Server folder is a link to another folder, and SteerLab does not "
+                + "replace a linked folder. The engine runs the code that folder holds."
         case .updated(_, .matching):
             return brought + ". Its installed packages were kept."
         case .updated(true, .reinstalled):
@@ -1897,12 +1910,14 @@ public enum UpdateAfterInstall {
         }
         let offersEngineSetup: Bool
         switch engine {
-        case .waitingForStop, .failed, .updated(_, .offered), .updated(_, .failed):
+        case .waitingForStop, .failed, .updated(_, .offered), .updated(_, .failed),
+            .leftAsItIs(.noStamp):
             offersEngineSetup = true
         // With a checkout, the line gives git commands; a button to the
         // setup's Refresh Engine would contradict it.
+        // A linked `Server` has nothing in the setup to choose: said only.
         case .nothing, .working, .updated(_, .matching), .updated(_, .reinstalled),
-            .checkoutDiffers:
+            .checkoutDiffers, .leftAsItIs(.serverIsLink):
             offersEngineSetup = false
         }
         return UpdateAfterInstallNotice(

@@ -1416,6 +1416,45 @@ struct UpdateInstallerTests {
         let failed = try line(.failed("the disk is full"))
         #expect(failed.0.contains("could not be brought to this version (the disk is full)"))
         #expect(failed.1)
+
+        // An engine this app does not replace unasked is said to be left,
+        // never passed over in silence. One with no stamp has Refresh Engine
+        // in its setup; a linked `Server` has nothing there to choose.
+        let unstamped = try line(.leftAsItIs(.noStamp))
+        #expect(unstamped.0.contains("was not brought to this version"))
+        #expect(unstamped.0.contains("carries no engine stamp"))
+        #expect(unstamped.0.contains("choose Refresh Engine"))
+        #expect(unstamped.1)
+        let linked = try line(.leftAsItIs(.serverIsLink))
+        #expect(linked.0.contains("was not brought to this version"))
+        #expect(linked.0.contains("is a link to another folder"))
+        #expect(!linked.0.contains("Refresh Engine"))
+        #expect(!linked.1)
+    }
+
+    /// The launch that follows an update TAKES the approval (reads it and
+    /// clears it), and it does so before it looks for a checkout, so no
+    /// path through that launch leaves it for a later one. The app target
+    /// has no tests of its own, so this holds the call site by its text;
+    /// `anApprovalIsTakenOnce` holds what the call does.
+    @Test func theLaunchAfterAnUpdateTakesTheApprovalBeforeAnythingElse() throws {
+        let source = try String(
+            contentsOf: URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent().deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .appending(path: "Sources/SteerLabApp/UpdateSignpost.swift"),
+            encoding: .utf8)
+        let start = try #require(source.range(of: "func followEngine("))
+        let rest = source[start.lowerBound...]
+        let end = try #require(rest.range(of: "\n    }\n"))
+        let body = String(rest[..<end.lowerBound])
+        let take = try #require(body.range(of: "preferences.takeEnginePackagesApproval(for:"))
+        let checkout = try #require(body.range(of: "UpdateInstallContextReader.sourceCheckout()"))
+        let follow = try #require(body.range(of: "engine.followApp(host: host, packagesApproved: approved)"))
+        #expect(take.lowerBound < checkout.lowerBound)
+        #expect(checkout.lowerBound < follow.lowerBound)
+        #expect(!body.contains("enginePackagesApproved(for:"))
+        #expect(!body.contains("enginePackagesApprovedVersion"))
     }
 
     /// A code checkout is the developer's tree: it is looked at, and it is
@@ -1475,6 +1514,8 @@ struct UpdateInstallerTests {
         #expect(UpdateEngineFollow(.updated(codeRefreshed: false, packages: .matching)) == .nothing)
         #expect(UpdateEngineFollow(.waitingForStop) == .waitingForStop)
         #expect(UpdateEngineFollow(.failed("x")) == .failed("x"))
+        #expect(UpdateEngineFollow(.leftAsItIs(.noStamp)) == .leftAsItIs(.noStamp))
+        #expect(UpdateEngineFollow(.leftAsItIs(.serverIsLink)) == .leftAsItIs(.serverIsLink))
         #expect(
             UpdateEngineFollow(.updated(codeRefreshed: true, packages: .reinstalled))
                 == .updated(codeRefreshed: true, packages: .reinstalled))

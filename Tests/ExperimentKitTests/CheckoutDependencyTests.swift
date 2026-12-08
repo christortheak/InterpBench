@@ -367,19 +367,6 @@ extension CheckoutDependency {
                 "the app-only case: no checkout line in the sheet or the notice; "
                 + "eligibility is the same either way"),
         .init(
-            file: "Sources/ExperimentKit/UpdateInstallerLive.swift",
-            token: "localEngineSource",
-            resolves:
-                "READ-ONLY: whether the engine on this Mac is the app's own engine "
-                + "root, so the update sheet and the command line's plan can say "
-                + "it is updated with the app. The provisioner does the copying; "
-                + "this reader touches nothing",
-            bucket: .executableTree,
-            withoutACheckout:
-                "this IS the no-checkout case: with a checkout the answer is nil "
-                + "and the checkout line stands instead; with no engine root "
-                + "either, the sheet and the plan have no engine line"),
-        .init(
             file: "Sources/ExperimentKit/InstallProvenance.swift",
             token: "developerCheckoutRoot",
             resolves: "reporting only — `install version` names the checkout when there is one",

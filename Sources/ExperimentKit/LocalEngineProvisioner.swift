@@ -424,6 +424,11 @@ public struct LocalEngineObservation: Sendable, Equatable {
     /// `port`, and its files and packages are in use all the same. Always
     /// false for a checkout: nothing here replaces a checkout's files.
     public var engineProcessRunning: Bool
+    /// True when the engine root's `Server` is a link to another folder.
+    /// SteerLab never replaces a linked folder: a refresh would reach into
+    /// whatever the link names (a code checkout, say). Such an engine runs
+    /// the code the link points to, and is said to, never brought along.
+    public var serverIsLink: Bool
     /// What gates replacing the engine's files or packages: it answers, or
     /// one of its processes is alive.
     public var engineInUse: Bool { serverAnswering || engineProcessRunning }
@@ -435,7 +440,7 @@ public struct LocalEngineObservation: Sendable, Equatable {
         venvLockStamp: LocalEngineLockStamp? = nil,
         lockFileSHA256: String? = nil, lockFilePath: String? = nil,
         serverAnswering: Bool = false, port: Int = 8080,
-        engineProcessRunning: Bool = false
+        engineProcessRunning: Bool = false, serverIsLink: Bool = false
     ) {
         self.source = source
         self.appRevision = appRevision
@@ -449,6 +454,7 @@ public struct LocalEngineObservation: Sendable, Equatable {
         self.serverAnswering = serverAnswering
         self.port = port
         self.engineProcessRunning = engineProcessRunning
+        self.serverIsLink = serverIsLink
     }
 }
 
@@ -522,10 +528,11 @@ public enum LocalEngineDecisions {
             // person found both. Only a RUNNING engine waits: its files
             // cannot be replaced under it, and stopping it is the person's
             // decision, so that case stays an advisory that says what
-            // happens next. So does a tree with NO stamp: every engine this
-            // app copied carries one (since 0.9.0), so an unstamped tree was
-            // put there by hand, and replacing it is offered, never done
-            // unasked.
+            // happens next. So does a tree with NO stamp: a release of this
+            // app stamps every engine it copies, so an unstamped tree was
+            // put there by hand (or by a build with no revision of its own),
+            // and replacing it is offered, never done unasked. And a tree
+            // whose `Server` is a LINK is never replaced at all.
             guard let appRevision = observation.appRevision else {
                 return .satisfied("managed engine at \(path)")
             }
@@ -542,10 +549,38 @@ public enum LocalEngineDecisions {
                     "managed engine at \(path), stamped \(appRevision) — "
                         + "same revision as this app build")
             }
+            if observation.serverIsLink {
+                // Not a step: a step that can only fail would stop Set Up
+                // and Restart Engine from ever starting this engine, which
+                // started under 0.9.25 with an advisory.
+                return .satisfiedWithAdvisory(
+                    "managed engine at \(path)",
+                    advisory: "engine stamped \(stampRevision), app built \(appRevision) — "
+                        + "this engine's Server folder is a link to another folder, "
+                        + "and SteerLab does not replace a linked folder. The engine "
+                        + "runs the code that folder holds; bringing it to this build "
+                        + "is yours to do there")
+            }
             guard observation.engineInUse else {
                 return .act([
                     .refreshEngine(destination: path, from: stampRevision, to: appRevision)
                 ])
+            }
+            guard observation.serverAnswering else {
+                // Nothing answers, so there is nothing for Restart Engine to
+                // stop: one of the engine's own processes is alive (a model
+                // download it started outlives it, or an engine was started
+                // by hand on another port).
+                return .satisfiedWithAdvisory(
+                    "managed engine at \(path)",
+                    advisory: "engine stamped \(stampRevision), app built \(appRevision) — "
+                        + "a process started from this engine's Python is still "
+                        + "running (a model download it started, or an engine "
+                        + "started by hand), so its files are left as they are. "
+                        + "An engine started now runs the earlier build. Once "
+                        + "that process has ended, Set Up or Restart Engine "
+                        + "brings the engine to this build (installed packages "
+                        + "are kept)")
             }
             return .satisfiedWithAdvisory(
                 "managed engine at \(path)",
@@ -575,6 +610,28 @@ public enum LocalEngineDecisions {
         return engine.stamp?.sourceRevision != appRevision
     }
 
+    /// The engine on this Mac when it is one this app brings along with
+    /// itself: a materialized engine root whose stamp names the build that
+    /// copied it, and whose `Server` is a folder of its own. Nil for a
+    /// checkout, for no engine yet, for a tree with no stamp (offered a
+    /// refresh, never given one unasked), and for a linked `Server` (never
+    /// replaced). What an update may promise about the engine, and whether
+    /// its approval of a package download is worth recording, hang on this.
+    public static func engineThisAppFollows(
+        _ source: CodeResources.LocalEngineSource? = CodeResources.localEngineSource()
+    ) -> CodeResources.EngineRoot? {
+        guard case .engineRoot(let engine)? = source,
+            engine.stamp?.sourceRevision != nil,
+            !isSymbolicLink(engine.serverDirectory)
+        else { return nil }
+        return engine
+    }
+
+    /// Whether `url` itself is a symbolic link (not whether it leads to one).
+    public static func isSymbolicLink(_ url: URL) -> Bool {
+        (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true
+    }
+
     /// Refresh Engine: the materialized engine was copied by a different app
     /// build (after an update, always) or carries no stamp to compare. Nil
     /// for a checkout, a matching stamp, or no tree yet. For a STAMPED tree
@@ -586,7 +643,8 @@ public enum LocalEngineDecisions {
         -> LocalEngineAction?
     {
         guard case .engineRoot(let path, let stampRevision) = observation.source,
-            let appRevision = observation.appRevision, stampRevision != appRevision
+            let appRevision = observation.appRevision, stampRevision != appRevision,
+            !observation.serverIsLink
         else { return nil }
         return .refreshEngine(destination: path, from: stampRevision, to: appRevision)
     }
@@ -686,6 +744,14 @@ public enum LocalEngineDecisions {
         _ observation: LocalEngineObservation, actionName: String, replacing: String
     ) -> String? {
         guard observation.engineInUse else { return nil }
+        guard observation.serverAnswering else {
+            // Nothing answers, so "stop the engine" would name a thing that
+            // cannot be done from the app.
+            return "a process started from this engine's Python is still running (a "
+                + "model download it started, or an engine started by hand), and "
+                + "\(replacing) cannot be replaced under it — wait for it to end, or "
+                + "end it, then choose \(actionName) again"
+        }
         return "stop the local engine first (Stop in the Compute menu), then choose "
             + "\(actionName) again — \(replacing) cannot be replaced while it is running"
     }
@@ -957,9 +1023,16 @@ public protocol LocalEngineEnvironment: Sendable {
     /// Whether a process started from `<serverDirectory>/.venv.nosync`'s
     /// Python is alive (see `LocalEngineObservation.engineProcessRunning`).
     func engineProcessIsRunning(serverDirectory: URL) -> Bool
+    /// Whether `serverDirectory` is a link to another folder (see
+    /// `LocalEngineObservation.serverIsLink`).
+    func serverIsLink(serverDirectory: URL) -> Bool
 }
 
 extension LocalEngineEnvironment {
+
+    public func serverIsLink(serverDirectory: URL) -> Bool {
+        LocalEngineDecisions.isSymbolicLink(serverDirectory)
+    }
 
     /// Assemble the observation. Ordered so nothing expensive runs that a
     /// cheap answer made irrelevant.
@@ -1009,8 +1082,10 @@ extension LocalEngineEnvironment {
 
         // Only the app's own engine is ever replaced, so only it is asked.
         var engineProcess = false
+        var linked = false
         if case .engineRoot(let engine)? = source {
             engineProcess = engineProcessIsRunning(serverDirectory: engine.serverDirectory)
+            linked = serverIsLink(serverDirectory: engine.serverDirectory)
         }
         return LocalEngineObservation(
             source: sourceState, appRevision: appRevision, systemUV: system,
@@ -1018,7 +1093,7 @@ extension LocalEngineEnvironment {
             venvPythonExists: venvExists, venvLockStamp: stamp,
             lockFileSHA256: lockSHA, lockFilePath: lockPath,
             serverAnswering: serverAnswers(port: port), port: port,
-            engineProcessRunning: engineProcess)
+            engineProcessRunning: engineProcess, serverIsLink: linked)
     }
 }
 
@@ -1167,6 +1242,17 @@ public enum LocalEngineFollowOutcome: Sendable, Equatable {
     case updated(codeRefreshed: Bool, packages: Packages)
     /// The copy could not be made; the engine is as it was.
     case failed(String)
+    /// The engine was copied by another build (or cannot say which), and it
+    /// is one this app does not replace unasked. It is as it was.
+    case leftAsItIs(LeftAsItIs)
+
+    public enum LeftAsItIs: Sendable, Equatable {
+        /// No engine stamp: this app did not copy it. Refresh Engine, in
+        /// the setup, replaces it when the person chooses to.
+        case noStamp
+        /// Its `Server` is a link to another folder, which is never replaced.
+        case serverIsLink
+    }
 
     public enum Packages: Sendable, Equatable {
         /// Installed from the lock this build carries.
@@ -1541,9 +1627,20 @@ public final class LocalEngineProvisioner {
     ) async -> LocalEngineFollowOutcome {
         guard work == nil, !isBusy else { return .busy }
         let observation = await observe()
-        guard case .engineRoot(_, let stampRevision) = observation.source,
-            stampRevision != nil
-        else { return .current }
+        guard case .engineRoot(_, let stampRevision) = observation.source else {
+            return .current
+        }
+        guard let stampRevision else {
+            // Not this app's copy: said, and offered in the setup, never
+            // replaced here. A build with no revision of its own has nothing
+            // to compare and so nothing to say.
+            return observation.appRevision == nil ? .current : .leftAsItIs(.noStamp)
+        }
+        if observation.serverIsLink, let appRevision = observation.appRevision,
+            stampRevision != appRevision
+        {
+            return .leftAsItIs(.serverIsLink)
+        }
         let refresh = LocalEngineDecisions.refreshOffer(observation)
         let sync = LocalEngineDecisions.environmentSyncOffer(observation)
         guard refresh != nil || sync != nil else { return .current }
@@ -1721,9 +1818,9 @@ public final class LocalEngineProvisioner {
         {
             throw LocalEngineError.fileOperationFailed(
                 step: step,
-                reason: "\(serverDirectory.path) is a link to another folder, so "
-                    + "SteerLab leaves it as it is. Remove the link, then choose "
-                    + "Set Up to copy this build's engine")
+                reason: "\(serverDirectory.path) is a link to another folder, and "
+                    + "SteerLab does not replace a linked folder. The engine runs "
+                    + "the code that folder holds")
         }
         let count: Int
         do {

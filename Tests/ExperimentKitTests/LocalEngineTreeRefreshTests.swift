@@ -28,9 +28,9 @@ struct LocalEngineTreeRefreshTests {
             LocalEngineDecisions.engineSourceState(stale).actions
                 == [.refreshEngine(destination: "/fixture/Engine", from: "old99999", to: "new12345")])
 
-        // A tree with no stamp was not copied by this app (every copy has
-        // carried one since 0.9.0), so replacing it is offered and never a
-        // step: the button is the only way it happens.
+        // A tree with no stamp was not copied by a release of this app (a
+        // release stamps every copy), so replacing it is offered and never
+        // a step: the button is the only way it happens.
         let unstamped = observation(.engineRoot(path: "/fixture/Engine", stampRevision: nil))
         #expect(
             LocalEngineDecisions.refreshOffer(unstamped)
@@ -66,10 +66,29 @@ struct LocalEngineTreeRefreshTests {
         var silent = observation(.engineRoot(path: "/fixture/Engine", stampRevision: "old99999"))
         silent.engineProcessRunning = true
         #expect(silent.engineInUse)
-        #expect(LocalEngineDecisions.engineSourceState(silent).actions.isEmpty)
+        let waiting = LocalEngineDecisions.engineSourceState(silent)
+        #expect(waiting.actions.isEmpty)
+        // Nothing answers, so nothing here says to stop or restart an
+        // engine: it names the process, and that an engine started now runs
+        // the earlier build.
+        #expect(waiting.advisory?.contains("a process started from this engine's Python") == true)
+        #expect(waiting.advisory?.contains("runs the earlier build") == true)
+        #expect(waiting.advisory?.contains("choose Restart Engine") == false)
+        let refusal = LocalEngineDecisions.refusalWhileEngineAnswers(
+            silent, actionName: "Refresh Engine", replacing: "its files")
+        #expect(refusal?.contains("a process started from this engine's Python") == true)
+        #expect(refusal?.contains("wait for it to end") == true)
+        #expect(refusal?.contains("stop the local engine first") == false)
+        // An engine that answers is still told to stop.
+        var answering = silent
+        answering.serverAnswering = true
         #expect(
             LocalEngineDecisions.refusalWhileEngineAnswers(
-                silent, actionName: "Refresh Engine", replacing: "its files") != nil)
+                answering, actionName: "Refresh Engine", replacing: "its files")?
+                .contains("stop the local engine first") == true)
+        #expect(
+            LocalEngineDecisions.engineSourceState(answering).advisory?
+                .contains("choose Restart Engine") == true)
         #expect(
             LocalEngineDecisions.refusalWhileEngineAnswers(
                 observation(.engineRoot(path: "/fixture/Engine", stampRevision: "old99999")),
@@ -161,6 +180,26 @@ struct LocalEngineTreeRefreshTests {
         // No revision of its own (a dev bundle): it cannot tell, so it is quiet.
         try stamp("old99999")
         #expect(!LocalEngineDecisions.materializedEngineIsFromAnotherBuild(appRevision: nil))
+
+        // What an update may promise about the engine: only one this app
+        // brings along. A stamped engine with a `Server` of its own is; one
+        // with no stamp, or whose `Server` is a link, is not, so the Install
+        // Update sheet says nothing of it and records no approval for it.
+        #expect(LocalEngineDecisions.engineThisAppFollows()?.root.path
+            == engine.standardizedFileURL.path)
+        #expect(UpdateInstallContextReader.managedEngineRoot() != nil)
+        try stamp(nil)
+        #expect(LocalEngineDecisions.engineThisAppFollows() == nil)
+        #expect(UpdateInstallContextReader.managedEngineRoot() == nil)
+        try stamp("old99999")
+        let elsewhere = fm.temporaryDirectory.appending(
+            component: "steerlab-elsewhere-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: elsewhere) }
+        try fm.moveItem(at: engine.appending(component: "Server"), to: elsewhere)
+        try fm.createSymbolicLink(
+            at: engine.appending(component: "Server"), withDestinationURL: elsewhere)
+        #expect(LocalEngineDecisions.engineThisAppFollows() == nil)
+        #expect(UpdateInstallContextReader.managedEngineRoot() == nil)
     }
 
     /// The same first launch also asks whether Reinstall Packages will follow

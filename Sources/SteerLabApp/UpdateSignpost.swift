@@ -160,6 +160,10 @@ final class UpdateSignpostModel {
             return .comparing(
                 checkout: checkout, appRevision: CodeResources.bundleSourceRevision)
         }
+        // "Being brought to this version" is said only of an engine that
+        // will be: one with no stamp, or whose `Server` is a link, is left
+        // as it is, and `followEngine` says so once it has looked.
+        guard LocalEngineDecisions.engineThisAppFollows() != nil else { return .nothing }
         return LocalEngineDecisions.materializedEngineIsFromAnotherBuild()
             || LocalEngineDecisions.materializedEnvironmentLockMoved()
             ? .working : .nothing
