@@ -3648,7 +3648,8 @@ public enum ExperimentTasks {
             throw ExperimentError.refusing(
                 .inertConditions, inertProblem,
                 repair: "steerlab-cli experiment declare-condition "
-                    + "\(manifest.name) <arm> --slots <concept>:<layer>:<alpha>  "
+                    + "\(manifest.name) <arm> --slots <concept>:<layer>:<alpha> "
+                    + "--alpha-units norm|raw  "
                     + "(or change the declared studyType, which is what is "
                     + "inerting the arms you already declared)")
         }
@@ -3659,7 +3660,8 @@ public enum ExperimentTasks {
             throw ExperimentError.refusing(
                 .inertConditions, nothingToMeasure,
                 repair: "steerlab-cli experiment declare-condition "
-                    + "\(manifest.name) <arm> --slots <concept>:<layer>:<alpha>  "
+                    + "\(manifest.name) <arm> --slots <concept>:<layer>:<alpha> "
+                    + "--alpha-units norm|raw  "
                     + "(a concept study with no injection arm runs the "
                     + "implicit baseline alone and measures nothing)")
         }
@@ -3695,7 +3697,8 @@ public enum ExperimentTasks {
             throw ExperimentError.refusing(
                 .inertConditions, "study has no conditions",
                 repair: "steerlab-cli experiment declare-condition "
-                    + "\(manifest.name) <arm> --slots <concept>:<layer>:<alpha>")
+                    + "\(manifest.name) <arm> --slots <concept>:<layer>:<alpha> "
+                    + "--alpha-units norm|raw")
         }
         if !manifest.variantConditions.isEmpty {
             return try await runVariantComparison(

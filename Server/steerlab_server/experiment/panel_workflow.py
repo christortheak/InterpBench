@@ -445,6 +445,9 @@ def run_multi_agent_study(name, manifest, model, root, model_provider=None,
                 multi_agent.run_scenario(
                     model, scenario, run_dir=sub, condition_name=cond,
                     probe_measurements=manifest.raw.get('probeMeasurements'), probe_root=root,
+                    # A seat's agent file, vectors, and adapter resolve under
+                    # the root this run was handed.
+                    root=root,
                     strip_interventions=strip, scenario_hash=shash,
                     model_provider=model_provider,
                     default_revision=manifest.model_revision,

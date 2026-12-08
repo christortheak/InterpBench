@@ -728,7 +728,8 @@ MAC_AUTHORITY_VERBS: dict = {
                       "[--judge-pin <judge-name>=<revision>[:<dtype>]]",
         "declare-condition": "steerlab-cli experiment declare-condition "
                              "<name> <condition> --slots "
-                             "<concept>:<layer>:<alpha>",
+                             "<concept>:<layer>:<alpha> "
+                             "--alpha-units norm|raw",
         "set-instruments": "steerlab-cli experiment set-instruments <name> "
                            "<instrument>[,…]",
         # The two sampling/exclusion writers are Mac VERBS; their FIELDS are

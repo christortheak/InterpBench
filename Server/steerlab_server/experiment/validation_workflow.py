@@ -671,7 +671,7 @@ def _battery_results(manifest: manifest_module.Manifest, model, root, _log) -> l
         # never "condition", which belongs to the enclosing row.
         label = freeze_policy.without_policy_label(condition)
         try:
-            injections = model_variant.variant_injections(policy_free)
+            injections = model_variant.variant_injections(policy_free, root=root)
             adapter = model_variant.apply_adapter(model, policy_free, root=root)
         except (OSError, KeyError, ValueError, RuntimeError) as exc:
             _log(f"battery: {label} skipped: {exc}")
@@ -716,7 +716,7 @@ def _battery_results(manifest: manifest_module.Manifest, model, root, _log) -> l
                 policy_row = {"condition": vc.name, "batteryHash": digest,
                               "notApplicable": reason}
             else:
-                injections = model_variant.variant_injections(variant)
+                injections = model_variant.variant_injections(variant, root=root)
                 adapter = model_variant.apply_adapter(model, variant, root=root)
         except (OSError, KeyError, ValueError, RuntimeError) as exc:
             _log(f"battery: variant '{vc.name}' skipped: {exc}")

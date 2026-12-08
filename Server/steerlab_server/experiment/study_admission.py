@@ -152,10 +152,8 @@ def declare_an_arm_repair(name: str) -> str:
     repair for a concept study that declares none, at run start and at the
     engine's submission preflight."""
     return vocabulary.authoring(
-        (f"experiment declare-condition {name} <arm> --slots "
-         "<concept>:<layer>:<alpha>",
-         f"experiment declare-condition {name} <arm> --slots "
-         "<concept>:<layer>:<alpha> --alpha-units norm|raw"))
+        f"experiment declare-condition {name} <arm> --slots "
+        "<concept>:<layer>:<alpha> --alpha-units norm|raw")
 
 
 def inert_arms_repair(name: str) -> str:

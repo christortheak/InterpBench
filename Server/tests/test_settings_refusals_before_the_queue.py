@@ -429,7 +429,8 @@ def test_a_concept_study_with_no_arm_is_refused_at_submission(
 
 DECLARE_AN_ARM = (
     "on your authoring client: steerlab-cli experiment declare-condition "
-    "{name} <arm> --slots <concept>:<layer>:<alpha>  (Mac command line), or "
+    "{name} <arm> --slots <concept>:<layer>:<alpha> --alpha-units norm|raw  "
+    "(Mac command line), or "
     "steerlab experiment declare-condition {name} <arm> --slots "
     "<concept>:<layer>:<alpha> --alpha-units norm|raw  (cross-platform "
     "client)")

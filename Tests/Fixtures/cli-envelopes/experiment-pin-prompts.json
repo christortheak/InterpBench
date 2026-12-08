@@ -7,7 +7,7 @@
 
     ],
     "requiresHuman" : false,
-    "verb" : "experiment declare-condition demo <condition> --slots <concept>:<layer>:<alpha>"
+    "verb" : "experiment declare-condition demo <condition> --slots <concept>:<layer>:<alpha> --alpha-units norm|raw"
   },
   "observedAt" : "1970-01-01T00:16:40Z",
   "result" : {

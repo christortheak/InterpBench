@@ -470,7 +470,7 @@ layers, and model families, where a raw α would not. Declare an arm and you hav
 two conditions — the implicit baseline and one steered condition:
 
 ```bash
-steerlab-cli experiment declare-condition demo formality-mid --slots formality:18:0.3
+steerlab-cli experiment declare-condition demo formality-mid --slots formality:18:0.3 --alpha-units norm
 ```
 
 The intuition to build, in the app's Steering tab or across a sweep, is the
@@ -550,7 +550,7 @@ steerlab-cli experiment set-instrument-scope <name> label,json
 steerlab-cli experiment set-exclusions <name> unparseableEndpoint
 steerlab-cli experiment set-sweep-grid <name> --layer-fractions 0.5,0.7,0.85
 steerlab-cli experiment set-sweep-selection <name> --objective judgeScore
-steerlab-cli experiment declare-condition <name> <arm> --slots <concept>:<layer>:<alpha>
+steerlab-cli experiment declare-condition <name> <arm> --slots <concept>:<layer>:<alpha> --alpha-units norm
 
 steerlab-cli experiment extract  <name>                   # derive vectors
 steerlab-cli experiment validate <name>                   # held-out probe + cosines

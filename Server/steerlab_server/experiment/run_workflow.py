@@ -900,7 +900,7 @@ def _run_capability_battery(model, name, manifest, bundles, conditions, root,
                             vc.name,
                             freeze_policy.BATTERY_REASON_INTERVENTION_POLICY))
                         continue
-                    injections = model_variant.variant_injections(variant)
+                    injections = model_variant.variant_injections(variant, root=root)
                     adapter = model_variant.apply_adapter(model, variant, root=root)
                 except (OSError, KeyError, ValueError, RuntimeError) as exc:
                     _log(f"battery: variant '{vc.name}' skipped: {exc}")

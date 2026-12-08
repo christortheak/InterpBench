@@ -188,6 +188,17 @@ if (scenario.include_own_reasoning
                    and ast.dump(n.func) == ast.dump(ast.parse('paths.resolve_artifact', mode='eval').body))
     assert ast.dump(resolve.args[-1]) == ast.dump(ast.parse('root', mode='eval').body)
     resolve.args.pop()
+    # The seat's vectors resolve under the same root as its agent file
+    # (approved by the maintainer 2026-12-08): `root=root`, and nothing else,
+    # is added to the call that builds the seat's injections. Without it a
+    # seat's vectors were read from the process default, which is another
+    # directory when a submission names a target root. Behaviour in
+    # Server/tests/test_agent_vectors_follow_the_run_root.py.
+    cells = [n for n in ast.walk(settings) if isinstance(n, ast.Call)
+             and ast.dump(n.func) == ast.dump(ast.parse('model_variant.variant_injections', mode='eval').body)]
+    assert len(cells) == 1
+    assert ast.dump(cells[0].keywords[0]) == ast.dump(ast.parse('f(root=root)', mode='eval').body.keywords[0])
+    cells[0].keywords.pop(0)
 
     loop = next(n for n in top['_transcript'].body if isinstance(n, ast.For))
     at = _take(loop.body, '''lines += [f"## Turn {r.get('turnIndex', index + 1)}: {title} — {speaker}",

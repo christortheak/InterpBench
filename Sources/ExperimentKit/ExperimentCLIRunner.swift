@@ -4164,7 +4164,8 @@ public struct ExperimentCLIRunner: Sendable {
                 advisories: promptAdvisories,
                 nextAction: .init(
                     verb: "experiment declare-condition \(pinned.name) "
-                        + "<condition> --slots <concept>:<layer>:<alpha>"))
+                        + "<condition> --slots <concept>:<layer>:<alpha> "
+                        + "--alpha-units norm|raw"))
 
         case "pin-rubric":
             // The judging instrument: a versioned rubric FILE under

@@ -423,7 +423,8 @@ public enum RefusalSiteRegistry {
                 + "latentArmsNotExecutableProblem / "
                 + "jlensReadoutNotExecutableProblem",
             repairAction: "steerlab-cli experiment declare-condition <name> "
-                + "<arm> --slots <concept>:<layer>:<alpha>"),
+                + "<arm> --slots <concept>:<layer>:<alpha> "
+                + "--alpha-units norm|raw"),
         .init(
             gate: .responseFormat,
             verbs: ["experiment run"],

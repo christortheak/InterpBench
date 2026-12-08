@@ -144,6 +144,31 @@ migration that rewrites frozen bytes.
       checked here: that cell comes from the vectors the sweep ran on.
   - Not covered, and still moved to the nearest layer: steering in the Mac
     app's Playground, which copies a saved agent's layer into its own slot.
+- **An agent's vectors are read from the workspace the run names.** A run
+  submitted with a target root (`steerlab run … --target-root`,
+  `steerlab runner submit --target-root`, or the engine's
+  `bundle execute --target`) works in that folder, while the engine process
+  keeps a root of its own. On the Python engine, five places built an
+  agent's steering from the engine's root instead of the run's: the measured
+  generations of an agent arm, the capability battery inside a run, the
+  validation battery, its reading of a policy agent without its policy, and
+  a panel seat cast with an agent. A panel run also looked for the seat's
+  agent file and adapter under the engine's root. With no file at the same
+  path there, a study's agent arm was recorded as an error and the run
+  finished without it. With a file there, the agent was steered by that
+  file, and nothing on the record said so. All of these now read the run's
+  own workspace. A run submitted without a target root is unchanged, and
+  the Mac app never names one. Playground chat with a saved agent and a
+  panel played outside a study have no run root and still use the engine's.
+- **The Mac's "declare an arm" repairs name the α unit.**
+  `steerlab-cli experiment declare-condition … --slots` requires
+  `--alpha-units norm|raw`, and the commands SteerLab printed for it left
+  that out, so a command typed as printed was refused as malformed. The
+  repairs for a study with no measured arm, the validation message for
+  one, the next step after `pin-prompts`, and the Python client's pointer
+  to the Mac verb now include it, and so do the examples in the study guide
+  and the onboarding guide. The study guide called `norm` the default;
+  there is no default.
 
 ## [0.9.25] — 2026-12-07
 

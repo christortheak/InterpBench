@@ -845,16 +845,16 @@ instrument — and cite both the run and the recoding study.
 
 ### 5.1 The control matrix
 
-Declare each arm explicitly; `--alpha-units norm` (the default) is what makes α
-comparable across concepts.
+Declare each arm explicitly. An arm that steers names its α unit, and there is
+no default: `--alpha-units norm` is what makes α comparable across concepts.
 
 ```bash
 steerlab-cli experiment declare-condition formality-pilot baseline --baseline
-steerlab-cli experiment declare-condition formality-pilot formality-lo  --slots formality:18:0.25
-steerlab-cli experiment declare-condition formality-pilot formality-hi  --slots formality:18:0.45
-steerlab-cli experiment declare-condition formality-pilot formality-neg --slots formality:18:-0.35
+steerlab-cli experiment declare-condition formality-pilot formality-lo  --slots formality:18:0.25 --alpha-units norm
+steerlab-cli experiment declare-condition formality-pilot formality-hi  --slots formality:18:0.45 --alpha-units norm
+steerlab-cli experiment declare-condition formality-pilot formality-neg --slots formality:18:-0.35 --alpha-units norm
 steerlab-cli experiment declare-condition formality-pilot formality-rand \
-    --slots formality:18:0.35 --control randomMatchedNorm
+    --slots formality:18:0.35 --alpha-units norm --control randomMatchedNorm
 ```
 
 | Arm | What it rules out |

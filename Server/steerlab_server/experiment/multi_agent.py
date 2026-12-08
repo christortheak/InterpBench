@@ -1716,7 +1716,7 @@ def _runtime_settings(agent: Agent, strip_interventions: bool,
         persona, cast, frame_key="cast")
     qwen_thinking = variant.qwen_thinking_enabled if variant else False
     injections = ([] if strip_interventions or not variant
-                  else model_variant.variant_injections(variant, **({'allow_policies': True} if variant.intervention_policies else {})))
+                  else model_variant.variant_injections(variant, root=root, **({'allow_policies': True} if variant.intervention_policies else {})))
     return (variant, model_id, prompt_mode, system, qwen_thinking, injections,
             warnings, system_composition)
 
@@ -1729,8 +1729,14 @@ def run_scenario(model, scenario: Scenario, *, run_dir: str,
                  experiment_hash: str = "", checkpoint=None,
                  artifact_problems: list | None = None, probe_measurements=None, probe_root=None,
                  reasoning_effort: str | None = None,
-                 reasoning_max_tokens: int | None = None) -> str:
+                 reasoning_max_tokens: int | None = None,
+                 root: str | None = None) -> str:
     """Play the scenario on the loaded ``model``; write artifacts to ``run_dir``.
+
+    ``root`` is the workspace a seat's agent file, its vectors, and its
+    adapter resolve under. Absent, they resolve against the process default,
+    as before; a study run that was handed a root passes it, or a seat reads
+    another workspace's files when a submission names a target root.
 
     ``temperature`` overrides the scenario's own value — a STUDY manifest owns
     the measured-run sampling policy, and the scenario's temperature is the
@@ -1841,7 +1847,7 @@ def run_scenario(model, scenario: Scenario, *, run_dir: str,
                                 repair=agent_identity.SEAT_AGENT_REPAIR)
         (variant, model_id, prompt_mode, system, _variant_thinking, injections,
          turn_warnings, system_composition) = \
-            _runtime_settings(speaker, strip_interventions)
+            _runtime_settings(speaker, strip_interventions, root=root)
         # Whether and how hard this seat thinks is its occupant's; the budget
         # is the study's (``seat_reasoning``). Its temperature is the study's
         # unless the panel's design declares one for the seat.
@@ -1879,7 +1885,7 @@ def run_scenario(model, scenario: Scenario, *, run_dir: str,
                 raise ScenarioError(
                     f"turn '{turn.title}' requested '{target_model_id}' but provider returned "
                     f"'{active_model.model_id}'")
-            adapter = model_variant.apply_adapter(active_model, variant) \
+            adapter = model_variant.apply_adapter(active_model, variant, root=root) \
                 if variant and not strip_interventions else None
             # Per-TURN seed (see module docstring): reuses the standard path's
             # derivation with the turn id as the record id and the replicate

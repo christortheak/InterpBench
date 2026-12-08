@@ -644,7 +644,10 @@ def effective_variant_condition(vc, manifest, model, root, *,
     prompt_mode = variant.prompt_mode
     return EffectiveCondition(
         name=vc.name,
-        injections=model_variant.variant_injections(variant, **({'allow_policies': True} if variant.intervention_policies else {})),
+        # The run's root, as every other artifact of this arm resolves:
+        # without it the vectors were read from the process default, which
+        # is another directory when a submission names a target root.
+        injections=model_variant.variant_injections(variant, root=root, **({'allow_policies': True} if variant.intervention_policies else {})),
         intervention_state=_variant_intervention_state(vc, variant),
         prompt_mode=prompt_mode,
         system_prompt=system_prompt_mod.compose(
