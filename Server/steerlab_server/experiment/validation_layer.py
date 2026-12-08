@@ -144,7 +144,9 @@ def range_refusal(declared_layer, layer_count: int) -> str | None:
 
     ``resolve`` clamps, which is right for the LEGACY paths — a condition
     layer inherited from a study built for a deeper model, or the mid-network
-    fallback, should bend rather than break. It is wrong for an explicit
+    fallback, should bend rather than break. (That is the layer validation
+    READS. A run that STEERS at such a condition layer refuses, see
+    ``steering_layers``.) It is wrong for an explicit
     ``validationLayer: 100`` on a 62-layer model: that is a scientific
     declaration the researcher wrote down, and silently reading layer 61
     instead answers a different question without saying so.

@@ -43,18 +43,19 @@ migration that rewrites frozen bytes.
     and Reinstall Packages refuse on the same test; before, they asked only
     whether it answered. When nothing answers and such a process is still
     alive (a model download the engine started can outlive it), there is
-    nothing for Restart Engine to stop: the setup says a process is still
-    running, an engine started then runs the earlier version, and the
-    engine is brought to the new one once that process has ended.
+    nothing for Restart Engine to stop: the setup and the notice after the
+    update say a process is still running, an engine started then runs the
+    earlier version, and the engine is brought to the new one once that
+    process has ended.
   - **Only an engine SteerLab copied is replaced on its own.** A release
     stamps every engine it copies. An engine folder with no stamp keeps its
     advisory and the Refresh Engine button, as before; the Install Update
     sheet does not promise to update it, no package download is approved
     for it, and the notice after the update says it was left as it is. An
     engine folder whose `Server` is a link to another folder is never
-    replaced, and Refresh Engine is not offered for it: it starts as it did
-    before, running the code the link points to, and the setup and the
-    notice say so.
+    replaced, stamped or not, and Refresh Engine is not offered for it: it
+    starts as it did before, running the code the link points to, and the
+    setup and the notice say so.
   - **The same refresh is a step of Set Up.** An engine that another build
     copied, and that is not running, is refreshed as the first step of the
     setup's plan. It was an advisory and a button. Refresh Engine is still
@@ -96,10 +97,16 @@ migration that rewrites frozen bytes.
     command with a crash. On a 12-layer vector, layer 12 with a band of 3
     steered layers 10 and 11 on the Python engine and layer 11 alone on the
     Mac. Both now refuse with one sentence, which names the condition, the
-    concept, the layer, and the layers the vector has. No command writes
-    such a slot (a sweep's winning cell and a condition captured from the
-    Playground are both inside the vector), so this is reached by a manifest
-    edited by hand. An ablating slot covers every layer and is not affected.
+    concept, the layer, and the layers the vector has. An ablating slot
+    covers every layer and is not affected.
+  - **When the refusal comes.** It comes when the run reaches that agent or
+    that condition, so conditions before it in the run have already been
+    measured. Nothing earlier catches it yet: `experiment declare-condition`
+    on either client writes the layer it is given, and neither validating
+    nor freezing compares a slot's layer with the vector. A sweep's winning
+    cell is always inside the vector. A run that was started before this
+    change with such a slot, and is continued after it, now stops at that
+    condition instead of finishing it at the moved layer.
   - Not covered, and still moved to the nearest layer: the Mac app's
     Playground, which copies a saved agent's layer into its own slot.
 

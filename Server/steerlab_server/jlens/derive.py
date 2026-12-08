@@ -21,10 +21,10 @@ is therefore a CPU job schedulable anywhere, never a GPU one.
 **Fails closed.** If the lens's source layers plus the proven identity target
 do not cover the full runtime depth, nothing is written. The consumer-side
 guards that would make a partial artifact safe do not all exist:
-``variant_injections`` silently SKIPS a zero-norm row, and the paths that
-steer without an agent still move an out-of-range layer to the nearest one
-(an agent's own out-of-range layer refuses since 2026-12-08, see
-``experiment.steering_layers``). So a partial artifact can yield a run that
+``variant_injections`` silently SKIPS a zero-norm row. (A layer the vector
+does not have is no longer part of this: an agent's layer and a study
+condition's slot both refuse there since 2026-12-08, see
+``experiment.steering_layers``.) So a partial artifact can yield a run that
 completes, reports as steered, and produces a null indistinguishable from a
 real no-effect result (plan §6.1).
 """

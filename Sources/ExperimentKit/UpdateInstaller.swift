@@ -1696,6 +1696,9 @@ public enum UpdateEngineFollow: Sendable, Equatable {
     /// The engine is running the earlier version, and is brought to this one
     /// when it next starts.
     case waitingForStop
+    /// No engine answers, and a process started from the engine's Python is
+    /// still alive. The engine is brought to this version once it has ended.
+    case waitingForProcess
     /// The copy could not be made.
     case failed(String)
     /// The engine is one this app does not replace unasked, and is as it was.
@@ -1709,6 +1712,7 @@ public enum UpdateEngineFollow: Sendable, Equatable {
         case .current, .busy, .updated(codeRefreshed: false, packages: .matching):
             self = .nothing
         case .waitingForStop: self = .waitingForStop
+        case .waitingForProcess: self = .waitingForProcess
         case .updated(let codeRefreshed, let packages):
             self = .updated(codeRefreshed: codeRefreshed, packages: packages)
         case .failed(let reason): self = .failed(reason)
@@ -1843,13 +1847,24 @@ public enum UpdateAfterInstall {
                 + "packages are kept. If this version pins different packages, the "
                 + "setup then offers Reinstall Packages, and nothing is downloaded "
                 + "until you confirm it."
+        case .waitingForProcess:
+            return "The Python engine on this Mac was not brought to this version yet: "
+                + "no engine is answering, and a process started from its Python is "
+                + "still running (a model download it started, or an engine started "
+                + "by hand), so its files were left as they are. Once that process "
+                + "has ended, open the engine setup and choose Set Up: the engine is "
+                + "brought to this version as it starts, and its installed packages "
+                + "are kept. If this version pins different packages, the setup then "
+                + "offers Reinstall Packages, and nothing is downloaded until you "
+                + "confirm it."
         case .failed(let reason):
             return "The Python engine on this Mac could not be brought to this version "
                 + "(\(reason)). Open the engine setup and choose Refresh Engine."
         case .leftAsItIs(.noStamp):
             return "The Python engine on this Mac was not brought to this version: its "
-                + "folder carries no engine stamp, so SteerLab did not copy it and "
-                + "cannot tell which version it holds. To replace it with this "
+                + "folder carries no engine stamp that names a version, so SteerLab "
+                + "cannot tell which version it holds or that it copied it. To "
+                + "replace it with this "
                 + "version's engine, open the engine setup and choose Refresh Engine. "
                 + "Its installed packages are kept."
         case .leftAsItIs(.serverIsLink):
@@ -1910,8 +1925,8 @@ public enum UpdateAfterInstall {
         }
         let offersEngineSetup: Bool
         switch engine {
-        case .waitingForStop, .failed, .updated(_, .offered), .updated(_, .failed),
-            .leftAsItIs(.noStamp):
+        case .waitingForStop, .waitingForProcess, .failed, .updated(_, .offered),
+            .updated(_, .failed), .leftAsItIs(.noStamp):
             offersEngineSetup = true
         // With a checkout, the line gives git commands; a button to the
         // setup's Refresh Engine would contradict it.

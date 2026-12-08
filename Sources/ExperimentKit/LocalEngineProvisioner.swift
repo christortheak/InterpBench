@@ -536,11 +536,29 @@ public enum LocalEngineDecisions {
             guard let appRevision = observation.appRevision else {
                 return .satisfied("managed engine at \(path)")
             }
+            if observation.serverIsLink, stampRevision != appRevision {
+                // Before the stamp is read: Refresh Engine is never offered
+                // for a linked `Server`, so the line for a tree with no
+                // stamp, which sends the person to that button, would send
+                // them to one that is not there.
+                // Not a step: a step that can only fail would stop Set Up
+                // and Restart Engine from ever starting this engine, which
+                // started under 0.9.25 with an advisory.
+                let held = stampRevision.map { "engine stamped \($0)" }
+                    ?? "this engine carries no engine stamp that names a revision"
+                return .satisfiedWithAdvisory(
+                    "managed engine at \(path)",
+                    advisory: "\(held), app built \(appRevision) — "
+                        + "this engine's Server folder is a link to another folder, "
+                        + "and SteerLab does not replace a linked folder. The engine "
+                        + "runs the code that folder holds; bringing it to this build "
+                        + "is yours to do there")
+            }
             guard let stampRevision else {
                 return .satisfiedWithAdvisory(
                     "managed engine at \(path)",
-                    advisory: "this tree carries no engine stamp, so its "
-                        + "revision cannot be compared with the app's "
+                    advisory: "this tree carries no engine stamp that names a "
+                        + "revision, so it cannot be compared with the app's "
                         + "(\(appRevision)) — choose Refresh Engine to make "
                         + "the two knowable (installed packages are kept)")
             }
@@ -548,18 +566,6 @@ public enum LocalEngineDecisions {
                 return .satisfied(
                     "managed engine at \(path), stamped \(appRevision) — "
                         + "same revision as this app build")
-            }
-            if observation.serverIsLink {
-                // Not a step: a step that can only fail would stop Set Up
-                // and Restart Engine from ever starting this engine, which
-                // started under 0.9.25 with an advisory.
-                return .satisfiedWithAdvisory(
-                    "managed engine at \(path)",
-                    advisory: "engine stamped \(stampRevision), app built \(appRevision) — "
-                        + "this engine's Server folder is a link to another folder, "
-                        + "and SteerLab does not replace a linked folder. The engine "
-                        + "runs the code that folder holds; bringing it to this build "
-                        + "is yours to do there")
             }
             guard observation.engineInUse else {
                 return .act([
@@ -1234,6 +1240,12 @@ public enum LocalEngineFollowOutcome: Sendable, Equatable {
     /// The engine is answering, and its files and packages cannot be replaced
     /// under it. The plan brings it to this build when it next starts.
     case waitingForStop
+    /// Nothing answers, and a process started from the engine's Python is
+    /// alive (a model download it started, or an engine started by hand on
+    /// another port). Its files are left as they are, and there is no engine
+    /// for Restart Engine to stop: the plan brings it to this build once
+    /// that process has ended.
+    case waitingForProcess
     /// Setup or an offered action was running, which looks after the engine
     /// itself.
     case busy
@@ -1247,8 +1259,10 @@ public enum LocalEngineFollowOutcome: Sendable, Equatable {
     case leftAsItIs(LeftAsItIs)
 
     public enum LeftAsItIs: Sendable, Equatable {
-        /// No engine stamp: this app did not copy it. Refresh Engine, in
-        /// the setup, replaces it when the person chooses to.
+        /// No engine stamp that names a revision (none, one that cannot be
+        /// read, or one with no revision in it), so nothing says this app
+        /// copied it. Refresh Engine, in the setup, replaces it when the
+        /// person chooses to.
         case noStamp
         /// Its `Server` is a link to another folder, which is never replaced.
         case serverIsLink
@@ -1630,21 +1644,28 @@ public final class LocalEngineProvisioner {
         guard case .engineRoot(_, let stampRevision) = observation.source else {
             return .current
         }
-        guard let stampRevision else {
-            // Not this app's copy: said, and offered in the setup, never
-            // replaced here. A build with no revision of its own has nothing
-            // to compare and so nothing to say.
-            return observation.appRevision == nil ? .current : .leftAsItIs(.noStamp)
-        }
+        // The link before the stamp, as in `engineSourceState`: a linked
+        // `Server` with no stamp has no Refresh Engine to be sent to.
         if observation.serverIsLink, let appRevision = observation.appRevision,
             stampRevision != appRevision
         {
             return .leftAsItIs(.serverIsLink)
         }
+        guard stampRevision != nil else {
+            // Not this app's copy: said, and offered in the setup, never
+            // replaced here. A build with no revision of its own has nothing
+            // to compare and so nothing to say.
+            return observation.appRevision == nil ? .current : .leftAsItIs(.noStamp)
+        }
         let refresh = LocalEngineDecisions.refreshOffer(observation)
         let sync = LocalEngineDecisions.environmentSyncOffer(observation)
         guard refresh != nil || sync != nil else { return .current }
-        if observation.engineInUse { return .waitingForStop }
+        if observation.engineInUse {
+            // Two different things to tell the person: an engine that
+            // answers is stopped with Restart Engine, and a lone process is
+            // not an engine that button can stop.
+            return observation.serverAnswering ? .waitingForStop : .waitingForProcess
+        }
         var refreshed = false
         if refresh != nil {
             guard await refreshEngine(host: host) else {

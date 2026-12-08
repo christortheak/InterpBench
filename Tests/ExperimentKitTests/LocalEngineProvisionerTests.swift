@@ -1402,7 +1402,8 @@ private final class RecordingShell: ClusterShellRunner, @unchecked Sendable {
     }
 
     /// So is one that does not answer but whose process is alive: an engine
-    /// still loading, or stalled, is using its files and packages too.
+    /// still loading, or stalled, is using its files and packages too. It is
+    /// its own outcome, because nothing answers for Restart Engine to stop.
     @MainActor
     @Test func anEngineThatIsAliveButSilentIsLeftAsItIs() async throws {
         let stage = try Stage()
@@ -1415,9 +1416,43 @@ private final class RecordingShell: ClusterShellRunner, @unchecked Sendable {
         let outcome = await withPayload(stage) {
             await provisioner.followApp(packagesApproved: true)
         }
-        #expect(outcome == .waitingForStop)
+        #expect(outcome == .waitingForProcess)
         #expect(stage.engineCode == "old")
         #expect(shell.commands.isEmpty)
+    }
+
+    /// A linked `Server` with NO stamp is said to be a link, on both the
+    /// notice and the setup: Refresh Engine is not offered for a link, so
+    /// the line for a tree with no stamp would name a button that is absent.
+    @MainActor
+    @Test func anUnstampedEngineWhoseServerIsALinkIsSaidToBeALink() async throws {
+        let stage = try Stage(stampedBy: nil)
+        defer { stage.remove() }
+        let fm = FileManager.default
+        let elsewhere = stage.root.appending(component: "Elsewhere")
+        try fm.moveItem(at: stage.server, to: elsewhere)
+        try fm.createSymbolicLink(at: stage.server, withDestinationURL: elsewhere)
+        let shell = RecordingShell()
+        let provisioner = LocalEngineProvisioner(
+            environment: stage.environment(), shell: shell,
+            downloader: SubstitutedArtifactDownloader())
+        let outcome = await withPayload(stage) {
+            await provisioner.followApp(packagesApproved: true)
+        }
+        #expect(outcome == .leftAsItIs(.serverIsLink))
+        #expect(shell.commands.isEmpty)
+        let observed = await withPayload(stage) { await stage.environment().observe(port: 8080) }
+        #expect(observed.serverIsLink)
+        guard case .engineRoot(_, nil) = observed.source else {
+            Issue.record("the stage is not an unstamped engine: \(observed.source)")
+            return
+        }
+        let state = LocalEngineDecisions.engineSourceState(observed)
+        #expect(state.actions.isEmpty)
+        #expect(state.advisory?.contains("is a link to another folder") == true)
+        #expect(state.advisory?.contains("carries no engine stamp") == true)
+        #expect(state.advisory?.contains("Refresh Engine") == false)
+        #expect(LocalEngineDecisions.refreshOffer(observed) == nil)
     }
 
     /// The new build pins different packages, and no download was approved:

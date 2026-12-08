@@ -1413,6 +1413,17 @@ struct UpdateInstallerTests {
         #expect(running.0.contains("Restart Engine"))
         #expect(running.1)
 
+        // Nothing answers and a process is alive: there is no engine for
+        // Restart Engine to stop, so the line does not send the person there.
+        let lingering = try line(.waitingForProcess)
+        #expect(lingering.0.contains("no engine is answering"))
+        #expect(lingering.0.contains("a process started from its Python is still running"))
+        #expect(lingering.0.contains("Once that process has ended"))
+        #expect(!lingering.0.contains("Restart Engine"))
+        #expect(!lingering.0.contains("is running, and it still runs"))
+        #expect(lingering.0.contains("nothing is downloaded until you confirm it"))
+        #expect(lingering.1)
+
         let failed = try line(.failed("the disk is full"))
         #expect(failed.0.contains("could not be brought to this version (the disk is full)"))
         #expect(failed.1)
@@ -1422,7 +1433,8 @@ struct UpdateInstallerTests {
         // in its setup; a linked `Server` has nothing there to choose.
         let unstamped = try line(.leftAsItIs(.noStamp))
         #expect(unstamped.0.contains("was not brought to this version"))
-        #expect(unstamped.0.contains("carries no engine stamp"))
+        #expect(unstamped.0.contains("carries no engine stamp that names a version"))
+        #expect(!unstamped.0.contains("did not copy it"))
         #expect(unstamped.0.contains("choose Refresh Engine"))
         #expect(unstamped.1)
         let linked = try line(.leftAsItIs(.serverIsLink))
@@ -1513,6 +1525,7 @@ struct UpdateInstallerTests {
         #expect(UpdateEngineFollow(.busy) == .nothing)
         #expect(UpdateEngineFollow(.updated(codeRefreshed: false, packages: .matching)) == .nothing)
         #expect(UpdateEngineFollow(.waitingForStop) == .waitingForStop)
+        #expect(UpdateEngineFollow(.waitingForProcess) == .waitingForProcess)
         #expect(UpdateEngineFollow(.failed("x")) == .failed("x"))
         #expect(UpdateEngineFollow(.leftAsItIs(.noStamp)) == .leftAsItIs(.noStamp))
         #expect(UpdateEngineFollow(.leftAsItIs(.serverIsLink)) == .leftAsItIs(.serverIsLink))
