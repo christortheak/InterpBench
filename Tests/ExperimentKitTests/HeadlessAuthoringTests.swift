@@ -504,6 +504,76 @@ import Testing
         }
     }
 
+    // MARK: - A printed "declare an arm" command can be typed as printed
+
+    /// The command with its placeholders filled in, as arguments to the
+    /// `experiment` family: nil when the text holds no such command.
+    static func typed(_ printed: String, study: String) -> [String]? {
+        guard let start = printed.range(of: "declare-condition ") else { return nil }
+        var command = String(printed[start.lowerBound...])
+        // The command ends at the closing quote of a sentence that quotes
+        // it, or at the two spaces before a parenthesis that follows it.
+        for end in ["'", "  ("] {
+            if let cut = command.range(of: end) {
+                command = String(command[..<cut.lowerBound])
+            }
+        }
+        return
+            command
+            .replacingOccurrences(of: "<name>", with: study)
+            .replacingOccurrences(of: "<arm>", with: "arm")
+            .replacingOccurrences(of: "<condition>", with: "arm")
+            .replacingOccurrences(of: "<concept>:<layer>:<alpha>", with: "french:17:0.4")
+            .replacingOccurrences(of: "norm|raw", with: "norm")
+            .split(separator: " ").map(String.init)
+    }
+
+    /// `declare-condition --slots` requires `--alpha-units`. Every command
+    /// SteerLab prints for declaring an arm left it out (until 2026-12-08),
+    /// so the command typed as printed was refused as malformed. Each one is
+    /// run here as printed, and declares the arm.
+    @Test func everyPrintedDeclareAnArmCommandIsAccepted() async throws {
+        try await withTempRoot { root in
+            #expect(await invoke(["create", "study", "--model", Self.model]).exitCode == 0)
+            #expect(await invoke(["attach", "study", "french"]).exitCode == 0)
+            let bare = try ExperimentStore.load(name: "study")
+
+            // 1. The gate registry's repair for a study that measures nothing.
+            let site = try #require(
+                RefusalSiteRegistry.sites.first { $0.gate == .inertConditions })
+            // 2. Verify's sentence for a concept study with no arm.
+            let sentence = try #require(ExperimentStore.noMeasuredConditionsProblem(bare))
+            // 3. The next step named after the task prompts are pinned.
+            //    (The run's own refusal is in DeclareAnArmRunRepairTests:
+            //    it is raised after the run has set up the GPU runtime.)
+            try write(
+                Self.taskPrompts,
+                to: root.appending(components: "prompts", "cases", "items.jsonl"))
+            let pinned = await invoke(
+                ["pin-prompts", "study", "prompts/cases/items.jsonl"])
+            let next = try #require(pinned.envelope.nextAction?.verb)
+
+            for (label, printed) in [
+                ("registry", site.repairAction), ("verify", sentence),
+                ("pin-prompts", next),
+            ] {
+                #expect(
+                    printed.contains(
+                        "--slots <concept>:<layer>:<alpha> --alpha-units norm|raw"),
+                    "\(label): \(printed)")
+                let arguments = try #require(Self.typed(printed, study: "study"), "\(label)")
+                let declared = await invoke(arguments)
+                #expect(
+                    declared.envelope.exitCode == 0,
+                    "\(label): \(arguments) -> \(declared.envelope)")
+                let authored = try ExperimentStore.load(name: "study")
+                #expect(authored.conditions.contains { $0.name == "arm" }, "\(label)")
+                // Start the next one from a study with no arm again.
+                try ExperimentStore.save(bare, mayClearArms: true)
+            }
+        }
+    }
+
     // MARK: - The refusals that named GUI-only remedies
 
     /// Each of these messages was a dead end for a headless caller. The

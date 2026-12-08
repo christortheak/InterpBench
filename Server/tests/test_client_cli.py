@@ -1323,3 +1323,11 @@ def test_runner_serve_is_not_refused_on_this_platform(monkeypatch):
     for platform in ("darwin", "linux"):
         monkeypatch.setattr(client_cli.sys, "platform", platform)
         assert client_cli._refuse_serve_on_unsupported_platform() is None
+
+
+def test_the_mac_spelling_of_declare_condition_names_the_alpha_unit():
+    """``steerlab-cli experiment declare-condition … --slots`` requires
+    ``--alpha-units``. The redirect printed the command without it (until
+    2026-12-08), so the command typed as printed was refused as malformed."""
+    mac = cli_envelope.MAC_AUTHORITY_VERBS["experiment"]["declare-condition"]
+    assert mac.endswith("--slots <concept>:<layer>:<alpha> --alpha-units norm|raw")
