@@ -887,7 +887,7 @@ def _run_capability_battery(model, name, manifest, bundles, conditions, root,
                             vc, manifest, root, _log)
                     variant = (model_variant.ModelVariant.from_dict(vc.artifact)
                                if vc.artifact else model_variant.ModelVariant.from_file(
-                                   paths.resolve(vc.artifact_path, root)))
+                                   paths.resolve_artifact(vc.artifact_path, root)))
                     if variant.intervention_policies:
                         # Not applicable, not a failure: the battery cannot
                         # run an intervention policy. The run's report.json

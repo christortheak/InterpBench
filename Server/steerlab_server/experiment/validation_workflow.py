@@ -704,7 +704,7 @@ def _battery_results(manifest: manifest_module.Manifest, model, root, _log) -> l
                 vc, _ = forward_resolution.resolve_forward_variant(vc, manifest, root, _log)
             variant = (model_variant.ModelVariant.from_dict(vc.artifact)
                        if vc.artifact else model_variant.ModelVariant.from_file(
-                           paths.resolve(vc.artifact_path, root)))
+                           paths.resolve_artifact(vc.artifact_path, root)))
             if variant.intervention_policies:
                 # Not applicable, said as such: the battery cannot run an
                 # intervention policy, so there is nothing to score for the

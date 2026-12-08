@@ -73,7 +73,7 @@ def write_config_snapshot(manifest: Manifest, run_directory: str, task: str,
                      experiment=manifest.name, experiment_hash=manifest.content_hash(),
                      temperature=manifest.temperature if generates else None,
                      samples_per_item=manifest.samples_per_item if generates else None,
-                     seed_policy=(sampling.run_seed_policy(manifest)
+                     seed_policy=(sampling.run_seed_policy(manifest, root)
                                   if generates else None),
                      # Schema 3: the precision the model ACTUALLY ran in.
                      # Stamped for every task that loaded a model, not just

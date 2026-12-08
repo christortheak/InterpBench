@@ -216,7 +216,7 @@ def test_a_thinking_seat_with_no_block_is_its_answer_only_where_the_template_say
     # The template leaves the opening tag to the model and no tag appears:
     # the whole text is the answer, and the record has no reasoning key, as
     # Swift writes it.
-    monkeypatch.setattr(multi_agent, "seat_template", lambda model: True)
+    monkeypatch.setattr(multi_agent, "seat_template", lambda model, root=None: True)
     monkeypatch.setattr(multi_agent, "prompt_opens_reasoning", lambda *a, **k: False)
     scenario = _panel(tmp_path, endpoint=False)
     prompts, _calls, records = _run(
@@ -231,7 +231,7 @@ def test_a_thinking_seat_with_no_block_is_its_answer_only_where_the_template_say
 @pytest.mark.parametrize("opens", [True, None])
 def test_with_a_prompt_opened_or_unknown_template_no_close_tag_passes_nothing(
         tmp_path, monkeypatch, opens):
-    monkeypatch.setattr(multi_agent, "seat_template", lambda model: True)
+    monkeypatch.setattr(multi_agent, "seat_template", lambda model, root=None: True)
     monkeypatch.setattr(multi_agent, "prompt_opens_reasoning", lambda *a, **k: opens)
     scenario = _panel(tmp_path, endpoint=False)
     prompts, _calls, records = _run(
@@ -244,7 +244,7 @@ def test_a_seat_whose_template_cannot_think_is_never_split(tmp_path, monkeypatch
     """N3: an agent with thinking on, cast on a template without a thinking
     switch, writes plain text: nothing is split or budgeted, and the record
     says the turn did not think."""
-    monkeypatch.setattr(multi_agent, "seat_template", lambda model: False)
+    monkeypatch.setattr(multi_agent, "seat_template", lambda model, root=None: False)
     scenario = _panel(tmp_path, endpoint=False)
     text = "weighing it</think> my words"
     prompts, calls, records = _run(

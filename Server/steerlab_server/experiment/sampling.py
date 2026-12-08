@@ -259,7 +259,7 @@ def generating_temperature(manifest, root: str | None = None) -> float:
     return max(seats) if seats else temperature
 
 
-def run_seed_policy(manifest) -> str:
+def run_seed_policy(manifest, root: str | None = None) -> str:
     """The seed policy a generating run's ``config.json`` stamps: the
     OPERATIVE one, not the declaration. For an ordinary study it is the
     policy its sampled records stamp too. A panel's turns derive their seeds
@@ -268,11 +268,14 @@ def run_seed_policy(manifest) -> str:
     have, so the config says ``manifestSeeds``: no seed is drawn either way
     (the results export reads the two as agreeing). Swift twin: the
     ``seedPolicy`` argument ``ExperimentTasks`` passes to
-    ``RunMetadata.write`` (``StudySampling.policy``, and the panel rule)."""
+    ``RunMetadata.write`` (``StudySampling.policy``, and the panel rule).
+
+    ``root`` is the workspace the run was handed: a panel's seats are read
+    from the panel file under it."""
     if manifest.study_kind == "multiAgent":
         # A panel seeds the turns of every seat above temperature 0, so a
         # greedy study with a warm seat derives seeds for that seat's turns.
-        derived = generating_temperature(manifest) > 0
+        derived = generating_temperature(manifest, root) > 0
     else:
         derived = manifest_derives_seeds(manifest)
     return DERIVED_SHA256 if derived else MANIFEST_SEEDS

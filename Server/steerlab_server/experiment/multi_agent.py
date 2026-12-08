@@ -1188,7 +1188,7 @@ def turn_text(output: str, *, thinking: bool, finish: str | None,
                     status=REASONING_COMPLETE)
 
 
-def seat_template(model) -> bool:
+def seat_template(model, root: str | None = None) -> bool:
     """Whether a seat that asks to think is taken to think on the template a
     turn renders through. Only a PROBE can say no: the loaded tokenizer's own
     template, probed, or else a probed workspace record for exactly this
@@ -1196,7 +1196,9 @@ def seat_template(model) -> bool:
     model whose id names no thinking family can still think by default, and
     a seat cleared by mistake would pass its reasoning on. A plain-text
     template's prompt does not open the reasoning block, so its tag-less
-    answers are still ``notFound`` and passed on. Swift twin:
+    answers are still ``notFound`` and passed on. ``root`` is the workspace
+    that record is read under: the one the run was handed, which is where
+    the check before a run is continued reads it too. Swift twin:
     ``MultiAgentRunner.templateThinks``."""
     model_id = getattr(model, "model_id", "") or ""
     revision = getattr(model, "revision", None)
@@ -1209,7 +1211,7 @@ def seat_template(model) -> bool:
                 return bool(record.has_thinking_switch)
         except Exception:  # noqa: BLE001 - unprobeable here: ask the workspace
             pass
-    return _template_thinks(model_id, revision, None)
+    return _template_thinks(model_id, revision, root)
 
 
 def prompt_opens_reasoning(model, prompt: str, *, prompt_mode: str,
@@ -1920,7 +1922,7 @@ def run_scenario(model, scenario: Scenario, *, run_dir: str,
             # A seat thinks only on a template that can (N3): an agent with
             # thinking on, cast on a model whose template has no thinking
             # switch, writes plain text, and is neither split nor budgeted.
-            if not seat_template(active_model):
+            if not seat_template(active_model, root):
                 effort, reasoning_budget = prompt_render.REASONING_OFF, None
             thinking = effort != prompt_render.REASONING_OFF
             # Whether the seat's level is handed to the renderer, by the rule
