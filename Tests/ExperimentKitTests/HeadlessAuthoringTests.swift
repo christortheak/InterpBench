@@ -541,7 +541,8 @@ import Testing
             // 1. The gate registry's repair for a study that measures nothing.
             let site = try #require(
                 RefusalSiteRegistry.sites.first { $0.gate == .inertConditions })
-            // 2. Verify's sentence for a concept study with no arm.
+            // 2. The sentence the run refuses a concept study with no arm
+            //    in, which quotes the command.
             let sentence = try #require(ExperimentStore.noMeasuredConditionsProblem(bare))
             // 3. The next step named after the task prompts are pinned.
             //    (The run's own refusal is in DeclareAnArmRunRepairTests:
@@ -554,7 +555,7 @@ import Testing
             let next = try #require(pinned.envelope.nextAction?.verb)
 
             for (label, printed) in [
-                ("registry", site.repairAction), ("verify", sentence),
+                ("registry", site.repairAction), ("refusal sentence", sentence),
                 ("pin-prompts", next),
             ] {
                 #expect(
