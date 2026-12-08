@@ -247,7 +247,11 @@ import Testing
             #expect(note.contains("steerlab-cli experiment duplicate study study-v2"))
             #expect(
                 note.contains("steerlab-cli experiment declare-condition study-v2 <condition>"))
-            #expect(ConditionSlotLayers.refusal(manifest, workspaceRoot: root) != nil)
+            let refusal = try #require(
+                ConditionSlotLayers.refusal(manifest, workspaceRoot: root))
+            #expect(
+                refusal.lifecycleRefusal?.repairAction.hasPrefix(
+                    "duplicate the study, declare the ") == true)
             manifest.status = .draft
             #expect(ConditionSlotLayers.frozenAdvisory(manifest, workspaceRoot: root) == nil)
         }

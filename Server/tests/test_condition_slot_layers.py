@@ -22,6 +22,7 @@ from steerlab_server.experiment.manifest import Manifest
 from steerlab_server.experiment.manifest_errors import ExperimentStoreError
 from steerlab_server.steering.vector_store import (ConceptVectors, SteeringVectorSidecar,
                                                    save)
+from test_run_orchestration import evidence_archive, script  # noqa: F401 - fixtures
 
 MODEL = "test/model"
 REVISION = "a" * 40
@@ -31,9 +32,10 @@ OUTSIDE = ("condition 'steered': its slot for 'fear' is at layer 4, which its "
 
 
 def _vector(root, layers, *, run="20261208T000000000-extract", name="fear",
-            model=MODEL, revision=REVISION, method=None):
-    """A vector of ``layers`` layers in the workspace; its reference."""
-    directory = os.path.join(str(root), "runs", run)
+            model=MODEL, revision=REVISION, method=None, runs=None):
+    """A vector of ``layers`` layers in the workspace (or in ``runs``, a runs
+    directory that is somewhere else); its reference."""
+    directory = os.path.join(runs or os.path.join(str(root), "runs"), run)
     os.makedirs(directory, exist_ok=True)
     vectors = ConceptVectors(per_layer=[[float(i + 1), 0.0] for i in range(layers)])
     sidecar = SteeringVectorSidecar.make(
@@ -186,8 +188,9 @@ def test_a_frozen_study_still_verifies_and_is_told_it_will_be_refused(tmp_path):
         "validate and freeze the copy: ")
     assert "experiment duplicate study study-v2" in note
     assert "experiment declare-condition study-v2 <condition>" in note
-    assert isinstance(study_admission.settings_refusal(manifest, str(tmp_path)),
-                      lifecycle_gates.LifecycleError)
+    refusal = study_admission.settings_refusal(manifest, str(tmp_path))
+    assert isinstance(refusal, lifecycle_gates.LifecycleError)
+    assert refusal.repair_action.startswith("duplicate the study, declare the ")
     draft = Manifest.load("study", str(tmp_path))
     draft.status = "draft"
     assert condition_slot_layers.frozen_advisory(draft, str(tmp_path)) is None
@@ -305,6 +308,11 @@ def test_the_vectors_themselves_are_asked_before_anything_is_measured(tmp_path):
     condition_slot_layers.refuse_against_vectors(manifest.conditions, {"fear": _bundle(5)})
     # A concept with no vector is the run's own refusal, not this one.
     condition_slot_layers.refuse_against_vectors(manifest.conditions, {})
+    # An ablating slot covers every layer.
+    from types import SimpleNamespace
+    ablated = SimpleNamespace(name="ablated", slots=[SimpleNamespace(
+        concept="fear", layer=40, is_ablation=True)])
+    condition_slot_layers.refuse_against_vectors([ablated], {"fear": _bundle(4)})
 
 
 def test_a_run_refuses_such_a_slot_before_it_measures_the_conditions_before_it(
@@ -338,3 +346,188 @@ def test_a_run_refuses_such_a_slot_before_it_measures_the_conditions_before_it(
         "condition 'outside': its slot for 'fear' is at layer 1, which its "
         "vector does not have (layers 0 to 0); ")
     assert list(tmp_path.rglob("generations.jsonl")) == []
+
+
+# -- the wiring: every caller reaches the check ------------------------------------
+
+WIRED = ("condition 'steered': its slot for 'fear' is at layer 1, which its "
+         "vector does not have (layers 0 to 0)")
+FROZEN_NOTE = ("this study will be refused when its run is submitted or started, "
+               "because " + WIRED + ". To run it: ")
+
+
+def _write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(text)
+
+
+def _wired_study(root):
+    """A draft, ``wired``, that verifies, with one condition steering ``fear``
+    at layer 1, and its task prompts. Nothing in the workspace says yet how
+    deep the model is."""
+    concept_dir = os.path.join(root, "prompts", "concepts", "fear")
+    _write(os.path.join(concept_dir, "positive.jsonl"), '{"text": "dread"}\n')
+    _write(os.path.join(concept_dir, "negative.jsonl"), '{"text": "calm"}\n')
+    store.create("wired", model_id=MODEL, revision=REVISION, root=root)
+    store.attach("wired", ["fear"], root=root)
+    raw = store.load_raw("wired", root)
+    raw.update({"maxTokens": 16, "outcomeInstruments": ["sampledText"],
+                "conditions": [{"name": "steered", "alphaInNormUnits": True,
+                                "slots": [{"concept": "fear", "layer": 1,
+                                           "alpha": 0.1}]}]})
+    store.save_raw(raw, root)
+    prompts = os.path.join(root, "prompts", "tasks", "items.jsonl")
+    _write(prompts, json.dumps({"id": "item-1", "prompt": "Decide."}) + "\n")
+    return prompts
+
+
+def _frozen_before_its_depth_was_known(root):
+    """Frozen while nothing said how deep the model is (as a release before
+    the rule froze it, too); then a one-layer vector for the model arrives."""
+    prompts = _wired_study(root)
+    store.freeze("wired", force=True, root=root)
+    _vector(root, 1)
+    assert store.load_raw("wired", root)["status"] == "frozen"
+    assert Manifest.load("wired", root).verify(root) == []
+    return prompts
+
+
+@pytest.mark.parametrize("frozen", [False, True])
+def test_run_start_refuses_before_the_model_loads(tmp_path, frozen):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from steerlab_server.experiment import tasks
+    root = str(tmp_path)
+    if frozen:
+        prompts = _frozen_before_its_depth_was_known(root)
+    else:
+        prompts = _wired_study(root)
+        _vector(root, 1)
+    loads = []
+
+    @contextmanager
+    def counting_model(model_id, revision=None):
+        loads.append(model_id)
+        yield SimpleNamespace(model_id=model_id, revision=revision or REVISION)
+
+    with pytest.raises(lifecycle_gates.LifecycleError) as refused:
+        tasks.run("wired", prompts, root, model_provider=counting_model,
+                  log=lambda *_: None)
+    assert str(refused.value) == WIRED
+    assert refused.value.gate == "studyDeclaration"
+    assert ("duplicate wired wired-v2" in refused.value.repair_action) is frozen
+    assert loads == []
+    assert not [d for d in os.listdir(os.path.join(root, "runs")) if "wired-run" in d]
+
+
+def test_a_frozen_study_is_refused_at_submission_before_anything_is_written(
+        tmp_path, monkeypatch):
+    from steerlab_server.api import submissions
+    from steerlab_server.api.jobs import DurableJobStore, JobManager
+    root = str(tmp_path / "source")
+    monkeypatch.setenv("STEERLAB_ROOT", root)
+    monkeypatch.setenv("STEERLAB_RUN_ROOT", str(tmp_path / "scratch"))
+    jobs = JobManager(DurableJobStore(str(tmp_path / "jobs.sqlite")))
+    _frozen_before_its_depth_was_known(root)
+    # An engine with a run root of its own keeps its vectors there, and that
+    # is where it reads the model's depth: the workspace's copy says nothing
+    # to it.
+    arguments = dict(verb="run", jobs=jobs, executor="slurm", dry_run=True,
+                     resources={"gres": "A100", "walltime": "00:30:00"})
+    submissions.submit_study("wired", **arguments)
+    _vector(None, 1, runs=str(tmp_path / "scratch"))
+    with pytest.raises(submissions.SubmissionRefusal) as refused:
+        submissions.submit_study("wired", **arguments)
+    assert WIRED in str(refused.value)
+    assert "Nothing was submitted" in str(refused.value)
+    assert refused.value.code == "studyDeclaration"
+    assert "experiment duplicate wired wired-v2" in str(refused.value)
+    assert "experiment duplicate wired wired-v2" in refused.value.repair_action
+
+
+def test_verify_warns_of_a_frozen_study_on_both_command_lines(tmp_path, monkeypatch,
+                                                              capsys):
+    root = str(tmp_path)
+    monkeypatch.delenv("STEERLAB_ROOT", raising=False)
+    monkeypatch.setenv(client_cli.WORKSPACE_ENV, root)
+    _frozen_before_its_depth_was_known(root)
+    capsys.readouterr()
+    code = client_cli.main(["experiment", "verify", "wired", "--json"])
+    document = json.loads(capsys.readouterr().out)
+    assert code == 0, document
+    [note] = [a for a in document["advisories"] if a["code"] == "refusedWhenRun"]
+    assert note["detail"].startswith(
+        FROZEN_NOTE + "duplicate the study, declare the condition again in the "
+        "copy with a layer its vector has, then validate and freeze the copy: "
+        "steerlab experiment duplicate wired wired-v2, then steerlab experiment "
+        "declare-condition wired-v2 <condition>")
+    # The engine's own verify says it too, with both clients' spellings.
+    monkeypatch.setenv("STEERLAB_ROOT", root)
+    from steerlab_server import cli
+    code = cli.main(["experiment", "verify", "wired", "--json"])
+    engine = json.loads(capsys.readouterr().out)
+    assert code == 0, engine
+    [note] = [a for a in engine["advisories"] if a["code"] == "refusedWhenRun"]
+    assert note["detail"].startswith(FROZEN_NOTE)
+    assert "on your authoring client: " in note["detail"]
+
+
+def test_runner_submit_refuses_a_staged_study_with_such_a_slot(tmp_path):
+    """`runner submit` names only a staged bundle: its study is read from the
+    local workspace when the bundle's name and content hash match it."""
+    from steerlab_server.client import runner as runner_api
+    root = str(tmp_path)
+    _frozen_before_its_depth_was_known(root)
+    staged = {"experiment": "wired", "experimentContentHash":
+              Manifest.load("wired", root).content_hash()}
+    with pytest.raises(runner_api.RunnerRefusal) as refused:
+        runner_api.require_greedy_seed_list(staged, "run", root)
+    assert str(refused.value) == WIRED
+    assert refused.value.code == "studyDeclaration"
+    assert "duplicate wired wired-v2" in refused.value.repair_action
+    runner_api.require_greedy_seed_list(staged, "analyze", root)
+
+
+def test_the_clients_run_refuses_before_any_runner_is_addressed(
+        tmp_path, monkeypatch, capsys, script):  # noqa: F811 - fixture
+    from test_run_orchestration import (CONCEPT, RUNNER_URL, STUDY_NAME,
+                                        _frozen_workspace, _run, _stages)
+    root = _frozen_workspace(tmp_path, monkeypatch, extra=(
+        ["experiment", "declare-condition", STUDY_NAME, "steered", "--slots",
+         f"{CONCEPT}:1:0.2", "--alpha-units", "norm"],))
+    assert store.load_raw(STUDY_NAME, root)["status"] == "frozen"
+    _vector(root, 1, name=CONCEPT, model="org/tiny", revision="0" * 40)
+    code, document, _ = _run([STUDY_NAME, "--runner", RUNNER_URL], capsys, root=root)
+    assert code == 65, document
+    assert document["error"]["code"] == "studyDeclaration"
+    assert document["error"]["reason"] == (
+        f"condition 'steered': its slot for '{CONCEPT}' is at layer 1, which "
+        "its vector does not have (layers 0 to 0)")
+    assert document["result"]["failedStage"] == "load"
+    assert _stages(document)["package"]["state"] == client_cli.STAGE_NOT_REACHED
+    assert script.info_calls == 0
+    assert script.uploads == [] and script.submits == []
+
+
+def test_the_engines_authoring_route_refuses_it_and_writes_nothing(tmp_path,
+                                                                   monkeypatch):
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
+    from fastapi.testclient import TestClient
+    from steerlab_server.api.app import app
+    root = str(tmp_path)
+    monkeypatch.setenv("STEERLAB_ROOT", root)
+    _wired_study(root)
+    _vector(root, 1)
+    before = store.load_raw("wired", root)
+    client = TestClient(app)
+    client.get("/healthz")   # warm the lazy route build before asserting
+    body = {"name": "other", "alphaInNormUnits": True,
+            "slots": [{"concept": "fear", "layer": 1, "alpha": 0.1}]}
+    refused = client.post("/api/authoring/wired/condition", json=body)
+    assert refused.status_code == 400
+    assert refused.json()["detail"] == WIRED.replace("'steered'", "'other'")
+    assert store.load_raw("wired", root) == before
+    body["slots"][0]["layer"] = 0
+    assert client.post("/api/authoring/wired/condition", json=body).status_code == 200
