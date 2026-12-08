@@ -302,6 +302,123 @@ import Testing
         }
     }
 
+    // MARK: through the command line and the run itself
+
+    func withTempRoot<T>(_ body: (URL) async throws -> T) async rethrows -> T {
+        ExperimentRootOverrideLock.acquire()
+        let temp = FileManager.default.temporaryDirectory
+            .appending(component: "slot-layers-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+        WorkspaceRoot.programmaticOverride = temp
+        ExperimentStore.rootOverride = temp
+        defer {
+            ExperimentStore.rootOverride = nil
+            WorkspaceRoot.programmaticOverride = nil
+            try? FileManager.default.removeItem(at: temp)
+            ExperimentRootOverrideLock.release()
+        }
+        return try await body(temp)
+    }
+
+    @discardableResult
+    func invoke(_ args: [String]) async -> ExperimentCLIOutcome {
+        await ExperimentCLIRunner(sink: .discarding).run(namespace: "experiment", args)
+    }
+
+    /// A draft named `demo` with a real concept attached, so verify has
+    /// nothing else to say, and a four-layer vector for its model.
+    func attachedDraft(_ root: URL) async throws {
+        try ExperimentStore.create(name: "demo", description: "", modelID: Self.model)
+        let concepts = root.appending(components: "prompts", "concepts")
+        try FileManager.default.createDirectory(at: concepts, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(
+            at: CodeResources.compiledCheckoutPath.appending(
+                components: "prompts", "concepts", "french"),
+            to: concepts.appending(component: "french"))
+        #expect(await invoke(["attach", "demo", "french"]).exitCode == 0)
+        try vector(root, 4, name: "french")
+    }
+
+    static let demoOutside =
+        "condition 'steered': its slot for 'french' is at layer 4, which its "
+        + "vector does not have (layers 0 to 3)"
+
+    /// As a release before the rule froze it: a sound freeze hash, a slot
+    /// nothing had checked.
+    func freezeWithTheSlot(_ layer: Int) throws -> ExperimentManifest {
+        var manifest = try ExperimentStore.load(name: "demo")
+        manifest.conditions = [
+            .init(
+                name: "steered", slots: [.init(concept: "french", layer: layer, alpha: 0.2)],
+                alphaInNormUnits: true)
+        ]
+        manifest.status = .frozen
+        manifest.freezeHash = ExperimentStore.manifestHash(manifest)
+        try ExperimentStore.save(manifest)
+        return manifest
+    }
+
+    @Test func theCommandLinesDeclareConditionRefusesItAndWritesNothing() async throws {
+        try await withTempRoot { root in
+            try await attachedDraft(root)
+            let refused = await invoke([
+                "declare-condition", "demo", "steered", "--slots", "french:4:0.2",
+                "--alpha-units", "norm",
+            ])
+            #expect(refused.envelope.exitCode == 65)
+            #expect(refused.envelope.state == .refused)
+            #expect(refused.envelope.error?.gate == LifecycleGate.studyDeclaration.rawValue)
+            #expect(refused.envelope.error?.reason == Self.demoOutside)
+            #expect(
+                refused.envelope.error?.repairAction
+                    == "declare the condition again with a layer its vector has (the same "
+                    + "name replaces it): steerlab-cli experiment declare-condition demo "
+                    + "<condition> --slots <concept>:<layer>:<alpha> (the layers are read "
+                    + "from the vectors this workspace holds for test/model)")
+            #expect(try ExperimentStore.load(name: "demo").conditions.isEmpty)
+            let written = await invoke([
+                "declare-condition", "demo", "steered", "--slots", "french:3:0.2",
+                "--alpha-units", "norm",
+            ])
+            #expect(written.exitCode == 0)
+        }
+    }
+
+    @Test func verifyTellsAFrozenStudyOnTheCommandLine() async throws {
+        try await withTempRoot { root in
+            try await attachedDraft(root)
+            _ = try freezeWithTheSlot(4)
+            let verified = await invoke(["verify", "demo"])
+            #expect(verified.envelope.exitCode == 0)
+            let notes = (verified.envelope.advisories ?? []).filter {
+                $0.code == CLIAdvisory.refusedWhenRun.rawValue
+            }
+            #expect(notes.count == 1)
+            #expect(
+                notes.first?.detail.hasPrefix(
+                    "this study will be refused when its run is submitted or started, "
+                        + "because " + Self.demoOutside + ". To run it: ") == true)
+        }
+    }
+
+    /// Through the run itself: refused before anything is read or loaded,
+    /// so no run directory exists.
+    @Test func theRunItselfRefusesBeforeAnythingIsLoaded() async throws {
+        try await withTempRoot { root in
+            try await attachedDraft(root)
+            _ = try freezeWithTheSlot(4)
+            await #expect {
+                try await ExperimentTasks.run(experimentName: "demo")
+            } throws: { error in
+                let refusal = (error as? ExperimentError)?.lifecycleRefusal
+                return refusal?.gate == .studyDeclaration && refusal?.reason == Self.demoOutside
+            }
+            let runs = root.appending(component: "runs")
+            let written = (try? FileManager.default.contentsOfDirectory(atPath: runs.path)) ?? []
+            #expect(!written.contains { $0.contains("exp-demo-run") }, "\(written)")
+        }
+    }
+
     // MARK: run start, against the vectors themselves
 
     @Test func theVectorsThemselvesAreAskedBeforeAnythingIsMeasured() throws {
