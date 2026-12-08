@@ -499,8 +499,16 @@ def test_continuing_a_parked_panel_run_is_refused_from_the_run_entry(
         "multiAgentScenarioPath": "prompts/panels/p.json",
         "samplesPerItem": 1, "temperature": 0.0, "seeds": [0]}))
     monkeypatch.setattr(resume, "require_resumable", lambda *a, **k: {})
+    # The admission refuses before any transcript is opened to be played
+    # (the run asks the same question again per transcript, as a second
+    # line, and that is not the check under test here).
+    played = []
+    play = multi_agent.run_scenario
+    monkeypatch.setattr(multi_agent, "run_scenario",
+                        lambda *a, **k: played.append(1) or play(*a, **k))
     provider = {"model_provider": _panel_model} if resident else {}
     with pytest.raises(resume.ResumeRefusal,
                        match="the reasoning of seat 'Ava' was passed on"):
         tasks.run("panel", None, str(target), run_directory=str(run_dir),
                   log=lambda *_: None, **provider)
+    assert played == []
