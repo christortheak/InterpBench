@@ -23,6 +23,7 @@ from . import generate
 from . import manifest as manifest_module
 from . import sampling as sampling_module
 from . import scoring
+from . import steering_layers
 from . import task_inputs
 from . import vector_materialization
 
@@ -73,7 +74,13 @@ def condition_injections(condition, bundles: dict[str, vector_materialization.Co
                 f"condition '{condition.name}' references unextracted concept "
                 f"'{slot.concept}'")
         layer_count = bundle.vectors.layer_count
-        center = min(max(0, slot.layer), layer_count - 1)
+        # A steering slot at a layer the vector does not have refuses. It
+        # used to be moved to the nearest end here, while the Swift engine
+        # steered a different band or ended the process (see
+        # steering_layers). An ablating slot covers every layer, so its layer
+        # is not where it acts and is not read.
+        center = 0 if slot.is_ablation else steering_layers.slot_center(
+            condition.name, slot.concept, slot.layer, layer_count)
         half = max(0, condition.band_width // 2)  # Swift uses width / 2
         # Ablation covers the whole network: removing a direction at one layer
         # is usually undone by the layers above it. Steering keeps its declared

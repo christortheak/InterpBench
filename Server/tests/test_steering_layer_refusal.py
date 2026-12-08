@@ -107,3 +107,68 @@ def test_the_rule_names_the_edges():
         "its injection of 'fear' is at layer 12, which its vector does not "
         "have (layers 0 to 11)")
     assert steering_layers.center("v", "fear", "7", 12) == 7
+
+
+# -- a condition's own slot (no agent) ---------------------------------------
+#
+# Measured before the refusal, on a 12-layer vector: this engine moved the
+# layer to the nearest end (12 with band 3 steered 10 and 11), and the Swift
+# engine steered 11 alone, or ended the process when the band missed the
+# vector (12 with band 1). Swift twin: the condition tests in
+# ``SteeringLayerRefusalTests.swift``.
+
+def _slot_cells(layer, *, band=1, mode=None, norm_units=False):
+    from steerlab_server.experiment import condition_execution, manifest
+    from steerlab_server.experiment.vector_materialization import ConceptVectorBundle
+    bundle = ConceptVectorBundle(
+        vectors=vector_store.ConceptVectors(per_layer=[
+            [float(i + 1), 1.0, 0.0] for i in range(12)]),
+        residual_norm_per_layer=[10.0] * 12, residual_norm_source="test",
+        stimulus_hash="h")
+    condition = manifest.Condition(
+        name="steered", slots=[manifest.Slot("fear", layer, 0.1, mode=mode)],
+        band_width=band, alpha_in_norm_units=norm_units)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        return condition_execution.condition_injections(condition, {"fear": bundle})
+
+
+@pytest.mark.parametrize("layer,band", [
+    (12, 1), (12, 3), (12, 5), (13, 5), (40, 1), (-1, 1), (-1, 3), (-5, 5)])
+def test_a_condition_slot_the_vector_does_not_have_refuses(layer, band):
+    """Whatever the band: (12, 3), (12, 5), (13, 5) and (-1, 3) used to run
+    on both engines, at different layers on each."""
+    for norm_units in (False, True):
+        with pytest.raises(RuntimeError) as refused:
+            _slot_cells(layer, band=band, norm_units=norm_units)
+        assert str(refused.value) == (
+            f"condition 'steered': its slot for 'fear' is at layer {layer}, "
+            "which its vector does not have (layers 0 to 11); set the slot's "
+            "layer to one the vector has; in a frozen study, duplicate the "
+            "study, correct the condition in the copy, then validate and "
+            "freeze it")
+
+
+@pytest.mark.parametrize("layer,band,covered", [
+    (0, 1, [0]), (11, 1, [11]), (5, 3, [4, 5, 6]), (5, 5, [3, 4, 5, 6, 7]),
+    (0, 3, [0, 1]), (11, 3, [10, 11]), (11, 5, [9, 10, 11]),
+])
+def test_a_condition_slot_the_vector_has_runs_where_it_is_declared(
+        layer, band, covered):
+    assert [cell.layer for cell in _slot_cells(layer, band=band)] == covered
+
+
+def test_an_ablating_condition_slot_is_not_judged_by_its_layer():
+    """It covers every layer, whatever its layer says."""
+    cells = _slot_cells(40, mode="ablate")
+    assert [cell.layer for cell in cells] == list(range(12))
+    assert all(cell.mode == "ablate" for cell in cells)
+
+
+def test_the_slot_rule_names_the_edges():
+    assert steering_layers.slot_problem("fear", 0, 12) is None
+    assert steering_layers.slot_problem("fear", 11, 12) is None
+    assert steering_layers.slot_problem("fear", 12, 12) == (
+        "its slot for 'fear' is at layer 12, which its vector does not have "
+        "(layers 0 to 11)")
+    assert steering_layers.slot_problem("fear", -1, 12) is not None

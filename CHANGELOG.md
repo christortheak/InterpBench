@@ -86,10 +86,22 @@ migration that rewrites frozen bytes.
   which names the agent, the layer, and the layers the vector has, and says
   how to repair it. A run of an agent whose layers are in range is
   unchanged, and the band around a layer is still cut at the vector's ends.
-  Not covered by this change, and still moved to the nearest layer: a study
-  that sets a direction and layer on a condition directly, without an agent,
-  and the Mac app's Playground, which copies a saved agent's layer into its
-  own slot.
+  - **The same for a condition that steers without an agent.** A study
+    condition can set a direction and layer on a slot of its own. Neither
+    validating nor freezing checks that layer against the vector, and the
+    two engines did different things with one the vector does not have. The
+    Python engine moved it to the nearest end and ran. The Mac engine left
+    it where it was declared: a band that still overlapped the vector
+    steered only the overlap, and one that did not ended the app or the
+    command with a crash. On a 12-layer vector, layer 12 with a band of 3
+    steered layers 10 and 11 on the Python engine and layer 11 alone on the
+    Mac. Both now refuse with one sentence, which names the condition, the
+    concept, the layer, and the layers the vector has. No command writes
+    such a slot (a sweep's winning cell and a condition captured from the
+    Playground are both inside the vector), so this is reached by a manifest
+    edited by hand. An ablating slot covers every layer and is not affected.
+  - Not covered, and still moved to the nearest layer: the Mac app's
+    Playground, which copies a saved agent's layer into its own slot.
 
 ## [0.9.25] — 2026-12-07
 

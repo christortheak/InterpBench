@@ -609,6 +609,32 @@ public struct ExperimentManifest: Codable, Sendable, Equatable {
                 self.mode = mode
             }
 
+            /// Why this steering slot cannot run on a vector of `layerCount`
+            /// layers, or nil when it can (and for an ablating slot, which
+            /// covers every layer): the vector does not have its layer.
+            ///
+            /// Refused, never moved. Until 2026-12-08 the two engines did
+            /// different things with such a slot: the server moved the layer
+            /// to the nearest end and ran, and this engine left it where it
+            /// was declared, steered whatever part of the band still
+            /// overlapped the vector, and ended the process when none did.
+            /// Neither client's `verify` or `freeze` checks a slot's layer,
+            /// so the run is where it is caught. One rule and one sentence
+            /// on both engines (server twin: `steering_layers.slot_problem`).
+            public func steeringLayerProblem(layerCount: Int) -> String? {
+                guard effectiveMode != .ablate, !(0..<layerCount).contains(layer)
+                else { return nil }
+                return "its slot for '\(concept)' is at layer \(layer), which its "
+                    + "vector does not have (layers 0 to \(layerCount - 1))"
+            }
+
+            /// What to do about it, said after the problem where a run
+            /// refuses (server twin: `steering_layers.SLOT_REPAIR`).
+            public static let steeringLayerRepair =
+                "set the slot's layer to one the vector has; in a frozen study, "
+                + "duplicate the study, correct the condition in the copy, then "
+                + "validate and freeze it"
+
             enum CodingKeys: String, CodingKey {
                 case concept, layer, alpha, mode
             }

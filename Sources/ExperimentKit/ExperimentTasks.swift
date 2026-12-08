@@ -2913,6 +2913,18 @@ public enum ExperimentTasks {
             }
             let layerCount = extraction.vectors.layerCount
             let isAblation = slot.effectiveMode == .ablate
+            // A steering slot at a layer the vector does not have refuses.
+            // It used to reach the range below as declared: a band that
+            // still overlapped the vector steered the overlap, and one that
+            // did not formed an invalid range and ended the process, while
+            // the server moved the layer to the nearest end
+            // (`Slot.steeringLayerProblem`; server twin
+            // `steering_layers.slot_center`).
+            if let problem = slot.steeringLayerProblem(layerCount: layerCount) {
+                throw ExperimentError(
+                    reason: "condition '\(condition.name)': \(problem); "
+                        + ExperimentManifest.Condition.Slot.steeringLayerRepair)
+            }
             // Ablation covers the whole network: removing a direction at one
             // layer is usually undone by the layers above it. Steering keeps
             // its declared layer widened by the condition's band.

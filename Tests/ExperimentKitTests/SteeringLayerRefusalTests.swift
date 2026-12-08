@@ -123,4 +123,85 @@ import Testing
                 == "its injection of 'fear' is at layer 12, which its vector does "
                 + "not have (layers 0 to 11)")
     }
+
+    // MARK: - A condition's own slot (no agent)
+    //
+    // Measured before the refusal, on a 12-layer vector: this engine left an
+    // out-of-range layer where it was declared, so 12 with band 3 steered 11
+    // alone and 12 with band 1 formed an invalid range and ended the
+    // process, while the server moved the layer to the nearest end (10 and
+    // 11). Server twin: the condition tests in
+    // `Server/tests/test_steering_layer_refusal.py`.
+
+    private func slotCells(
+        layer: Int, band: Int = 1, mode: InterventionPlan.Mode? = nil,
+        normUnits: Bool = false
+    ) throws -> [ExperimentTasks.CellInjection] {
+        let extraction = ExperimentTasks.ConceptExtraction(
+            result: ExtractionResult(
+                vectors: ConceptVectors(perLayer: (0..<12).map { [Float($0 + 1), 1, 0] }),
+                residualNormPerLayer: Array(repeating: 10, count: 12),
+                residualNormSource: "neutral-corpus",
+                options: ExtractionOptions(method: .meanDifference)),
+            stimuli: nil)
+        let condition = ExperimentManifest.Condition(
+            name: "steered",
+            slots: [.init(concept: "fear", layer: layer, alpha: 0.1, mode: mode)],
+            bandWidth: band, alphaInNormUnits: normUnits)
+        return try ExperimentTasks.injections(for: condition, extractions: ["fear": extraction])
+    }
+
+    /// Whatever the band: (12, 3), (12, 5), (13, 5) and (-1, 3) used to run
+    /// on both engines, at different layers on each, and the rest ended the
+    /// process here.
+    @Test func aConditionSlotTheVectorDoesNotHaveRefuses() {
+        for (layer, band) in [
+            (12, 1), (12, 3), (12, 5), (13, 5), (40, 1), (-1, 1), (-1, 3), (-5, 5),
+        ] {
+            let sentence =
+                "condition 'steered': its slot for 'fear' is at layer \(layer), which "
+                + "its vector does not have (layers 0 to 11); set the slot's layer to "
+                + "one the vector has; in a frozen study, duplicate the study, correct "
+                + "the condition in the copy, then validate and freeze it"
+            for normUnits in [false, true] {
+                #expect {
+                    try slotCells(layer: layer, band: band, normUnits: normUnits)
+                } throws: { error in
+                    (error as? ExperimentError)?.reason == sentence
+                }
+            }
+        }
+    }
+
+    @Test func aConditionSlotTheVectorHasRunsWhereItIsDeclared() throws {
+        for (layer, band, covered) in [
+            (0, 1, [0]), (11, 1, [11]), (5, 3, [4, 5, 6]), (5, 5, [3, 4, 5, 6, 7]),
+            (0, 3, [0, 1]), (11, 3, [10, 11]), (11, 5, [9, 10, 11]),
+        ] {
+            #expect(try slotCells(layer: layer, band: band).map(\.layer) == covered)
+        }
+    }
+
+    /// It covers every layer, whatever its layer says.
+    @Test func anAblatingConditionSlotIsNotJudgedByItsLayer() throws {
+        let cells = try slotCells(layer: 40, mode: .ablate)
+        #expect(cells.map(\.layer) == Array(0..<12))
+        #expect(cells.allSatisfy { $0.mode == .ablate })
+        let slot = ExperimentManifest.Condition.Slot(
+            concept: "fear", layer: 40, alpha: 1, mode: .ablate)
+        #expect(slot.steeringLayerProblem(layerCount: 12) == nil)
+    }
+
+    @Test func theSlotRuleNamesTheEdges() {
+        func slot(_ layer: Int) -> ExperimentManifest.Condition.Slot {
+            .init(concept: "fear", layer: layer, alpha: 1)
+        }
+        #expect(slot(0).steeringLayerProblem(layerCount: 12) == nil)
+        #expect(slot(11).steeringLayerProblem(layerCount: 12) == nil)
+        #expect(
+            slot(12).steeringLayerProblem(layerCount: 12)
+                == "its slot for 'fear' is at layer 12, which its vector does not "
+                + "have (layers 0 to 11)")
+        #expect(slot(-1).steeringLayerProblem(layerCount: 12) != nil)
+    }
 }

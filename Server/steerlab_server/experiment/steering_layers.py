@@ -1,4 +1,5 @@
-"""Which layer an agent's steering injection is centred on.
+"""Which layer a steering injection, or a condition's steering slot, is
+centred on.
 
 A steering injection names one layer, and the engine widens it by the agent's
 band. A layer the vector does not have is refused, never moved. Until
@@ -11,10 +12,16 @@ vector (a saved agent in a Playground turn on this engine, a study whose
 vector has fewer layers on the engine that runs it), which is where nobody is
 watching.
 
-Not covered, and still moved to the nearest layer: a study that sets a
-direction and layer on a condition without an agent
-(``condition_execution``), and the Mac app's Playground, which copies a saved
-agent's layer into its own slot.
+A study CONDITION that sets a direction and layer on a slot of its own, with
+no agent, has the same rule (:func:`slot_center`). There the engines did not
+even agree: this one moved the layer to the nearest end, and the Swift engine
+left it where it was declared, steered whatever part of the band still
+overlapped the vector, and ended the process when none did. Neither client's
+``verify`` or ``freeze`` checks a slot's layer, so the run is where it is
+caught. Swift twin: ``ExperimentManifest.Condition.Slot.steeringLayerProblem``.
+
+Not covered, and still moved to the nearest layer: the Mac app's Playground,
+which copies a saved agent's layer into its own slot.
 
 One rule and one sentence on both engines. Swift twin:
 ``ModelVariantArtifact.InjectionRef.steeringLayerProblem``. An ablating
@@ -55,3 +62,29 @@ def center(variant: str, concept, layer, layer_count: int) -> int:
     if found:
         raise ValueError(f"variant '{variant}': {found}; {REPAIR}")
     return declared
+
+
+#: The same, for a condition's own slot: there is no agent to save anew.
+SLOT_REPAIR = (
+    "set the slot's layer to one the vector has; in a frozen study, duplicate "
+    "the study, correct the condition in the copy, then validate and freeze it")
+
+
+def slot_problem(concept, layer: int, layer_count: int) -> str | None:
+    """Why a condition's steering slot at ``layer`` cannot run on a vector of
+    ``layer_count`` layers, or None when it can."""
+    if 0 <= layer < layer_count:
+        return None
+    return (
+        f"its slot for '{concept}' is at layer {layer}, which its vector "
+        f"does not have (layers 0 to {layer_count - 1})")
+
+
+def slot_center(condition: str, concept, layer: int, layer_count: int) -> int:
+    """The layer a steering slot of ``condition`` is centred on. Raises
+    ``RuntimeError``, as the condition path's other refusals do, when the
+    vector does not have it."""
+    found = slot_problem(concept, layer, layer_count)
+    if found:
+        raise RuntimeError(f"condition '{condition}': {found}; {SLOT_REPAIR}")
+    return layer
