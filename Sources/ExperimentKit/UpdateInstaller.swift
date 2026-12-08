@@ -1850,11 +1850,13 @@ public enum UpdateAfterInstall {
         case .waitingForProcess:
             return "The Python engine on this Mac was not brought to this version yet: "
                 + "no engine is answering, and a process started from its Python is "
-                + "still running (a model download it started, or an engine started "
-                + "by hand), so its files were left as they are. Once that process "
-                + "has ended, open the engine setup and choose Set Up: the engine is "
-                + "brought to this version as it starts, and its installed packages "
-                + "are kept. If this version pins different packages, the setup then "
+                + "still running (a model download it started, an engine that is "
+                + "still starting, or one started by hand), so its files were left as "
+                + "they are. Once that process has ended, open the engine setup and "
+                + "choose Set Up: the engine is brought to this version as it starts, "
+                + "and its installed packages are kept. If an engine is answering by "
+                + "then, choose Restart Engine there instead. If this version pins "
+                + "different packages, the setup then "
                 + "offers Reinstall Packages, and nothing is downloaded until you "
                 + "confirm it."
         case .failed(let reason):

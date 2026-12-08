@@ -44,9 +44,9 @@ migration that rewrites frozen bytes.
     whether it answered. When nothing answers and such a process is still
     alive (a model download the engine started can outlive it), there is
     nothing for Restart Engine to stop: the setup and the notice after the
-    update say a process is still running, an engine started then runs the
-    earlier version, and the engine is brought to the new one once that
-    process has ended.
+    update say a process is still running, and that the engine is brought
+    to the new version once that process has ended. The setup adds that an
+    engine started before then runs the earlier version.
   - **Only an engine SteerLab copied is replaced on its own.** A release
     stamps every engine it copies. An engine folder with no stamp keeps its
     advisory and the Refresh Engine button, as before; the Install Update
@@ -75,7 +75,7 @@ migration that rewrites frozen bytes.
   their own lines with a Copy button; they were inside a sentence of small
   text. A checkout whose commit cannot be read is said to be unreadable, not
   called a match or a difference. SteerLab still never changes a checkout.
-- **A steering layer the vector does not have stops the run.** Validating
+- **A steering layer the vector does not have is refused.** Validating
   and freezing a study already refused an agent whose steering injection
   names a layer its vector does not have. The run itself did not: both
   engines moved the layer to the vector's last one (or its first, for a
@@ -99,14 +99,21 @@ migration that rewrites frozen bytes.
     Mac. Both now refuse with one sentence, which names the condition, the
     concept, the layer, and the layers the vector has. An ablating slot
     covers every layer and is not affected.
-  - **When the refusal comes.** It comes when the run reaches that agent or
-    that condition, so conditions before it in the run have already been
-    measured. Nothing earlier catches it yet: `experiment declare-condition`
-    on either client writes the layer it is given, and neither validating
-    nor freezing compares a slot's layer with the vector. A sweep's winning
-    cell is always inside the vector. A run that was started before this
-    change with such a slot, and is continued after it, now stops at that
-    condition instead of finishing it at the moved layer.
+  - **When the refusal comes, and what it stops.** It comes when the run
+    reaches that agent or that condition, so conditions before it in the
+    run have already been measured. On the Mac engine the run stops there.
+    On the Python engine a condition's slot stops the run, and an agent is
+    handled as any agent that engine cannot apply: the sentence is recorded
+    as an error for that agent's condition, nothing is measured under it,
+    and the run goes on to the next condition. Nothing earlier catches a
+    condition's slot yet: `experiment declare-condition` on either client
+    writes a layer above the vector as it is given (the Python client a
+    negative one too), and neither validating nor freezing compares a
+    slot's layer with the vector. A sweep's winning cell is always inside
+    the vector. A run that was started before this change with such a
+    slot, and is continued after it, stops when it reaches that condition
+    again, whether or not the condition had been finished at the moved
+    layer.
   - Not covered, and still moved to the nearest layer: the Mac app's
     Playground, which copies a saved agent's layer into its own slot.
 

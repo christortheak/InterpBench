@@ -23,6 +23,12 @@ caught. Swift twin: ``ExperimentManifest.Condition.Slot.steeringLayerProblem``.
 Not covered, and still moved to the nearest layer: the Mac app's Playground,
 which copies a saved agent's layer into its own slot.
 
+What a study run does with a refusal is the run loop's, not this module's.
+This engine's loop records an agent's refusal as an error for that agent's
+condition and goes on to the next, as for any agent it cannot apply
+(``run_workflow``), and it stops at a condition slot's. The Swift engine
+stops at both.
+
 One rule and one sentence on both engines. Swift twin:
 ``ModelVariantArtifact.InjectionRef.steeringLayerProblem``. An ablating
 injection has its own rule (:mod:`.ablation_layers`): its ``layer`` is not

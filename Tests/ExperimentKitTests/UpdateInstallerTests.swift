@@ -1419,7 +1419,11 @@ struct UpdateInstallerTests {
         #expect(lingering.0.contains("no engine is answering"))
         #expect(lingering.0.contains("a process started from its Python is still running"))
         #expect(lingering.0.contains("Once that process has ended"))
-        #expect(!lingering.0.contains("Restart Engine"))
+        #expect(lingering.0.contains("an engine that is still starting"))
+        // Set Up is what there is to choose when nothing answers; Restart
+        // Engine is named only for an engine that answers by then.
+        #expect(lingering.0.contains("open the engine setup and choose Set Up"))
+        #expect(lingering.0.contains("If an engine is answering by then, choose Restart Engine"))
         #expect(!lingering.0.contains("is running, and it still runs"))
         #expect(lingering.0.contains("nothing is downloaded until you confirm it"))
         #expect(lingering.1)

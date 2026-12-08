@@ -1401,6 +1401,26 @@ private final class RecordingShell: ClusterShellRunner, @unchecked Sendable {
         #expect(shell.commands.isEmpty)
     }
 
+    /// An engine that answers is a running engine whether or not its process
+    /// is also seen: Restart Engine can stop it, so it is not the lone
+    /// process outcome.
+    @MainActor
+    @Test func anEngineThatAnswersAndIsSeenAsAProcessIsARunningEngine() async throws {
+        let stage = try Stage()
+        defer { stage.remove() }
+        let shell = RecordingShell()
+        let provisioner = LocalEngineProvisioner(
+            environment: stage.environment(
+                installedLock: "bbbb2222", answering: true, engineProcess: true),
+            shell: shell, downloader: SubstitutedArtifactDownloader())
+        let outcome = await withPayload(stage) {
+            await provisioner.followApp(packagesApproved: true)
+        }
+        #expect(outcome == .waitingForStop)
+        #expect(stage.engineCode == "old")
+        #expect(shell.commands.isEmpty)
+    }
+
     /// So is one that does not answer but whose process is alive: an engine
     /// still loading, or stalled, is using its files and packages too. It is
     /// its own outcome, because nothing answers for Restart Engine to stop.

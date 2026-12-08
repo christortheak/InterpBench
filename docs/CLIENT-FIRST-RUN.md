@@ -354,6 +354,13 @@ After an update:
     pins different ones, the setup then offers **Reinstall Packages**.
   - An engine folder that SteerLab did not copy (it carries no stamp) is
     not replaced on its own. Its setup offers **Refresh Engine**.
+  - An engine folder whose `Server` is a link to another folder is never
+    replaced, and its setup has no **Refresh Engine**. Bringing the folder
+    the link points to to the new version is yours to do.
+  - When no engine answers and a process started from the engine's Python
+    is still running (a model download it started, for example), the engine
+    is left as it is, and the notice says so. Once that process has ended,
+    **Set Up** brings the engine to the new version.
 - If a SteerLab code checkout sits beside the app (or in your SteerLab
   folder), the Python engine on this Mac runs from that checkout rather than
   from the app, and SteerLab never changes it. On the first launch after an
