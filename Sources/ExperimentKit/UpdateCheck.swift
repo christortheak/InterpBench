@@ -938,9 +938,10 @@ public struct UpdateCheckPreferences: @unchecked Sendable {
     /// approved installing it: the update sheet and the command line's plan
     /// both say, before anything is fetched, that the Python engine on this
     /// Mac is updated with the app and may download the packages that
-    /// changed. Written when that update is approved, read by the first
-    /// launch of that version, and removed once used. It covers that version
-    /// only: a record for any other version approves nothing.
+    /// changed. Written when that update has been installed, and taken by
+    /// the next launch (`takeEnginePackagesApproval`), which removes it
+    /// whatever comes of it. It covers that version only: a record for any
+    /// other version approves nothing.
     public var enginePackagesApprovedVersion: String? {
         get { defaults.string(forKey: UpdateAfterInstall.enginePackagesApprovedVersionKey) }
         nonmutating set {
@@ -955,6 +956,19 @@ public struct UpdateCheckPreferences: @unchecked Sendable {
     /// Whether that approval is for `version`, the one running now.
     public func enginePackagesApproved(for version: SemanticVersion) -> Bool {
         enginePackagesApprovedVersion == version.releaseDescription
+    }
+
+    /// The approval, used: whether the record names `version`, and the record
+    /// is removed either way. One approval is good for one launch. Were it
+    /// kept until a reinstall finished, a later launch could start a download
+    /// of gigabytes with no notice on screen saying why (an engine that was
+    /// running the first time, a reinstall that failed offline), and a record
+    /// left behind by going back a version would approve a download the next
+    /// time this version arrived by any route.
+    public func takeEnginePackagesApproval(for version: SemanticVersion) -> Bool {
+        let approved = enginePackagesApproved(for: version)
+        enginePackagesApprovedVersion = nil
+        return approved
     }
 
     public var shouldRunAutomaticCheck: Bool {

@@ -24,14 +24,26 @@ migration that rewrites frozen bytes.
     `install update-plan`, as one of the steps the plan's digest binds
     (`steerlab-cli-update-plan/2`). Installing the update records that
     approval for the new version, and its first launch reinstalls the
-    packages without asking again. With no such record (the app was replaced
-    by hand, or the update was installed by 0.9.25 or earlier), nothing is
-    downloaded: the notice offers the engine setup, where Reinstall Packages
-    states its download and waits for you to confirm, as before.
+    packages without asking again. The approval is used at that launch or
+    not at all: no later launch downloads anything unasked. With no approval
+    to use (the app was replaced by hand, the update was installed by 0.9.25
+    or earlier, the engine was running, or the download failed), nothing
+    more is downloaded: the notice offers the engine setup, where Reinstall
+    Packages states its download and waits for you to confirm, as before.
   - **A running engine is left running.** Its files cannot be replaced under
     it, so the notice says it still runs the earlier version. It is brought
-    to the new version when it next starts: Restart Engine… in its setup does
-    both.
+    to the new version when it next starts: Restart Engine… in its setup
+    stops it, copies the new version's engine, and starts it. Its packages
+    are kept, and a reinstall is then offered if the new version pins
+    different ones. An engine counts as running when it answers, or when a
+    process started from its own Python is alive, so one that is still
+    loading is not replaced either. Refresh Engine and Reinstall Packages
+    refuse on the same test; before, they asked only whether it answered.
+  - **Only an engine SteerLab copied is replaced on its own.** Every copy it
+    makes carries a stamp. An engine folder with no stamp keeps its advisory
+    and the Refresh Engine button, as before. An engine folder whose
+    `Server` is a link to another folder is not refreshed at all, by the
+    button or otherwise: the refusal says to remove the link.
   - **The same refresh is a step of Set Up.** An engine that another build
     copied, and that is not running, is refreshed as the first step of the
     setup's plan. It was an advisory and a button. Refresh Engine is still

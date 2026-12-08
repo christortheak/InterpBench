@@ -358,12 +358,27 @@ extension CheckoutDependency {
             resolves:
                 "READ-ONLY: where the code checkout the local engine runs from is, "
                 + "so the update sheet and notice can give the git commands that "
-                + "bring it to the new release. Never a reason to refuse an update; "
-                + "nothing is read from or written into the tree",
+                + "bring it to the new release, and the notice can compare the "
+                + "commit it is at (`CheckoutRevision`, read from its `.git` files "
+                + "with no `git` process) with the app's. Never a reason to refuse "
+                + "an update; nothing is written into the tree",
             bucket: .developerOnly,
             withoutACheckout:
                 "the app-only case: no checkout line in the sheet or the notice; "
                 + "eligibility is the same either way"),
+        .init(
+            file: "Sources/ExperimentKit/UpdateInstallerLive.swift",
+            token: "localEngineSource",
+            resolves:
+                "READ-ONLY: whether the engine on this Mac is the app's own engine "
+                + "root, so the update sheet and the command line's plan can say "
+                + "it is updated with the app. The provisioner does the copying; "
+                + "this reader touches nothing",
+            bucket: .executableTree,
+            withoutACheckout:
+                "this IS the no-checkout case: with a checkout the answer is nil "
+                + "and the checkout line stands instead; with no engine root "
+                + "either, the sheet and the plan have no engine line"),
         .init(
             file: "Sources/ExperimentKit/InstallProvenance.swift",
             token: "developerCheckoutRoot",

@@ -1405,6 +1405,10 @@ struct UpdateInstallerTests {
 
         // A running engine is left running, and the notice says what is next.
         let running = try line(.waitingForStop)
+        // Its package download is not started later on the update's approval:
+        // it is offered, and waits for a confirmation.
+        #expect(running.0.contains("the setup then offers Reinstall Packages"))
+        #expect(running.0.contains("nothing is downloaded until you confirm it"))
         #expect(running.0.contains("still runs the earlier version"))
         #expect(running.0.contains("Restart Engine"))
         #expect(running.1)
@@ -1492,5 +1496,31 @@ struct UpdateInstallerTests {
         preferences.enginePackagesApprovedVersion = nil
         #expect(!preferences.enginePackagesApproved(for: SemanticVersion("1.0.0")!))
         #expect(defaults.object(forKey: UpdateAfterInstall.enginePackagesApprovedVersionKey) == nil)
+    }
+
+    /// One approval is good for one launch. Taking it removes the record
+    /// whatever it named, so no later launch finds it: not one after an
+    /// engine that was running, not one after a reinstall that failed, and
+    /// not one that reaches the same version again by another route.
+    @Test func anApprovalIsTakenOnce() {
+        let name = "steerlab.update-installer.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        let preferences = UpdateCheckPreferences(defaults: defaults)
+        let version = SemanticVersion("1.0.0")!
+        let key = UpdateAfterInstall.enginePackagesApprovedVersionKey
+
+        // Nothing recorded: nothing approved.
+        #expect(!preferences.takeEnginePackagesApproval(for: version))
+
+        preferences.enginePackagesApprovedVersion = "1.0.0"
+        #expect(preferences.takeEnginePackagesApproval(for: version))
+        #expect(defaults.object(forKey: key) == nil)
+        #expect(!preferences.takeEnginePackagesApproval(for: version), "a second launch finds nothing")
+
+        // A record for another version approves nothing, and goes too.
+        preferences.enginePackagesApprovedVersion = "1.0.1"
+        #expect(!preferences.takeEnginePackagesApproval(for: version))
+        #expect(defaults.object(forKey: key) == nil)
     }
 }

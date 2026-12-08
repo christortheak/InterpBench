@@ -148,12 +148,6 @@ final class UpdateSignpostModel {
             buildAfterInstallNotice(engine: engineAtLaunch())
         }
         preferences.lastLaunchedVersion = current.releaseDescription
-        // An approval covers the version it was given for and no other.
-        if let approved = preferences.enginePackagesApprovedVersion,
-            approved != current.releaseDescription
-        {
-            preferences.enginePackagesApprovedVersion = nil
-        }
     }
 
     /// What the notice can say about the engine before anything has run. A
@@ -186,27 +180,22 @@ final class UpdateSignpostModel {
 
     // MARK: The engine follows the app
 
-    /// Whether the person approved downloading this version's packages when
-    /// they approved the update that installed it.
-    var enginePackagesApproved: Bool {
-        preferences.enginePackagesApproved(for: service.version)
-    }
-
-    func forgetEnginePackagesApproval() {
-        preferences.enginePackagesApprovedVersion = nil
-    }
-
     /// Once per launch, after `noteLaunch`: bring the app's own Python engine
     /// to this build, and say in the notice what came of it. Nothing is done
     /// to a code checkout, to an engine that is running, or in a build
     /// script's launch check.
+    ///
+    /// The update's approval of a package download is taken here and is gone
+    /// after this launch, whatever came of it
+    /// (`UpdateCheckPreferences.takeEnginePackagesApproval`): this is the
+    /// launch whose notice says what was done, and no later one downloads
+    /// anything unasked.
     func followEngine(_ engine: LocalEngineProvisioner, host: ChatService) async {
         guard !LaunchCheckMode.isActive, !engineFollowed else { return }
         engineFollowed = true
+        let approved = preferences.takeEnginePackagesApproval(for: service.version)
         guard UpdateInstallContextReader.sourceCheckout() == nil else { return }
-        engine.packageDownloadApproved = enginePackagesApproved
-        engine.packageApprovalSpent = { [weak self] in self?.forgetEnginePackagesApproval() }
-        let outcome = await engine.followApp(host: host)
+        let outcome = await engine.followApp(host: host, packagesApproved: approved)
         buildAfterInstallNotice(engine: UpdateEngineFollow(outcome))
     }
 
@@ -461,10 +450,8 @@ final class UpdateSignpostModel {
         // with the app, and that the packages that changed are downloaded.
         // Recorded for the new version's first launch, which is when that
         // happens, and only now that the new version is in place.
-        if installer.target.sourceCheckout == nil, installer.target.managedEngineRoot != nil,
-            let version = installableRelease?.version
-        {
-            preferences.enginePackagesApprovedVersion = version.releaseDescription
+        if installer.target.sourceCheckout == nil, installer.target.managedEngineRoot != nil {
+            preferences.enginePackagesApprovedVersion = staged.version.releaseDescription
         }
         do {
             try UpdateRelaunch.launchWaiter(for: installer.target.appBundle)

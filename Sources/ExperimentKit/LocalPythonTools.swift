@@ -335,6 +335,27 @@ public enum LocalServerPidfile {
         return line.isEmpty ? nil : line
     }
 
+    /// Every live process's command line, one each, via `ps -axww -o
+    /// command=`; empty when `ps` fails. Thin effect edge; what is looked
+    /// for in them is the caller's rule
+    /// (`LocalEngineDecisions.commandLinesNameEnginePython`).
+    public static func allProcessCommandLines() -> [String] {
+        let process = Process()
+        process.executableURL = URL(filePath: "/bin/ps")
+        process.arguments = ["-axww", "-o", "command="]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        do { try process.run() } catch { return [] }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { return [] }
+        return String(decoding: data, as: UTF8.self)
+            .split(separator: "\n", omittingEmptySubsequences: true)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+
     /// Blocking loopback `GET /api/info` (short send/receive timeouts) —
     /// the raw response text, or nil when nothing answered. `/api/info` is
     /// an unprivileged GET the Python server always serves; the probe sends

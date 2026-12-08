@@ -341,15 +341,19 @@ After an update:
   notice says so. Nothing is downloaded for that.
   - If the new version pins different packages, SteerLab also downloads the
     ones that changed (up to about 2 GB). The update's confirmation says this
-    before anything is fetched, so approving the update approves it. Where
-    no such approval was given (the app was replaced by hand, or the update
-    was installed by 0.9.25 or earlier), the notice offers **Open Engine
-    Setup…**, where **Reinstall Packages** says the most it will download
-    and waits for you to confirm.
+    before anything is fetched, so approving the update approves it. The
+    approval covers that one opening of the new version. Where there is no
+    approval to use (the app was replaced by hand, the update was installed
+    by 0.9.25 or earlier, the engine was running, or the download failed),
+    the notice offers **Open Engine Setup…**, where **Reinstall Packages**
+    says the most it will download and waits for you to confirm.
   - An engine that is running is left running, on the earlier version. The
     notice says so. Choose **Restart Engine…** in its setup (**Engine
     Details…** in the toolbar's connection menu), and it is brought to the
-    new version as it starts.
+    new version as it starts. Its packages are kept; if the new version
+    pins different ones, the setup then offers **Reinstall Packages**.
+  - An engine folder that SteerLab did not copy (it carries no stamp) is
+    not replaced on its own. Its setup offers **Refresh Engine**.
 - If a SteerLab code checkout sits beside the app (or in your SteerLab
   folder), the Python engine on this Mac runs from that checkout rather than
   from the app, and SteerLab never changes it. On the first launch after an

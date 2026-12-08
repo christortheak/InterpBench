@@ -929,7 +929,8 @@ struct CommandLineUpdateTests {
         #expect(step.contains(engine.path))
         #expect(step.contains("updated with the app"))
         #expect(step.contains("up to about 2.0 GB"))
-        #expect(step.contains("Approving this plan approves that download"))
+        #expect(step.contains("Approving this plan approves that download, for that one opening"))
+        #expect(step.contains("offered in its setup, where it waits for you to confirm"))
         #expect(!plan.afterInstall.contains { $0.contains("Refresh Engine") })
         // An engine that appeared after the review is a different plan.
         #expect(plan.digest != plain.digest)
@@ -964,6 +965,28 @@ struct CommandLineUpdateTests {
         let env = stage.environment(domain: domain)
         let plan = try await Self.plan(env)
         _ = try await CommandLineUpdate.apply(env, expected: plan.digest)
+        #expect(env.preferences?.enginePackagesApprovedVersion == nil)
+    }
+
+    /// An install that failed records no approval: the new version is not
+    /// in place, so there is no first launch for it to cover.
+    @Test func anInstallThatFailedRecordsNoApproval() async throws {
+        let stage = try Stage()
+        defer { stage.remove() }
+        let domain = Domain()
+        defer { domain.remove() }
+        let engine = stage.scratch.root.appending(component: "Engine")
+        let env = stage.environment(
+            domain: domain, signing: Installer.FakeSigning(accept: false),
+            context: { app in
+                var context = Installer.context(app: app)
+                context.managedEngineRoot = engine
+                return context
+            })
+        let plan = try await Self.plan(env)
+        #expect(plan.steps.contains { $0.contains("Python engine") })
+        let error = await Self.refusal { try await CommandLineUpdate.apply(env, expected: plan.digest) }
+        #expect(error?.code == "updateRejected")
         #expect(env.preferences?.enginePackagesApprovedVersion == nil)
     }
 

@@ -1647,7 +1647,7 @@ public enum UpdateInstallReview {
         newVersion: SemanticVersion, sourceCheckout: URL?, managedEngineRoot: URL? = nil
     ) -> String? {
         // A checkout runs the engine when there is one, whatever else is
-        // on disk (`CodeResources.localEngineSource`).
+        // on disk: the engine's source tier puts a checkout first.
         if let sourceCheckout {
             return UpdateAfterInstall.checkoutLineBefore(
                 checkout: sourceCheckout, version: newVersion)
@@ -1819,8 +1819,9 @@ public enum UpdateAfterInstall {
         "The Python engine on this Mac is updated with the app. When SteerLab reopens, "
             + "it copies this version's engine and keeps the installed packages. If this "
             + "version pins different packages, it also downloads the ones that changed "
-            + "(\(reinstallCeiling)). An engine that is running is left running, and is "
-            + "updated when it next starts."
+            + "(\(reinstallCeiling)). An engine that is running is left running. It is "
+            + "updated when it next starts, and a package download is then offered in "
+            + "its setup, where it waits for you to confirm."
     }
 
     /// What the notice says about the engine, or nil for nothing.
@@ -1836,7 +1837,9 @@ public enum UpdateAfterInstall {
             return "The Python engine on this Mac is running, and it still runs the "
                 + "earlier version. Open the engine setup and choose Restart Engine: "
                 + "it is brought to this version as it starts, and its installed "
-                + "packages are kept."
+                + "packages are kept. If this version pins different packages, the "
+                + "setup then offers Reinstall Packages, and nothing is downloaded "
+                + "until you confirm it."
         case .failed(let reason):
             return "The Python engine on this Mac could not be brought to this version "
                 + "(\(reason)). Open the engine setup and choose Refresh Engine."

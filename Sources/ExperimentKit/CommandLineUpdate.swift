@@ -812,8 +812,10 @@ public enum CommandLineUpdate {
                 + "keeps the installed packages, and if this version pins different "
                 + "packages it downloads the ones that changed (up to about "
                 + LocalEngineDecisions.describeBytes(LocalEngineAction.lockInstallEstimatedBytes)
-                + "). Approving this plan approves that download. An engine that is "
-                + "running is left running, and is updated when it next starts."
+                + "). Approving this plan approves that download, for that one "
+                + "opening. An engine that is running then is left running. It is "
+                + "updated when it next starts, and a package download is then offered "
+                + "in its setup, where it waits for you to confirm."
         }
 
         /// What to bring up to date afterwards, in the app's own words.

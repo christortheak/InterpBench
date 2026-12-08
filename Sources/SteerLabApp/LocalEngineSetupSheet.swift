@@ -116,8 +116,11 @@ struct LocalEngineSetupSheet: View {
                     + "method. Each step checks what is already there before "
                     + "it does anything, so stopping and running it again "
                     + "continues rather than starting over. Nothing is "
-                    + "downloaded until you press Set Up, or confirm Reinstall "
-                    + "Packages when it is offered.")
+                    + "downloaded here until you press Set Up, or confirm "
+                    + "Reinstall Packages when it is offered. The one download "
+                    + "SteerLab starts itself is the one an update's "
+                    + "confirmation states: the packages a new version "
+                    + "changed, when it first opens.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -539,8 +542,10 @@ struct LocalEngineSetupSheet: View {
                             + "each step as it goes"
                         : "re-read what is already installed without changing "
                             + "anything")
-                // After an app update the engine was copied by the earlier
-                // build. Offered, never automatic; the packages are kept.
+                // The engine was copied by another build. A stopped engine
+                // is refreshed without this button (at launch, and as a step
+                // of Set Up); the button is for an engine with no stamp, and
+                // for doing it now. The packages are kept.
                 if let refresh = engine.refreshOffer {
                     Button("Refresh Engine") {
                         Task {
@@ -561,7 +566,9 @@ struct LocalEngineSetupSheet: View {
                             + "it is running.")
                 }
                 // The packages were installed from a different lock than the
-                // tree's. Offered, never automatic; confirmed with its size.
+                // tree's. Offered and confirmed with its size; the one
+                // reinstall that runs unasked is the first launch after an
+                // update whose confirmation stated it.
                 if let sync = engine.environmentSyncOffer {
                     Button("Reinstall Packages…") { confirmingSync = true }
                         .disabled(engine.isBusy)

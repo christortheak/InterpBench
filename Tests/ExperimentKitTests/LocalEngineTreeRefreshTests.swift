@@ -28,13 +28,17 @@ struct LocalEngineTreeRefreshTests {
             LocalEngineDecisions.engineSourceState(stale).actions
                 == [.refreshEngine(destination: "/fixture/Engine", from: "old99999", to: "new12345")])
 
+        // A tree with no stamp was not copied by this app (every copy has
+        // carried one since 0.9.0), so replacing it is offered and never a
+        // step: the button is the only way it happens.
         let unstamped = observation(.engineRoot(path: "/fixture/Engine", stampRevision: nil))
         #expect(
             LocalEngineDecisions.refreshOffer(unstamped)
                 == .refreshEngine(destination: "/fixture/Engine", from: nil, to: "new12345"))
-        #expect(
-            LocalEngineDecisions.engineSourceState(unstamped).actions
-                == [.refreshEngine(destination: "/fixture/Engine", from: nil, to: "new12345")])
+        let state = LocalEngineDecisions.engineSourceState(unstamped)
+        #expect(state.actions.isEmpty)
+        #expect(state.advisory?.contains("no engine stamp") == true)
+        #expect(state.advisory?.contains("Refresh Engine") == true)
     }
 
     /// The one case that waits: a running engine's files cannot be replaced
@@ -55,6 +59,41 @@ struct LocalEngineTreeRefreshTests {
         let unknown = LocalEngineDecisions.engineSourceState(unstamped)
         #expect(unknown.actions.isEmpty)
         #expect(unknown.advisory?.contains("no engine stamp") == true)
+
+        // An engine that does not answer can be running all the same: still
+        // loading, stalled, or started by hand on another port. One of its
+        // processes being alive is enough to wait, and to refuse the buttons.
+        var silent = observation(.engineRoot(path: "/fixture/Engine", stampRevision: "old99999"))
+        silent.engineProcessRunning = true
+        #expect(silent.engineInUse)
+        #expect(LocalEngineDecisions.engineSourceState(silent).actions.isEmpty)
+        #expect(
+            LocalEngineDecisions.refusalWhileEngineAnswers(
+                silent, actionName: "Refresh Engine", replacing: "its files") != nil)
+        #expect(
+            LocalEngineDecisions.refusalWhileEngineAnswers(
+                observation(.engineRoot(path: "/fixture/Engine", stampRevision: "old99999")),
+                actionName: "Refresh Engine", replacing: "its files") == nil)
+    }
+
+    /// What counts as the engine's own process: a command line that starts
+    /// with the Python inside the engine root's environment, which is how
+    /// the setup starts it.
+    @Test func anEngineProcessIsKnownByThePythonItWasStartedFrom() {
+        let server = "/fixture/Engine/Server"
+        let python = server + "/.venv.nosync/bin/python"
+        func found(_ lines: [String]) -> Bool {
+            LocalEngineDecisions.commandLinesNameEnginePython(lines, serverDirectory: server)
+        }
+        #expect(found([python + " -m steerlab_server.cli serve --port 8080 --root /w"]))
+        #expect(found(["/sbin/launchd", python + "3.12 -m steerlab_server.cli serve --port 9000"]))
+        // Another tree's Python, a checkout's, and a path that only mentions
+        // the engine are not the engine.
+        #expect(!found(["/code/Server/.venv.nosync/bin/python -m steerlab_server.cli serve"]))
+        #expect(!found(["/fixture/Engine2/Server/.venv.nosync/bin/python -m x"]))
+        #expect(!found(["/usr/bin/tail -f " + python]))
+        #expect(!found([]))
+        #expect(!LocalEngineDecisions.commandLinesNameEnginePython([python], serverDirectory: ""))
     }
 
     @Test func nothingIsOfferedWhenThereIsNothingToRefresh() {
