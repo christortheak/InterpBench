@@ -82,8 +82,8 @@ migration that rewrites frozen bytes.
   negative layer) and ran, and the results read as steered at a layer nobody
   declared. That could be reached where nothing checks the agent against
   the vector first, for example a saved agent used in a Playground turn on
-  the Python engine, or a frozen study run on an engine whose copy of the
-  vector has fewer layers. Both engines now refuse there with one sentence,
+  the Python engine, or a capability battery read for an agent. Both
+  engines now refuse there with one sentence,
   which names the agent, the layer, and the layers the vector has, and says
   how to repair it. A run of an agent whose layers are in range is
   unchanged, and the band around a layer is still cut at the vector's ends.
@@ -99,21 +99,24 @@ migration that rewrites frozen bytes.
     Mac. Both now refuse with one sentence, which names the condition, the
     concept, the layer, and the layers the vector has. An ablating slot
     covers every layer and is not affected.
-  - **When the refusal comes, and what it stops.** It comes when the run
-    reaches that agent or that condition, so conditions before it in the
-    run have already been measured. On the Mac engine the run stops there.
-    On the Python engine a condition's slot stops the run, and an agent is
-    handled as any agent that engine cannot apply: the sentence is recorded
-    as an error for that agent's condition, nothing is measured under it,
-    and the run goes on to the next condition. Nothing earlier catches a
-    condition's slot yet: `experiment declare-condition` on either client
-    writes a layer above the vector as it is given (the Python client a
-    negative one too), and neither validating nor freezing compares a
-    slot's layer with the vector. A sweep's winning cell is always inside
-    the vector. A run that was started before this change with such a
-    slot, and is continued after it, stops when it reaches that condition
-    again, whether or not the condition had been finished at the moved
-    layer.
+  - **When the refusal comes, and what it stops.** A study's agents are
+    checked against their vectors when a run is submitted and again when it
+    starts, on both engines, and were before this change. So a study with
+    such an agent is ordinarily refused before anything is measured. The
+    refusal inside the run stands behind that check, and a study's run
+    stops at it on both engines. The Python engine used to treat it as it
+    treats an agent it cannot load: an error recorded for that agent's
+    condition, the conditions after it measured, and the run finished.
+    A condition's slot has no check before the run yet, so it is refused
+    when the run reaches that condition, after the conditions before it
+    have been measured, and the run stops there. `experiment
+    declare-condition` on either client writes a layer above the vector as
+    it is given (the Python client a negative one too), and neither
+    validating nor freezing compares a slot's layer with the vector. A
+    sweep's winning cell is always inside the vector. A run that was
+    started before this change with such a slot, and is continued after
+    it, stops when it reaches that condition again, whether or not the
+    condition had been finished at the moved layer.
   - Not covered, and still moved to the nearest layer: the Mac app's
     Playground, which copies a saved agent's layer into its own slot.
 

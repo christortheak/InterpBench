@@ -23,11 +23,16 @@ caught. Swift twin: ``ExperimentManifest.Condition.Slot.steeringLayerProblem``.
 Not covered, and still moved to the nearest layer: the Mac app's Playground,
 which copies a saved agent's layer into its own slot.
 
-What a study run does with a refusal is the run loop's, not this module's.
-This engine's loop records an agent's refusal as an error for that agent's
-condition and goes on to the next, as for any agent it cannot apply
-(``run_workflow``), and it stops at a condition slot's. The Swift engine
-stops at both.
+A study run stops at either refusal, on both engines. For an agent that is
+the backstop: a study's agents are checked against their vectors' sidecars at
+submission and at run start (``study_admission.agent_arm_refusal``, and the
+Swift engine's ``loadVerified``), so such an agent is ordinarily refused
+before anything is measured. Where that check did not see it, this engine's
+run loop used to treat the refusal as it treats an agent it cannot load: an
+error record for that agent's condition, and on to the next. It is its own
+class (:class:`Refusal`) so the loop can tell the two apart and stop
+(``run_workflow``), as the Swift engine does. A condition's slot has no check
+before the run yet, so the run is where it stops.
 
 One rule and one sentence on both engines. Swift twin:
 ``ModelVariantArtifact.InjectionRef.steeringLayerProblem``. An ablating
@@ -44,6 +49,15 @@ REPAIR = (
     "agent to the copy, then validate and freeze it")
 
 
+class Refusal(ValueError):
+    """An agent's steering injection names a layer its vector does not have.
+
+    A ``ValueError``, so every caller that already answers one reads it as
+    before (the routes map it to a 400, a battery to its own refusal). Its
+    own class so a study's run loop can tell a declared layer that cannot
+    run from an agent it could not load, and stop."""
+
+
 def problem(concept, layer: int, layer_count: int) -> str | None:
     """Why a steering injection at ``layer`` cannot run on a vector of
     ``layer_count`` layers, or None when it can."""
@@ -56,8 +70,8 @@ def problem(concept, layer: int, layer_count: int) -> str | None:
 
 def center(variant: str, concept, layer, layer_count: int) -> int:
     """The layer a steering injection of ``variant`` is centred on. Raises
-    ``ValueError`` (which the routes map to a 400) when the vector does not
-    have it.
+    :class:`Refusal`, a ``ValueError`` (which the routes map to a 400), when
+    the vector does not have it.
 
     ``layer`` is read with ``int()``, as it was before the refusal: a
     stored ``"7"`` or ``7.0`` is layer 7, and a value ``int()`` cannot read
@@ -66,7 +80,7 @@ def center(variant: str, concept, layer, layer_count: int) -> int:
     declared = int(layer)
     found = problem(concept, declared, layer_count)
     if found:
-        raise ValueError(f"variant '{variant}': {found}; {REPAIR}")
+        raise Refusal(f"variant '{variant}': {found}; {REPAIR}")
     return declared
 
 

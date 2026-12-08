@@ -172,3 +172,96 @@ def test_the_slot_rule_names_the_edges():
         "its slot for 'fear' is at layer 12, which its vector does not have "
         "(layers 0 to 11)")
     assert steering_layers.slot_problem("fear", -1, 12) is not None
+
+
+# -- what a study's run does with an agent's refusal --------------------------
+#
+# A real run of the one-layer test model through ``run_workflow._run_impl``:
+# three agent arms, the middle one steering at layer 12 of a 4-layer vector.
+
+REFUSED_ARM = (
+    "variant 'refused': its injection of 'fear' is at layer 12, which its "
+    "vector does not have (layers 0 to 3); set the injection's layer to one "
+    "the vector has; in a frozen study, save the corrected agent as a new "
+    "agent, duplicate the study, attach the new agent to the copy, then "
+    "validate and freeze it")
+
+
+def _run_three_arms(tmp_path, monkeypatch):
+    """Run the study; ``(what the run raised or None, its records, the files
+    its run folder holds)``."""
+    import json
+    from steerlab_server.experiment import experiment_store as store, run_workflow
+    from steerlab_server.experiment.manifest import Manifest
+    import test_agent_create as base
+    from test_agent_effort_paths import MODEL, PROMPT, REVISION, effort_llama
+    monkeypatch.setenv("STEERLAB_ROOT", str(tmp_path))
+    reference, _ = base.make_vector(tmp_path, model=MODEL, revision=REVISION, name="fear")
+    store.create("study", model_id=MODEL, revision=REVISION, root=str(tmp_path))
+    raw = store.load_raw("study", str(tmp_path))
+
+    def arm(name, injections=()):
+        return {"name": name, "artifactPath": f"runs/x/{name}.json",
+                "artifactHash": "a" * 64,
+                "artifact": {"name": name, "baseModelID": MODEL,
+                             "baseRevision": REVISION, "promptMode": "chatAssistant",
+                             "alphaInNormUnits": False, "injections": list(injections)}}
+
+    raw["variantConditions"] = [
+        arm("before"),
+        arm("refused", [{"concept": "fear", "vectorArtifactID": reference,
+                         "layer": 12, "alpha": 2.0}]),
+        arm("after")]
+    raw.update({"seeds": [0], "maxTokens": 2, "temperature": 0.0})
+    store.save_raw(raw, str(tmp_path))
+    prompts = tmp_path / "prompts.jsonl"
+    prompts.write_text(json.dumps({"id": "item-0", "prompt": PROMPT}) + "\n")
+    raised = None
+    try:
+        run_workflow._run_impl(
+            "study", Manifest.load("study", str(tmp_path)), effort_llama(),
+            str(tmp_path), str(prompts), None, lambda _: None)
+    except Exception as exc:  # noqa: BLE001 - the test names what it expects
+        raised = exc
+    records, files = [], []
+    for stream in sorted(tmp_path.rglob("generations.jsonl")):
+        records += [json.loads(line) for line in stream.read_text().splitlines()]
+        files += sorted(path.name for path in stream.parent.iterdir())
+    return raised, records, files
+
+
+def test_a_study_with_such_an_agent_is_refused_before_anything_is_measured(
+        tmp_path, monkeypatch):
+    """The ordinary case: the run-start check reads the vector's sidecar and
+    refuses, so no run folder is made and no arm is measured."""
+    from steerlab_server.experiment import lifecycle_gates
+    raised, records, files = _run_three_arms(tmp_path, monkeypatch)
+    assert isinstance(raised, lifecycle_gates.LifecycleError)
+    assert ("agent arm 'refused': its injection of 'fear' is at layer 12, "
+            "which its vector does not have (layers 0 to 3)") in str(raised)
+    assert records == [] and files == []
+
+
+def test_the_run_stops_at_the_agent_when_the_start_check_did_not_see_it(
+        tmp_path, monkeypatch):
+    """The backstop. This engine used to write an error record for the arm,
+    measure the arms after it, and finish with a report; the Swift engine
+    stopped. Now the run stops: the arms before it keep their records, the
+    arm itself and the arms after it have none, and no report is written."""
+    from steerlab_server.experiment import study_admission
+    monkeypatch.setattr(study_admission, "agent_arm_refusal",
+                        lambda manifest, root=None: None)
+    raised, records, files = _run_three_arms(tmp_path, monkeypatch)
+    assert isinstance(raised, steering_layers.Refusal)
+    assert str(raised) == REFUSED_ARM
+    assert [record["condition"] for record in records] == ["baseline", "before"]
+    assert not any("error" in record for record in records)
+    assert "generations.jsonl" in files and "report.json" not in files
+
+
+def test_the_refusal_is_still_a_value_error():
+    """So the routes still answer 400 and a battery still gives its own
+    refusal; only a study's run loop tells it apart."""
+    assert issubclass(steering_layers.Refusal, ValueError)
+    with pytest.raises(steering_layers.Refusal):
+        steering_layers.center("v", "fear", 12, 12)

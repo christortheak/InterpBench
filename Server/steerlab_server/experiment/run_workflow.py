@@ -22,6 +22,7 @@ from . import run_preflight
 from . import run_readouts
 from . import run_reporting
 from . import run_status
+from . import steering_layers
 from . import study_admission
 from . import task_inputs
 from . import vector_materialization
@@ -596,6 +597,14 @@ def _run_impl(name, manifest, model, root, prompts_file, should_cancel, _log,
                     # it (external review round 11).
                     adapter = model_variant.apply_adapter(
                         model, eff.variant, root=root)
+                except steering_layers.Refusal:
+                    # Not an agent this engine could not load: a declared
+                    # layer its vector does not have. The run stops here, as
+                    # it does on the Swift engine and for a condition's own
+                    # slot, and does not go on to report as complete with
+                    # one arm missing. The run-start check ordinarily refuses
+                    # this before anything is measured; this is its backstop.
+                    raise
                 except (OSError, KeyError, ValueError, RuntimeError) as exc:
                     _log(f"variant '{vc.name}' skipped: {exc}")
                     # Under sharding, exactly ONE shard (the condition's
