@@ -118,6 +118,7 @@ def test_shards_parsed_under_two_registries_are_not_merged(tmp_path, monkeypatch
     runs = sorted(os.listdir(os.path.join(root, "runs")))
     assert [entry for entry in runs if not entry.startswith(".")] == sorted(
         os.path.basename(directory) for directory in shards)
+    assert study._staging_entries(root) == []
 
 
 def test_shards_parsed_by_two_named_parsers_are_not_merged(tmp_path, monkeypatch):

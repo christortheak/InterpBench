@@ -260,17 +260,23 @@ migration that rewrites frozen bytes.
     anything is written, a layer it would read at that is not a whole
     number: a declared `validationLayer`, an entry of `validationLayers`,
     or, when no validation layer or fraction is declared, the first slot
-    that names the concept. The read used to go ahead at the layer with its
-    fraction dropped; on a draft, a declared layer or a slot in a condition
-    the study runs also drew a `verify` warning. `validate` reads that first
-    slot whatever its kind, so this refusal also covers the slots the run's
-    check above does not judge: an ablating slot and a slot in a condition
-    the study does not run. A frozen study with such a slot and no declared
-    validation layer can therefore still be run, with no advisory from
-    `verify`, while its `validate` is refused. A slot `validate` does not
-    read (because a validation layer or fraction is declared) is not its
-    refusal. The logit-lens report `extract` writes asks the same reader,
-    and records that it skipped instead of reporting such a layer.
+    that names the concept. On a draft, a declared layer of that kind drew
+    a `verify` warning and the read went ahead at the layer with its
+    fraction dropped; so did the read of an inherited slot, in a draft or a
+    frozen study. (A frozen study that declares such a layer fails its own
+    verification, so `validate` already refused it, with a repair about
+    restoring pinned files; it is now told the layer and to correct a
+    duplicate.) `validate` reads that first slot whatever its kind, so this
+    refusal also covers the slots the run's check above does not judge: an
+    ablating slot and a slot in a condition the study does not run. A
+    frozen study with such a slot and no declared validation layer can
+    therefore still be run, with no advisory from `verify`, while its
+    `validate` is refused. The repair for an ablating slot is to correct
+    its layer in the study's file, since `declare-condition --slots` writes
+    a steering slot. A slot `validate` does not read (because a validation
+    layer or fraction is declared) is not its refusal. The logit-lens
+    report `extract` writes asks the same reader, and records that it
+    skipped instead of reporting such a layer.
   - A Playground steering cell whose layer is JSON `true` or `false` is
     refused (422). It used to steer layer 1 or 0. A fraction there was
     already refused.

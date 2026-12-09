@@ -68,14 +68,16 @@ def _first_slot(document: dict, concept_name: str):
     return None
 
 
-#: Where :func:`read_layer_findings` found a layer: a condition's slot.
+#: Where :func:`read_layer_findings` found a layer: a condition's steering
+#: slot, or an ablating one (which ``declare-condition --slots`` cannot write).
 SLOT = "slot"
+ABLATING_SLOT = "ablatingSlot"
 
 
 def read_layer_findings(manifest: manifest_module.Manifest,
                         concept_names=None) -> list[tuple[str, str]]:
     """``(sentence, where)`` (``where`` is the declaring field's name, or
-    :data:`SLOT`) for every layer
+    :data:`SLOT` or :data:`ABLATING_SLOT`) for every layer
     :func:`validation_layer_resolutions` would read that is not a whole number
     (``steering_layers.whole_layer``). Settings alone: no model, no file.
 
@@ -122,7 +124,9 @@ def read_layer_findings(manifest: manifest_module.Manifest,
                 + steering_layers.slot_not_whole_problem(
                     concept_name, slot.get("layer"))
                 + f" (no validationLayer is declared, so '{concept_name}' is "
-                  "read at that slot's layer)", SLOT))
+                  "read at that slot's layer)",
+                ABLATING_SLOT if str(slot.get("mode") or "add") == "ablate"
+                else SLOT))
     return found
 
 
@@ -135,21 +139,29 @@ def read_layer_refusal(manifest: manifest_module.Manifest):
     if not found:
         return None
     name, frozen = manifest.name, manifest.status != "draft"
-    # One kind at a time: a declared field is read instead of any slot.
-    where = found[0][1]
-    what = ("every entry of validationLayers" if where == "validationLayers"
-            else "validationLayer")
-    if where == SLOT:
+    # A declared field is read instead of any slot, so the findings are of
+    # one declared field or of slots alone.
+    kinds = {where for _, where in found}
+    if kinds == {SLOT}:
         repair = condition_slot_layers.repair(
             name, [(sentence, "") for sentence, _ in found], frozen=frozen)
-    elif frozen:
-        repair = (f"duplicate the study, give {what} as a whole number "
-                  "in the copy (one of the model's layers, counting from 0), "
-                  "then validate and freeze the copy: "
-                  + vocabulary.authoring(f"experiment duplicate {name} {name}-v2"))
     else:
-        repair = (f"give {what} as a whole number in the study's "
-                  "manifest: one of the model's layers, counting from 0")
+        # An ablating slot cannot be declared again with `--slots`, which
+        # writes a steering slot: following that repair would replace the
+        # ablation. Its layer is corrected in the document, as a declared
+        # field's is.
+        what = ("every entry of validationLayers" if "validationLayers" in kinds
+                else "validationLayer" if "validationLayer" in kinds
+                else "each named slot's layer")
+        if frozen:
+            repair = (f"duplicate the study, give {what} as a whole number "
+                      "in the copy's manifest (one of the model's layers, "
+                      "counting from 0), then validate and freeze the copy: "
+                      + vocabulary.authoring(
+                          f"experiment duplicate {name} {name}-v2"))
+        else:
+            repair = (f"give {what} as a whole number in the study's "
+                      "manifest: one of the model's layers, counting from 0")
     return lifecycle_gates.refusing(
         lifecycle_gates.STUDY_DECLARATION,
         "; ".join(sentence for sentence, _ in found), repair=repair)

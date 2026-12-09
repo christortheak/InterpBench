@@ -407,13 +407,15 @@ def test_a_frozen_studys_repair_names_the_field_too(tmp_path):
     repair = layer_resolution.read_layer_refusal(frozen).repair_action
     assert repair.startswith(
         "duplicate the study, give every entry of validationLayers as a whole "
-        "number in the copy (one of the model's layers, counting from 0), then "
-        "validate and freeze the copy: ")
+        "number in the copy's manifest (one of the model's layers, counting "
+        "from 0), then validate and freeze the copy: ")
     assert "experiment duplicate wired wired-v2" in repair
 
 
-def test_a_refused_validate_writes_nothing_first(tmp_path, monkeypatch):
-    """Not even the battery pin validate writes into an unpinned draft."""
+def test_validate_refuses_before_the_step_that_can_write(tmp_path, monkeypatch):
+    """The refusal comes before the step that pins the default battery into
+    an unpinned draft with agent arms. What is shown here is the order: that
+    step is not reached."""
     from steerlab_server.experiment import validation_workflow
     root = str(tmp_path)
     _wired(root, validationLayer=1.75)
@@ -452,8 +454,9 @@ def test_an_empty_list_declares_nothing_so_the_next_rule_is_judged(tmp_path):
 
 def test_a_fraction_that_is_not_a_number_falls_through_to_the_slot(tmp_path):
     from steerlab_server.experiment import validation_layer as vl
-    assert vl.resolve(declared_layer=None, declared_fraction=float("nan"),
-                      condition_layer=0, layer_count=4).source == vl.STEERING_CONDITION
+    for fraction in (float("nan"), float("inf")):
+        assert vl.resolve(declared_layer=None, declared_fraction=fraction,
+                          condition_layer=0, layer_count=4).source == vl.STEERING_CONDITION
     manifest = _wired(str(tmp_path), slot_layer=0.5)
     manifest.raw["validationLayerFraction"] = float("nan")
     assert _sentences(manifest) == [_slot_sentence()]
@@ -485,15 +488,50 @@ def test_an_ablating_slot_is_judged_here_because_validate_reads_it(tmp_path):
     raw["conditions"][0]["slots"][0].update(layer=0.5, mode="ablate")
     store.save_raw(raw, root)
     manifest = Manifest.load("wired", root)
-    assert [r.layer for r in _legacy_read(manifest)] == [0]
     assert _sentences(manifest) == [_slot_sentence()]
+    refusal = layer_resolution.read_layer_refusal(manifest)
+    # `declare-condition --slots` writes a steering slot: that repair would
+    # replace the ablation.
+    assert "declare-condition" not in refusal.repair_action
+    assert refusal.repair_action == (
+        "give each named slot's layer as a whole number in the study's "
+        "manifest: one of the model's layers, counting from 0")
+    # The reader does read an ablating slot's layer: with a whole one, there.
+    raw["conditions"][0]["slots"][0]["layer"] = 2
+    store.save_raw(raw, root)
+    whole = Manifest.load("wired", root)
+    assert layer_resolution.read_layer_refusal(whole) is None
+    assert [r.layer for r in layer_resolution.validation_layer_resolutions(
+        whole, "fear", 4)] == [2]
 
 
-def _legacy_read(manifest):
-    """What the rule read before: the Manifest's ``int()`` of the slot."""
-    from steerlab_server.experiment import validation_layer as vl
-    return vl.resolve_all(condition_layer=manifest.conditions[0].slots[0].layer,
-                          layer_count=4)
+def test_a_frozen_study_with_an_ablating_slot_is_told_to_correct_the_copy(tmp_path):
+    root = str(tmp_path)
+    slots._wired_study(root)
+    raw = store.load_raw("wired", root)
+    raw["conditions"][0]["slots"][0].update(layer=0.5, mode="ablate")
+    raw["status"] = "frozen"
+    store.save_raw(raw, root)
+    repair = layer_resolution.read_layer_refusal(
+        Manifest.load("wired", root)).repair_action
+    assert repair.startswith(
+        "duplicate the study, give each named slot's layer as a whole number "
+        "in the copy's manifest")
+    assert "declare-condition" not in repair
+    assert "experiment duplicate wired wired-v2" in repair
+
+
+def test_a_frozen_study_with_such_a_declared_layer_is_told_what_is_wrong(tmp_path):
+    """A frozen study that declares a layer that is not whole fails its own
+    verification, and validate used to answer with that refusal, whose repair
+    is to restore pinned files. Nothing drifted: it is told the layer."""
+    root = str(tmp_path)
+    _wired(root, status="frozen", validationLayer=1.75)
+    refusal = _validate_loading_nothing(root)
+    assert refusal.gate == lifecycle_gates.STUDY_DECLARATION
+    assert str(refusal) == (
+        "validationLayer names layer 1.75, which is not a whole number")
+    assert "experiment duplicate wired wired-v2" in refusal.repair_action
 
 
 def test_a_pipeline_that_runs_and_validates_is_told_the_runs_refusal_first(tmp_path):
