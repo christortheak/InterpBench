@@ -451,20 +451,27 @@ def _hold_stamp_to_shards(merged_dir: str, proven: "_ProvenShards", log) -> None
     of the intact shards is the repair. A field the stamp does not state
     (written before a merge carried it) is not a contradiction: the
     directory is finished and the log says what it does not state. A stamp
-    that states what the shards do not establish is left alone."""
+    that states what the shards do not establish is left alone, and so is a
+    directory with no readable ``config.json``, which the log names."""
     try:
         with open(os.path.join(merged_dir, "config.json"),
                   encoding="utf-8") as handle:
             config = json.load(handle)
     except (OSError, ValueError):
-        return
+        config = None
     if not isinstance(config, dict):
+        # Nothing to hold to the shards. The directory is finished as it
+        # always was, and now the log says the stamp was not compared.
+        log(f"merge completion: {os.path.basename(os.path.normpath(merged_dir))} "
+            "has no readable config.json, so its stamp was not compared with "
+            "its shards")
         return
     statements = proven.statements
     notes = config.get("notes") if isinstance(config.get("notes"), dict) else {}
 
     def stated(value):
-        return _UNSTATED if value is None else value
+        # An empty value states nothing, as it does in a shard's own stamp.
+        return _UNSTATED if value is None or value == "" else value
 
     # (field, what the stamp states, what the shards establish)
     claims = [("seedPolicy", stated(config.get("seedPolicy")),
@@ -562,7 +569,9 @@ def merge_shard_runs(name: str, shard_dirs: list[str], *, root: str,
     records through the SAME report-building code the single-job path uses,
     and ``config.json`` (schema 2, closed contract) is written once by the
     merge. Shard provenance goes into ``report.json`` as the ``sharded``
-    block only.
+    block; what the shards' own stamps state is carried into the merged
+    stamp's fields and notes (``notes.shardSoftware`` names shards by index
+    where they differ).
 
     The assembly is ATOMIC from a reader's point of view: the final run name
     is reserved (an empty directory, the same ``mkdir(2)`` exclusivity every
@@ -1348,8 +1357,8 @@ def _assemble(name: str, proven: _ProvenShards, into: str, *, root: str,
     from . import run_artifacts
 
     # Canonical per-run stamps, written ONCE by the merge (config.json is the
-    # closed schema-2 contract — no new keys; shard provenance never lands
-    # here). `job_id` is the PARENT job's record id, passed explicitly: the
+    # closed schema-2 contract — no new keys; what the shards stated is
+    # carried in its fields and notes). `job_id` is the PARENT job's record id, passed explicitly: the
     # merge runs on the controller, whose own SLURM_JOB_ID env would
     # otherwise be stamped — one stale allocation id repeated across every
     # run the same controller incarnation merged (observed 2026-08-06). The

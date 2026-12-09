@@ -5535,9 +5535,9 @@ excluded: it cannot move a measurement. **Swift writes `null`** for the whole
 object — the same engine-conditional shape `dtype` uses. A run merged from
 shards stamps the merging process here, as it does in `appVersion` and
 `platform`; what its shards ran under is in `notes.shardSoftware` (each field
-the value every shard states, or `null` with a `mixed` list of which shards
-stated what), and `results export` reports that as the software that made the
-run.
+the value every shard states, or `null`: with an entry under `mixed` that lists
+which shards stated what when they differ, and with none when no shard stated
+it), and `results export` reports that as the software that made the run.
 
 `experiment run` additionally prints a **non-blocking** `ADVISORY:` line (and
 appends it to the run's `advisories.txt`) when the installed torch or

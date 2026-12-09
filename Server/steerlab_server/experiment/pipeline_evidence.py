@@ -203,8 +203,15 @@ def expected_promotion_identity(name: str, concept: str, root: str | None,
         return None
     if chain_sweep_run and chain_sweep_run != sweep_run:
         return None  # the evidence is not this chain's sweep — never adopt
-    return str(sweep_run), {"layer": int(cell.get("layer")),
-                            "alpha": float(cell.get("alpha"))}
+    # A recorded layer that is no whole number is not a cell the criterion
+    # selected (`promote` refuses it), so there is no identity to look an
+    # agent up by. `int()` read 3.75 as 3 here, and an agent at layer 3 could
+    # then be adopted as the criterion's.
+    from . import steering_layers
+    layer = steering_layers.whole_layer(cell.get("layer"))
+    if layer is None:
+        return None
+    return str(sweep_run), {"layer": layer, "alpha": float(cell.get("alpha"))}
 
 
 

@@ -1402,10 +1402,12 @@ GPU memory (§7.5).
 A run merged from shards is stamped by the process that merged it, which
 generates nothing and may be another build on another machine. What the shards
 ran under is recorded beside it, in `notes.shardSoftware`, and the exported
-methods report that as the software that made the run. Shards that ran under
-different software are still merged: the methods then say "mixed across shards"
-and name each shard's software, and you should say so wherever you report the
-results.
+methods report that as the software that made the run. Shards whose stamps name
+different engine builds or library versions are still merged: the methods then
+say "mixed across shards" and name each shard's software, and you should say so
+wherever you report the results. A merge refuses, as it always has, shards whose
+`substrate.json` files differ: that file holds a shard's Python, torch, and
+transformers versions, its platform, and its card.
 
 ### 7.5 Long prompts: how a prompt is read
 

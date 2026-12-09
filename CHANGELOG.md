@@ -235,19 +235,29 @@ migration that rewrites frozen bytes.
     is given as the software that made the run, and the merging process's
     in a line of its own, "Software that merged the shards". The three
     top-level fields keep their meaning.
-  - Shards that ran under different software are merged, and the mix is
+  - Shards whose stamps name different software are merged, and the mix is
     recorded. `notes.shardSoftware.mixed` lists which shards stated what, a
     shard that stated nothing included. The methods say "mixed across
     shards" with each value and its shards, name any library the shards
     differ on, and add a line saying that results made under different
-    versions can differ in their numbers. This is recorded and not refused,
-    unlike two seed policies or two precisions: it is finished compute that
-    cannot be run again under one environment.
-  - A run merged by an earlier release holds only the merger's software.
-    It stays readable. Its methods say that the software, the platform, and
-    the libraries the run was made under are not available, and list them
-    with everything else the run did not record. Exporting such a run again
-    changes those three lines; a run made in one job reads as it did.
+    versions can differ in their numbers. What can be mixed this way is the
+    engine build and the libraries a shard's `substrate.json` does not
+    name. Not changed: a merge still refuses shards whose `substrate.json`
+    files differ, and that file holds a shard's Python, torch, and
+    transformers versions, its platform, and its card, so shards that
+    differ in one of those are refused as they were.
+  - A run merged by an earlier release has no such record: its stamp holds
+    only the merger's software. It stays readable. Its methods take the
+    platform, Python, torch, and transformers from the run's
+    `substrate.json`, which is its shards' own, and say that the engine
+    build and the other libraries' versions are not available. Without that
+    file, all three lines say not available. Exporting such a run again
+    changes those lines, adds the line for the software that merged the
+    shards, and lists `substrate.json` among the files read; a run made in
+    one job reads as it did.
+  - The time in a merged run's stamp is the time of the merge, after every
+    shard had finished, and the methods and the results page printed it as
+    "Run started". For a merged run they now label it "Shards merged".
   - Finishing a half-written merge checks its stamp against its shards. The
     in-place completion of an interrupted merge proved the shard set and
     the record bytes and compared the files it rebuilds, and the
@@ -261,7 +271,9 @@ migration that rewrites frozen bytes.
     field the stamp does not state, because it was written before a merge
     carried it, is not a contradiction: the directory is finished, its
     stamp is left as it was written, and the log names what it does not
-    state. What happens next is what already happens for a torn record
+    state. An empty value states nothing. A directory with no readable
+    `config.json` is finished as before, and the log now says that its
+    stamp was not compared. What happens next is what already happens for a torn record
     stream: a controller that finds such a directory while it is merging a
     fan-out leaves it and assembles a fresh merge, and a job that was marked
     succeeded over one fails with `merge_incomplete`.
@@ -322,7 +334,11 @@ migration that rewrites frozen bytes.
     warning, the submission was accepted, and the job loaded the model,
     extracted, and ended in a `TypeError`. The refusal names the field and
     the number to write. A slot's layer written in quotes is still read as
-    that layer, as it always was.
+    that layer, as it always was. The same refusal covers the other forms
+    of the four depth fields that ended the same way, each named with what
+    to write: a quoted `validationLayer` beside a declared list, a
+    `validationLayers` or `validationLayerFractions` that is not a list, and
+    a fraction that is not a number.
   - `promote` refuses sweep evidence whose layer is not a whole number. A
     sweep writes whole layers, but a recommendation that was imported,
     recovered, or edited by hand could hold `3.75` or JSON `true`, and
@@ -335,7 +351,11 @@ migration that rewrites frozen bytes.
     number, on the newest-run, named-run, and pinned paths. The refusal
     names the run or the condition and the value, makes no agent, and
     leaves the evidence as it is. A cell given by hand is still the way to
-    promote from such a sweep, and is stamped `manualOverride`.
+    promote from such a sweep, and is stamped `manualOverride`. A pipeline
+    recovering an interrupted promote stage read the same layer with
+    `int()` to find the agent the criterion's cell would have made; it now
+    finds no selection in such evidence, so an agent at the rounded layer
+    is not adopted as the criterion's.
   - A Playground steering cell whose layer is JSON `true` or `false` is
     refused (422). It used to steer layer 1 or 0. A fraction there was
     already refused.
@@ -353,12 +373,13 @@ migration that rewrites frozen bytes.
   - A custom SAE condition's layer needed no change: its declaration
     already refused anything but a whole number.
   - Not changed: a layer the engine reads back from a promotion record it
-    wrote, a J-lens readout's layer lists, the layer sent to the vector
+    wrote, the check that a condition's slot is the sweep cell recorded in
+    its `selection`, a J-lens readout's layer lists, the layer sent to the vector
     geometry route (`POST /api/geometry`), and other whole-number settings
     such as a condition's or a recommendation's `bandWidth` are still read
     with `int()`. A
-    whole-number `validationLayer` below 0 is still read as layer 0 on a
-    draft, with a `verify` warning. The Mac cannot decode a file with such
+    whole-number `validationLayer` or `validationLayers` entry below 0 is
+    still read as layer 0 on a draft, with a `verify` warning. The Mac cannot decode a file with such
     a layer and is unchanged.
 - **A condition is checked against the draft that is saved.** On the Python
   engine, declaring a condition checked its slot's layer against one reading

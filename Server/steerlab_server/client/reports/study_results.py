@@ -919,11 +919,11 @@ class Page:
                   ('Freeze hash', code(snapshot['freezeHash']) if snapshot.get('freezeHash') else None),
                   ('Workspace commit at freeze', code(snapshot['gitCommit']) if snapshot.get('gitCommit') else None),
                   ('Software that froze the study', code(snapshot['appVersion']) if snapshot.get('appVersion') else None),
-                  ('Run started', config.get('createdAt'))]
+                  (source.stamp_time_label(config, self.report), config.get('createdAt'))]
         # One wording with the Methods summary, which has already listed
         # whatever is not available (`source.software_phrases`).
         software = source.software_phrases(
-            source.run_software(config, self.report), code=code,
+            source.run_software(config, self.report, self.context.get('shardSubstrate')), code=code,
             strong=lambda text: el('strong', text), join=join,
             unavailable=lambda what, why: f'not available ({why})')
         pairs.append(('Software that made the run', software['made']))

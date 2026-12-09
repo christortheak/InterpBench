@@ -879,3 +879,82 @@ def test_the_reader_itself_refuses_a_quoted_layer(tmp_path):
     manifest = _wired(str(tmp_path), validationLayers=["3"])
     with pytest.raises(RuntimeError, match="in quotes, which makes it text"):
         layer_resolution.validation_layer_resolutions(manifest, "fear", 4)
+
+
+# -- the rest of what the depth rule cannot read ------------------------------------------
+#
+# The same fault as the quoted layer, in the same four fields: a value that
+# ends validate in a ``TypeError`` or ``ValueError`` after the model has
+# loaded and the vectors have been extracted. ``verify`` names each one, and a
+# draft's verify only warns.
+
+@pytest.mark.parametrize("declared, sentence, repair", [
+    # The depth rule reads the scalar whatever else is declared.
+    ({"validationLayers": [1, 2], "validationLayer": "3"},
+     _quoted("validationLayer", '"3"', 3), "give validationLayer as a whole number"),
+    ({"validationLayerFractions": [0.2, 0.6], "validationLayer": "3"},
+     _quoted("validationLayer", '"3"', 3), "give validationLayer as a whole number"),
+    ({"validationLayers": 3}, "validationLayers is 3, which is not a list of layers",
+     "give validationLayers as a list of whole numbers"),
+    ({"validationLayers": "35"},
+     'validationLayers is "35", which is not a list of layers',
+     "give validationLayers as a list of whole numbers"),
+    ({"validationLayerFractions": 0.5},
+     "validationLayerFractions is 0.5, which is not a list of fractions",
+     "give validationLayerFractions as a list of numbers from 0 to 1"),
+    ({"validationLayerFractions": [0.2, "0.5"]},
+     'validationLayerFractions names the fraction "0.5", which is not a number',
+     "give every entry of validationLayerFractions as a number from 0 to 1"),
+    ({"validationLayerFractions": [float("nan")]},
+     "validationLayerFractions names the fraction NaN, which is not a number",
+     "give every entry of validationLayerFractions as a number from 0 to 1"),
+    ({"validationLayerFraction": "0.5"},
+     'validationLayerFraction is "0.5", which is not a number',
+     "give validationLayerFraction as a number from 0 to 1")])
+def test_a_depth_declaration_the_rule_cannot_read_is_refused_before_the_model_loads(
+        tmp_path, declared, sentence, repair):
+    root = str(tmp_path)
+    _wired(root, **declared)
+    refusal = _validate_loading_nothing(root)
+    assert str(refusal) == sentence
+    assert refusal.repair_action.startswith(repair + " in the study's manifest")
+
+
+@pytest.mark.parametrize("declared, layers", [
+    # A scalar beside a list is verify's violation, and it does not stop the
+    # depth rule: the list is read, as before.
+    ({"validationLayers": [1, 2], "validationLayer": 1.75}, [1, 2]),
+    ({"validationLayerFractions": [0.0, True]}, [0, 3]),
+    ({"validationLayerFraction": 0.5}, [2])])
+def test_a_depth_declaration_the_rule_reads_is_read_as_it_was(tmp_path, declared, layers):
+    manifest = _wired(str(tmp_path), **declared)
+    assert layer_resolution.read_layer_refusal(manifest) is None
+    assert [r.layer for r in layer_resolution.validation_layer_resolutions(
+        manifest, "fear", 4)] == layers
+
+
+# -- promote: the two readers beside the criterion's ---------------------------------------
+
+def test_a_cell_given_by_hand_still_promotes_over_such_evidence(tmp_path):
+    """The way out the refusal names. The evidence's layer is not read."""
+    root = str(tmp_path)
+    run = _evidence_study(root, "ev", 3.75)
+    minted = promote_mod.promote(
+        "ev", "fear", sweep_run=run, cell=(5, 0.2), root=root,
+        override_reason="the recorded layer is not one", log=lambda *_: None)
+    assert minted["variant"]["injections"][0]["layer"] == 5
+    assert minted["variant"]["promotion"]["promotedBy"] == "manualOverride"
+
+
+@pytest.mark.parametrize("layer, found", [(3.75, False), (True, False),
+                                          (3, True), (3.0, True)])
+def test_pipeline_recovery_does_not_take_such_evidence_for_a_selection(
+        tmp_path, layer, found):
+    """A pipeline that died in its promote stage looks for the agent that the
+    criterion's cell would have made. ``int()`` gave it layer 3 for a recorded
+    3.75, so an agent at layer 3 could be adopted as the criterion's."""
+    from steerlab_server.experiment import pipeline_evidence
+    root = str(tmp_path)
+    run = _evidence_study(root, "ev", layer)
+    identity = pipeline_evidence.expected_promotion_identity("ev", "fear", root)
+    assert identity == ((run, {"layer": 3, "alpha": 0.4}) if found else None)

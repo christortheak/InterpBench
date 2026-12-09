@@ -8,9 +8,14 @@ methods printed those three as "Software that made the run", the back end's
 platform, and "Libraries the run used".
 
 The merge now carries what its shards stated into ``notes.shardSoftware`` of
-the merged ``config.json`` and refuses nothing over it: shards that ran under
-different software are recorded as mixed, shard by shard. The top-level
-fields keep their meaning (the process that wrote the file). Both exported
+the merged ``config.json`` and refuses nothing over it: shards whose stamps
+name different software are recorded as mixed, shard by shard. That is not
+every difference. Each shard also writes ``substrate.json`` (Python, torch,
+transformers, the platform, the card), and a merge has always held those
+files to one and refused shards that differ there; that rule is unchanged.
+What can be mixed in a merged run is what that file does not hold: the
+engine build and the other libraries. The top-level fields keep their meaning
+(the process that wrote the file). Both exported
 renderings, ``methods.md`` and ``report.html``, say what the shards ran
 under, say separately what merged them, and say that a run merged by an
 earlier release did not record the first.
@@ -122,7 +127,7 @@ def test_shards_under_different_software_are_merged_and_recorded_as_mixed(
 
     def another_build(config):
         config["appVersion"] = "worker-build-2"
-        config["pythonEnvironment"] = _environment("2.9.0")
+        config["pythonEnvironment"] = _environment("2.8.0", numpy="2.1.0")
     ran._edit_config(shards[1], another_build)
     config = ran._config(sharding.merge_shard_runs(name, shards, root=root))
     assert config["notes"]["shardSoftware"] == {
@@ -130,8 +135,34 @@ def test_shards_under_different_software_are_merged_and_recorded_as_mixed(
         "mixed": {
             "appVersion": [{"shards": [0], "value": "worker-build"},
                            {"shards": [1], "value": "worker-build-2"}],
-            "pythonEnvironment": [{"shards": [0], "value": _environment("2.8.0")},
-                                  {"shards": [1], "value": _environment("2.9.0")}]}}
+            "pythonEnvironment": [
+                {"shards": [0], "value": _environment("2.8.0")},
+                {"shards": [1], "value": _environment("2.8.0", numpy="2.1.0")}]}}
+
+
+def _edit_substrate(directory, **change):
+    path = os.path.join(directory, "substrate.json")
+    with open(path, encoding="utf-8") as handle:
+        substrate = json.load(handle)
+    substrate.update(change)
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(substrate, handle, indent=2, sort_keys=True)
+
+
+@pytest.mark.parametrize("field, value", [
+    ("torch", "2.9.0"), ("transformers", "4.51.0"), ("python", "3.12.9"),
+    ("platform", "Linux-6.1-x86_64"), ("gpu", "another card")])
+def test_shards_whose_environment_files_differ_are_refused_as_they_were(
+        tmp_path, monkeypatch, field, value):
+    """Not new and not changed: ``substrate.json`` is one of the files a merge
+    holds to one across shards. So the mix a merged run can record is of what
+    that file does not hold."""
+    root, name, shards = _shards(tmp_path, monkeypatch)
+    _edit_substrate(shards[1], **{field: value})
+    with pytest.raises(sharding.ShardMergeError,
+                       match=f"'substrate.json' differs between shard 0 and "
+                             f"shard 1 in {field}"):
+        sharding.merge_shard_runs(name, shards, root=root)
 
 
 def test_a_shard_that_states_none_is_recorded_as_stating_none(tmp_path, monkeypatch):
@@ -188,22 +219,20 @@ def test_the_methods_name_the_software_the_shards_ran_under(tmp_path, monkeypatc
 def test_the_methods_say_which_shards_ran_under_what(tmp_path, monkeypatch):
     root, name, shards = _shards(tmp_path, monkeypatch)
 
-    def another_machine(config):
-        config.update(appVersion="worker-build-2", platform="linux-aarch64",
-                      pythonEnvironment=_environment("2.9.0"))
-    ran._edit_config(shards[1], another_machine)
+    def another_build(config):
+        config.update(appVersion="worker-build-2",
+                      pythonEnvironment=_environment("2.8.0", numpy="2.1.0"))
+    ran._edit_config(shards[1], another_build)
     merged = sharding.merge_shard_runs(name, shards, root=root)
     lines, facts, _ = _exported(root, name, merged)
     assert _line(lines, "Software that made the run") == (
         "- Software that made the run: **mixed across shards**: `worker-build` "
         "(shard 0); `worker-build-2` (shard 1)")
-    assert _line(lines, "Back end").endswith(
-        "platform **mixed across shards**: `linux-x86_64` (shard 0); "
-        "`linux-aarch64` (shard 1)")
+    assert _line(lines, "Back end").endswith("platform `linux-x86_64`")
     assert _line(lines, "Libraries the run used") == (
         "- Libraries the run used: **mixed across shards**: Python 3.12.0, "
         "torch 2.8.0, transformers 4.50.0, numpy 2.0.0, scipy 1.14.0 (shard 0); "
-        "Python 3.12.0, torch 2.9.0, transformers 4.50.0, numpy 2.0.0, scipy "
+        "Python 3.12.0, torch 2.8.0, transformers 4.50.0, numpy 2.1.0, scipy "
         "1.14.0 (shard 1)")
     assert _line(lines, "Mixed software") == MIXED
     assert _line(lines, "Software that merged the shards") == MERGED_BY
@@ -247,11 +276,38 @@ def test_shards_are_counted_in_words(tmp_path):
 
 def test_a_run_merged_by_an_earlier_release_says_its_shards_software_is_not_recorded(
         tmp_path, monkeypatch):
-    """Such a run's stamp holds the merger's software alone. It stays readable,
-    and what it cannot say is listed with everything else not available."""
+    """Such a run's stamp holds the merger's software alone. Its
+    ``substrate.json`` is its shards' own, which the merge held to one: the
+    platform, Python, torch, and transformers are read from there. The engine
+    build and the other libraries are said to be not available."""
     root, name, shards = _shards(tmp_path, monkeypatch)
     merged = sharding.merge_shard_runs(name, shards, root=root)
     ran._edit_config(merged, lambda config: config["notes"].pop("shardSoftware"))
+    with open(os.path.join(merged, "substrate.json"), encoding="utf-8") as handle:
+        substrate = json.load(handle)
+    lines, facts, missing = _exported(root, name, merged)
+    assert _line(lines, "Software that made the run") == (
+        f"- Software that made the run: not available ({MERGER_ONLY})")
+    assert _line(lines, "Back end").endswith(f"platform `{substrate['platform']}`")
+    assert _line(lines, "Libraries the run used") == (
+        f"- Libraries the run used: Python {substrate['python']}, torch "
+        f"{substrate['torch']}, transformers {substrate['transformers']}, as its "
+        "shards recorded them in `substrate.json`. Other libraries: not "
+        f"available ({MERGER_ONLY})")
+    assert _line(lines, "Software that merged the shards") == MERGED_BY
+    assert _line(lines, "Mixed software") is None
+    _same_on_the_page(lines, facts, "Software that made the run", "Back end",
+                      "Libraries the run used", "Software that merged the shards")
+    assert [entry["what"] for entry in missing if entry["why"] == MERGER_ONLY] == [
+        "the software that made the run", "the versions of the run's other libraries"]
+
+
+def test_an_earlier_merge_with_no_environment_file_says_none_of_it_is_recorded(
+        tmp_path, monkeypatch):
+    root, name, shards = _shards(tmp_path, monkeypatch)
+    merged = sharding.merge_shard_runs(name, shards, root=root)
+    ran._edit_config(merged, lambda config: config["notes"].pop("shardSoftware"))
+    os.unlink(os.path.join(merged, "substrate.json"))
     lines, facts, missing = _exported(root, name, merged)
     assert _line(lines, "Software that made the run") == (
         f"- Software that made the run: not available ({MERGER_ONLY})")
@@ -259,13 +315,56 @@ def test_a_run_merged_by_an_earlier_release_says_its_shards_software_is_not_reco
         f"platform not available ({MERGER_ONLY})")
     assert _line(lines, "Libraries the run used") == (
         f"- Libraries the run used: not available ({MERGER_ONLY})")
-    assert _line(lines, "Software that merged the shards") == MERGED_BY
-    assert _line(lines, "Mixed software") is None
     _same_on_the_page(lines, facts, "Software that made the run", "Back end",
-                      "Libraries the run used", "Software that merged the shards")
+                      "Libraries the run used")
     assert [entry["what"] for entry in missing if entry["why"] == MERGER_ONLY] == [
         "the platform the run was made on", "the software that made the run",
         "the libraries the run used"]
+
+
+def test_a_merged_runs_stamp_time_is_called_the_time_of_the_merge(
+        tmp_path, monkeypatch):
+    """The stamp's ``createdAt`` is when the merge wrote it, after every shard
+    had finished. It was printed as "Run started"."""
+    root, name, shards = _shards(tmp_path, monkeypatch)
+    merged = sharding.merge_shard_runs(name, shards, root=root)
+    lines, facts, _ = _exported(root, name, merged)
+    at = ran._config(merged)["createdAt"]
+    assert _line(lines, "Run started") is None and "Run started" not in facts
+    assert _line(lines, "Shards merged") == f"- Shards merged: {at}"
+    assert facts["Shards merged"] == at
+
+
+UNREADABLE = "the run's record of what its shards ran under cannot be read"
+
+
+@pytest.mark.parametrize("block, made", [
+    ({"mixed": 3}, ("unrecorded", results_export.NO_SHARD_RECORDED_IT)),
+    ({"mixed": {"appVersion": 3}}, ("unrecorded", results_export.NO_SHARD_RECORDED_IT)),
+    ({"mixed": {"appVersion": [3, {"value": "x", "shards": 3}]}},
+     ("unrecorded", UNREADABLE)),
+    ({"mixed": {"appVersion": [{"value": "x", "shards": [True, 1, "2"]},
+                               {"value": 5, "shards": []}]}},
+     ("mixed", [("x", [1]), (None, [])])),
+    ({"appVersion": 5}, ("unrecorded", results_export.NO_SHARD_RECORDED_IT))])
+def test_a_malformed_record_of_the_shards_software_does_not_stop_the_export(block, made):
+    software = results_export.run_software({"notes": {"shardSoftware": block}}, {})
+    assert software["appVersion"] == made
+    phrases = results_export.software_phrases(
+        software, code=lambda value: f"`{value}`", strong=lambda text: text,
+        join=lambda *parts, sep="": sep.join(str(part) for part in parts),
+        unavailable=lambda what, why: f"not available ({why})")
+    if made[0] == "mixed":
+        assert phrases["made"] == (
+            "mixed across shards: `x` (shard 1); not recorded (shards not recorded)")
+
+
+def test_one_jobs_stamp_is_printed_as_it_always_was():
+    """Whatever its type: only a merged run's stamp is read differently."""
+    software = results_export.run_software({"appVersion": 5, "platform": 7}, {})
+    assert software["appVersion"] == ("one", 5) and software["platform"] == ("one", 7)
+    assert software["pythonEnvironment"] == ("absent", None)
+    assert results_export.run_software({}, {})["appVersion"] == ("absent", None)
 
 
 def test_shards_that_recorded_nothing_are_said_to_have_recorded_nothing(
@@ -302,6 +401,9 @@ def test_a_run_made_in_one_job_reads_as_it_did(tmp_path, monkeypatch):
         "4.50.0, numpy 2.0.0, scipy 1.14.0")
     assert _line(lines, "Software that merged the shards") is None
     assert "Software that merged the shards" not in facts
+    assert _line(lines, "Run started") == (
+        f"- Run started: {ran._config(run)['createdAt']}")
+    assert _line(lines, "Shards merged") is None
     _same_on_the_page(lines, facts, "Software that made the run", "Back end",
                       "Libraries the run used")
 
@@ -383,6 +485,34 @@ def test_a_contradicted_record_of_the_shards_software_is_refused_by_name(
         "shardSoftware"].update(appVersion="some-other-build"))
     said = _refused(name, merged, shards, root, stamp)
     assert "states notes.shardSoftware" in said
+    assert '"appVersion": "some-other-build"' in said.split("but its shards")[0]
+    assert '"appVersion": "worker-build"' in said.split("but its shards")[1]
+
+
+def test_a_directory_with_no_readable_stamp_is_finished_and_said_so(
+        tmp_path, monkeypatch):
+    """There is nothing to hold to the shards. That was so before, and silent."""
+    root, name, shards = _shards(tmp_path, monkeypatch)
+    merged = sharding.merge_shard_runs(name, shards, root=root)
+    _half_written(merged)
+    with open(os.path.join(merged, "config.json"), "w", encoding="utf-8") as handle:
+        handle.write("{")
+    said = []
+    assert sharding.complete_merged_run(name, merged, shards, root=root,
+                                        log=said.append) == ["report.json"]
+    assert said[0] == (
+        f"merge completion: {os.path.basename(merged)} has no readable "
+        "config.json, so its stamp was not compared with its shards")
+
+
+def test_an_empty_value_in_the_stamp_states_nothing(tmp_path, monkeypatch):
+    root, name, shards = _shards(tmp_path, monkeypatch)
+    merged = sharding.merge_shard_runs(name, shards, root=root)
+    _half_written(merged, lambda config: config.update(dtype=""))
+    said = []
+    assert sharding.complete_merged_run(name, merged, shards, root=root,
+                                        log=said.append) == ["report.json"]
+    assert 'dtype (the shards state "bfloat16")' in said[0]
 
 
 def test_a_stamp_from_before_a_field_was_carried_is_finished_and_said_so(
@@ -428,6 +558,7 @@ def test_a_stamp_that_states_what_the_shards_do_not_is_not_a_contradiction(
     root, name, shards = _shards(tmp_path, monkeypatch)
     ran._edit_config(shards[1], lambda config: config.update(dtype=None))
     merged = sharding.merge_shard_runs(name, shards, root=root)
-    _half_written(merged, lambda config: config.update(dtype="bfloat16"))
+    assert ran._config(merged)["dtype"] is None
+    _half_written(merged, lambda config: config.update(dtype="float32"))
     assert sharding.complete_merged_run(name, merged, shards, root=root) == [
         "report.json"]
