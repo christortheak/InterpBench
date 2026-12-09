@@ -200,17 +200,29 @@ import Testing
         #expect(acceptance.differences == ["card"])
         // The acceptance is on the record from the moment it is given, and
         // the merge follows it: the row says "merged" only of a job that did.
-        #expect(HeldMergeText.acceptedRowLine(acceptance, status: "merging")
+        #expect(merging.hasMergedRun == false)
+        #expect(HeldMergeText.acceptedRowLine(acceptance, merged: false, status: "merging")
             == "its shards' different environments were accepted (card) at "
             + "2026-01-01T00:00:00Z; the engine merges the kept shards, and the run "
             + "and its methods record what differed")
-        #expect(HeldMergeText.acceptedRowLine(acceptance, status: "succeeded")
-            == "merged with its shards' different environments accepted (card) at "
-            + "2026-01-01T00:00:00Z; the run and its methods record what differed")
+        let mergedLine = "merged with its shards' different environments accepted (card) at "
+            + "2026-01-01T00:00:00Z; the run and its methods record what differed"
+        // A pipeline's job goes on to its remaining stages with the merged
+        // run on its record, and may stop there: the merge still happened.
+        for status in ["succeeded", "running", "failed", "cancelled"] {
+            #expect(HeldMergeText.acceptedRowLine(acceptance, merged: true, status: status)
+                == mergedLine)
+        }
         for stopped in ["failed", "cancelled"] {
-            #expect(HeldMergeText.acceptedRowLine(acceptance, status: stopped)
+            #expect(HeldMergeText.acceptedRowLine(acceptance, merged: false, status: stopped)
                 == "its shards' different environments were accepted (card) at "
-                + "2026-01-01T00:00:00Z, and the job then stopped without a merged run")
+                + "2026-01-01T00:00:00Z, and the job then stopped: see its error")
+        }
+        for key in ["runDirectory", "mergedRunDirectory"] {
+            let done = try Self.decodedJob(Self.jobRecord(
+                status: "running", error: nil,
+                result: [key: "/runs/merged", "mergeAccepted": ["differences": ["card"]]]))
+            #expect(done.hasMergedRun)
         }
     }
 

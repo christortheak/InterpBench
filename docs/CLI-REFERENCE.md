@@ -6327,12 +6327,13 @@ each field the shards differ in, with `mixed` listing which shards ran under
 what. Only the operating system's build string (`substrate.json`'s `platform`)
 is recorded without asking. A difference in what the shards ran (any other
 `substrate.json` field: engine, model, revision, precision, device, sampling)
-is refused whatever is accepted. Every refusal, a shared file that differs
-between shards included, is made before the hold, so an accepted merge is not
-then refused for one. Where an acceptance is needed, `advisories.txt` may differ
+is refused whatever is accepted. The refusals over the shards' own files (a
+shared file that differs between shards, a battery two shards scored) and over
+a pinned taxonomy that changed are made before the hold, so an accepted merge
+is not then refused for one of them. Where an acceptance is needed, `advisories.txt` may differ
 between the shards (the dependency advisory names the installed versions): the
-merged file keeps every line, a line not every shard wrote marked `[shard N
-only]`.
+merged file keeps each distinct line, a line not every shard wrote marked
+`[shard N only]`.
 
 ### 5.4 `jobs`, `profile`, `housekeeping`
 

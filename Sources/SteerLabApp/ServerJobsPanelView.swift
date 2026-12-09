@@ -778,7 +778,8 @@ struct ServerJobsPanelView: View {
                 .lineLimit(3)
                 .help(line)
         } else if let acceptance = job.mergeAccepted {
-            let line = HeldMergeText.acceptedRowLine(acceptance, status: job.status)
+            let line = HeldMergeText.acceptedRowLine(
+                acceptance, merged: job.hasMergedRun, status: job.status)
             Text(line)
                 .font(.caption2)
                 .foregroundStyle(.secondary)

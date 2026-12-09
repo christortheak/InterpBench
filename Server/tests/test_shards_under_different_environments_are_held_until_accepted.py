@@ -800,27 +800,40 @@ def test_a_panels_shards_made_by_two_kinds_of_engine_are_refused(tmp_path, monke
 
 
 @pytest.mark.parametrize("without", [0, 1])
-def test_a_shard_with_no_environment_file_beside_one_that_has_one_is_a_difference(
+def test_a_panel_shard_with_no_environment_file_beside_one_that_has_one_is_a_difference(
         tmp_path, monkeypatch, without):
-    """A fan-out that straddles the release in which panels began to write
-    the file: held on what one shard says and the other does not, and
+    """A panel's fan-out that straddles the release in which panels began to
+    write the file: held on what one shard says and the other does not, and
     merged, once accepted, with which shard said what."""
-    root, name, shards = merged._shards(tmp_path, monkeypatch)
+    target, shards = ran._panel_shards(tmp_path, monkeypatch)
     stated = 1 - without
     merged._edit_substrate(shards[stated], gpu="card A")
     os.remove(os.path.join(shards[without], "substrate.json"))
-    held = _held(name, shards, root)
-    assert "card" in held.needs_acceptance
-    assert f"card: card A (shard {stated}), not recorded (shard {without})" in str(held) or (
-        f"card: not recorded (shard {without}), card A (shard {stated})" in str(held))
-    run = sharding.merge_shard_runs(name, shards, root=root,
+    held = _held("panel", shards, str(target))
+    assert held.needs_acceptance == [
+        "Python (as loaded)", "torch (as loaded)", "transformers (as loaded)", "card"]
+    groups = sorted([{"shards": [stated], "value": "card A"},
+                     {"shards": [without], "value": None}],
+                    key=lambda group: group["shards"])
+    assert held.differences["card"] == groups
+    assert "not recorded (shard %d)" % without in str(held)
+    run = sharding.merge_shard_runs("panel", shards, root=str(target),
                                     accept_mixed_environment=True)
     found = _substrate(run)
-    assert found["gpu"] is None
-    assert sorted(found["mixed"]["gpu"], key=lambda group: group["shards"]) == sorted(
-        [{"shards": [stated], "value": "card A"}, {"shards": [without], "value": None}],
-        key=lambda group: group["shards"])
-    assert found["modelID"] == _substrate(shards[stated])["modelID"]
+    assert found["gpu"] is None and found["mixed"]["gpu"] == groups
+    assert found["engine"] == "python-hf-transformers"
+
+
+@pytest.mark.parametrize("without", [0, 1])
+def test_a_study_shard_with_no_environment_file_is_refused_and_nothing_is_asked(
+        tmp_path, monkeypatch, without):
+    """A study's file names the model the shard ran, and nothing else of
+    the shard's says what the file would: a shard without one is not held
+    to what the others ran, so it is not merged on an acceptance."""
+    root, name, shards = _two_cards(tmp_path, monkeypatch)
+    os.remove(os.path.join(shards[without], "substrate.json"))
+    _never_held(name, shards, root,
+                f"shard {without} lacks the shared artifact 'substrate.json'")
 
 
 # --- every refusal comes before the question ----------------------------------------------
@@ -850,6 +863,23 @@ def test_a_shared_file_one_shard_lacks_is_refused_before_anything_is_asked(
     with open(os.path.join(shards[0], "direction.bin"), "wb") as handle:
         handle.write(b"\0")
     _never_held(name, shards, root, "lacks the shared artifact 'direction.bin'")
+
+
+def test_a_pinned_input_that_changed_stops_the_merge_before_anything_is_asked(
+        tmp_path, monkeypatch):
+    """The merge scores by the study's pinned taxonomy, and reads it after
+    the proof: one that no longer matches its pin stopped an accepted merge
+    for good."""
+    from steerlab_server.experiment import reasoning_style
+    root, name, shards = _two_cards(tmp_path, monkeypatch)
+
+    def drifted(manifest, root=None):
+        raise reasoning_style.TaxonomyError("the taxonomy changed since pinning")
+    monkeypatch.setattr(reasoning_style, "load_pinned", drifted)
+    for accepted in (False, True):
+        with pytest.raises(reasoning_style.TaxonomyError):
+            sharding.merge_shard_runs(name, shards, root=root,
+                                      accept_mixed_environment=accepted)
 
 
 def test_a_battery_two_shards_scored_is_refused_before_anything_is_asked(
@@ -936,6 +966,16 @@ def test_advisories_every_shard_wrote_alike_are_copied_as_they_are(tmp_path, mon
     root, name, shards = _two_torches(tmp_path, monkeypatch)
     for shard in shards:
         _advise(shard, "every shard said this")
+    run = sharding.merge_shard_runs(name, shards, root=root,
+                                    accept_mixed_environment=True)
+    assert _advisories(run) == ["every shard said this"]
+
+
+def test_a_line_a_shard_wrote_twice_is_kept_once(tmp_path, monkeypatch):
+    """A panel shard that was continued writes its advisory again."""
+    root, name, shards = _two_torches(tmp_path, monkeypatch)
+    _advise(shards[0], "every shard said this")
+    _advise(shards[1], "every shard said this", "every shard said this")
     run = sharding.merge_shard_runs(name, shards, root=root,
                                     accept_mixed_environment=True)
     assert _advisories(run) == ["every shard said this"]
@@ -1049,6 +1089,23 @@ def test_a_recorded_acceptance_that_cannot_be_applied_does_not_stop_the_pass(
     assert jobs.store.merge_acceptance_requests() == []
     assert any("a recorded acceptance was not applied: RuntimeError: no" in line
                for line in jobs.get(parent.id).all_logs())
+
+
+def test_a_store_that_fails_while_a_request_is_answered_does_not_stop_the_pass(
+        tmp_path, monkeypatch):
+    import sqlite3
+    jobs, parent = _held_parent(tmp_path, monkeypatch)
+    jobs.store.request_merge_acceptance(parent.id)
+
+    def locked(job_id):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(jobs.store, "clear_merge_acceptance", locked)
+    assert jobs._reconcile_shard_parents() == 2
+    assert jobs.get(parent.id).status == "succeeded"
+    # Answered again at the next pass, and refused there in a line of the
+    # job's log: it stays merged.
+    assert jobs._reconcile_shard_parents() == 0
+    assert jobs.get(parent.id).status == "succeeded"
 
 
 @pytest.mark.parametrize("needs", [5, "card", {"card": 1}, [5, None], None])

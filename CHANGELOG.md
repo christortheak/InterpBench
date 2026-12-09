@@ -37,18 +37,22 @@ migration that rewrites frozen bytes.
     too. A panel's file says where the run was made and nothing about a
     model: its seats may name different models and sample by their own
     settings, which every turn's record carries.
-  - Every refusal comes before the question. Shards whose shared files
-    differ (their vectors, for one) are refused outright, as they were, and
-    you are never asked to accept a difference that a refusal then follows.
+  - What the merge can refuse over the shards' own files, it refuses before
+    it asks. Shards whose shared files differ (their vectors, for one) are
+    refused outright, as they were, and so is a study whose pinned taxonomy
+    changed: you are not asked to accept a difference and then refused over
+    one of those.
     One shared file may differ with the environment: a shard's advisory
     that its libraries are not the lock's names the installed versions. Once
-    the difference is accepted, the merged `advisories.txt` keeps every line
-    any shard wrote, and marks a line that not every shard wrote with whose
-    it is (`[shard 1 only]`).
+    the difference is accepted, the merged `advisories.txt` keeps each
+    distinct line any shard wrote, and marks a line that not every shard
+    wrote with whose it is (`[shard 1 only]`).
   - One limit. A shard records where it ran when it starts. A shard that
     stopped at its time limit and continued in another job, under another
     card or library, still records only the first, and the merge cannot see
-    that difference.
+    that difference. And a panel shard started by an earlier release wrote
+    no `substrate.json`: a panel whose shards all began before this release
+    is merged as it was, whatever cards they ran on.
   - Accepting is a request on the split run's job, and each client has it:
     the job's action in the app's Server Jobs list,
     `steerlab-cli remote merge <job-id> --accept-mixed-environment`,

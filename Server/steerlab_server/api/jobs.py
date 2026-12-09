@@ -3630,10 +3630,18 @@ class JobManager:
             except Exception as exc:  # noqa: BLE001 - answered, then cleared
                 said = (str(exc) if isinstance(exc, MergeAcceptRefused)
                         else f"{type(exc).__name__}: {exc}")
-                job = self.get(job_id)
-                if job is not None:
-                    job.log(f"a recorded acceptance was not applied: {said}")
-            self.store.clear_merge_acceptance(job_id)
+                try:
+                    job = self.get(job_id)
+                    if job is not None:
+                        job.log(f"a recorded acceptance was not applied: {said}")
+                except Exception:  # noqa: BLE001 - the log is a store write
+                    pass
+            try:
+                self.store.clear_merge_acceptance(job_id)
+            except Exception as exc:  # noqa: BLE001 - answered again next pass
+                self._monitor_note(
+                    f"the recorded merge acceptance for job {job_id} could "
+                    f"not be cleared: {type(exc).__name__}: {exc}")
         return applied
 
     def held_merge(self, job_id: str) -> tuple["Job", dict]:

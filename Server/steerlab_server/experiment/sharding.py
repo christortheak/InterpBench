@@ -711,10 +711,15 @@ def _merged_substrate(stamps: list[dict],
                       payloads: list[bytes | None]) -> bytes | None:
     """The merged run's ``substrate.json`` when its shards' copies differ in
     where they ran and in nothing else: the first one written, with each
-    differing key null and ``mixed`` saying which shards ran under what. A
-    shard that wrote no copy (None) says nothing, which is a difference from
-    one that does. None when that is not the case, and the ordinary rule for
-    a shared artifact applies."""
+    differing key null and ``mixed`` saying which shards ran under what.
+    None when that is not the case, and the ordinary rule for a shared
+    artifact applies.
+
+    A shard that wrote no copy (None) says nothing, which is a difference
+    from one that does: a panel's fan-out begun before panels wrote the
+    file. That is so only of a copy that names no model. A study's copy says
+    what its shard ran, and a study shard without one is not held to that,
+    so the ordinary rule refuses it."""
     try:
         parsed = [None if payload is None else json.loads(payload.decode("utf-8"))
                   for payload in payloads]
@@ -724,6 +729,8 @@ def _merged_substrate(stamps: list[dict],
     if not stated or not all(isinstance(found, dict) for found in stated) or any(
             _what_a_shard_ran(found) != _what_a_shard_ran(stated[0])
             for found in stated[1:]):
+        return None
+    if len(stated) < len(parsed) and any("modelID" in found for found in stated):
         return None
     merged, mixed = dict(stated[0]), {}
     for key in _SUBSTRATE_ENVIRONMENT:
@@ -1676,8 +1683,12 @@ def _prove_shards(name: str, shard_dirs: list[str], *, root: str,
         battery_records.extend(records)
 
     # The shared files, read and not yet copied: a merge that refuses over
-    # one refuses here.
+    # one refuses here. So does one whose pinned taxonomy no longer matches
+    # its pin, which the derived files are scored by
+    # (`_write_derived_artifacts`).
     _copy_invariant_artifacts(stamps, None, mixed=_asks(environment))
+    from . import reasoning_style
+    reasoning_style.load_pinned(manifest, root)
     # Last, after every refusal: the one thing an acceptance changes.
     import dataclasses
     statements = dataclasses.replace(statements, environment=_held_unless_accepted(
@@ -1969,9 +1980,9 @@ def _file_bytes(path: str) -> bytes | None:
 def _merged_advisories(stamps: list[dict],
                        payloads: list[bytes | None]) -> bytes | None:
     """The merged run's ``advisories.txt`` when its shards ran under
-    different environments and did not all write one: every line any shard
-    wrote, in the order first written, a line not every shard wrote marked
-    with whose it is. A shard's advisory of the libraries it loaded names
+    different environments and did not all write one: each distinct line
+    any shard wrote, once, in the order first written, a line not every
+    shard wrote marked with whose it is. A shard's advisory of the libraries it loaded names
     their versions, so such shards never write the same file. None when
     every shard wrote the same bytes, or a copy cannot be read as text."""
     if all(payload == payloads[0] for payload in payloads):
@@ -2027,6 +2038,14 @@ def _copy_invariant_artifacts(stamps: list[dict], merged_dir: str | None, *,
         if one is not None:
             write(entry, one)
             written.add(entry)
+        elif entry == "substrate.json" and payloads[0] is None:
+            # The loop below reads shard 0's files, and would not see this.
+            wrote = next(stamp for stamp, payload in zip(stamps, payloads)
+                         if payload is not None)
+            raise ShardMergeError(
+                "shard merge refused: shard 0 lacks the shared artifact "
+                f"'{entry}' that shard {wrote['shardIndex']} produced — the "
+                "shards did not derive identical run inputs")
     for entry in sorted(os.listdir(reference)):
         source = os.path.join(reference, entry)
         if (not os.path.isfile(source) or entry in _PER_SHARD_FILES

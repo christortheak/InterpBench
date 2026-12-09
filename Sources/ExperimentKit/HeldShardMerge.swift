@@ -298,6 +298,16 @@ extension RemoteJobRecord {
         ShardMergeAcceptance(result?["mergeAccepted"])
     }
 
+    /// Whether the record names a merged run: a split run's own
+    /// (`runDirectory`), or a pipeline's, which goes on to its remaining
+    /// stages with it (`mergedRunDirectory`).
+    public var hasMergedRun: Bool {
+        ["runDirectory", "mergedRunDirectory"].contains { key in
+            if case .string(let path)? = result?[key] { return !path.isEmpty }
+            return false
+        }
+    }
+
     /// The status a job row reads. A held merge stops its job as `failed`,
     /// and it is not a failure: every shard finished and is kept.
     public var displayStatus: String {
@@ -393,25 +403,26 @@ public enum HeldMergeText {
 
     /// The line under a job whose held merge was accepted. The acceptance is
     /// on the record from the moment it is given and the merge follows it,
-    /// so the line says "merged" only of a job that succeeded.
+    /// so the line says "merged" only of a job whose record names the merged
+    /// run (`RemoteJobRecord.hasMergedRun`), whatever its status then is: a
+    /// pipeline's job goes on, and may stop, after its merge.
     public static func acceptedRowLine(
-        _ acceptance: ShardMergeAcceptance, status: String
+        _ acceptance: ShardMergeAcceptance, merged: Bool, status: String
     ) -> String {
         let covered = acceptance.differences.joined(separator: ", ")
         let accepted = (covered.isEmpty ? "" : " (\(covered))")
             + (acceptance.at.map { " at \($0)" } ?? "")
-        switch RemoteJobStatusClass.classify(status: status) {
-        case .succeeded:
+        if merged {
             return "merged with its shards' different environments accepted"
                 + accepted + "; the run and its methods record what differed"
-        case .inFlight:
+        }
+        if RemoteJobStatusClass.classify(status: status) == .inFlight {
             return "its shards' different environments were accepted" + accepted
                 + "; the engine merges the kept shards, and the run and its "
                 + "methods record what differed"
-        default:
-            return "its shards' different environments were accepted" + accepted
-                + ", and the job then stopped without a merged run"
         }
+        return "its shards' different environments were accepted" + accepted
+            + ", and the job then stopped: see its error"
     }
 
     public static func reviewTitle(jobID: String) -> String {
