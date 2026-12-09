@@ -260,8 +260,10 @@ for module in ('model_variant', 'multi_agent'):
                  '            layer_range = range(max(0, center - half),'),
                 # An injection that names no layer (approved by the maintainer
                 # 2026-12-09): refused in the steering-layer rule's words
-                # instead of ending the run with a KeyError
-                # (steering_layers.injection_center, which calls
+                # instead of a KeyError, which ended a Playground turn and, in
+                # a study's run, was recorded as that arm's error while the
+                # run went on; the refusal stops the run, as the rule's other
+                # refusals do (steering_layers.injection_center, which calls
                 # steering_layers.center with the same arguments when the
                 # injection names a layer; behaviour in
                 # test_a_layer_is_a_whole_number_wherever_it_is_read.py).

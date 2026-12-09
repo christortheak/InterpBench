@@ -282,9 +282,15 @@ migration that rewrites frozen bytes.
     already refused.
   - An agent's steering injection that names no layer at all is named where
     the agent's file is checked (verify, submission, run start), and is
-    refused when it is run. Running such an agent where nothing had checked
-    its file, as in a Playground turn, used to end in an error that was not
-    a refusal. An ablating injection needs no layer and is unchanged.
+    refused when it is run on the Python engine. A Playground turn with
+    such an agent used to end in a server error, and now answers 400 with
+    the sentence. A study's run that reached such an agent, where the
+    run-start check had not seen its file, used to record an error for that
+    agent's condition, measure the conditions after it, and finish; it now
+    stops there, as it does at a layer the vector does not have. The
+    Python engine does not ask an ablating injection for a layer (0.9.25
+    did, and ended on a missing one in the same error); the Mac does not
+    read an agent file whose injection has no layer, of either kind.
   - A custom SAE condition's layer needed no change: its declaration
     already refused anything but a whole number.
   - Not changed: layers the engine reads from files it wrote itself (a

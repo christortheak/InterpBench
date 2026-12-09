@@ -118,7 +118,8 @@ REPAIR = (
 
 
 class Refusal(ValueError):
-    """An agent's steering injection names a layer its vector does not have.
+    """An agent's steering injection names a layer its vector does not have,
+    one that is not a whole number, or no layer at all.
 
     A ``ValueError``, so every caller that already answers one reads it as
     before (the routes map it to a 400, a battery to its own refusal). Its
@@ -161,8 +162,10 @@ def injection_center(variant: str, injection: dict, layer_count: int) -> int:
     ``KeyError``. An injection that names a layer is :func:`center`'s, with
     the same arguments as before."""
     if "layer" not in injection:
-        raise Refusal(f"variant '{variant}': "
-                      f"{no_layer_problem(injection.get('concept'))}; "
+        # Named as the agent's file check names it: by its concept, or by its
+        # vector when it states none.
+        named = injection.get("concept") or injection.get("vectorArtifactID")
+        raise Refusal(f"variant '{variant}': {no_layer_problem(named)}; "
                       f"{NOT_WHOLE_REPAIR}")
     return center(variant, injection.get("concept"), injection["layer"],
                   layer_count)

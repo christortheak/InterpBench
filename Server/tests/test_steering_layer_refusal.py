@@ -187,9 +187,10 @@ REFUSED_ARM = (
     "validate and freeze it")
 
 
-def _run_three_arms(tmp_path, monkeypatch):
+def _run_three_arms(tmp_path, monkeypatch, placement=None):
     """Run the study; ``(what the run raised or None, its records, the files
-    its run folder holds)``."""
+    its run folder holds)``. ``placement`` is what the middle arm's injection
+    says of its layer (layer 12, unless given)."""
     import json
     from steerlab_server.experiment import experiment_store as store, run_workflow
     from steerlab_server.experiment.manifest import Manifest
@@ -210,7 +211,8 @@ def _run_three_arms(tmp_path, monkeypatch):
     raw["variantConditions"] = [
         arm("before"),
         arm("refused", [{"concept": "fear", "vectorArtifactID": reference,
-                         "layer": 12, "alpha": 2.0}]),
+                         "alpha": 2.0,
+                         **({"layer": 12} if placement is None else placement)}]),
         arm("after")]
     raw.update({"seeds": [0], "maxTokens": 2, "temperature": 0.0})
     store.save_raw(raw, str(tmp_path))

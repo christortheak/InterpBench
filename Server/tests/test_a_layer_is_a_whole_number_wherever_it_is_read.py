@@ -603,8 +603,8 @@ def _steering_without_a_layer(vector, **more):
 
 
 def test_a_steering_injection_that_names_no_layer_refuses_when_it_is_run(tmp_path):
-    """It used to end the run with ``KeyError: 'layer'``, wherever nothing had
-    checked the agent's file first (a Playground turn)."""
+    """It used to raise ``KeyError: 'layer'`` wherever nothing had checked the
+    agent's file first."""
     vector = agents._save_vector(tmp_path, 4)
     with pytest.raises(steering_layers.Refusal) as refused:
         model_variant.variant_injections(
@@ -616,13 +616,86 @@ def test_a_steering_injection_that_names_no_layer_refuses_when_it_is_run(tmp_pat
         "study, attach the new agent to the copy, then validate and freeze it")
 
 
-def test_an_ablation_that_names_no_layer_still_runs_on_its_listed_layers(tmp_path):
-    """Its ``layer`` is not where it acts, and was never read."""
+def test_the_injection_is_named_by_its_vector_when_it_states_no_concept(tmp_path):
+    """As the agent's file check names it."""
     vector = agents._save_vector(tmp_path, 4)
-    cells = model_variant.variant_injections(
-        _steering_without_a_layer(vector, mode="ablate", layers=[1, 2]),
-        root=str(tmp_path))
+    variant = _steering_without_a_layer(vector)
+    del variant.injections[0]["concept"]
+    with pytest.raises(steering_layers.Refusal,
+                       match=f"its injection of '{vector}' names no layer"):
+        model_variant.variant_injections(variant, root=str(tmp_path))
+
+
+def test_the_refusal_is_not_asked_of_an_ablation(tmp_path):
+    """An ablation acts on its listed layers, and this engine does not ask it
+    for a ``layer`` (0.9.25 did, and ended on a missing one the same way).
+    This guards the new refusal against being applied to it."""
+    import warnings
+    vector = agents._save_vector(tmp_path, 4)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        cells = model_variant.variant_injections(
+            _steering_without_a_layer(vector, mode="ablate", layers=[1, 2]),
+            root=str(tmp_path))
     assert sorted(cell.layer for cell in cells) == [1, 2]
+
+
+NO_LAYER_ARM = (
+    "variant 'refused': its injection of 'fear' names no layer; set the "
+    "injection's layer to a whole number, one of the vector's layers; in a "
+    "frozen study, save the corrected agent as a new agent, duplicate the "
+    "study, attach the new agent to the copy, then validate and freeze it")
+
+
+def test_a_study_with_such_an_agent_is_refused_before_anything_is_measured(
+        tmp_path, monkeypatch):
+    """The ordinary case, as it was before: the run-start check names it."""
+    raised, records, files = agents._run_three_arms(tmp_path, monkeypatch,
+                                                    placement={})
+    assert isinstance(raised, lifecycle_gates.LifecycleError)
+    assert "agent arm 'refused': its injection of 'fear' names no layer" in str(raised)
+    assert records == [] and files == []
+
+
+def test_a_studys_run_stops_at_such_an_agent_when_the_start_check_did_not_see_it(
+        tmp_path, monkeypatch):
+    """Where the start check does not see the agent's file, the run used to
+    record ``'layer'`` as that arm's error, measure the arms after it, and
+    finish with a report. It stops, as it does at a layer the vector does not
+    have: the arms before it keep their records, and no report is written."""
+    from steerlab_server.experiment import study_admission
+    monkeypatch.setattr(study_admission, "agent_arm_refusal",
+                        lambda manifest, root=None: None)
+    raised, records, files = agents._run_three_arms(tmp_path, monkeypatch,
+                                                    placement={})
+    assert isinstance(raised, steering_layers.Refusal)
+    assert str(raised) == NO_LAYER_ARM
+    assert [record["condition"] for record in records] == ["baseline", "before"]
+    assert not any("error" in record for record in records)
+    assert "generations.jsonl" in files and "report.json" not in files
+
+
+def test_a_playground_turn_with_such_an_agent_answers_400(tmp_path, monkeypatch):
+    """It used to end in a server error (500); on the stream, in an error
+    event with no status."""
+    import test_agent_create as base
+    import test_agent_effort_paths as chat
+    client, _ = chat.chat_client(tmp_path, monkeypatch, chat.effort_llama())
+    reference, _ = base.make_vector(tmp_path, model=chat.MODEL,
+                                    revision=chat.REVISION, name="fear")
+    body = {"variant": {"name": "fear-steer", "baseModelID": chat.MODEL,
+                        "baseRevision": chat.REVISION,
+                        "promptMode": "chatAssistant", "alphaInNormUnits": False,
+                        "injections": [{"concept": "fear", "alpha": 2.0,
+                                        "vectorArtifactID": reference}]},
+            "messages": [{"role": "user", "content": chat.PROMPT}], "maxTokens": 2}
+    said = "variant 'fear-steer': its injection of 'fear' names no layer"
+    answer = client.post("/api/variant/generate", json=body)
+    assert answer.status_code == 400, answer.text
+    assert said in answer.json()["detail"]
+    stream = client.post("/api/variant/generate/stream", json=body)
+    last = chat.events(stream.text)[-1]
+    assert last.get("errorStatus") == 400 and said in last["error"], last
 
 
 def test_an_agents_file_is_told_it_names_no_layer(tmp_path):
