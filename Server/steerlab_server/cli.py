@@ -1577,7 +1577,13 @@ def _jobs(args: list[str]):
                                  repair_action=repair,
                                  payload={"jobId": job_id, "mergeHeld": held})
             needs = sharding.needs_named(held)
-            if not mgr.store.request_merge_acceptance(job_id):
+            # With what this process read: the controller applies the
+            # acceptance to that, and to nothing the merge is held on later.
+            shown = held.get("review")
+            if not isinstance(shown, str) or not shown:
+                shown = sharding.review_of(held.get("differences"), needs,
+                                           held.get("shardConditions"))
+            if not mgr.store.request_merge_acceptance(job_id, review=shown):
                 raise MergeAcceptRefused(
                     f"the mixed environment of job {job_id} has already been "
                     "accepted; the controller merges its kept shards on its "

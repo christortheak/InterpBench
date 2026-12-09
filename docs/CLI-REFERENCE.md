@@ -6308,32 +6308,43 @@ immutable — the merge writes a new directory and never mutates a partial.
 
 The merge **waits for the researcher** when the shards did not all run under
 one environment. Compared: each shard's engine build, platform, Python, every
-library version (its `config.json`), and the versions as loaded, CUDA, and the
-card (its `substrate.json`; a panel run writes those fields of it and no model's).
+library version (its `config.json`), and the versions as loaded, CUDA, the card
+the model ran on (`gpu`), and the cards the shard could see (`visibleGPUs`; its
+`substrate.json`, where a panel run writes those fields and no model's, with
+`gpu` `null`).
 A shard that does not record what another does is a difference; a shard records
 where it ran when it starts, so one continued under another environment still
 names only the first. Shards are consecutive slices of condition-ordered records, so
-such a difference lies between conditions. The parent job becomes `failed`
+such a difference falls on any comparison that sets one shard's records against
+another's: between two conditions, or inside one. The parent job becomes `failed`
 with the account in `error`, and `result.mergeHeld` carries it in fields:
 `differences` (`{name: [{shards, value}]}`), `needsAcceptance`,
-`shardConditions` (`[{shard, conditions: [{condition, records}]}]`), and
-`repairAction`. The partials are kept. `jobs merge <job-id>` (§5.4) shows what
+`shardConditions` (`[{shard, conditions: [{condition, records}]}]`),
+`repairAction`, and `review`, which names what the record shows. The partials
+are kept. `jobs merge <job-id>` (§5.4) shows what
 would be accepted; with `--accept-mixed-environment` the acceptance is recorded
 in the job store and the controller, which is the one writer of job records,
 applies it on its next pass and merges. A client sends the same acceptance as
-`POST /api/jobs/{id}/merge` with `{"acceptMixedEnvironment": true}`. The merged
+`POST /api/jobs/{id}/merge` with `{"acceptMixedEnvironment": true}`. An
+acceptance is for what was shown: it records the held record's `review`, and
+the merge is held again when the shards show something else by the time it
+runs (another value under the same name, or the same values on other shards).
+The request may carry `"review"`, and is refused (409) when the merge waits on
+something else. The merged
 run records `notes.shardEnvironment`, and its `substrate.json` has `null` for
 each field the shards differ in, with `mixed` listing which shards ran under
 what. Only the operating system's build string (`substrate.json`'s `platform`)
 is recorded without asking. A difference in what the shards ran (any other
 `substrate.json` field: engine, model, revision, precision, device, sampling)
 is refused whatever is accepted. The refusals over the shards' own files (a
-shared file that differs between shards, a battery two shards scored) and over
-a pinned taxonomy that changed are made before the hold, so an accepted merge
-is not then refused for one of them. Where an acceptance is needed, `advisories.txt` may differ
-between the shards (the dependency advisory names the installed versions): the
-merged file keeps each distinct line, a line not every shard wrote marked
-`[shard N only]`.
+shared file that differs between shards or that any one shard lacks, a battery
+two shards scored, a transcript two shards wrote differently, a J-lens trace
+that is not one row for each of its shard's traced responses) and over a
+pinned taxonomy that changed are made before the hold, so an accepted merge is
+not then refused for one of them. `advisories.txt` is notes, and may differ
+between the shards: the merged file keeps each distinct line, a line not every
+shard wrote marked `[shard N only]`. The merged run's `jlens-readout.jsonl` is
+the shards' traces, byte for byte, in shard order.
 
 ### 5.4 `jobs`, `profile`, `housekeeping`
 

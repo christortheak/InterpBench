@@ -41,11 +41,12 @@ import Testing
     /// `sharding.held_account` for that record, whole.
     static let account =
         "card: card A (shard 0), card B (shard 1). Shards are consecutive slices "
-        + "of the run, in condition order, so a difference between shards is a "
-        + "difference between conditions: shard 0 ran baseline (7 records); "
+        + "of the run, in condition order: shard 0 ran baseline (7 records); "
         + "shard 1 ran fear-a1 (7 records). Results made under different "
-        + "software or hardware can differ in their numbers, and here that "
-        + "difference would lie on the comparison between those conditions."
+        + "software or hardware can differ in their numbers, so a comparison "
+        + "that sets one shard's records against another's carries that "
+        + "difference, whether the two shards ran different conditions or "
+        + "parts of one."
 
     static let endpoint = "http://runner.example.invalid:8080"
 
@@ -66,10 +67,13 @@ import Testing
         for said in [
             "card: card A (shard 0), card B (shard 1)",
             "shard 0 ran baseline (7 records); shard 1 ran fear-a1 (7 records)",
-            "a difference between shards is a difference between conditions",
+            "a comparison that sets one shard's records against another's carries",
         ] {
             #expect(held.account.contains(said), "\(said)")
         }
+        // Where the shard boundary falls is the allocation's to say: one
+        // condition can be split across two shards.
+        #expect(!held.account.contains("between conditions"))
         #expect(held.needsAcceptance == ["card"])
         #expect(held.reason == "mixedShardEnvironment")
         #expect(held.engineRepairAction
@@ -109,21 +113,21 @@ import Testing
             + #"CUDA: {"a": "é \"q\" \\ \n", "b": [1, 2.5, true, null]} (shard 0), "#
             + "13 (shards 1, 2); Python thing: false (shards ), [] (shards ), "
             + "{} (shards ); absent: . Shards are consecutive slices of the run, in "
-            + "condition order, so a difference between shards is a difference "
-            + "between conditions: shard 0 ran baseline (1 record), fear-a1 "
+            + "condition order: shard 0 ran baseline (1 record), fear-a1 "
             + "(0 records); shard 1 ran ; shard None ran None (None records), None "
             + "(2 records); shard two ran . Results made under different software "
-            + "or hardware can differ in their numbers, and here that difference "
-            + "would lie on the comparison between those conditions.")
+            + "or hardware can differ in their numbers, so a comparison that sets "
+            + "one shard's records against another's carries that difference, "
+            + "whether the two shards ran different conditions or parts of one.")
         // The names asked about are the strings; the operating system's build
         // is recorded without asking, so it is not among them.
         #expect(held.needsAcceptance == ["library torch", "CUDA", "Python thing", "absent"])
 
-        let empty = ". Shards are consecutive slices of the run, in condition order, "
-            + "so a difference between shards is a difference between conditions: . "
+        let empty = ". Shards are consecutive slices of the run, in condition order: . "
             + "Results made under different software or hardware can differ in "
-            + "their numbers, and here that difference would lie on the comparison "
-            + "between those conditions."
+            + "their numbers, so a comparison that sets one shard's records "
+            + "against another's carries that difference, whether the two shards "
+            + "ran different conditions or parts of one."
         #expect(HeldShardMerge.account(
             differences: nil, needsAcceptance: nil, shardConditions: nil) == empty)
         #expect(HeldShardMerge.account(
@@ -293,6 +297,44 @@ import Testing
             try JSONSerialization.jsonObject(with: requests[1].body) as? [String: Any])
         #expect(body.count == 1)
         #expect(body["acceptMixedEnvironment"] as? Bool == true)
+    }
+
+    /// The acceptance is for what was shown. The engine names that on the
+    /// held record (`review`), and refuses an acceptance that carries
+    /// another: the merge waits on something else by then.
+    @Test func theAcceptanceCarriesTheReviewThatWasShown() async throws {
+        func record(review: String) -> [String: Any] {
+            var record = Self.heldRecord
+            var block = Self.heldBlock
+            block["review"] = review
+            record["result"] = ["mergeHeld": block]
+            return record
+        }
+        func sentReview(reviewed: HeldShardMerge?) async throws -> String? {
+            let (session, sent) = try Self.stubbed(routes: [
+                "GET /api/jobs/job-7": (200, record(review: "now")),
+                "POST /api/jobs/job-7/merge": (200, Self.accepted),
+            ])
+            defer { HeldMergeStubURLProtocol.handler = nil }
+            _ = try await Self.client(session).acceptMixedMerge("job-7", reviewed: reviewed)
+            let body = try #require(try JSONSerialization.jsonObject(
+                with: sent.withLock { $0 }[1].body) as? [String: Any])
+            #expect(body["acceptMixedEnvironment"] as? Bool == true)
+            return body["review"] as? String
+        }
+        // A caller that showed nothing of its own accepts what it just read.
+        #expect(try await sentReview(reviewed: nil) == "now")
+        // The app's sheet showed an earlier record: that is what is accepted,
+        // and the engine refuses it if the merge waits on something else.
+        let shown = try #require(HeldShardMerge.inJobRecord(
+            try Self.json(record(review: "shown earlier"))))
+        #expect(shown.review == "shown earlier")
+        #expect(try await sentReview(reviewed: shown) == "shown earlier")
+        // A record from an engine that names no review: none is sent.
+        #expect(try Self.held().review == nil)
+        #expect(try await sentReview(reviewed: try Self.held()) == nil)
+        #expect(HeldShardMerge(.object(["review": .string("")]))?.review == nil)
+        #expect(HeldShardMerge(.object(["review": .number(7)]))?.review == nil)
     }
 
     /// So an engine from before the request is never asked, and its "not

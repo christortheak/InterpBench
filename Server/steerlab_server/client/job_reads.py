@@ -150,7 +150,11 @@ def merge(client, invocation, common: dict) -> CLIResult:
                       "and your acceptance in the run and its methods."),
             repair_action=accept,
             payload={**common, "jobId": asked, "mergeHeld": held})
-    document = client.accept_mixed_merge(asked)
+    # With the review of the record just read: what is accepted is what this
+    # command would have shown.
+    review = held.get("review")
+    document = client.accept_mixed_merge(
+        asked, review=review if isinstance(review, str) and review else None)
     line = (f"accepted ({', '.join(needs)}): the runner is merging the kept "
             f"shards of job {asked}, and records what differed and your "
             "acceptance in the run")

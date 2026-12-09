@@ -5,7 +5,7 @@ import Foundation
 //
 // A fan-out gives each shard a consecutive slice of the run's records, in
 // condition order, so shards that ran under different software or hardware
-// put that difference between conditions. The engine does not merge such
+// put that difference on whatever is compared across them. The engine does not merge such
 // shards on its own (`experiment/sharding.py`, `_prove_one_environment`): the
 // run's job stops with what it waits for on its record, `result.mergeHeld`,
 // and every shard is kept. `POST /api/jobs/{id}/merge` with the acceptance in
@@ -51,6 +51,15 @@ public struct HeldShardMerge: Sendable, Equatable {
         Self.strings(record["needsAcceptance"])
     }
 
+    /// The engine's name for what this record shows (which shards state
+    /// what, and which conditions each ran). An acceptance sent with it is
+    /// refused when the merge waits on something else by then. Nil from an
+    /// engine that does not name it.
+    public var review: String? {
+        if case .string(let value)? = record["review"], !value.isEmpty { return value }
+        return nil
+    }
+
     /// The engine's own command for the acceptance, on the engine's host.
     /// Shown nowhere by this client, which names its own.
     public var engineRepairAction: String? {
@@ -58,7 +67,7 @@ public struct HeldShardMerge: Sendable, Equatable {
         return nil
     }
 
-    /// What differs, which conditions each shard ran, and why that matters,
+    /// What differs, which conditions each shard ran, and what that touches,
     /// in the engine's sentences.
     public var account: String {
         Self.account(
@@ -98,10 +107,10 @@ public struct HeldShardMerge: Sendable, Equatable {
             }.joined(separator: ", ")
         }.joined(separator: "; ")
         return "\(what). Shards are consecutive slices of the run, in condition "
-            + "order, so a difference between shards is a difference between "
-            + "conditions: \(who). Results made under different software or "
-            + "hardware can differ in their numbers, and here that difference "
-            + "would lie on the comparison between those conditions."
+            + "order: \(who). Results made under different software or hardware "
+            + "can differ in their numbers, so a comparison that sets one "
+            + "shard's records against another's carries that difference, "
+            + "whether the two shards ran different conditions or parts of one."
     }
 
     /// The strings of a JSON list; anything else in it is left out.
@@ -558,7 +567,7 @@ extension ExperimentCLIRunner {
 
         let answer: RemoteMergeAcceptance
         do {
-            answer = try await client.acceptMixedMerge(jobID)
+            answer = try await client.acceptMixedMerge(jobID, reviewed: held)
         } catch let gone as MergeNotHeld {
             // The record stopped waiting between the two reads.
             throw notHeld(status: gone.status)

@@ -1407,14 +1407,16 @@ methods report that as the software that made the run.
 **Shards that ran under different environments wait for you.** Each shard is a
 consecutive slice of the run's records, and the records are in condition order.
 If two shards ran under different software or hardware (another engine build,
-another library version, another card), that difference lies between
-conditions, and it can move the numbers you compare. So the merge does not
+another library version, another card), that difference falls on any
+comparison that sets one shard's records against another's, and it can move
+the numbers you compare. Which comparison that is depends on where the shard
+boundaries fall: between two conditions, or inside one. So the merge does not
 decide for you. The split run's job stops and tells you what differs, which
 shards ran under what, and which conditions each shard ran. Every shard is
 kept. You then choose:
 
-- **Run it again under one environment.** This is the clean answer when the
-  comparison between those conditions is what the study reports. On a cluster,
+- **Run it again under one environment.** This is the clean answer when a
+  comparison across those shards is what the study reports. On a cluster,
   ask for one card type so every shard lands on the same hardware.
 - **Accept the difference.** In the app, use the job's action under Server
   Jobs. On the command line, `steerlab-cli remote merge <job-id>` (or
@@ -1424,12 +1426,14 @@ kept. You then choose:
   and nothing is run again. The merged run records what differed, which
   conditions each shard ran, and when you accepted it, and the exported methods
   carry a "Mixed environment" line that says so. Report it wherever you report
-  the results.
+  the results. Your acceptance is for the values you were shown: if a shard
+  runs again on another card before the merge, the merge waits for you again.
 
 Only the operating system's build string is recorded without asking. Shards
 that ran different things (another model, revision, precision, or sampling
 setting) are refused, and no acceptance merges them. So are shards whose shared
-files differ, such as their vectors. The merge makes those refusals before it
+files differ, such as their vectors, and a shard that has lost one. The merge
+makes those refusals before it
 asks, so you are not asked to accept a difference and then refused over one of
 them.
 

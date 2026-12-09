@@ -27,27 +27,82 @@ def sampling_metadata(model, temperature: float) -> dict:
     }
 
 
+def _visible_cards() -> list[str]:
+    """The name of every CUDA device this process can see, by index."""
+    if not torch.cuda.is_available():
+        return []
+    return [torch.cuda.get_device_name(index)
+            for index in range(torch.cuda.device_count())]
+
+
+def _model_cards(model) -> list[int]:
+    """The indices of the CUDA devices the model's weights are on, in order;
+    empty when they are on none, or the model does not say where it is.
+
+    A model that was placed over several devices says so in the checkpoint's
+    ``hf_device_map`` (module → an index, ``"cuda:N"``, ``"cpu"``, or
+    ``"disk"``); its first parameter's device is one of them and does not
+    speak for all. Any other model is on the one device its parameters are
+    on. A CUDA device with no index is the process's current one."""
+    placed = getattr(getattr(model, "model", None), "hf_device_map", None)
+    if isinstance(placed, dict) and placed:
+        devices = list(placed.values())
+    else:
+        try:
+            devices = [model.device]
+        except Exception:        # a model with no parameters, or none in hand
+            devices = []
+    indices = set()
+    for device in devices:
+        if isinstance(device, bool):
+            continue
+        if isinstance(device, int):
+            indices.add(device)
+            continue
+        try:
+            device = torch.device(device)
+        except (TypeError, RuntimeError, ValueError):
+            continue
+        if device.type == "cuda":
+            indices.add(device.index if device.index is not None
+                        else torch.cuda.current_device())
+    return sorted(indices)
+
+
 def write_substrate(model, run_directory: str, sampling: dict | None) -> None:
     """Write substrate.json: engine/library/GPU provenance for the run, so cross-
     engine claims can distinguish MLX from HF and pin exact versions (plan §8).
 
+    ``gpu`` is the card the model ran on: the name of each CUDA device its
+    weights are on (:func:`_model_cards`), and None when they are on none.
+    It used to be device 0's name whenever the process could see a card, so
+    a model on device 1 was stamped with another card's name, and a model on
+    the CPU of a machine with a card was stamped as having run on the card.
+    ``visibleGPUs`` is what the process could see, which is a fact about the
+    machine and not about the run's model.
+
     ``sampling`` is None for a panel, and the file then names where the run
     was made and nothing about a model: a panel's seats may name different
     models and sample each by their own settings (there may be no one model
-    in hand), and every turn's record carries what ran. A fan-out's merge
-    reads this file to see whether its shards ran under one environment
-    (``sharding._shard_environment``)."""
+    in hand), and every turn's record carries what ran. So a panel's ``gpu``
+    is None and ``visibleGPUs`` is all it states about cards. A fan-out's
+    merge reads this file to see whether its shards ran under one
+    environment (``sharding._shard_environment``)."""
     import platform
     import sys
     import transformers
+    visible = _visible_cards()
+    cards = _model_cards(model) if visible and sampling is not None else []
     info = {
         "engine": "python-hf-transformers",
         "python": sys.version.split()[0],
         "platform": platform.platform(),
         "torch": torch.__version__,
         "transformers": transformers.__version__,
-        "cuda": (torch.version.cuda if torch.cuda.is_available() else None),
-        "gpu": (torch.cuda.get_device_name(0) if torch.cuda.is_available() else None),
+        "cuda": (torch.version.cuda if visible else None),
+        "gpu": (", ".join(visible[index] if index < len(visible)
+                          else f"device {index}" for index in cards) or None),
+        "visibleGPUs": visible,
     }
     if sampling is not None:
         info.update({

@@ -2039,7 +2039,9 @@ def environment_phrase(config, *, code, join):
                      "records without asking.")
         return join(*parts)
     parts.append(" Shards are consecutive slices of the run, in condition order, so "
-                 "this difference lies between conditions.")
+                 "a comparison that sets one shard's records against another's "
+                 "carries this difference, whether the two shards ran different "
+                 "conditions or parts of one.")
     accepted = note.get("accepted")
     if isinstance(accepted, dict):
         at = accepted.get("at")

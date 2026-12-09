@@ -431,25 +431,35 @@ class DurableJobStore:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS merge_acceptance_requests (
                     job_id TEXT PRIMARY KEY,
-                    requested_at REAL NOT NULL
+                    requested_at REAL NOT NULL,
+                    review TEXT
                 )
             """)
+            # ``review``: what the accepting process was shown
+            # (``sharding.review_of``). A table made before it has no such
+            # column.
+            if "review" not in {row["name"] for row in conn.execute(
+                    "PRAGMA table_info(merge_acceptance_requests)")}:
+                conn.execute(
+                    "ALTER TABLE merge_acceptance_requests ADD COLUMN review TEXT")
 
-    def request_merge_acceptance(self, job_id: str) -> bool:
+    def request_merge_acceptance(self, job_id: str, review: str | None = None) -> bool:
         """Record that the held merge of ``job_id`` is accepted, for the
-        controller to apply. False when one is already on record."""
+        controller to apply, with the ``review`` the accepting process read.
+        False when one is already on record."""
         with self._lock, self._connect() as conn:
             return conn.execute(
                 "INSERT OR IGNORE INTO merge_acceptance_requests "
-                "(job_id, requested_at) VALUES (?, ?)",
-                (job_id, time.time())).rowcount == 1
+                "(job_id, requested_at, review) VALUES (?, ?, ?)",
+                (job_id, time.time(), review)).rowcount == 1
 
-    def merge_acceptance_requests(self) -> list[tuple[str, float]]:
-        """``(job id, when it was recorded)``, oldest first."""
+    def merge_acceptance_requests(self) -> list[tuple[str, float, str | None]]:
+        """``(job id, when it was recorded, the review it was given for)``,
+        oldest first."""
         with self._lock, self._connect() as conn:
-            return [(row["job_id"], float(row["requested_at"]))
+            return [(row["job_id"], float(row["requested_at"]), row["review"])
                     for row in conn.execute(
-                        "SELECT job_id, requested_at FROM "
+                        "SELECT job_id, requested_at, review FROM "
                         "merge_acceptance_requests ORDER BY requested_at")]
 
     def clear_merge_acceptance(self, job_id: str) -> None:
@@ -3550,7 +3560,9 @@ class JobManager:
                 "differences": exc.differences,
                 "needsAcceptance": exc.needs_acceptance,
                 "shardConditions": exc.shard_conditions,
-                "repairAction": exc.repair_action}
+                "repairAction": exc.repair_action,
+                # What an acceptance is given for (`sharding.review_of`).
+                "review": exc.review}
             parent.result = result
             parent.log(str(exc))
             self.store.update(parent)
@@ -3570,13 +3582,20 @@ class JobManager:
             self.store.update(parent)
             return True
 
-    def accept_mixed_merge(self, job_id: str, *, at: float | None = None) -> dict:
+    def accept_mixed_merge(self, job_id: str, *, at: float | None = None,
+                           review: str | None = None) -> dict:
         """The researcher accepts that a fan-out's shards ran under
         different environments: its parent job, stopped by a held merge
         (``result.mergeHeld``), goes back to ``merging`` with the acceptance
         on its record, and the monitor merges the kept shards on its next
         pass (``_reconcile_shard_parents``), recording what differed and the
         acceptance in the run. Nothing is merged here.
+
+        The acceptance is for what the held record shows
+        (``mergeHeld.review``, ``sharding.review_of``), and is recorded with
+        it: the merge is held again if the shards show something else by
+        then. ``review`` is what the accepting client was shown, when it
+        says; one that is not what the merge waits on now is refused.
 
         Raises ``KeyError`` for an unknown job and :class:`MergeAcceptRefused`
         for one that is not waiting for this."""
@@ -3586,13 +3605,23 @@ class JobManager:
         merge_cfg = dict(rr.get("shardMerge") or {})
         from ..experiment import sharding
         needs = sharding.needs_named(held)
+        shown = held.get("review")
+        if not isinstance(shown, str) or not shown:
+            # A record written before the review was named.
+            shown = sharding.review_of(held.get("differences"), needs,
+                                       held.get("shardConditions"))
+        if review is not None and review != shown:
+            raise MergeAcceptRefused(
+                f"what the merge of job {job_id} waits on is not what was "
+                "reviewed: it has changed since. Nothing was accepted; read "
+                "what the merge is held on now, and accept that")
         merge_cfg["acceptMixedEnvironment"] = True
         del result["mergeHeld"]
         result["mergeAccepted"] = {
             # ``at`` is when another process recorded the acceptance.
             "at": time.strftime("%Y-%m-%dT%H:%M:%SZ",
                                 time.gmtime(at) if at is not None else time.gmtime()),
-            "differences": needs}
+            "differences": needs, "review": shown}
         parent.requested_resources = {**rr, "shardMerge": merge_cfg}
         parent.result = result
         parent.status = "merging"
@@ -3619,9 +3648,9 @@ class JobManager:
                                f"{type(exc).__name__}: {exc}")
             return 0
         applied = 0
-        for job_id, requested_at in requests:
+        for job_id, requested_at, review in requests:
             try:
-                self.accept_mixed_merge(job_id, at=requested_at)
+                self.accept_mixed_merge(job_id, at=requested_at, review=review)
                 applied += 1
             except KeyError:
                 self._monitor_note("a recorded merge acceptance names job "

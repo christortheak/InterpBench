@@ -39,7 +39,7 @@ struct MergeReviewSheet: View {
                     .keyboardShortcut(.cancelAction)
                     .help("close this review — nothing is sent, and the shards stay kept")
                 // Not the default button: Return must not accept a
-                // difference between conditions on the researcher's behalf.
+                // difference between shards on the researcher's behalf.
                 Button(HeldMergeText.acceptLabel) {
                     dismiss()
                     accept()

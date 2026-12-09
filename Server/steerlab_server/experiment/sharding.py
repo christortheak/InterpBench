@@ -65,10 +65,10 @@ MAX_PARALLEL_JOBS = 64
 #: shard partial into the merged run directory (the merge writes or rebuilds
 #: its own). Everything else in a shard partial is a deterministic run
 #: artifact (vectors, advisories.txt) that must be byte-identical across
-#: shards — verified, then copied once. Two exceptions, both judged by
-#: :func:`_shard_environment`: ``substrate.json`` may differ in where the
-#: shards ran, and ``advisories.txt`` may differ with it
-#: (:func:`_copy_invariant_artifacts`).
+#: shards — verified, then copied once. Two exceptions
+#: (:func:`_copy_invariant_artifacts`): ``substrate.json`` may differ in
+#: where the shards ran, which :func:`_shard_environment` judges, and
+#: ``advisories.txt`` is notes, merged line by line.
 _PER_SHARD_FILES = frozenset({
     "generations.jsonl", "battery.jsonl", "jlens-readout.jsonl",
     "metrics.csv", "summaries.csv",
@@ -110,18 +110,21 @@ class ShardEnvironmentHeld(ShardMergeError):
 
     ``differences`` is ``{what: [{"shards": [...], "value": ...}, ...]}``,
     ``needs_acceptance`` the names among them the merge asks about,
-    ``shard_conditions`` which conditions each shard ran, and
+    ``shard_conditions`` which conditions each shard ran,
     ``repair_action`` the command that merges them with the difference
-    accepted. Every ``except ShardMergeError`` still catches it."""
+    accepted, and ``review`` the name of what is shown here
+    (:func:`review_of`), which an acceptance is given for. Every
+    ``except ShardMergeError`` still catches it."""
 
     def __init__(self, message: str, *, differences: dict,
                  needs_acceptance: list[str], shard_conditions: list[dict],
-                 repair: str) -> None:
+                 repair: str, review: str) -> None:
         super().__init__(message)
         self.differences = differences
         self.needs_acceptance = needs_acceptance
         self.shard_conditions = shard_conditions
         self.repair_action = repair
+        self.review = review
 
 
 @dataclass(frozen=True)
@@ -466,19 +469,27 @@ def _shard_software(stamps: list[dict], configs: list[dict]) -> dict:
 #: says what it ran (the engine kind, the model and its revision, the
 #: precision, the device kind, the sampling settings), and shards that differ
 #: there are refused whatever is accepted.
-_SUBSTRATE_ENVIRONMENT = ("python", "torch", "transformers", "cuda", "gpu", "platform")
+_SUBSTRATE_ENVIRONMENT = ("python", "torch", "transformers", "cuda", "gpu",
+                          "visibleGPUs", "platform")
 #: The one difference a merge records without asking. ``platform.platform()``
 #: carries the kernel's build, which two nodes of one cluster can differ in.
 OS_BUILD = "operating-system build"
-#: ``substrate.json`` key → the name a difference is given. The three
-#: "as loaded" ones are also in a shard's stamp (``pythonEnvironment``); they
-#: are dropped where the stamp's own entry already tells the same shards apart.
+#: ``substrate.json`` key → the name a difference is given. ``gpu`` is the
+#: card a study's model ran on, and ``visibleGPUs`` every card the shard
+#: could see, which is all a panel states
+#: (``execution_reporting.write_substrate``).
 _SUBSTRATE_NAMES = {"python": "Python (as loaded)", "torch": "torch (as loaded)",
                     "transformers": "transformers (as loaded)", "cuda": "CUDA",
-                    "gpu": "card", "platform": OS_BUILD}
+                    "gpu": "card", "visibleGPUs": "visible cards",
+                    "platform": OS_BUILD}
+#: A difference that is dropped where another already tells the same shards
+#: apart. The three "as loaded" ones are also in a shard's stamp
+#: (``pythonEnvironment``); shards whose models ran on different cards saw
+#: different cards.
 _ALSO_IN_THE_STAMP = {"Python (as loaded)": "Python",
                       "torch (as loaded)": "library torch",
-                      "transformers (as loaded)": "library transformers"}
+                      "transformers (as loaded)": "library transformers",
+                      "visible cards": "card"}
 
 
 def _read_json_object(path: str) -> dict | None:
@@ -545,9 +556,11 @@ def _shard_environment(stamps: list[dict],
 
     A fan-out gives each shard a consecutive slice of the run's records, and
     the records are in condition order (:func:`plan_shard`,
-    :func:`plan_panel_shard`). A difference between two shards is therefore a
-    difference between conditions, the comparison a study reports, and a
-    line saying "mixed" in the methods does not say so. Maintainer's ruling,
+    :func:`plan_panel_shard`). A difference between two shards therefore
+    falls on whatever is compared across them: two conditions where the
+    boundary lies between conditions, two parts of one condition where it
+    lies inside one. A line saying "mixed" in the methods does not say
+    which records ran under what. Maintainer's ruling,
     2026-12-09: the merge waits for the researcher. It names what differs and
     which conditions each shard ran, and keeps every partial; with the
     difference accepted it merges and records all three in the run.
@@ -611,9 +624,26 @@ def _shard_environment(stamps: list[dict],
             "shardConditions": shard_conditions}
 
 
-def _asks(environment: dict | None) -> bool:
-    """Whether the shards' environments differ in what an acceptance covers."""
-    return bool(environment and environment.get("needsAcceptance"))
+def review_of(differences, needs_acceptance, shard_conditions) -> str:
+    """One name for what a held merge shows its reader: which shards state
+    what, under each name the merge asks about, and which conditions each
+    shard ran. A SHA-256 over those, in one canonical form.
+
+    An acceptance is given for this and no other. It used to keep the names
+    alone ("card"), so a shard that ran again on another card, or two shards
+    whose cards changed places, was merged on an acceptance of values nobody
+    had been shown.
+
+    What the merge records without asking (the operating system's build) is
+    no part of it. It reads a job record's ``result.mergeHeld`` as well as
+    the proof's own values, so no shape of either can make it raise."""
+    differences = differences if isinstance(differences, dict) else {}
+    names = sorted({name for name in needs_acceptance if isinstance(name, str)}
+                   ) if isinstance(needs_acceptance, list) else []
+    shown = {"differences": {name: differences.get(name) for name in names},
+             "shardConditions": shard_conditions}
+    return hashlib.sha256(json.dumps(
+        shown, sort_keys=True, ensure_ascii=True, default=repr).encode("utf-8")).hexdigest()
 
 
 def _held_unless_accepted(name: str, note: dict | None, *, accepted,
@@ -626,20 +656,27 @@ def _held_unless_accepted(name: str, note: dict | None, *, accepted,
     that an acceptance completes.
 
     ``accepted`` is false, true (accepted now), or an acceptance given
-    earlier, which must cover what differs."""
+    earlier. One given earlier must name what differs, and must have been
+    given for what the shards show now (its ``review``, :func:`review_of`):
+    the same names over other values, or over the same values on other
+    shards, were not what was accepted. An acceptance that carries no
+    ``review`` is one recorded before there was one, and is held to the
+    names alone."""
     if note is None or not note["needsAcceptance"]:
         return note
     differs, needs = note["differs"], note["needsAcceptance"]
     shard_conditions = note["shardConditions"]
+    review = review_of(differs, needs, shard_conditions)
     if isinstance(accepted, dict):
         covered = accepted.get("differences")
-        if isinstance(covered, list) and set(needs) <= set(covered):
+        if (isinstance(covered, list) and set(needs) <= set(covered)
+                and accepted.get("review", review) == review):
             return {**note, "accepted": accepted}
         accepted = False
     if accepted:
         return {**note, "accepted": {
             "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "differences": needs}}
+            "differences": needs, "review": review}}
 
     job = job_id or "<job-id>"
     repair = f"steerlab-server jobs merge {job} --accept-mixed-environment"
@@ -658,7 +695,7 @@ def _held_unless_accepted(name: str, note: dict | None, *, accepted,
         f"{repair}. To avoid the difference, run the study again with every "
         "shard under one environment.",
         differences=differs, needs_acceptance=needs,
-        shard_conditions=shard_conditions, repair=repair)
+        shard_conditions=shard_conditions, repair=repair, review=review)
 
 
 def needs_named(held) -> list[str]:
@@ -672,7 +709,7 @@ def needs_named(held) -> list[str]:
 
 def held_account(differences, needs_acceptance, shard_conditions) -> str:
     """What a held merge waits on, in sentences: what differs, which
-    conditions each shard ran, and why that matters. One wording for the
+    conditions each shard ran, and what that touches. One wording for the
     refusal, the engine's command, and the Python client; it reads a job
     record's ``result.mergeHeld`` as well as the proof's own values, so no
     shape of either can make it raise."""
@@ -700,11 +737,14 @@ def held_account(differences, needs_acceptance, shard_conditions) -> str:
             f"record{'' if ran.get('records') == 1 else 's'})"
             for ran in objects(entry.get("conditions")))
         for entry in objects(shard_conditions))
+    # Which comparison the difference touches is the allocation's to say, and
+    # this sentence does not say it for it: a shard boundary can fall between
+    # two conditions or inside one.
     return (f"{what}. Shards are consecutive slices of the run, in condition "
-            "order, so a difference between shards is a difference between "
-            f"conditions: {who}. Results made under different software or "
-            "hardware can differ in their numbers, and here that difference "
-            "would lie on the comparison between those conditions.")
+            f"order: {who}. Results made under different software or hardware "
+            "can differ in their numbers, so a comparison that sets one "
+            "shard's records against another's carries that difference, "
+            "whether the two shards ran different conditions or parts of one.")
 
 
 def _merged_substrate(stamps: list[dict],
@@ -849,6 +889,10 @@ class _ProvenShards:
     #: The answer parser the shards' reports name, or None
     #: (:func:`_prove_one_parser_stamp`).
     parser_stamp: dict | None = None
+    #: The shards' J-lens traces that hold rows, in shard order
+    #: (:func:`_prove_one_trace`). The merged trace is exactly their
+    #: concatenation. Paths, not bytes: a trace can run to gigabytes.
+    trace_paths: tuple = ()
 
     @property
     def shard_runs(self) -> list[str]:
@@ -1006,6 +1050,17 @@ def complete_merged_run(name: str, merged_dir: str, shard_dirs: list[str], *,
             f"merge completion refused: {merged_dir} holds a battery.jsonl "
             "but no shard partial carries battery records — the directory "
             "is not the merge of these shards")
+    # The J-lens trace, as the records: what is there must be the shards'
+    # rows in shard order, and a directory without it is given it below (a
+    # merge from before the trace was assembled left the records alone).
+    trace_path = os.path.join(merged_dir, _TRACE_FILENAME)
+    if os.path.exists(trace_path):
+        if not proven.trace_paths:
+            raise ShardMergeError(
+                f"merge completion refused: {merged_dir} holds a "
+                f"{_TRACE_FILENAME} but no shard partial carries trace rows "
+                "— the directory is not the merge of these shards")
+        _verify_trace(trace_path, proven.trace_paths, merged_dir=merged_dir)
     _hold_stamp_to_shards(merged_dir, proven, _log)
 
     sweep_stale_merge_staging(root, log=_log)
@@ -1018,6 +1073,8 @@ def complete_merged_run(name: str, merged_dir: str, shard_dirs: list[str], *,
             with open(os.path.join(staging, "battery.jsonl"), "wb") as handle:
                 for blob in proven.battery_blobs:
                     handle.write(blob)
+        if proven.trace_paths and not os.path.exists(trace_path):
+            _write_trace(proven.trace_paths, staging)
         _write_derived_artifacts(name, proven, staging, root=root,
                                  sharded_block=proven.sharded_block(shard_job_ids))
         staged = sorted(
@@ -1134,6 +1191,96 @@ def find_merged_runs_for_job(name: str, root: str,
         found.append((path, resume_mod.is_complete(path)))
     found.sort(key=lambda item: os.path.basename(item[0]), reverse=True)
     return found
+
+
+#: The J-lens trace, by value as ``resume`` names it: one row per traced
+#: response, in the response's own shard.
+_TRACE_FILENAME = resume_mod.RESPONSE_SIDE_STREAMS[0]
+
+
+def _prove_one_trace(stamps: list[dict],
+                     shard_records: list[list[dict]]) -> tuple:
+    """Hold each shard's J-lens trace to that shard's traced responses, and
+    return the traces that hold rows, in shard order.
+
+    A response the readout traced carries a ``jlensReadout`` block in its
+    record, and its row was written to the shard's ``jlens-readout.jsonl``
+    before the record was. The merged run's records keep those blocks, so
+    its trace must hold those rows: one for each, and no other. A merge used
+    to copy the records and leave the rows in the partials, so a run was
+    marked complete with records that pointed at no trace at all.
+
+    Rows are matched as a resumed run matches them
+    (``resume.reconcile_side_streams``), by the record's key, and are read a
+    line at a time."""
+    paths = []
+    for stamp, records in zip(stamps, shard_records):
+        index = stamp["shardIndex"]
+        traced = {resume_mod.record_key(record) for record in records
+                  if isinstance(record.get("jlensReadout"), dict)}
+        path = os.path.join(stamp["_dir"], _TRACE_FILENAME)
+        scan = resume_mod._CompleteLines(path)
+        seen: set = set()
+        stray = 0
+        for row, _raw in scan:
+            key = resume_mod.record_key(row)
+            if key in seen:
+                raise ShardMergeError(
+                    f"shard merge refused: shard {index}'s {_TRACE_FILENAME} "
+                    f"holds 2 rows for one response {_describe_key(key)} — "
+                    "the trace is not the one this shard's run wrote; the "
+                    "shard partials are untouched")
+            seen.add(key)
+            stray += key not in traced
+        if scan.torn:
+            raise ShardMergeError(
+                f"shard merge refused: shard {index}'s {_TRACE_FILENAME} is "
+                "cut off in a row — a complete shard's trace ends in a whole "
+                "row; the shard partials are untouched")
+        if stray:
+            raise ShardMergeError(
+                f"shard merge refused: {stray} row(s) of shard {index}'s "
+                f"{_TRACE_FILENAME} belong to no traced response of that "
+                "shard — the trace and the records are not one run's; the "
+                "shard partials are untouched")
+        missing = [key for key in (resume_mod.record_key(record)
+                                   for record in records) if key in traced - seen]
+        if missing:
+            raise ShardMergeError(
+                f"shard merge refused: {len(missing)} traced response(s) of "
+                f"shard {index} have no row in its {_TRACE_FILENAME} (first: "
+                f"{_describe_key(missing[0])}) — the merged run's records "
+                "would point at observations it does not hold; the shard "
+                "partials are untouched")
+        if seen:
+            paths.append(path)
+    return tuple(paths)
+
+
+def _write_trace(paths: tuple, into: str) -> None:
+    """The merged trace: the shards' rows, byte for byte, in shard order."""
+    with open(os.path.join(into, _TRACE_FILENAME), "wb") as handle:
+        for path in paths:
+            with open(path, "rb") as source:
+                shutil.copyfileobj(source, handle, 1 << 20)
+
+
+def _verify_trace(path: str, parts: tuple, *, merged_dir: str) -> None:
+    """Refuse a merged trace that is not the shards' rows in shard order.
+    Both sides are digested a block at a time, never held whole."""
+    expected = hashlib.sha256()
+    for part in parts:
+        with open(part, "rb") as source:
+            for block in iter(lambda: source.read(1 << 20), b""):
+                expected.update(block)
+    if (os.path.getsize(path) != sum(os.path.getsize(part) for part in parts)
+            or _sha256_file(path) != expected.hexdigest()):
+        raise ShardMergeError(
+            f"merge completion refused: {merged_dir}/{_TRACE_FILENAME} is not "
+            "the byte concatenation of the shard partials' traces — the "
+            "stream is torn or foreign, and completing it would certify "
+            "observations the shards never produced; the shard partials are "
+            "intact")
 
 
 def _prove_one_seed_rule(name: str, manifest, stamps: list[dict],
@@ -1651,6 +1798,7 @@ def _prove_shards(name: str, shard_dirs: list[str], *, root: str,
     _prove_one_readout_reading(name, manifest, stamps)
     statements = _prove_one_execution_stamp(name, manifest, stamps, shard_records)
     parser_stamp = _prove_one_parser_stamp(name, stamps)
+    trace_paths = _prove_one_trace(stamps, shard_records)
     environment = _shard_environment(stamps, shard_records)
 
     merged_records = [record for records in shard_records
@@ -1682,11 +1830,12 @@ def _prove_shards(name: str, shard_dirs: list[str], *, root: str,
         battery_blobs.append(blob)
         battery_records.extend(records)
 
-    # The shared files, read and not yet copied: a merge that refuses over
-    # one refuses here. So does one whose pinned taxonomy no longer matches
-    # its pin, which the derived files are scored by
-    # (`_write_derived_artifacts`).
-    _copy_invariant_artifacts(stamps, None, mixed=_asks(environment))
+    # The shared files and the transcript trees, read and not yet copied: a
+    # merge that refuses over one refuses here. So does one whose pinned
+    # taxonomy no longer matches its pin, which the derived files are scored
+    # by (`_write_derived_artifacts`).
+    _copy_invariant_artifacts(stamps, None)
+    _prove_shard_subdirectories(stamps)
     from . import reasoning_style
     reasoning_style.load_pinned(manifest, root)
     # Last, after every refusal: the one thing an acceptance changes.
@@ -1698,7 +1847,8 @@ def _prove_shards(name: str, shard_dirs: list[str], *, root: str,
         stamps=stamps, count=count, experiment_hash=experiment_hash,
         shard_blobs=shard_blobs, merged_records=merged_records,
         battery_blobs=battery_blobs, battery_records=battery_records,
-        manifest=manifest, statements=statements, parser_stamp=parser_stamp)
+        manifest=manifest, statements=statements, parser_stamp=parser_stamp,
+        trace_paths=trace_paths)
 
 
 def _assemble(name: str, proven: _ProvenShards, into: str, *, root: str,
@@ -1739,8 +1889,7 @@ def _assemble(name: str, proven: _ProvenShards, into: str, *, root: str,
     # by the determinism claim — verified byte-for-byte (`_prove_shards` has
     # refused a mismatch already, as a real cross-shard nondeterminism
     # signal), then copied once from shard 0.
-    _copy_invariant_artifacts(proven.stamps, into,
-                              mixed=_asks(proven.statements.environment))
+    _copy_invariant_artifacts(proven.stamps, into)
     # Per-transcript SUBDIRECTORIES (a panel's <condition>/replicate-N trees).
     # `_copy_invariant_artifacts` walks only files, so before this every
     # sharded panel merge produced a run directory with a complete
@@ -1756,6 +1905,8 @@ def _assemble(name: str, proven: _ProvenShards, into: str, *, root: str,
     with open(os.path.join(into, "generations.jsonl"), "wb") as handle:
         for blob in proven.shard_blobs:
             handle.write(blob)
+    if proven.trace_paths:
+        _write_trace(proven.trace_paths, into)
     from . import device_memory
     device_memory.merge_shards([stamp["_dir"] for stamp in proven.stamps], into)
     if proven.battery_blobs:
@@ -1979,12 +2130,17 @@ def _file_bytes(path: str) -> bytes | None:
 
 def _merged_advisories(stamps: list[dict],
                        payloads: list[bytes | None]) -> bytes | None:
-    """The merged run's ``advisories.txt`` when its shards ran under
-    different environments and did not all write one: each distinct line
-    any shard wrote, once, in the order first written, a line not every
-    shard wrote marked with whose it is. A shard's advisory of the libraries it loaded names
-    their versions, so such shards never write the same file. None when
-    every shard wrote the same bytes, or a copy cannot be read as text."""
+    """The merged run's ``advisories.txt`` when its shards did not all
+    write one: each distinct line any shard wrote, once, in the order first
+    written, a line not every shard wrote marked with whose it is.
+
+    An advisory is a note to the reader and no input of the run, and shards
+    write different ones for sound reasons: the advisory of the libraries a
+    shard loaded names their versions, a panel shard that was continued
+    writes its own again, and one shard alone may find a transcript
+    incomplete. A finished run used to be refused over that, or lost a note
+    only a later shard wrote. None when every shard wrote the same bytes, or
+    a copy cannot be read as text (the ordinary rule then refuses)."""
     if all(payload == payloads[0] for payload in payloads):
         return None
     wrote: dict[str, list[int]] = {}
@@ -2007,29 +2163,34 @@ def _merged_advisories(stamps: list[dict],
     return "".join(line + "\n" for line in lines).encode("utf-8")
 
 
-def _copy_invariant_artifacts(stamps: list[dict], merged_dir: str | None, *,
-                              mixed: bool = False) -> None:
+def _copy_invariant_artifacts(stamps: list[dict], merged_dir: str | None) -> None:
     """Hold the shards' shared files to one another, then copy each once.
     With ``merged_dir`` None nothing is written: the refusals alone, which
     :func:`_prove_shards` makes before it asks for anything.
 
-    ``mixed``: the shards ran under different software or hardware, in what
-    an acceptance covers (:func:`_shard_environment`)."""
+    The shared files are every shard's, not shard 0's: a file one shard
+    holds and another lacks is refused whichever shard lacks it. (Read from
+    shard 0's listing alone, weights that only a later shard held were never
+    looked for, and the run was merged without them.)
+
+    Two files are not held to one another byte for byte. ``substrate.json``
+    may differ in where the shards ran (:func:`_merged_substrate`).
+    ``advisories.txt`` is notes to the reader and no input of the run, and
+    shards write different ones for sound reasons (:func:`_merged_advisories`)."""
     def write(entry: str, payload: bytes) -> None:
         if merged_dir is not None:
             with open(os.path.join(merged_dir, entry), "wb") as handle:
                 handle.write(payload)
 
-    reference = stamps[0]["_dir"]
+    def shared(directory: str) -> list[str]:
+        return [entry for entry in os.listdir(directory)
+                if entry not in _PER_SHARD_FILES
+                and not entry.endswith(".evidence-bundle.tar.gz")
+                and os.path.isfile(os.path.join(directory, entry))]
+
     written: set[str] = set()
-    # Where the shards ran may differ, once accepted or when it is the
-    # operating system's build alone (`_shard_environment` has judged it).
-    # The merged file then says which shards ran under what, and is no
-    # shard's own copy. Their advisories may differ with it.
     for entry, merge in (("substrate.json", _merged_substrate),
-                         ("advisories.txt", _merged_advisories if mixed else None)):
-        if merge is None:
-            continue
+                         ("advisories.txt", _merged_advisories)):
         payloads = [_file_bytes(os.path.join(stamp["_dir"], entry))
                     for stamp in stamps]
         if all(payload is None for payload in payloads):
@@ -2038,31 +2199,22 @@ def _copy_invariant_artifacts(stamps: list[dict], merged_dir: str | None, *,
         if one is not None:
             write(entry, one)
             written.add(entry)
-        elif entry == "substrate.json" and payloads[0] is None:
-            # The loop below reads shard 0's files, and would not see this.
-            wrote = next(stamp for stamp, payload in zip(stamps, payloads)
-                         if payload is not None)
-            raise ShardMergeError(
-                "shard merge refused: shard 0 lacks the shared artifact "
-                f"'{entry}' that shard {wrote['shardIndex']} produced — the "
-                "shards did not derive identical run inputs")
-    for entry in sorted(os.listdir(reference)):
-        source = os.path.join(reference, entry)
-        if (not os.path.isfile(source) or entry in _PER_SHARD_FILES
-                or entry in written):
-            continue
-        if entry.endswith(".evidence-bundle.tar.gz"):
-            continue
+    for entry in sorted({entry for stamp in stamps
+                         for entry in shared(stamp["_dir"])} - written):
+        holders = [stamp for stamp in stamps
+                   if os.path.isfile(os.path.join(stamp["_dir"], entry))]
+        for stamp in stamps:
+            if stamp not in holders:
+                raise ShardMergeError(
+                    f"shard merge refused: shard {stamp['shardIndex']} lacks "
+                    f"the shared artifact '{entry}' that shard "
+                    f"{holders[0]['shardIndex']} produced — "
+                    "the shards did not derive identical run inputs")
+        source = os.path.join(stamps[0]["_dir"], entry)
         with open(source, "rb") as handle:
             payload = handle.read()
         for stamp in stamps[1:]:
-            other = os.path.join(stamp["_dir"], entry)
-            if not os.path.isfile(other):
-                raise ShardMergeError(
-                    f"shard merge refused: shard {stamp['shardIndex']} lacks "
-                    f"the shared artifact '{entry}' that shard 0 produced — "
-                    "the shards did not derive identical run inputs")
-            with open(other, "rb") as other_handle:
+            with open(os.path.join(stamp["_dir"], entry), "rb") as other_handle:
                 other_payload = other_handle.read()
             if not _shared_artifacts_agree(payload, other_payload):
                 fields = _differing_json_fields(payload, other_payload)
@@ -2075,6 +2227,37 @@ def _copy_invariant_artifacts(stamps: list[dict], merged_dir: str | None, *,
                     "partials")
         if merged_dir is not None:
             shutil.copyfile(source, os.path.join(merged_dir, entry))
+
+
+def _prove_shard_subdirectories(stamps: list[dict]) -> None:
+    """The refusal :func:`_copy_shard_subdirectories` makes, and none of its
+    writes: a path under a subdirectory that two shards both hold must hold
+    the same bytes in each. Only such paths are read; a panel's shards own
+    disjoint transcripts, so in the ordinary case nothing is."""
+    owners: dict[str, list[tuple[int, str]]] = {}
+    for stamp in stamps:
+        source_root = stamp["_dir"]
+        for entry in sorted(os.listdir(source_root)):
+            source = os.path.join(source_root, entry)
+            if not os.path.isdir(source):
+                continue
+            for dirpath, _dirs, filenames in os.walk(source):
+                for filename in sorted(filenames):
+                    path = os.path.join(dirpath, filename)
+                    owners.setdefault(os.path.relpath(path, source_root), []).append(
+                        (int(stamp["shardIndex"]), path))
+    for relative, held in sorted(owners.items()):
+        if len(held) < 2:
+            continue
+        first_index, first_path = held[0]
+        digest = _sha256_file(first_path)
+        for index, path in held[1:]:
+            if _sha256_file(path) != digest:
+                raise ShardMergeError(
+                    f"shard merge refused: '{relative}' was produced "
+                    f"by shard {first_index} AND shard {index} with "
+                    "different contents — the partials disagree about a "
+                    "transcript that exactly one shard should own")
 
 
 def _copy_shard_subdirectories(stamps: list[dict], merged_dir: str) -> int:

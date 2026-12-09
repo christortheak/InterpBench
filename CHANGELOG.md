@@ -16,8 +16,9 @@ migration that rewrites frozen bytes.
   accept the difference.** A run split into shards gives each shard a
   consecutive slice of the run's records, and the records are in condition
   order. So when two shards ran under different software or hardware, the
-  difference lies between conditions, which is the comparison a study
-  reports. Until now a study's shards that differed in Python, torch,
+  difference falls on whatever is compared across them: two conditions
+  where the boundary lies between conditions, two parts of one condition
+  where it lies inside one. Until now a study's shards that differed in Python, torch,
   transformers, the platform, or the card were refused outright, with a
   message about nondeterminism and no way forward, while shards that differed
   in the engine build or another library were merged with a line in the
@@ -28,25 +29,58 @@ migration that rewrites frozen bytes.
     conditions each shard ran. Every shard is kept. Nothing is merged
     until you accept the difference.
   - What is compared is everything a shard records about where it ran: the
-    engine build, the platform, Python, every library version, CUDA, and the
-    card. A shard that does not record what another does counts as a
-    difference. One difference is recorded without asking: the operating
-    system's build string, which two nodes of one cluster can differ in.
+    engine build, the platform, Python, every library version, CUDA, the
+    card the model ran on, and the cards the shard could see. A shard that
+    does not record what another does counts as a difference. One
+    difference is recorded without asking: the operating system's build
+    string, which two nodes of one cluster can differ in.
+  - `substrate.json` now names the card the model ran on. Its `gpu` field
+    was the name of CUDA device 0 whenever the process could see a card, so
+    a model placed on device 1 was stamped with another card's name, and a
+    model on the CPU of a machine with a card was stamped as having run on
+    the card. `gpu` is now the name of each card the model's weights are on
+    (several names, separated by commas, for a model spread over cards), and
+    `null` when they are on none. A new field, `visibleGPUs`, lists every
+    card the process could see. This holds for every run the Python engine
+    makes, split or not; a model on device 0 of a one-card job is stamped as
+    it always was.
   - A panel run now writes `substrate.json`, as a study run does, so a
-    panel's shards are held to one card, CUDA, and set of loaded libraries
-    too. A panel's file says where the run was made and nothing about a
-    model: its seats may name different models and sample by their own
-    settings, which every turn's record carries.
+    panel's shards are held to one CUDA, one set of loaded libraries, and
+    one set of visible cards too. A panel's file says where the run was
+    made and nothing about a model: its seats may name different models and
+    sample by their own settings, which every turn's record carries. So its
+    `gpu` is `null`, and `visibleGPUs` is all it states about cards.
   - What the merge can refuse over the shards' own files, it refuses before
     it asks. Shards whose shared files differ (their vectors, for one) are
     refused outright, as they were, and so is a study whose pinned taxonomy
-    changed: you are not asked to accept a difference and then refused over
-    one of those.
-    One shared file may differ with the environment: a shard's advisory
-    that its libraries are not the lock's names the installed versions. Once
-    the difference is accepted, the merged `advisories.txt` keeps each
-    distinct line any shard wrote, and marks a line that not every shard
-    wrote with whose it is (`[shard 1 only]`).
+    changed, and a panel transcript that two shards wrote differently: you
+    are not asked to accept a difference and then refused over one of
+    those.
+  - A shared file that one shard lacks is refused whichever shard lacks it.
+    The check read the first shard's files, so a file only a later shard
+    held was never looked for: a run whose first shard had lost a vector's
+    weights was merged and marked complete with the vector's description
+    and no weights.
+  - `advisories.txt` is merged line by line, whatever the environment. An
+    advisory is a note to the reader, and shards write different ones for
+    sound reasons (a shard's advisory that its libraries are not the lock's
+    names the installed versions; one shard alone may find something to
+    note). The merged file keeps each distinct line any shard wrote, and
+    marks a line that not every shard wrote with whose it is
+    (`[shard 1 only]`). Shards under one environment whose advisories
+    differed were refused before, and an advisory only a later shard wrote
+    was dropped.
+  - **A split run keeps its J-lens trace.** Each shard of a study with a
+    J-lens readout writes its observations to `jlens-readout.jsonl`, and
+    every traced response's record points at that file. The merge copied
+    the records and left the observations in the shard partials, so a
+    merged run was marked complete without them. The merged run now holds
+    every shard's rows, byte for byte, in shard order, and its evidence
+    bundle carries them. Before it merges, each shard's trace is held to
+    that shard's traced responses: one row for each, and no other. A merge
+    that was interrupted is given its trace when it is finished. A run that
+    an earlier release merged and marked complete is not changed: its
+    observations are in its shard partials, where those were kept.
   - One limit. A shard records where it ran when it starts. A shard that
     stopped at its time limit and continued in another job, under another
     card or library, still records only the first, and the merge cannot see
@@ -61,11 +95,22 @@ migration that rewrites frozen bytes.
     the engine itself. Each command without the flag shows what would be
     accepted and changes nothing (state `needsApproval`, exit code `11`).
     The engine then merges the kept shards. Nothing is run again.
+  - An acceptance is for the values you were shown. The held record names
+    what it shows (which shards state what, and which conditions each shard
+    ran) in `mergeHeld.review`, and the acceptance records that name. If the
+    shards show something else when the merge runs (a shard ran again on
+    another card, or two shards' cards changed places), the merge is held
+    again, even though the same kind of thing differs. The app sends the
+    `review` its sheet showed, and each command sends the one it read, so
+    the engine refuses an acceptance of something the merge no longer waits
+    on. On the command lines, showing and accepting are two commands: the
+    acceptance is for what the job's record holds when the second one runs.
   - An accepted merge is recorded for good. The merged run's `config.json`
     carries `notes.shardEnvironment`: what differed, which conditions each
     shard ran, and when the difference was accepted. The exported methods
     and the results page carry a "Mixed environment" line that says the
-    same, and that says the difference lies between conditions. The merged
+    same, and that a comparison setting one shard's records against
+    another's carries the difference. The merged
     run's `substrate.json` no longer copies one shard's: each field the
     shards differ in is `null`, and `mixed` lists which shards ran under
     what.
@@ -81,6 +126,8 @@ migration that rewrites frozen bytes.
     `result.mergeHeld`, and the job's status read carries it as `mergeHeld`.
     The request is `POST /api/jobs/{id}/merge` with
     `{"acceptMixedEnvironment": true}`; a request without that is refused.
+    It may carry `"review"`, the held record's own, and is then refused
+    (409, `mergeAcceptRefused`) when the merge waits on something else.
 
 - **The Python engine on this Mac is updated with the app.** After an update,
   the app's own engine stayed on the earlier version until you opened its

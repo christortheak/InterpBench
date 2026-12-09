@@ -3851,9 +3851,17 @@ def build_router(state: ServiceState) -> APIRouter:
                         "under different environments, and it must say that "
                         "the difference is accepted: send "
                         '{"acceptMixedEnvironment": true}'))
+        # Optional: what the client showed its reader (the held record's
+        # ``review``). The acceptance is then refused when the merge waits
+        # on something else by now.
+        review = (body or {}).get("review")
+        if review is not None and not isinstance(review, str):
+            raise HTTPException(
+                status_code=400,
+                detail="review, when sent, is the held record's own review (a string)")
         from .jobs import MergeAcceptRefused
         try:
-            return state.jobs.accept_mixed_merge(job_id)
+            return state.jobs.accept_mixed_merge(job_id, review=review)
         except KeyError:
             raise HTTPException(status_code=404, detail="no such job")
         except MergeAcceptRefused as exc:

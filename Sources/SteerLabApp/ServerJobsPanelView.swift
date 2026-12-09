@@ -1429,14 +1429,15 @@ struct ServerJobsPanelView: View {
 
     /// Send the acceptance of a held merge: the review's own button. The
     /// client reads the job's record again first and sends nothing unless it
-    /// still carries the held merge. The engine then merges on its next
+    /// still carries the held merge. It sends the review the sheet showed,
+    /// so the engine refuses when the merge waits on something else by now. The engine then merges on its next
     /// pass, so the refreshed row reads `merging`. Its refusal of a job that
     /// stopped waiting meanwhile shows in its own words.
     private func acceptMerge(_ target: MergeReviewTarget) async {
         let jobID = target.id
         guard let client = clientForRows(origin: target.origin) else { return }
         do {
-            let answer = try await client.acceptMixedMerge(jobID)
+            let answer = try await client.acceptMixedMerge(jobID, reviewed: target.held)
             guard service.cluster.evidenceImportOrigin == target.origin else { return }
             await refreshJobs(selectFirstWhenEmpty: false)
             status = HeldMergeText.acceptedLine(

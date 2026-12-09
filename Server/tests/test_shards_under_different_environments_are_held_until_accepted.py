@@ -2,9 +2,10 @@
 only once the researcher accepts that.
 
 Shards are consecutive slices of a run's records, and the records are in
-condition order. So a difference between two shards' software or hardware is
-a difference between conditions, which is the comparison a study reports. A
-line in the methods saying "mixed" does not say that. The merge therefore
+condition order. So a difference between two shards' software or hardware
+falls on whatever is compared across them: two conditions, or two parts of
+one. A line in the methods saying "mixed" does not say which records ran
+under what. The merge therefore
 stops, names what differs and which conditions each shard ran, keeps the
 partials, and merges when it is told the difference is accepted; the merged
 run then records the difference, the acceptance, and the shard-to-condition
@@ -100,8 +101,10 @@ def test_the_refusal_says_what_differs_which_conditions_each_shard_ran_and_how_t
     for entry in conditions:
         for ran_under in entry["conditions"]:
             assert f"{ran_under['condition']} ({ran_under['records']}" in said
-    assert ("Shards are consecutive slices of the run, in condition order, so a "
-            "difference between shards is a difference between conditions") in said
+    assert ("so a comparison that sets one shard's records against another's "
+            "carries that difference, whether the two shards ran different "
+            "conditions or parts of one.") in said
+    assert "between conditions" not in said
     assert "Each shard's own records are sound, and the shard partials are kept" in said
     assert held.repair_action == (
         "steerlab-server jobs merge job-7 --accept-mixed-environment")
@@ -353,8 +356,11 @@ def test_the_methods_say_what_differed_who_ran_what_and_that_it_was_accepted(
     for shard in note["shardConditions"]:
         for entry in shard["conditions"]:
             assert f"`{entry['condition']}` ({entry['records']}" in line
-    assert ("Shards are consecutive slices of the run, in condition order, so this "
-            "difference lies between conditions") in line
+    assert ("Shards are consecutive slices of the run, in condition order, so a "
+            "comparison that sets one shard's records against another's carries "
+            "this difference, whether the two shards ran different conditions or "
+            "parts of one.") in line
+    assert "between conditions" not in line
     assert (f"The researcher accepted this before the shards were merged "
             f"({note['accepted']['at']})") in line
     assert line.endswith(results_export.MIXED_ENVIRONMENT)
@@ -463,6 +469,7 @@ def test_the_run_records_when_the_researcher_accepted_not_when_it_was_merged(
     controller's restart."""
     from steerlab_server.api import jobs as jobs_module
     jobs, parent = _held_parent(tmp_path, monkeypatch)
+    review = parent.result["mergeHeld"]["review"]
     with monkeypatch.context() as clock:
         clock.setattr(jobs_module.time, "gmtime",
                       lambda *_: time.struct_time((2026, 1, 2, 3, 4, 5, 4, 2, 0)))
@@ -471,7 +478,7 @@ def test_the_run_records_when_the_researcher_accepted_not_when_it_was_merged(
     jobs._reconcile_shard_parents()
     done = jobs.get(parent.id)
     assert _note(done.result["runDirectory"])["accepted"] == {
-        "at": "2026-01-02T03:04:05Z", "differences": ["card"]}
+        "at": "2026-01-02T03:04:05Z", "differences": ["card"], "review": review}
 
 
 def test_an_acceptance_covers_what_was_shown_and_no_more(tmp_path, monkeypatch):
@@ -572,7 +579,7 @@ def test_a_jobs_record_says_a_merge_is_held_wherever_the_job_is_read(tmp_path, m
 def test_the_account_reads_a_record_in_any_shape(differences, needs, conditions):
     """A client reads it from a job record it did not write."""
     said = sharding.held_account(differences, needs, conditions)
-    assert said.endswith("the comparison between those conditions.")
+    assert said.endswith("ran different conditions or parts of one.")
 
 
 def test_the_engines_sentence_names_each_clients_command_as_it_is_typed(
@@ -627,7 +634,7 @@ def test_the_engines_command_shows_what_would_be_accepted_and_then_accepts(
     # recorded, and the job's row is as it was.
     assert jobs.store.load_all()[parent.id].status == "failed"
     assert jobs.get(parent.id).status == "failed"
-    [(asked, at)] = jobs.store.merge_acceptance_requests()
+    [(asked, at, _review)] = jobs.store.merge_acceptance_requests()
     requested = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))
     assert asked == parent.id
     monkeypatch.setattr("steerlab_server.api.jobs.time.gmtime", _later(time.gmtime))
@@ -717,7 +724,7 @@ def test_the_python_client_shows_what_would_be_accepted_and_sends_nothing(
     assert shown["result"]["mergeHeld"] == HELD_RECORD["result"]["mergeHeld"]
     for said in ("card: card A (shard 0), card B (shard 1)",
                  "shard 0 ran baseline (7 records); shard 1 ran fear-a1 (7 records)",
-                 "a difference between shards is a difference between conditions"):
+                 "a comparison that sets one shard's records against another's carries"):
         assert said in shown["message"], said
     assert not [request for request in sent if request[0] == "POST"]
 
@@ -773,7 +780,7 @@ def test_a_panel_run_says_where_it_ran(tmp_path, monkeypatch):
     for shard in shards:
         found = _substrate(shard)
         assert set(found) == {"engine", "python", "platform", "torch",
-                              "transformers", "cuda", "gpu"}
+                              "transformers", "cuda", "gpu", "visibleGPUs"}
         assert (found["engine"], found["torch"]) == (
             "python-hf-transformers", torch.__version__)
 
@@ -865,6 +872,73 @@ def test_a_shared_file_one_shard_lacks_is_refused_before_anything_is_asked(
     _never_held(name, shards, root, "lacks the shared artifact 'direction.bin'")
 
 
+@pytest.mark.parametrize("cards", [True, False])
+@pytest.mark.parametrize("without", [0, 1])
+def test_a_vector_one_shard_lacks_is_refused_whichever_shard_it_is(
+        tmp_path, monkeypatch, without, cards):
+    """The check read shard 0's files, so weights only a later shard held
+    were never looked for: the run was merged, marked complete, and kept the
+    vector's sidecar without its weights."""
+    root, name, shards = (_two_cards if cards else merged._shards)(tmp_path, monkeypatch)
+    os.remove(os.path.join(shards[without], "fear.safetensors"))
+    _never_held(name, shards, root,
+                f"shard {without} lacks the shared artifact 'fear.safetensors' "
+                f"that shard {1 - without} produced")
+    assert sorted(set(os.listdir(os.path.join(root, "runs"))) - {".merge-staging"}) == sorted(
+        os.path.basename(shard) for shard in shards)
+
+
+def test_a_shared_file_only_a_later_shard_holds_is_seen(tmp_path, monkeypatch):
+    root, name, shards = merged._shards(tmp_path, monkeypatch)
+    with open(os.path.join(shards[1], "direction.bin"), "wb") as handle:
+        handle.write(b"\0")
+    _never_held(name, shards, root,
+                "shard 0 lacks the shared artifact 'direction.bin' that shard 1 produced")
+
+
+def test_a_shared_file_every_shard_holds_alike_is_copied_once(tmp_path, monkeypatch):
+    root, name, shards = merged._shards(tmp_path, monkeypatch)
+    for shard in shards:
+        with open(os.path.join(shard, "direction.bin"), "wb") as handle:
+            handle.write(b"\7")
+    run = sharding.merge_shard_runs(name, shards, root=root)
+    with open(os.path.join(run, "direction.bin"), "rb") as handle:
+        assert handle.read() == b"\7"
+
+
+def _panel_on_two_cards(tmp_path, monkeypatch):
+    target, shards = ran._panel_shards(tmp_path, monkeypatch)
+    merged._edit_substrate(shards[0], gpu="card A")
+    merged._edit_substrate(shards[1], gpu="card B")
+    return target, shards
+
+
+def test_a_transcript_two_shards_wrote_differently_is_refused_before_anything_is_asked(
+        tmp_path, monkeypatch):
+    """Found only once the merge was writing, after the acceptance."""
+    import shutil
+    target, shards = _panel_on_two_cards(tmp_path, monkeypatch)
+    theirs = os.path.join(shards[1], "configured", "replicate-1")
+    shutil.copytree(os.path.join(shards[0], "configured", "replicate-1"), theirs)
+    with open(os.path.join(theirs, "turns.jsonl"), "a", encoding="utf-8") as handle:
+        handle.write("{}\n")
+    _never_held("panel", shards, str(target),
+                "'configured/replicate-1/turns.jsonl' was produced by shard 0 AND shard 1")
+
+
+def test_a_transcript_two_shards_wrote_alike_and_the_rest_are_carried(tmp_path, monkeypatch):
+    import shutil
+    target, shards = _panel_on_two_cards(tmp_path, monkeypatch)
+    shutil.copytree(os.path.join(shards[0], "configured", "replicate-1"),
+                    os.path.join(shards[1], "configured", "replicate-1"))
+    _held("panel", shards, str(target))
+    run = sharding.merge_shard_runs("panel", shards, root=str(target),
+                                    accept_mixed_environment=True)
+    for condition in ("configured", "baseline"):
+        for replicate in ("replicate-0", "replicate-1"):
+            assert os.path.isfile(os.path.join(run, condition, replicate, "turns.jsonl"))
+
+
 def test_a_pinned_input_that_changed_stops_the_merge_before_anything_is_asked(
         tmp_path, monkeypatch):
     """The merge scores by the study's pinned taxonomy, and reads it after
@@ -945,21 +1019,27 @@ def test_an_advisory_only_one_shard_wrote_is_kept(tmp_path, monkeypatch, silent)
     assert _advisories(run) == [f"[shard {1 - silent} only] this torch is not the lock's"]
 
 
-def test_advisories_that_differ_under_one_environment_are_refused_as_they_were(
-        tmp_path, monkeypatch):
+def test_advisories_that_differ_under_one_environment_are_kept_too(tmp_path, monkeypatch):
+    """An advisory is a note to the reader and no input of the run. Shards
+    under one environment can still write different ones (a panel shard that
+    was continued writes its own again; one shard alone may find a
+    transcript incomplete), and a finished run was refused over that, or
+    lost the note where only a later shard wrote it."""
     root, name, shards = merged._shards(tmp_path, monkeypatch)
     _advise(shards[0], "one thing")
     _advise(shards[1], "another")
-    _never_held(name, shards, root, "shared artifact 'advisories.txt' differs")
+    run = sharding.merge_shard_runs(name, shards, root=root)
+    assert _advisories(run) == ["[shard 0 only] one thing", "[shard 1 only] another"]
 
 
-def test_an_operating_system_build_alone_does_not_excuse_advisories_that_differ(
-        tmp_path, monkeypatch):
+@pytest.mark.parametrize("silent", [0, 1])
+def test_an_advisory_only_one_shard_wrote_under_one_environment_is_kept(
+        tmp_path, monkeypatch, silent):
     root, name, shards = merged._shards(tmp_path, monkeypatch)
-    merged._edit_substrate(shards[1], platform="another-build")
-    _advise(shards[0], "one thing")
-    _advise(shards[1], "another")
-    _never_held(name, shards, root, "shared artifact 'advisories.txt' differs")
+    _advise(shards[1 - silent], "only this shard said so")
+    _silence(shards[silent])
+    run = sharding.merge_shard_runs(name, shards, root=root)
+    assert _advisories(run) == [f"[shard {1 - silent} only] only this shard said so"]
 
 
 def test_advisories_every_shard_wrote_alike_are_copied_as_they_are(tmp_path, monkeypatch):
@@ -1029,6 +1109,7 @@ def test_a_held_merge_and_its_acceptance_outlast_the_controller(tmp_path, monkey
     waiting = second.get(parent.id)
     assert waiting.status == "failed"
     assert waiting.result["mergeHeld"]["needsAcceptance"] == ["card"]
+    review = waiting.result["mergeHeld"]["review"]
     with monkeypatch.context() as clock:
         clock.setattr("steerlab_server.api.jobs.time.gmtime",
                       lambda *_: time.struct_time((2026, 1, 2, 3, 4, 5, 4, 2, 0)))
@@ -1039,7 +1120,7 @@ def test_a_held_merge_and_its_acceptance_outlast_the_controller(tmp_path, monkey
     done = third.get(parent.id)
     assert done.status == "succeeded"
     assert _note(done.result["runDirectory"])["accepted"] == {
-        "at": "2026-01-02T03:04:05Z", "differences": ["card"]}
+        "at": "2026-01-02T03:04:05Z", "differences": ["card"], "review": review}
 
 
 def test_a_pipelines_held_merge_goes_on_to_its_remaining_stages_once_accepted(
@@ -1131,3 +1212,34 @@ def test_a_cancel_of_a_held_merge_says_the_merge_waits(tmp_path, monkeypatch):
     said = "\n".join(after.all_logs())
     assert "the merge is held for an acceptance, and the shards are kept" in said
     assert "the reconciler completes the merge" not in said
+
+
+# --- where the shard boundary falls -------------------------------------------------------
+
+ONE_CONDITION = [
+    {"shard": 0, "conditions": [{"condition": "baseline", "records": 4}]},
+    {"shard": 1, "conditions": [{"condition": "baseline", "records": 4}]}]
+TWO_CONDITIONS = [
+    {"shard": 0, "conditions": [{"condition": "baseline", "records": 4}]},
+    {"shard": 1, "conditions": [{"condition": "fear-a1", "records": 4}]}]
+
+
+@pytest.mark.parametrize("ran_conditions", [ONE_CONDITION, TWO_CONDITIONS])
+def test_neither_account_says_where_the_shard_boundary_falls(ran_conditions):
+    """A study of one condition split in two has no difference between
+    conditions to speak of, and the methods said it had one. The allocation
+    is stated; what it means for a comparison is the reader's to take from
+    it."""
+    account = sharding.held_account({"card": CARDS}, ["card"], ran_conditions)
+    line = results_export.environment_phrase(
+        {"notes": {"shardEnvironment": {
+            "differs": {"card": CARDS}, "needsAcceptance": ["card"],
+            "shardConditions": ran_conditions,
+            "accepted": {"at": "2026-12-09T00:00:00Z"}}}},
+        code=lambda text: f"`{text}`", join=lambda *parts, sep="": sep.join(
+            part for part in parts if part))
+    for said in (account, line):
+        assert "between conditions" not in said and "between those conditions" not in said
+        assert "whether the two shards ran different conditions or parts of one" in said
+        for entry in ran_conditions:
+            assert entry["conditions"][0]["condition"] in said

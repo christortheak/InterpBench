@@ -3729,18 +3729,28 @@ public struct ClusterClient: Sendable {
     /// block, and its answer to the request would be a "not found" that
     /// reads like "no such job". The body says the acceptance in so many
     /// words; the engine merges nothing for less. A 409 is the engine's
-    /// refusal of a job that stopped waiting meanwhile (`MergeAcceptRefusal`).
-    public func acceptMixedMerge(_ id: String) async throws -> RemoteMergeAcceptance {
+    /// refusal of a job that stopped waiting meanwhile, or that waits on
+    /// something else than was reviewed (`MergeAcceptRefusal`).
+    ///
+    /// `reviewed` is the held merge the caller showed its reader. Its
+    /// `review` goes with the acceptance, so what is accepted is what was
+    /// shown; without one, the record read here stands in.
+    public func acceptMixedMerge(
+        _ id: String, reviewed: HeldShardMerge? = nil
+    ) async throws -> RemoteMergeAcceptance {
         let record = try await jobDocument(id)
-        guard HeldShardMerge.inJobRecord(record) != nil else {
+        guard let current = HeldShardMerge.inJobRecord(record) else {
             throw MergeNotHeld(jobID: id, status: LenientFields(record)?.string("status"))
         }
         struct Body: Encodable {
             var acceptMixedEnvironment: Bool
+            var review: String?
         }
         do {
             let answer: JSONValue = try await post(
-                "/api/jobs/\(id)/merge", body: Body(acceptMixedEnvironment: true))
+                "/api/jobs/\(id)/merge",
+                body: Body(
+                    acceptMixedEnvironment: true, review: (reviewed ?? current).review))
             return RemoteMergeAcceptance(document: answer)
         } catch let error as ClientError {
             if case .badResponse(409, let text) = error,

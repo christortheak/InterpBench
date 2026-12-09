@@ -295,7 +295,8 @@ cancelled jobs.
 researcher.** When the parts (shards) of a run did not all run under the same
 software and hardware, the engine does not merge them on its own: parts are
 consecutive slices of the run in condition order, so a difference between
-parts is a difference between conditions. The job stops, its record carries
+parts falls on whatever is compared across them (two conditions, or two
+parts of one). The job stops, its record carries
 `result.mergeHeld`, and every part is kept.
 `steerlab runner merge <job-id> --runner <url> --json` shows what differs and
 which conditions each part ran, and changes nothing (`needsApproval`, exit
