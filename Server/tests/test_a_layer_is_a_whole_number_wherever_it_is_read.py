@@ -728,3 +728,154 @@ def test_a_study_that_attaches_such_an_agent_is_told_at_verify_and_refused(tmp_p
                agent_identity.manifest_arm_problems(manifest, str(tmp_path)))
     assert any(sentence in violation for violation in manifest.verify(str(tmp_path)))
     assert sentence in str(study_admission.agent_arm_refusal(manifest, str(tmp_path)))
+
+
+# -- promote: a layer read from stored sweep evidence -----------------------------------
+#
+# A sweep writes whole layers. Evidence that was imported, recovered, or edited
+# by hand may not hold one, and ``int()`` read 3.75 as 3 and JSON ``true`` as 1:
+# the agent's certificate then credited the criterion with a cell it did not
+# select.
+
+SELECTS_WHOLE = (
+    ", which is not a whole number — a sweep selects among whole layers, so "
+    "this is not a cell its criterion selected; re-run the sweep, or promote "
+    "with an explicit cell override (stamped manualOverride)")
+
+
+def _evidence_study(root, name, layer):
+    """A study with a vector and one sweep run that records ``layer``."""
+    sweeps._experiment_with_concept(root, name)
+    stimulus_hash = Manifest.load(name, root).concepts[0].stimulus_set_hash
+    sweeps._vector_artifact(root, stimulus_hash=stimulus_hash)
+    return sweeps._sweep_evidence_run(root, name, sweeps._pinned_entry(layer=layer))
+
+
+def _evidence_bytes(root, run):
+    with open(os.path.join(root, "runs", run, "recommendations.json"), "rb") as handle:
+        return handle.read()
+
+
+def _run_sentence(run, shown):
+    return (f"promote: sweep run '{run}' (recommendations.json, the winningCell "
+            f"for 'fear') names layer {shown}" + SELECTS_WHOLE)
+
+
+@pytest.mark.parametrize("layer, shown", [(3.75, "3.75"), (True, "true")])
+@pytest.mark.parametrize("how", ["named run", "newest run", "pinned run",
+                                 "pinned run and a whole pinned cell"])
+def test_sweep_evidence_at_no_whole_layer_mints_no_agent(tmp_path, layer, shown, how):
+    """Layer 3.75 used to mint an agent at layer 3, stamped
+    ``promotedBy: criterion`` with ``winningCell.layer: 3``; a pin of layer 3
+    agreed with it."""
+    root = str(tmp_path)
+    run = _evidence_study(root, "ev", layer)
+    before, evidence = _agents(root), _evidence_bytes(root, run)
+    arguments = {
+        "named run": {"sweep_run": run},
+        "newest run": {},
+        "pinned run": {"pins": promote_mod.PromotionPins(sweep_run=run)},
+        "pinned run and a whole pinned cell": {"pins": promote_mod.PromotionPins(
+            sweep_run=run, winning_cell=(3, 0.4))},
+    }[how]
+    with pytest.raises(promote_mod.PromoteError) as refused:
+        promote_mod.promote("ev", "fear", root=root, log=lambda *_: None, **arguments)
+    assert str(refused.value) == _run_sentence(run, shown)
+    assert _agents(root) == before
+    assert _evidence_bytes(root, run) == evidence
+
+
+@pytest.mark.parametrize("layer", [3.0, "3"])
+def test_sweep_evidence_in_an_older_whole_spelling_is_that_layer(tmp_path, layer):
+    root = str(tmp_path)
+    run = _evidence_study(root, "ev", layer)
+    minted = promote_mod.promote("ev", "fear", sweep_run=run, root=root,
+                                 log=lambda *_: None)
+    assert minted["variant"]["injections"][0]["layer"] == 3
+    assert type(minted["variant"]["injections"][0]["layer"]) is int
+    assert minted["variant"]["promotion"]["promotedBy"] == "criterion"
+
+
+def test_a_recommended_condition_whose_run_records_no_whole_layer_mints_no_agent(
+        tmp_path):
+    """The condition names layer 3 and its run records 3.75: ``int()`` made
+    them agree."""
+    root = str(tmp_path)
+    sweeps._promotable(root, name="pr")
+    sweeps._plant_completed_sweep_run(root, winning={"layer": 3.75, "alpha": 0.4})
+    before = _agents(root)
+    with pytest.raises(promote_mod.PromoteError) as refused:
+        promote_mod.promote("pr", "fear", root=root, log=lambda *_: None)
+    assert str(refused.value) == _run_sentence(
+        sweeps.SELECTION_BLOCK["sweepRun"], "3.75")
+    assert _agents(root) == before
+
+
+def test_a_recommended_condition_at_no_whole_layer_mints_no_agent(tmp_path):
+    """The condition's own slot is the other half of the same comparison."""
+    root = str(tmp_path)
+    sweeps._promotable(root, name="pr")
+    raw = store.load_raw("pr", root)
+    recommended = next(c for c in raw["conditions"] if c["name"] == "fear-recommended")
+    recommended["slots"][0]["layer"] = 3.75
+    store.save_raw(raw, root)
+    before = _agents(root)
+    with pytest.raises(promote_mod.PromoteError) as refused:
+        promote_mod.promote("pr", "fear", root=root, log=lambda *_: None)
+    assert str(refused.value) == (
+        "promote: condition 'fear-recommended' (its slot for 'fear') names "
+        "layer 3.75" + SELECTS_WHOLE)
+    assert _agents(root) == before
+
+
+def test_whole_sweep_evidence_still_promotes_by_the_criterion(tmp_path):
+    root = str(tmp_path)
+    sweeps._promotable(root, name="pr")
+    minted = promote_mod.promote("pr", "fear", root=root, log=lambda *_: None)
+    assert minted["variant"]["promotion"]["promotedBy"] == "criterion"
+    assert minted["variant"]["promotion"]["winningCell"] == {"layer": 3, "alpha": 0.4}
+
+
+# -- a validation layer in quotes ---------------------------------------------------------
+#
+# ``"validationLayer": "3"`` can be read as a whole number, so the check above
+# let it through; the rule that holds a declared layer to the model's depth
+# then compared the text with a number, after the model had loaded and the
+# vectors had been extracted.
+
+def _quoted(field, shown, whole):
+    return (f"{field} names layer {shown} in quotes, which makes it text; "
+            f"write it as a number: {whole}")
+
+
+@pytest.mark.parametrize("declared, sentence, what", [
+    ({"validationLayer": "3"}, _quoted("validationLayer", '"3"', 3),
+     "give validationLayer as"),
+    ({"validationLayers": [1, "3"]}, _quoted("validationLayers", '"3"', 3),
+     "give every entry of validationLayers as")])
+def test_validate_refuses_a_quoted_layer_before_the_model_loads(
+        tmp_path, declared, sentence, what):
+    """It used to load the model, extract, and end in a ``TypeError``."""
+    from steerlab_server.api import submissions
+    root = str(tmp_path)
+    manifest = _wired(root, **declared)
+    refusal = _validate_loading_nothing(root)
+    assert str(refusal) == sentence
+    assert refusal.gate == lifecycle_gates.STUDY_DECLARATION
+    assert refusal.repair_action.startswith(what + " a whole number")
+    with pytest.raises(submissions.SubmissionRefusal) as at_submission:
+        submissions._refuse_settings(manifest, "validate", None, root)
+    assert sentence in str(at_submission.value)
+
+
+def test_a_quoted_layer_that_is_no_whole_number_is_said_to_be_that(tmp_path):
+    manifest = _wired(str(tmp_path), validationLayer="1.75")
+    assert _sentences(manifest) == [
+        'validationLayer names layer "1.75", which is not a whole number']
+
+
+def test_the_reader_itself_refuses_a_quoted_layer(tmp_path):
+    """Whoever asks, and before the comparison that raised the ``TypeError``."""
+    manifest = _wired(str(tmp_path), validationLayers=["3"])
+    with pytest.raises(RuntimeError, match="in quotes, which makes it text"):
+        layer_resolution.validation_layer_resolutions(manifest, "fear", 4)

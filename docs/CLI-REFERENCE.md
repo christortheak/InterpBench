@@ -5532,7 +5532,12 @@ declared package that is not installed stamps `null`, never a missing key;
 torch keeps its local version segment, because which CUDA build ran is exactly
 the site fact worth preserving. Transport (fastapi/uvicorn/pydantic) is
 excluded: it cannot move a measurement. **Swift writes `null`** for the whole
-object — the same engine-conditional shape `dtype` uses.
+object — the same engine-conditional shape `dtype` uses. A run merged from
+shards stamps the merging process here, as it does in `appVersion` and
+`platform`; what its shards ran under is in `notes.shardSoftware` (each field
+the value every shard states, or `null` with a `mixed` list of which shards
+stated what), and `results export` reports that as the software that made the
+run.
 
 `experiment run` additionally prints a **non-blocking** `ADVISORY:` line (and
 appends it to the run's `advisories.txt`) when the installed torch or

@@ -1399,6 +1399,14 @@ throughout is **continue loudly and stamp**, so read `advisories.txt` when you
 read the results. A study run also stamps how it read its prompts, and its peak
 GPU memory (§7.5).
 
+A run merged from shards is stamped by the process that merged it, which
+generates nothing and may be another build on another machine. What the shards
+ran under is recorded beside it, in `notes.shardSoftware`, and the exported
+methods report that as the software that made the run. Shards that ran under
+different software are still merged: the methods then say "mixed across shards"
+and name each shard's software, and you should say so wherever you report the
+results.
+
 ### 7.5 Long prompts: how a prompt is read
 
 Before the model writes its first token, it reads the whole prompt. It can read

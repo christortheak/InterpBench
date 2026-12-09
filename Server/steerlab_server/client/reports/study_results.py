@@ -919,24 +919,26 @@ class Page:
                   ('Freeze hash', code(snapshot['freezeHash']) if snapshot.get('freezeHash') else None),
                   ('Workspace commit at freeze', code(snapshot['gitCommit']) if snapshot.get('gitCommit') else None),
                   ('Software that froze the study', code(snapshot['appVersion']) if snapshot.get('appVersion') else None),
-                  ('Run started', config.get('createdAt')),
-                  ('Software that made the run', code(config['appVersion']) if config.get('appVersion') else None)]
+                  ('Run started', config.get('createdAt'))]
+        # One wording with the Methods summary, which has already listed
+        # whatever is not available (`source.software_phrases`).
+        software = source.software_phrases(
+            source.run_software(config, self.report), code=code,
+            strong=lambda text: el('strong', text), join=join,
+            unavailable=lambda what, why: f'not available ({why})')
+        pairs.append(('Software that made the run', software['made']))
         backend = []
         if observed['device']:
             backend.append(join('device ', join(*[code(device) for device in observed['device']], sep=', ')))
         precision = config.get('dtype') or (observed['dtype'][0] if observed['dtype'] else None)
         if precision:
             backend.append(join('numeric precision ', code(precision)))
-        if config.get('platform'):
-            backend.append(join('platform ', code(config['platform'])))
+        if software['platform']:
+            backend.append(join('platform ', software['platform']))
         pairs.append(('Back end', join(*backend, sep=', ') or None))
-        environment = _dict(config.get('pythonEnvironment'))
-        packages = _dict(environment.get('packages'))
-        libraries = ([f'Python {environment["python"]}'] if isinstance(environment.get('python'), str) else []) + [
-            f'{name} {packages[name]}' for name in ('torch', 'transformers', 'numpy', 'scipy')
-            if isinstance(packages.get(name), str)]
-        if libraries:
-            pairs.append(('Libraries the run used', ', '.join(libraries)))
+        pairs += [(label, software[key]) for label, key in (
+            ('Libraries the run used', 'libraries'), ('Mixed software', 'mixed'),
+            ('Software that merged the shards', 'merged')) if software[key]]
         files = [[code(entry['path']), entry['role'], code(entry['sha256']), str(entry['bytes'])]
                  for entry in self.stored['sources']]
         return block(

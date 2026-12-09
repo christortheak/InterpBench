@@ -15,8 +15,11 @@ Hard rules enforced here:
 
 - ``parallelJobs`` is execution logistics: it NEVER enters the manifest or
   the content hash. Shard provenance lives in ``shard.json`` (per partial)
-  and in the merged ``report.json``'s ``sharded`` block — never in
-  ``config.json`` (closed schema-2 contract) and never in the manifest.
+  and in the merged ``report.json``'s ``sharded`` block — never as a key of
+  ``config.json`` (closed contract) and never in the manifest. What the
+  shards STATED about how they ran is another matter: the merged
+  ``config.json`` carries it, in its fields and its ``notes``
+  (``_prove_one_execution_stamp``).
 - The merge REFUSES on incompleteness: every expected (condition, promptID,
   sampleIndex) cell must be present exactly once across shards. Missing or
   duplicated cells refuse loudly and leave the shard partials intact for
@@ -393,6 +396,122 @@ _CAPABILITY_RECORD_KEYS = ("source", "record", "recordHash")
 #: states as null.
 _UNSTATED = object()
 
+#: What a run's ``config.json`` says of the software that wrote it, and the
+#: JSON type each is stated in.
+_SOFTWARE_FIELDS = (("appVersion", str), ("platform", str),
+                    ("pythonEnvironment", dict))
+
+
+def _shard_software(stamps: list[dict], configs: list[dict]) -> dict:
+    """The merged run's ``notes.shardSoftware``: the engine build, platform,
+    and Python libraries each shard's own ``config.json`` names.
+
+    The merge generates nothing, and its own process (on the controller,
+    possibly another build on another machine) is what the merged run's
+    top-level ``appVersion``, ``platform``, and ``pythonEnvironment`` state.
+    Those were exported as the software that made the run.
+
+    Each field is the value every shard states, or null. Where the shards do
+    not all state one value, ``mixed`` lists who stated what, a shard that
+    states none included (``"value": null``); with no ``mixed`` entry, a null
+    means no shard stated the field. Nothing is refused here: shards run
+    under different software are finished compute the researcher cannot run
+    again under one, so the mix is recorded for the methods to report
+    (maintainer's ruling, 2026-12-09), unlike a seed policy or a precision."""
+    block: dict = {}
+    mixed: dict = {}
+    for field, kind in _SOFTWARE_FIELDS:
+        groups: dict[str, dict] = {}
+        for stamp, config in zip(stamps, configs):
+            value = config.get(field)
+            value = value if isinstance(value, kind) and value else None
+            groups.setdefault(json.dumps(value, sort_keys=True),
+                              {"shards": [], "value": value})["shards"].append(
+                                  int(stamp["shardIndex"]))
+        if len(groups) == 1:
+            block[field] = next(iter(groups.values()))["value"]
+        else:
+            block[field] = None
+            mixed[field] = sorted(groups.values(), key=lambda group: group["shards"])
+    if mixed:
+        block["mixed"] = mixed
+    return block
+
+
+def _hold_stamp_to_shards(merged_dir: str, proven: "_ProvenShards", log) -> None:
+    """Before a half-written merge is marked complete: its ``config.json``
+    must not say the run ran under something its shards contradict.
+
+    A merge by an earlier release asked the workspace for the seed policy
+    and the model's capabilities, and such a directory may state what its
+    shards did not run under. The completion rebuilds and compares the
+    derived files, and the stamp is not one of them, so it was marked
+    complete as it stood. Run directories are immutable: the stamp is never
+    rewritten. A definite contradiction refuses, by field, and a fresh merge
+    of the intact shards is the repair. A field the stamp does not state
+    (written before a merge carried it) is not a contradiction: the
+    directory is finished and the log says what it does not state. A stamp
+    that states what the shards do not establish is left alone."""
+    try:
+        with open(os.path.join(merged_dir, "config.json"),
+                  encoding="utf-8") as handle:
+            config = json.load(handle)
+    except (OSError, ValueError):
+        return
+    if not isinstance(config, dict):
+        return
+    statements = proven.statements
+    notes = config.get("notes") if isinstance(config.get("notes"), dict) else {}
+
+    def stated(value):
+        return _UNSTATED if value is None else value
+
+    # (field, what the stamp states, what the shards establish)
+    claims = [("seedPolicy", stated(config.get("seedPolicy")),
+               stated(statements.seed_policy)),
+              ("dtype", stated(config.get("dtype")), stated(statements.dtype))]
+    if statements.capabilities is not None:
+        note = notes.get("modelCapabilities")
+        if not isinstance(note, dict):
+            claims.append(("notes.modelCapabilities", _UNSTATED,
+                           statements.capabilities))
+        else:
+            claims += [(f"notes.modelCapabilities.{fact}",
+                        note[fact] if fact in note else _UNSTATED,
+                        statements.capabilities[fact])
+                       for fact in _CAPABILITY_FACTS
+                       if fact in statements.capabilities]
+    claims.append(("notes.shardSoftware", stated(notes.get("shardSoftware")),
+                   stated(statements.software)))
+
+    def show(value) -> str:
+        return json.dumps(value, sort_keys=True, ensure_ascii=False)
+
+    not_stated = []
+    for field, has, established in claims:
+        if established is _UNSTATED:
+            continue
+        if has is _UNSTATED:
+            not_stated.append(
+                f"{field} (the shards state {show(established)})"
+                if isinstance(established, str) else field)
+        elif has != established:
+            raise ShardMergeError(
+                f"merge completion refused: {merged_dir} states {field} "
+                f"{show(has)} in its config.json, but its shards ran under "
+                f"{show(established)} — the stamp was not written from these "
+                "shards, and finishing the directory would mark complete a "
+                "run that says otherwise. Nothing in it was changed and it "
+                "is not marked complete; the shard partials are intact: "
+                "merge the shard partials afresh into a new run, which is "
+                "stamped with what they ran under")
+    if not_stated:
+        log(f"merge completion: {os.path.basename(os.path.normpath(merged_dir))} "
+            "was stamped before a merge carried these from its shards, and its "
+            "config.json is left as it was written: "
+            + ", ".join(not_stated)
+            + ". A fresh merge of the shard partials states them")
+
 
 @dataclass
 class _ProvenShards:
@@ -540,6 +659,7 @@ def complete_merged_run(name: str, merged_dir: str, shard_dirs: list[str], *,
             f"merge completion refused: {merged_dir} holds a battery.jsonl "
             "but no shard partial carries battery records — the directory "
             "is not the merge of these shards")
+    _hold_stamp_to_shards(merged_dir, proven, _log)
 
     sweep_stale_merge_staging(root, log=_log)
     staging = _staging_path_for(merged_dir)
@@ -870,7 +990,8 @@ def _prove_one_execution_stamp(name: str, manifest, stamps: list[dict],
             elif key in _CAPABILITY_RECORD_KEYS:
                 capabilities[key] = None
     return run_artifacts.ShardStatements(
-        seed_policy=seed_policy, dtype=dtype, capabilities=capabilities)
+        seed_policy=seed_policy, dtype=dtype, capabilities=capabilities,
+        software=_shard_software(stamps, configs))
 
 
 def _prove_one_panel_rule(name: str, manifest, stamps: list[dict],

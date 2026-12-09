@@ -223,9 +223,48 @@ migration that rewrites frozen bytes.
     shards' starts refuses the merge although the answers were parsed alike;
     and a merged panel run no longer carries the stamp at all, as a panel
     run in one job never did, because a panel's shards do not state one.
-  - Not changed: `appVersion`, `platform`, and `pythonEnvironment` in a
-    merged run still describe the process that merged it, and a run merged
-    by an earlier release keeps the stamp it has.
+  - The exported methods name the software the shards ran under. A merged
+    run's `appVersion`, `platform`, and `pythonEnvironment` describe the
+    process that merged it, which generates nothing, and `methods.md` and
+    the results page printed them as "Software that made the run", the back
+    end's platform, and "Libraries the run used". An engine or library
+    upgrade between a fan-out's jobs and its merge was enough to make that
+    wrong. The observations were not affected. The merge now also records
+    what each shard's own stamp names, in `notes.shardSoftware` of the
+    merged `config.json`, and both renderings read it: the shards' software
+    is given as the software that made the run, and the merging process's
+    in a line of its own, "Software that merged the shards". The three
+    top-level fields keep their meaning.
+  - Shards that ran under different software are merged, and the mix is
+    recorded. `notes.shardSoftware.mixed` lists which shards stated what, a
+    shard that stated nothing included. The methods say "mixed across
+    shards" with each value and its shards, name any library the shards
+    differ on, and add a line saying that results made under different
+    versions can differ in their numbers. This is recorded and not refused,
+    unlike two seed policies or two precisions: it is finished compute that
+    cannot be run again under one environment.
+  - A run merged by an earlier release holds only the merger's software.
+    It stays readable. Its methods say that the software, the platform, and
+    the libraries the run was made under are not available, and list them
+    with everything else the run did not record. Exporting such a run again
+    changes those three lines; a run made in one job reads as it did.
+  - Finishing a half-written merge checks its stamp against its shards. The
+    in-place completion of an interrupted merge proved the shard set and
+    the record bytes and compared the files it rebuilds, and the
+    `config.json` already in the directory was not one of them. A directory
+    written by an earlier release's merge, which asked the workspace for
+    the seed policy, was marked complete while stating a seed policy both
+    of its shards contradict. The completion now refuses when the stamp
+    states a seed policy, a precision, a chat-template fact, or a record of
+    the shards' software that the shards contradict; it names the field and
+    both values, changes nothing, and says to merge the shards afresh. A
+    field the stamp does not state, because it was written before a merge
+    carried it, is not a contradiction: the directory is finished, its
+    stamp is left as it was written, and the log names what it does not
+    state. What happens next is what already happens for a torn record
+    stream: a controller that finds such a directory while it is merging a
+    fan-out leaves it and assembles a fresh merge, and a job that was marked
+    succeeded over one fails with `merge_incomplete`.
 - **A steering layer that is not a whole number is refused.** The Python
   engine read a layer with `int()`, so `-0.5` was layer 0, and `1.75` and
   JSON `true` were layer 1. Its authoring route answered 200 and stored the
@@ -277,6 +316,26 @@ migration that rewrites frozen bytes.
     layer or fraction is declared) is not its refusal. The logit-lens
     report `extract` writes asks the same reader, and records that it
     skipped instead of reporting such a layer.
+  - `validate` also refuses, at the same two points, a declared
+    `validationLayer` or entry of `validationLayers` written in quotes
+    (`"3"`). These two fields never took text: a draft drew a `verify`
+    warning, the submission was accepted, and the job loaded the model,
+    extracted, and ended in a `TypeError`. The refusal names the field and
+    the number to write. A slot's layer written in quotes is still read as
+    that layer, as it always was.
+  - `promote` refuses sweep evidence whose layer is not a whole number. A
+    sweep writes whole layers, but a recommendation that was imported,
+    recovered, or edited by hand could hold `3.75` or JSON `true`, and
+    `promote` read them as layers 3 and 1 and made an agent there stamped
+    `promotedBy: criterion`, whose certificate credited the criterion with
+    a cell it had not selected. A pinned cell at layer 3 agreed with a
+    recorded 3.75, and so did a `<concept>-recommended` condition at layer
+    3. Now the layer in the sweep run's `recommendations.json` and the
+    layer of the recommended condition's slot are each held to a whole
+    number, on the newest-run, named-run, and pinned paths. The refusal
+    names the run or the condition and the value, makes no agent, and
+    leaves the evidence as it is. A cell given by hand is still the way to
+    promote from such a sweep, and is stamped `manualOverride`.
   - A Playground steering cell whose layer is JSON `true` or `false` is
     refused (422). It used to steer layer 1 or 0. A fraction there was
     already refused.
@@ -293,11 +352,11 @@ migration that rewrites frozen bytes.
     read an agent file whose injection has no layer, of either kind.
   - A custom SAE condition's layer needed no change: its declaration
     already refused anything but a whole number.
-  - Not changed: layers the engine reads from files it wrote itself (a
-    sweep's recommendation, a promotion record, and the checks that compare
-    them), a J-lens readout's layer lists, the layer sent to the vector
+  - Not changed: a layer the engine reads back from a promotion record it
+    wrote, a J-lens readout's layer lists, the layer sent to the vector
     geometry route (`POST /api/geometry`), and other whole-number settings
-    such as a condition's `bandWidth` are still read with `int()`. A
+    such as a condition's or a recommendation's `bandWidth` are still read
+    with `int()`. A
     whole-number `validationLayer` below 0 is still read as layer 0 on a
     draft, with a `verify` warning. The Mac cannot decode a file with such
     a layer and is unchanged.

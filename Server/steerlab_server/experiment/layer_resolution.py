@@ -92,21 +92,35 @@ def read_layer_findings(manifest: manifest_module.Manifest,
     raw = manifest.raw
 
     def named(field: str, value) -> tuple[str, str]:
+        whole = steering_layers.whole_layer(value)
+        if whole is not None:
+            # Text that reads as a whole number (see `unreadable`).
+            return (f"{field} names layer {steering_layers.written(value)} in "
+                    f"quotes, which makes it text; write it as a number: {whole}",
+                    field)
         return (f"{field} names layer {steering_layers.written(value)}, which "
                 "is not a whole number", field)
+
+    def unreadable(value) -> bool:
+        # A declared validation layer is a number. `"3"` reads as a whole
+        # number, but these two fields never took text: the rule that holds a
+        # declared layer to the model's depth compares it with a number, and
+        # raised a TypeError after the model had loaded and the vectors had
+        # been extracted. A slot's layer is another matter: `int()` always
+        # read `"3"` there, and still does.
+        return isinstance(value, str) or steering_layers.whole_layer(value) is None
 
     declared_layers = raw.get("validationLayers")
     if declared_layers:
         if not isinstance(declared_layers, (list, tuple)):
             return []   # not a list of layers at all: verify's own violation
         return [named("validationLayers", value) for value in declared_layers
-                if steering_layers.whole_layer(value) is None]
+                if unreadable(value)]
     if raw.get("validationLayerFractions"):
         return []
     declared = raw.get("validationLayer")
     if declared is not None:
-        return ([named("validationLayer", declared)]
-                if steering_layers.whole_layer(declared) is None else [])
+        return [named("validationLayer", declared)] if unreadable(declared) else []
     fraction = raw.get("validationLayerFraction")
     if fraction is not None and not (isinstance(fraction, float)
                                      and not math.isfinite(fraction)):

@@ -50,6 +50,13 @@ class ShardStatements:
     #: ``notes.modelCapabilities``: the chat-template facts the prompts were
     #: rendered under.
     capabilities: dict | None
+    #: ``notes.shardSoftware``: the engine build, platform, and Python
+    #: libraries the shards' own stamps name (``sharding._shard_software``).
+    #: The merged run's top-level ``appVersion``, ``platform``, and
+    #: ``pythonEnvironment`` are the merging process's, which generated
+    #: nothing; this is what made the records. Recorded shard by shard where
+    #: the shards differ, never refused.
+    software: dict | None = None
 
 
 def write_config_snapshot(manifest: Manifest, run_directory: str, task: str,
@@ -79,6 +86,9 @@ def write_config_snapshot(manifest: Manifest, run_directory: str, task: str,
         if carried.capabilities is not None:
             notes = dict(notes or {})
             notes["modelCapabilities"] = dict(carried.capabilities)
+        if carried.software is not None:
+            notes = dict(notes or {})
+            notes["shardSoftware"] = dict(carried.software)
     else:
         capabilities = _model_capabilities_for_run(manifest, model, root, log, task)
         if capabilities is not None:

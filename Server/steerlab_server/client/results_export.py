@@ -1842,6 +1842,146 @@ def unit_lines(context):
     return lines
 
 
+# -- the software that made a run, and the software that merged it ---------
+#
+# A run's ``config.json`` states the engine build, the platform, and the
+# Python libraries of the process that wrote it. For a run made in one job
+# that is the software that made the observations. For a run merged from
+# shards it is the merge, which generates nothing and may be another build on
+# another machine; what the shards ran under is in ``notes.shardSoftware``
+# (``sharding._shard_software``), and a run merged by an earlier release does
+# not hold it at all. These were all printed as "Software that made the run".
+
+#: Why a run merged by an earlier release cannot say what its shards ran under.
+MERGED_BY_AN_EARLIER_RELEASE = (
+    "this run was merged from shards by a release that recorded only the "
+    "software that merged them")
+#: Why a merged run whose shards' stamps name no software cannot either.
+NO_SHARD_RECORDED_IT = "no shard of this merged run recorded it"
+#: Said once wherever any of the three differs between shards.
+MIXED_SOFTWARE = (
+    "the shards of this run did not all run under the same software. Results "
+    "made under different software or library versions can differ in their "
+    "numbers. Say so wherever these results are reported.")
+_SOFTWARE_FIELDS = (("appVersion", str), ("platform", str), ("pythonEnvironment", dict))
+#: The libraries a methods section names; others are named where shards differ on them.
+_NAMED_LIBRARIES = ("torch", "transformers", "numpy", "scipy")
+
+
+def shards_phrase(shards):
+    """``shard 1``, ``shards 0 and 2``, ``shards 0, 1, and 3``."""
+    return ("shard " if len(shards) == 1 else "shards ") + _and(shards)
+
+
+def library_names(environment, also=()):
+    """``["Python 3.12.0", "torch 2.8.0", ...]`` from a ``pythonEnvironment``."""
+    packages = environment.get("packages") if isinstance(environment.get("packages"), dict) else {}
+    named = [f"Python {environment['python']}"] if isinstance(environment.get("python"), str) else []
+    return named + [f"{name} {packages[name]}" for name in (*_NAMED_LIBRARIES, *also)
+                    if isinstance(packages.get(name), str)]
+
+
+def _differing_libraries(environments):
+    """Libraries outside the named ones whose version is not the same in every
+    environment given, so that two environments called mixed are not shown alike."""
+    packages = [env.get("packages") if isinstance(env.get("packages"), dict) else {}
+                for env in environments if isinstance(env, dict)]
+    return sorted(name for name in {name for found in packages for name in found}
+                  if name not in _NAMED_LIBRARIES
+                  and len({json.dumps(found.get(name)) for found in packages}) > 1)
+
+
+def run_software(config, report):
+    """What made a run's observations and what assembled them, from its stamp.
+
+    ``appVersion``, ``platform``, and ``pythonEnvironment`` are each one of:
+    ``("one", value)``; ``("mixed", [(value or None, [shard, ...]), ...])``
+    for shards that did not all state one value; ``("unrecorded", why)`` for a
+    merged run that does not hold what its shards ran under; ``("absent",
+    None)`` for a stamp that does not carry the field. ``merged`` says the run
+    was assembled from shards, and ``merger`` is then the three as the merging
+    process stated its own. Nothing is read but the two documents given."""
+    config = config if isinstance(config, dict) else {}
+    notes = config.get("notes") if isinstance(config.get("notes"), dict) else {}
+    block = notes.get("shardSoftware")
+    block = block if isinstance(block, dict) else None
+    merged = block is not None or isinstance((report or {}).get("sharded"), dict)
+
+    def stated(kind, value):
+        return value if isinstance(value, kind) and value else None
+
+    own = {field: stated(kind, config.get(field)) for field, kind in _SOFTWARE_FIELDS}
+    if not merged:
+        return {"merged": False, "merger": None, "mixed": False,
+                **{field: ("one", value) if value is not None else ("absent", None)
+                   for field, value in own.items()}}
+    facts = {}
+    differing = block.get("mixed") if block and isinstance(block.get("mixed"), dict) else {}
+    for field, kind in _SOFTWARE_FIELDS:
+        if block is None:
+            facts[field] = ("unrecorded", MERGED_BY_AN_EARLIER_RELEASE)
+            continue
+        value, groups = stated(kind, block.get(field)), differing.get(field)
+        if value is not None:
+            facts[field] = ("one", value)
+        elif isinstance(groups, list) and groups:
+            facts[field] = ("mixed", [
+                (stated(kind, group.get("value")),
+                 [shard for shard in group.get("shards") or [] if isinstance(shard, int)])
+                for group in groups if isinstance(group, dict)])
+        else:
+            facts[field] = ("unrecorded", NO_SHARD_RECORDED_IT)
+    return {"merged": True, "merger": own,
+            "mixed": any(kind == "mixed" for kind, _ in facts.values()), **facts}
+
+
+def software_phrases(software, *, code, strong, join, unavailable):
+    """The sentences a reader is given about a run's software, in the caller's
+    markup: ``platform``, ``made`` (the software that made the run),
+    ``libraries``, ``mixed``, and ``merged`` (the software that merged the
+    shards). None where there is nothing to say. One wording for the Methods
+    summary and the results page."""
+    def groups(found, show):
+        return join(strong("mixed across shards"), ": ", join(*[
+            join((show(value) if value is not None else None) or "not recorded",
+                 " (", shards_phrase(shards), ")")
+            for value, shards in found], sep="; "))
+
+    def said(field, show, what):
+        kind, found = software[field]
+        if kind == "one":
+            return show(found)
+        if kind == "mixed":
+            return groups(found, show)
+        if kind == "unrecorded":
+            return unavailable(what, found)
+        return None
+
+    kind, found = software["pythonEnvironment"]
+    also = _differing_libraries([value for value, _ in found]) if kind == "mixed" else ()
+
+    def libraries(environment):
+        return ", ".join(library_names(environment, also)) or None
+
+    phrases = {
+        "platform": said("platform", code, "the platform the run was made on"),
+        "made": said("appVersion", code, "the software that made the run"),
+        "libraries": said("pythonEnvironment", libraries, "the libraries the run used"),
+        "mixed": MIXED_SOFTWARE if software["mixed"] else None,
+        "merged": None}
+    if software["merged"]:
+        merger = software["merger"]
+        parts = [code(merger["appVersion"]) if merger["appVersion"] else "not recorded"]
+        if merger["platform"]:
+            parts += [", on platform ", code(merger["platform"])]
+        named = library_names(merger["pythonEnvironment"]) if merger["pythonEnvironment"] else []
+        if named:
+            parts += [", with ", ", ".join(named)]
+        phrases["merged"] = join(*parts, ". The merge assembled the shards' records "
+                                         "and generated none of them.")
+    return phrases
+
+
 def _methods(context):
     """methods.md, built only from stored facts."""
     study, run_name = context["study"], context["runName"]
@@ -1945,23 +2085,25 @@ def _methods(context):
     precision = config.get("dtype") or (observed["dtype"][0] if observed["dtype"] else None)
     if precision:
         backend.append(f"numeric precision {_code(precision)}")
-    if config.get("platform"):
-        backend.append(f"platform {_code(config['platform'])}")
+    # The software that made the run. For a run merged from shards that is
+    # what the shards ran under, not the process that merged them, whose
+    # stamp these three lines used to print (`run_software`).
+    software = software_phrases(
+        run_software(config, report), code=_code, strong=lambda text: f"**{text}**",
+        join=lambda *parts, sep="": sep.join(str(part) for part in parts),
+        unavailable=unavailable)
+    if software["platform"]:
+        backend.append(f"platform {software['platform']}")
     say("- Back end: " + (", ".join(backend) if backend else unavailable(
         "the back end", "the run recorded no device, precision, or platform")))
-    if config.get("appVersion"):
-        say(f"- Software that made the run: {_code(config['appVersion'])}")
-    else:
-        say("- Software that made the run: " + unavailable(
-            "the software version", "the run has no config.json stamp"))
-    environment = config.get("pythonEnvironment")
-    if isinstance(environment, dict):
-        packages = environment.get("packages") if isinstance(environment.get("packages"), dict) else {}
-        named = ([f"Python {environment['python']}"] if isinstance(environment.get("python"), str) else [])
-        named += [f"{name} {packages[name]}" for name in ("torch", "transformers", "numpy", "scipy")
-                  if isinstance(packages.get(name), str)]
-        if named:
-            say("- Libraries the run used: " + ", ".join(named))
+    say("- Software that made the run: " + (software["made"] or unavailable(
+        "the software version", "the run has no config.json stamp")))
+    if software["libraries"]:
+        say("- Libraries the run used: " + software["libraries"])
+    if software["mixed"]:
+        say("- Mixed software: " + software["mixed"])
+    if software["merged"]:
+        say("- Software that merged the shards: " + software["merged"])
     say()
 
     # -- design

@@ -259,6 +259,34 @@ def _existing_promotion(key: str, root: str | None) -> dict | None:
     return None
 
 
+def _evidence_layer(value, source: str) -> int:
+    """A layer read from stored sweep evidence, held to a whole number
+    (``steering_layers.whole_layer``).
+
+    A sweep writes whole layers, but evidence that was imported, recovered,
+    or edited by hand may not hold one. ``int()`` read 3.75 as 3 and JSON
+    ``true`` as 1, and the agent minted there was stamped
+    ``promotedBy: criterion``: its certificate credited the criterion with a
+    cell it did not select. ``source`` names the file and the entry. Nothing
+    is written, and the evidence is left as it is."""
+    from . import steering_layers
+    layer = steering_layers.whole_layer(value)
+    if layer is None:
+        raise PromoteError(
+            f"promote: {source} names layer {steering_layers.written(value)}, "
+            "which is not a whole number — a sweep selects among whole "
+            "layers, so this is not a cell its criterion selected; re-run the "
+            "sweep, or promote with an explicit cell override (stamped "
+            "manualOverride)")
+    return layer
+
+
+def _run_evidence(sweep_run: str, concept: str) -> str:
+    """How :func:`_evidence_layer` names a sweep run's recommendation."""
+    return (f"sweep run '{sweep_run}' (recommendations.json, the winningCell "
+            f"for '{concept}')")
+
+
 def _whole_cell(cell, what: str):
     """``cell`` with its layer as the whole number it states, or a refusal."""
     if cell is None:
@@ -356,7 +384,10 @@ def promote(name: str, concept: str, agent_name: str | None = None,
     if cell is None:
         if recommended is not None:
             slot = recommended["slots"][0]
-            layer, alpha = int(slot["layer"]), float(slot["alpha"])
+            layer = _evidence_layer(
+                slot["layer"], f"condition '{concept}-recommended' (its slot "
+                               f"for '{concept}')")
+            alpha = float(slot["alpha"])
             band_width = int(recommended.get("bandWidth", 1))
             alpha_in_norm_units = bool(recommended.get("alphaInNormUnits", True))
             # The manifest condition is a PROJECTION of a sweep run, not
@@ -384,7 +415,7 @@ def promote(name: str, concept: str, agent_name: str | None = None,
                     repair=(f"steerlab-server experiment sweep {name} && "
                             f"steerlab-server experiment promote {name} "
                             f"{concept}"))
-            _, entry = evidence
+            newest_run, entry = evidence
             if not isinstance(entry, dict):
                 raise PromoteError(
                     f"the sweep selected no cell for '{concept}': {entry} — a "
@@ -405,7 +436,9 @@ def promote(name: str, concept: str, agent_name: str | None = None,
                             "recommendation is unreadable; re-run the sweep "
                             "rather than promoting from it)"))
             selection = entry
-            layer, alpha = int(winning["layer"]), float(winning["alpha"])
+            layer = _evidence_layer(winning["layer"],
+                                    _run_evidence(newest_run, concept))
+            alpha = float(winning["alpha"])
             # The sweep writes norm-unit cells; a run-evidence promotion gets
             # the same defaults the sweep stamps on the manifest.
             band_width, alpha_in_norm_units = 1, True
@@ -595,6 +628,10 @@ def _condition_run_evidence(concept: str, selection, layer: int,
             f"recommendation for '{concept}' — condition "
             f"'{concept}-recommended' does not match its own evidence; "
             "re-run the sweep")
+    if winning.get("layer") is not None:
+        # Before the comparison: `int()` made a recorded 3.75 agree with a
+        # condition at layer 3.
+        _evidence_layer(winning["layer"], _run_evidence(sweep_run, concept))
     try:
         run_layer = int(winning.get("layer"))
         run_alpha = float(winning.get("alpha"))
@@ -660,7 +697,9 @@ def _promote_from_sweep_run(manifest, ref, name: str, concept: str,
         _require_entry_names_its_run(entry, sweep_run, concept)
         selection = entry
         if cell is None:
-            layer, alpha = int(winning["layer"]), float(winning["alpha"])
+            layer = _evidence_layer(winning["layer"],
+                                    _run_evidence(sweep_run, concept))
+            alpha = float(winning["alpha"])
             promoted_by = "criterion"
         else:
             layer, alpha = int(cell[0]), float(cell[1])
