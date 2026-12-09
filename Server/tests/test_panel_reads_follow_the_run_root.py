@@ -6,7 +6,8 @@ directory) after a panel's agent files were moved to the run's root:
 * the seed policy a new run's ``config.json`` stamps, which asks the panel
   file whether any speaking seat runs above temperature 0;
 * whether a seat that asks to think is taken to think, when the turn's model
-  has no tokenizer to probe: a probed capability record in the workspace.
+  cannot be probed for it (its tokenizer carries no chat template, or the
+  probe fails): a probed capability record in the workspace.
 
 Both are pinned here with the process root pointed at another directory.
 """
@@ -81,7 +82,10 @@ def _run(target, monkeypatch):
                         log=lambda *_: None)
     with open(os.path.join(run_dir, "config.json"), encoding="utf-8") as handle:
         config = json.load(handle)
-    with open(os.path.join(run_dir, "generations.jsonl"), encoding="utf-8") as handle:
+    # The turn records themselves: a greedy turn's ``seed`` is None there
+    # (the run's flattened ``generations.jsonl`` writes 0 for it).
+    with open(os.path.join(run_dir, "configured", "turns.jsonl"),
+              encoding="utf-8") as handle:
         records = [json.loads(line) for line in handle if line.strip()]
     return config, records
 
@@ -103,9 +107,11 @@ def test_a_greedy_panel_study_with_a_warm_seat_stamps_derived_seeds(
         str(target)) == sampling.DERIVED_SHA256
     config, records = _run(target, monkeypatch)
     assert config["seedPolicy"] == sampling.DERIVED_SHA256
-    # The stamp agrees with what the turns did: Ava's turn was seeded.
-    ava = [r for r in records if r["promptID"] == "t1"][0]
-    assert ava["temperature"] == 0.7 and ava["seed"] is not None
+    # The stamp agrees with what the turns did: Ava's turn drew a seed, and
+    # Ben's, at the study's temperature 0, drew none.
+    ava, ben = records
+    assert (ava["turnID"], ava["temperature"]) == ("t1", 0.7)
+    assert ava["seed"] is not None and ben["seed"] is None
 
 
 def test_a_warm_panel_study_whose_seats_are_all_greedy_stamps_manifest_seeds(
@@ -117,7 +123,7 @@ def test_a_warm_panel_study_whose_seats_are_all_greedy_stamps_manifest_seeds(
     _study(target, temperature=0.7)
     config, records = _run(target, monkeypatch)
     assert config["seedPolicy"] == sampling.MANIFEST_SEEDS
-    assert all(r["temperature"] == 0.0 for r in records)
+    assert all(r["temperature"] == 0.0 and r["seed"] is None for r in records)
 
 
 def test_a_stale_panel_under_the_process_root_does_not_decide_the_stamp(
@@ -162,8 +168,9 @@ def _play(tmp_path, target, scenario, monkeypatch):
     monkeypatch.setattr(multi_agent, "generate", generate)
     run_dir = tmp_path / "run"
     run_dir.mkdir()
-    # A model with no tokenizer: the turn cannot probe the template itself
-    # and asks the workspace's record.
+    # A model the turn cannot probe (here, one with no tokenizer; in a real
+    # run, one whose tokenizer carries no chat template or whose probe
+    # fails): it asks the workspace's record.
     multi_agent.run_scenario(SimpleNamespace(model_id=MODEL, revision=REVISION),
                              scenario, run_dir=str(run_dir), temperature=0.0,
                              root=str(target))
@@ -207,3 +214,39 @@ def test_the_turn_and_the_check_before_a_run_is_continued_read_one_record(
         study_revision=REVISION) == []
     calls, _ = _play(tmp_path, target, scenario, monkeypatch)
     assert calls[0]["qwen_thinking_enabled"] is False
+
+
+# --- the stamp a shard merge writes -------------------------------------------------
+
+
+def test_a_merged_panel_run_stamps_the_seed_policy_its_shards_stamped(
+        tmp_path, monkeypatch):
+    """The merge writes the merged run's ``config.json`` itself. It was
+    written without the root the merge was handed, so a sharded panel run's
+    shards said derivedSHA256 and the run merged from them manifestSeeds."""
+    import steerlab_server.experiment.execution_reporting as reporting
+    from steerlab_server.experiment import panel_workflow, sharding
+    from steerlab_server.experiment.manifest import Manifest
+
+    target, _ = _roots(tmp_path, monkeypatch)
+    _write_panel(target, _scenario(ava=0.7))
+    _study(target, temperature=0.0)
+    raw = json.loads((target / "experiments/panel.json").read_text())
+    raw["samplesPerItem"] = 2
+    (target / "experiments/panel.json").write_text(json.dumps(raw))
+    manifest = Manifest.load("panel", str(target))
+    monkeypatch.setattr(reporting, "advise_cross_substrate", lambda *a, **k: None)
+    monkeypatch.setattr(multi_agent, "generate", lambda *a, **k: "out")
+    model = SimpleNamespace(model_id=MODEL, revision=REVISION, device="cpu")
+
+    shards = [panel_workflow.run_multi_agent_study(
+        "panel", manifest, model, str(target),
+        shard=sharding.ShardSpec(index=index, count=2)) for index in range(2)]
+    merged = sharding.merge_shard_runs("panel", shards, root=str(target))
+
+    def stamp(directory):
+        with open(os.path.join(directory, "config.json"), encoding="utf-8") as handle:
+            return json.load(handle)["seedPolicy"]
+
+    assert [stamp(directory) for directory in shards] == [sampling.DERIVED_SHA256] * 2
+    assert stamp(merged) == sampling.DERIVED_SHA256

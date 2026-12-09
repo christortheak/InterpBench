@@ -166,27 +166,32 @@ migration that rewrites frozen bytes.
   agent and a panel played outside a study have no run root and still use
   the engine's.
   - **Two more reads of a panel run, for the same reason.** The seed policy
-    a new panel run stamps in `config.json` asks the panel file whether any
-    speaking seat runs above temperature 0. Read under the engine's root,
-    the panel was not found, or another one was: a study at temperature 0
-    with one seat at 0.7 was stamped `manifestSeeds` while that seat's turns
-    drew derived seeds and recorded them. Only the stamp was wrong. And
-    when a turn's model has no tokenizer to probe, whether a seat that asks
-    to think is taken to think comes from the workspace's probed record for
-    the model. That record was read under the engine's root when the seat
-    spoke, and under the run's root in the check made before a run is
-    continued, so the two could disagree. Both now read the run's
-    workspace.
+    a panel run stamps in `config.json`, when it starts and when its shards
+    are merged, asks the panel file whether any speaking seat runs above
+    temperature 0. Read under the engine's root, the panel was not found,
+    or another one was: a study at temperature 0 with one seat at 0.7 was
+    stamped `manifestSeeds` while that seat's turns drew derived seeds and
+    recorded them. Only the stamp was wrong. And when a turn's model cannot
+    be probed for it (its tokenizer carries no chat template, or the probe
+    fails), whether a seat that asks to think is taken to think comes from
+    the workspace's probed record for the model. That record was read under
+    the engine's root when the seat spoke, and under the run's root in the
+    check made before a run is continued, so the two could disagree. Both
+    now read the run's workspace. A merged run's note of the model's
+    capabilities is read there too.
 - **A capability battery finds an agent named by another machine's path.**
-  A study that pins an agent by path, with no copy of the agent in the
-  study file (older studies; the Mac app always stores a copy), can carry a
-  path recorded on another machine. The measured generations and the check
-  before the model loads look for that file in this workspace when the path
-  names nothing here. The capability battery inside a run and the
-  validation battery did not, on the Python engine: the agent was measured,
-  the run's battery skipped it, and the validation battery recorded an
-  error for it. Both batteries now look in the workspace the same way. A
-  path that names a file is still read where it is.
+  A draft study that pins an agent by path, with no copy of the agent in
+  the study file (the Mac app always stores a copy), can carry a path
+  recorded on another machine. On the Python engine, which runs a draft
+  with a warning, the measured generations and the check before the model
+  loads look for that file in this workspace when the path names nothing
+  here. The capability battery inside a run and the validation battery did
+  not: the agent was measured, the run's battery skipped it, and the
+  validation battery recorded an error for it. Both batteries now look in
+  the workspace the same way. A path that names a file is still read where
+  it is. A frozen study with such a path is refused when it is verified, as
+  before, and the file found in the workspace is not compared with the
+  pinned hash, on the measured path or the batteries'.
 - **The Mac's "declare an arm" repairs name the α unit.**
   `steerlab-cli experiment declare-condition … --slots` requires
   `--alpha-units norm|raw`, and the commands SteerLab printed for it left

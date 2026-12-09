@@ -1060,8 +1060,11 @@ def _assemble(name: str, proven: _ProvenShards, into: str, *, root: str,
         proven.stamps[0]["_dir"])
     if reading_entry is not None:
         notes[prompt_reading.RECORD_KEY] = reading_entry
+    # ``root``: a panel's seed policy is read from its panel file, and the
+    # model's capability record from the workspace, under the root the merge
+    # was handed, as each shard's own stamp was.
     run_artifacts.write_config_snapshot(proven.manifest, into, "run", job_id=job_id,
-                                 notes=notes or None)
+                                 notes=notes or None, root=root)
 
     # Deterministic shared artifacts (vectors, substrate.json, …): identical
     # across shards by the determinism claim — verified byte-for-byte, then
