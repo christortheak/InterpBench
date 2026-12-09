@@ -406,6 +406,23 @@ def test_a_run_made_in_one_job_reads_as_it_did(tmp_path, monkeypatch):
     assert _line(lines, "Shards merged") is None
     _same_on_the_page(lines, facts, "Software that made the run", "Back end",
                       "Libraries the run used")
+    # Its substrate.json is not read, so its list of files read is as it was.
+    assert os.path.isfile(os.path.join(run, "substrate.json"))
+    assert "substrate.json" not in _files_read(root, "single", run)
+
+
+def _files_read(root, name, run):
+    stored = results_export.read_results(root, name, run=os.path.basename(run))
+    return {os.path.basename(entry["path"]) for entry in stored["sources"]}
+
+
+def test_a_merged_runs_environment_file_is_read_only_for_an_earlier_merge(
+        tmp_path, monkeypatch):
+    root, name, shards = _shards(tmp_path, monkeypatch)
+    merged = sharding.merge_shard_runs(name, shards, root=root)
+    assert "substrate.json" not in _files_read(root, name, merged)
+    ran._edit_config(merged, lambda config: config["notes"].pop("shardSoftware"))
+    assert "substrate.json" in _files_read(root, name, merged)
 
 
 # --- finishing a half-written merge ----------------------------------------------
