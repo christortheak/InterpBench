@@ -1871,6 +1871,11 @@ MIXED_SOFTWARE = (
     "the shards of this run did not all run under the same software. Results "
     "made under different software or library versions can differ in their "
     "numbers. Say so wherever these results are reported.")
+#: Said wherever the shards' environments differ in more than the operating
+#: system's build.
+MIXED_ENVIRONMENT = (
+    "Results made under different software or hardware can differ in their "
+    "numbers. Say so wherever these results are reported.")
 _SOFTWARE_FIELDS = (("appVersion", str), ("platform", str), ("pythonEnvironment", dict))
 #: The libraries a methods section names; others are named where shards differ on them.
 _NAMED_LIBRARIES = ("torch", "transformers", "numpy", "scipy")
@@ -1980,6 +1985,68 @@ def run_software(config, report, substrate=None):
                 for group in groups])
     return {"merged": True, "merger": own,
             "mixed": any(kind == "mixed" for kind, _ in facts.values()), **facts}
+
+
+def environment_phrase(config, *, code, join):
+    """What a merged run's stamp records of a difference between its shards'
+    environments (``notes.shardEnvironment``, written by
+    ``sharding._prove_one_environment``): what differed, which conditions
+    each shard ran, and the researcher's acceptance. None when the shards ran
+    under one environment. One wording for the Methods summary and the
+    results page; no shape of the note can make it raise."""
+    config = config if isinstance(config, dict) else {}
+    notes = config.get("notes") if isinstance(config.get("notes"), dict) else {}
+    note = notes.get("shardEnvironment")
+    differs = note.get("differs") if isinstance(note, dict) else None
+    if not isinstance(differs, dict) or not differs:
+        return None
+
+    def whole(values):
+        return [value for value in values if isinstance(values, list)
+                and isinstance(value, int) and not isinstance(value, bool)]
+
+    def shown(value):
+        if value is None:
+            return "not recorded"
+        return code(value if isinstance(value, str)
+                    else json.dumps(value, sort_keys=True, ensure_ascii=False))
+
+    parts = ["the shards of this run did not all run under one environment."]
+    for fact, groups in differs.items():
+        groups = [group for group in groups if isinstance(group, dict)] if isinstance(
+            groups, list) else []
+        if groups:
+            parts += [f" {fact}: ", join(*[
+                join(shown(group.get("value")), " (",
+                     shards_phrase(whole(group.get("shards"))), ")")
+                for group in groups], sep="; "), "."]
+    ran = []
+    for entry in note.get("shardConditions") if isinstance(
+            note.get("shardConditions"), list) else []:
+        conditions = entry.get("conditions") if isinstance(entry, dict) else None
+        conditions = [found for found in conditions if isinstance(found, dict)] if isinstance(
+            conditions, list) else []
+        if conditions:
+            ran.append(join(f"shard {entry.get('shard')} ran ", join(*[
+                join(code(found.get("condition")), f" ({found.get('records')} "
+                     f"record{'' if found.get('records') == 1 else 's'})")
+                for found in conditions], sep=", ")))
+    if ran:
+        parts += [" Conditions by shard: ", join(*ran, sep="; "), "."]
+    needs = note.get("needsAcceptance")
+    if isinstance(needs, list) and not needs:
+        parts.append(" Only the operating system's build differs, which the merge "
+                     "records without asking.")
+        return join(*parts)
+    parts.append(" Shards are consecutive slices of the run, in condition order, so "
+                 "this difference lies between conditions.")
+    accepted = note.get("accepted")
+    if isinstance(accepted, dict):
+        at = accepted.get("at")
+        parts.append(" The researcher accepted this before the shards were merged"
+                     + (f" ({at})" if isinstance(at, str) and at else "") + ".")
+    parts.append(" " + MIXED_ENVIRONMENT)
+    return join(*parts)
 
 
 def software_phrases(software, *, code, strong, join, unavailable):
@@ -2159,7 +2226,14 @@ def _methods(context):
         "the software version", "the run has no config.json stamp")))
     if software["libraries"]:
         say("- Libraries the run used: " + software["libraries"])
-    if software["mixed"]:
+    # What differed between the shards' environments and that it was
+    # accepted, where the merge recorded that; the plainer line otherwise.
+    environment = environment_phrase(
+        config, code=_code,
+        join=lambda *parts, sep="": sep.join(str(part) for part in parts))
+    if environment:
+        say("- Mixed environment: " + environment)
+    elif software["mixed"]:
         say("- Mixed software: " + software["mixed"])
     if software["merged"]:
         say("- Software that merged the shards: " + software["merged"])

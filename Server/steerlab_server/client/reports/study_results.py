@@ -936,9 +936,14 @@ class Page:
         if software['platform']:
             backend.append(join('platform ', software['platform']))
         pairs.append(('Back end', join(*backend, sep=', ') or None))
-        pairs += [(label, software[key]) for label, key in (
-            ('Libraries the run used', 'libraries'), ('Mixed software', 'mixed'),
-            ('Software that merged the shards', 'merged')) if software[key]]
+        environment = source.environment_phrase(config, code=code, join=join)
+        if environment:
+            software = {**software, 'mixed': None}
+        pairs += [(label, said) for label, said in (
+            ('Libraries the run used', software['libraries']),
+            ('Mixed software', software['mixed']),
+            ('Mixed environment', environment),
+            ('Software that merged the shards', software['merged'])) if said]
         files = [[code(entry['path']), entry['role'], code(entry['sha256']), str(entry['bytes'])]
                  for entry in self.stored['sources']]
         return block(

@@ -1440,10 +1440,40 @@ def test_end_to_end_merge_still_refuses_genuinely_divergent_vectors(
 
 
 def test_substrate_divergence_names_the_differing_fields(tmp_path):
-    """Wording fix 2026-07-27: a merge refused because shard 1 ran on a
-    different node should SAY so — gpu/platform named with both values —
-    not leave the researcher diffing substrate.json to learn whether the
-    nondeterminism is in the science or in the scheduler's node placement."""
+    """Wording fix 2026-07-27: a merge refused over ``substrate.json`` should
+    SAY what differs, with both values, not leave the researcher diffing the
+    files. Since 2026-12-09 what is refused there is a difference in what the
+    shards RAN (here the precision); where they ran is another rule's."""
+    shard0 = tmp_path / "shard0"
+    shard1 = tmp_path / "shard1"
+    merged = tmp_path / "merged"
+    for directory in (shard0, shard1, merged):
+        directory.mkdir()
+    (shard0 / "substrate.json").write_text(json.dumps(
+        {"engine": "python-hf-transformers", "dtype": "bfloat16",
+         "gpu": "NVIDIA A100-SXM4-80GB"}), encoding="utf-8")
+    (shard1 / "substrate.json").write_text(json.dumps(
+        {"engine": "python-hf-transformers", "dtype": "float16",
+         "gpu": "NVIDIA H100 80GB"}), encoding="utf-8")
+
+    with pytest.raises(sharding.ShardMergeError) as excinfo:
+        sharding._copy_invariant_artifacts(
+            [{"_dir": str(shard0), "shardIndex": 0},
+             {"_dir": str(shard1), "shardIndex": 1}], str(merged))
+    message = str(excinfo.value)
+    assert "substrate.json" in message
+    assert "dtype" in message
+    assert "bfloat16" in message and "float16" in message
+    assert "cross-shard nondeterminism" in message
+    # The field that AGREES is not named.
+    assert "engine" not in message
+    assert not (merged / "substrate.json").exists()
+
+
+def test_substrates_that_differ_only_in_where_the_shards_ran_are_written_as_mixed(tmp_path):
+    """The node's card and the operating system's build. The proof that runs
+    before any write has held or accepted the difference; here the merged
+    file says which shards ran under what, and is no shard's own copy."""
     shard0 = tmp_path / "shard0"
     shard1 = tmp_path / "shard1"
     merged = tmp_path / "merged"
@@ -1455,20 +1485,15 @@ def test_substrate_divergence_names_the_differing_fields(tmp_path):
     (shard1 / "substrate.json").write_text(json.dumps(
         {"engine": "python-hf-transformers", "gpu": "NVIDIA H100 80GB",
          "platform": "Linux-6.2"}), encoding="utf-8")
-
-    with pytest.raises(sharding.ShardMergeError) as excinfo:
-        sharding._copy_invariant_artifacts(
-            [{"_dir": str(shard0), "shardIndex": 0},
-             {"_dir": str(shard1), "shardIndex": 1}], str(merged))
-    message = str(excinfo.value)
-    assert "substrate.json" in message
-    assert "gpu" in message
-    assert "A100" in message and "H100" in message
-    assert "platform" in message
-    # The refusal itself is unchanged — only the account improved.
-    assert "cross-shard nondeterminism" in message
-    # The field that AGREES is not named.
-    assert "engine" not in message
+    sharding._copy_invariant_artifacts(
+        [{"_dir": str(shard0), "shardIndex": 0},
+         {"_dir": str(shard1), "shardIndex": 1}], str(merged))
+    assert json.loads((merged / "substrate.json").read_text(encoding="utf-8")) == {
+        "engine": "python-hf-transformers", "gpu": None, "platform": None,
+        "mixed": {"gpu": [{"shards": [0], "value": "NVIDIA A100-SXM4-80GB"},
+                          {"shards": [1], "value": "NVIDIA H100 80GB"}],
+                  "platform": [{"shards": [0], "value": "Linux-5.14"},
+                               {"shards": [1], "value": "Linux-6.2"}]}}
 
 
 def test_non_json_divergence_keeps_the_generic_refusal(tmp_path):
