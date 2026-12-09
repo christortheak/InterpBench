@@ -2849,7 +2849,7 @@ public struct ExperimentCLIRunner: Sendable {
         }
         guard let verb = args.first else {
             throw ExperimentError(
-                reason: "usage: remote capabilities|package|upload|submit-bundle|jobs|status|logs|cancel|resubmit|fetch|import|import-chain|variants|chat (--site <id> | --url <server>)")
+                reason: "usage: remote capabilities|package|upload|submit-bundle|jobs|status|logs|cancel|resubmit|merge|fetch|import|import-chain|variants|chat (--site <id> | --url <server>)")
         }
         if verb == "submit-bundle", flag("--verb")?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
             throw ExperimentError.malformed(
@@ -3241,6 +3241,24 @@ public struct ExperimentCLIRunner: Sendable {
                 "response": statusDocument,
             ]
             if let siteSummary { statusPayload["site"] = .string(siteSummary) }
+            if LenientFields(statusDocument)?.fields("mergeHeld") != nil {
+                // Every part finished and the merge waits for the researcher.
+                // The way on is this command line's own review, which
+                // changes nothing. Twin of the Python client's `status`.
+                let review = HeldMergeText.mergeCommand(
+                    jobID: statusJobID,
+                    target: siteID.map { "--site \($0)" } ?? "--url \(url.absoluteString)",
+                    accept: false)
+                if !invocation.json {
+                    sink.out("  to see what would be accepted: \(review)")
+                }
+                var held = ExperimentCLIResult(
+                    message: HeldMergeText.statusMessage(jobID: statusJobID),
+                    payload: statusPayload)
+                held.nextAction = SteerLabCLIEnvelope.NextAction(
+                    verb: review, detail: HeldMergeText.reviewDetail)
+                return held
+            }
             return ExperimentCLIResult(
                 message: report.map(RemoteJobStatusText.message(for:))
                     ?? "status read for job \(statusJobID)",
@@ -3529,6 +3547,11 @@ public struct ExperimentCLIRunner: Sendable {
                         JSONValue.string($0)
                     } ?? .null,
                 ])
+        case "merge":
+            return try await Self.runRemoteMerge(
+                args, client: client, json: invocation.json,
+                target: siteID.map { "--site \($0)" } ?? "--url \(url.absoluteString)",
+                endpoint: url.absoluteString, siteSummary: siteSummary, sink: sink)
         case "fetch":
             guard let path = flag("--path") ?? (args.count >= 2 ? args[1] : nil) else {
                 throw ExperimentError(reason: "usage: remote fetch <artifact-path> [--out dir]")
@@ -3706,7 +3729,7 @@ public struct ExperimentCLIRunner: Sendable {
                 ])
         default:
             throw ExperimentError(
-                reason: "remote verbs: capabilities | package | upload | submit-bundle | jobs | logs | cancel | resubmit | fetch | import | import-chain | variants | chat")
+                reason: "remote verbs: capabilities | package | upload | submit-bundle | jobs | logs | cancel | resubmit | merge | fetch | import | import-chain | variants | chat")
         }
     }
 

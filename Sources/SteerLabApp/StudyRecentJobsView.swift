@@ -87,8 +87,10 @@ struct StudyRecentJobsView: View {
     private static func jobSummary(_ job: StudyRemoteJobController.RecentServerJob) -> String {
         let study = job.study.trimmingCharacters(in: .whitespaces)
         let named = !study.isEmpty && study != "—" && study != "-"
+        // A held merge reads `failed` on the record and is not a failure:
+        // the row says what it is and where its review is.
         return named
-            ? "\(job.verb) · \(study) · \(job.state)"
-            : "\(job.verb) · \(job.state)"
+            ? "\(job.verb) · \(study) · \(job.displayState)"
+            : "\(job.verb) · \(job.displayState)"
     }
 }

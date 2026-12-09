@@ -203,6 +203,12 @@ public enum CLIFlagVocabulary {
         "--artifact-sha256": "External SHA-256 of the reviewed agent or vector file, from the corresponding inspection.",
         "--study-name": "Requested new study name; an occupied name receives a suffix reported in the result.",
         "--study": "Named source study whose reviewed saved settings update the design.",
+        "--accept-mixed-environment":
+            "Accept that this split run's shards ran under different software "
+            + "or hardware, and merge them: the engine records what differed, "
+            + "which conditions each shard ran, and the acceptance in the run "
+            + "and its methods. The researcher's decision; without it, remote "
+            + "merge shows what would be accepted and sends nothing.",
         "--agent": "The promoted agent the policy perturbs.",
         "--agent-name": "Name the minted variant artifact.",
         "--allow-bootstrap": "Authorize the bootstrap step to run.",

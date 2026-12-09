@@ -657,6 +657,16 @@ public enum ExperimentCLIParser {
             booleanFlags: ["--retry-refused-walltime"],
             valueFlags: remoteConnection.union(["--walltime"])),
         .init(
+            namespace: "remote", verb: "merge", positional: "<job-id>",
+            purpose: "Review a split run's merge that is held because its "
+                + "shards did not all run under one environment: what differs "
+                + "and which conditions each shard ran. Nothing is sent "
+                + "without --accept-mixed-environment; with it, the engine "
+                + "merges the kept shards and records the difference and the "
+                + "acceptance in the run.",
+            booleanFlags: ["--accept-mixed-environment"],
+            valueFlags: remoteConnection),
+        .init(
             namespace: "remote", verb: "fetch", positional: "<artifact-path>",
             purpose: "Download one server artifact without importing it.",
             valueFlags: remoteConnection.union(["--path", "--out"]),

@@ -3712,6 +3712,46 @@ public struct ClusterClient: Sendable {
         }
     }
 
+    /// One job's record as plain JSON (`GET /api/jobs/{id}`), for a caller
+    /// that reads a field or two and must not fail on the rest.
+    public func jobDocument(_ id: String) async throws -> JSONValue {
+        try await get("/api/jobs/\(id)")
+    }
+
+    /// Accept that a split run's shards ran under different environments
+    /// (`POST /api/jobs/{id}/merge`): the engine returns the job to `merging`
+    /// and merges the kept shards on its next pass, recording what differed
+    /// and the acceptance in the run.
+    ///
+    /// The job's record is read first, and the request is sent only when it
+    /// carries `result.mergeHeld`; otherwise `MergeNotHeld` is thrown and
+    /// nothing is sent. An engine from before held merges never writes that
+    /// block, and its answer to the request would be a "not found" that
+    /// reads like "no such job". The body says the acceptance in so many
+    /// words; the engine merges nothing for less. A 409 is the engine's
+    /// refusal of a job that stopped waiting meanwhile (`MergeAcceptRefusal`).
+    public func acceptMixedMerge(_ id: String) async throws -> RemoteMergeAcceptance {
+        let record = try await jobDocument(id)
+        guard HeldShardMerge.inJobRecord(record) != nil else {
+            throw MergeNotHeld(jobID: id, status: LenientFields(record)?.string("status"))
+        }
+        struct Body: Encodable {
+            var acceptMixedEnvironment: Bool
+        }
+        do {
+            let answer: JSONValue = try await post(
+                "/api/jobs/\(id)/merge", body: Body(acceptMixedEnvironment: true))
+            return RemoteMergeAcceptance(document: answer)
+        } catch let error as ClientError {
+            if case .badResponse(409, let text) = error,
+                let refusal = MergeAcceptRefusal.from(errorBody: text)
+            {
+                throw refusal
+            }
+            throw Self.unwrappingDetail(error)
+        }
+    }
+
     /// Mine a WS4 preflight report out of a refusal body. A submission whose
     /// preflight verdict is "fail" is refused with an HTTP error whose JSON
     /// carries the report (top-level or under FastAPI's `detail`); this finds

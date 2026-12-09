@@ -35,13 +35,27 @@ public final class StudyRemoteJobController {
         /// when the workspace's origin record says one did. Nil for jobs this
         /// app submitted and for jobs nobody recorded.
         public var submittedFrom: String?
+        /// The job's record carries `result.mergeHeld`: every shard finished
+        /// and the merge waits for the researcher. Its state reads `failed`,
+        /// and it is not a failure.
+        public var mergeHeld: Bool
 
-        public init(id: String, verb: String, study: String, state: String, submittedFrom: String? = nil) {
+        public init(
+            id: String, verb: String, study: String, state: String, submittedFrom: String? = nil,
+            mergeHeld: Bool = false
+        ) {
             self.id = id
             self.verb = verb
             self.study = study
             self.state = state
             self.submittedFrom = submittedFrom
+            self.mergeHeld = mergeHeld
+        }
+
+        /// The state the row shows: the record's own word, except for a held
+        /// merge, which says what it is and where its review is.
+        public var displayState: String {
+            mergeHeld ? HeldMergeText.recentJobState : state
         }
     }
     public struct ActiveServerJob: Sendable, Equatable {
@@ -118,13 +132,19 @@ public final class StudyRemoteJobController {
     }
     private var status: String? { didSet { presentation.status(status) } }
 
-    func noteRecentServerJob(id: String, verb: String, study: String, state: String, submittedFrom: String? = nil) {
+    func noteRecentServerJob(
+        id: String, verb: String, study: String, state: String, submittedFrom: String? = nil,
+        mergeHeld: Bool = false
+    ) {
         if let index = recentServerJobs.firstIndex(where: { $0.id == id }) {
             recentServerJobs[index].state = state
+            recentServerJobs[index].mergeHeld = mergeHeld
             return
         }
         recentServerJobs.insert(
-            RecentServerJob(id: id, verb: verb, study: study, state: state, submittedFrom: submittedFrom), at: 0)
+            RecentServerJob(
+                id: id, verb: verb, study: study, state: state, submittedFrom: submittedFrom,
+                mergeHeld: mergeHeld), at: 0)
         if recentServerJobs.count > 15 {
             recentServerJobs.removeLast(recentServerJobs.count - 15)
         }
@@ -137,6 +157,7 @@ public final class StudyRemoteJobController {
         where job.kind.hasPrefix("experiment:") || job.kind.hasPrefix("study-submit") {
             if let index = recentServerJobs.firstIndex(where: { $0.id == job.id }) {
                 recentServerJobs[index].state = job.status
+                recentServerJobs[index].mergeHeld = job.mergeHeld != nil
             } else {
                 let fallback = job.kind.split(separator: ":").last.map(String.init) ?? job.kind
                 // A job a command line submitted from THIS workspace is
@@ -147,7 +168,7 @@ public final class StudyRemoteJobController {
                 let verb = origin.map { Self.recentVerbLabel(kind: job.kind, origin: $0) } ?? fallback
                 noteRecentServerJob(
                     id: job.id, verb: verb, study: origin?.experiment ?? "—", state: job.status,
-                    submittedFrom: origin?.submitterDescription)
+                    submittedFrom: origin?.submitterDescription, mergeHeld: job.mergeHeld != nil)
             }
         }
     }
@@ -304,6 +325,11 @@ public final class StudyRemoteJobController {
             lines.append("job \(job.status)")
             if let error = job.error, !error.isEmpty {
                 lines.append(error)
+            }
+            if job.mergeHeld != nil {
+                // Stopped, not failed: the engine's sentence above says what
+                // differs, and this says where the review is in the app.
+                lines.append(HeldMergeText.followerLine(jobID: jobID))
             }
             self.presentation.updateLog(logID, title, lines)
             return job

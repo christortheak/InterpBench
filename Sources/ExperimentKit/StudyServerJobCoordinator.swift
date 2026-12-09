@@ -92,7 +92,9 @@ public final class StudyServerJobCoordinator {
                 // job is still running server-side and must stay cancellable.
                 if jobs.activeServerJob?.id == jobID { jobs.activeServerJob = nil }
                 if verb == "sweep", jobs.activeSweepJob?.id == jobID { jobs.activeSweepJob = nil }
-                jobs.noteRecentServerJob(id: jobID, verb: verb, study: name, state: job.status)
+                jobs.noteRecentServerJob(
+                    id: jobID, verb: verb, study: name, state: job.status,
+                    mergeHeld: job.mergeHeld != nil)
                 if let result = job.result,
                     let directory = Self.findString(
                         in: .object(result), keyPath: ["runDirectory"])
@@ -143,7 +145,8 @@ public final class StudyServerJobCoordinator {
             mirrorToRemoteLog: true)
         guard let job else { return }
         jobs.noteRecentServerJob(
-            id: jobID, verb: "\(verb) (bundle)", study: study, state: job.status)
+            id: jobID, verb: "\(verb) (bundle)", study: study, state: job.status,
+            mergeHeld: job.mergeHeld != nil)
         if job.status == "succeeded", isCurrent(), !Task.isCancelled {
             // Executing a bundle imports the study into the server's tree —
             // the residency preflight may now say yes; drop the cache and

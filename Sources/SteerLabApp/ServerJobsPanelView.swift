@@ -40,6 +40,15 @@ struct ServerJobsPanelView: View {
         let walltime: String
     }
     @State private var retryRefusedTarget: RetryRefusedTarget?
+    /// A held merge whose review is open: the job, what its record says the
+    /// merge waits on, and the server the row was read from. Nothing is sent
+    /// until the review's own button is pressed.
+    private struct MergeReviewTarget: Identifiable {
+        let id: String
+        let held: HeldShardMerge
+        let origin: EvidenceImportOrigin?
+    }
+    @State private var mergeReviewTarget: MergeReviewTarget?
     @State private var recoveryTarget: RecoveryTarget?
     @State private var diagnosticTarget: DiagnosticTarget?
     @State private var jobs: [RemoteJobRecord] = []
@@ -192,6 +201,11 @@ struct ServerJobsPanelView: View {
         }
         .sheet(item: $recoveryTarget) { target in
             JobRecoverySheet(client: target.client, jobID: target.jobID)
+        }
+        .sheet(item: $mergeReviewTarget) { target in
+            MergeReviewSheet(jobID: target.id, held: target.held) {
+                Task { await acceptMerge(target) }
+            }
         }
         .sheet(item: $diagnosticTarget) { target in
             ScientificExecutionSheet(client: target.client, endpoint: target.endpoint, root: target.root)
@@ -485,7 +499,8 @@ struct ServerJobsPanelView: View {
                             retryEvaluateButton(for: job)
                         }
                         resumeControl(for: job)
-                        Text(RemoteJobStatusClass.displayText(for: job.status))
+                        mergeReviewControl(for: job)
+                        Text(job.displayStatus)
                             .font(.caption)
                             .foregroundStyle(statusColor(for: job))
                     }
@@ -516,8 +531,12 @@ struct ServerJobsPanelView: View {
                         .foregroundStyle(.secondary)
                     parkedRecoveryLine(for: job)
                     cancelResumeLine(for: job)
+                    mergeLine(for: job)
                     shardChips(for: job)
-                    if let error = job.error, !error.isEmpty {
+                    // A held merge stops its job with the engine's account in
+                    // `error`; its row says what it waits for (`mergeLine`)
+                    // and does not show that as a failure.
+                    if let error = job.rowFailure {
                         // Two caption lines rarely hold a server failure
                         // reason, and a Text inside a List row cannot be
                         // selected — the tooltip and the context-menu copy
@@ -534,7 +553,7 @@ struct ServerJobsPanelView: View {
                 .contextMenu {
                     Button("Copy Job ID") { copy(job.id, describedAs: "job id") }
                         .help("put \(job.id) on the clipboard")
-                    if let error = job.error, !error.isEmpty {
+                    if let error = job.rowFailure {
                         Button("Copy Error") {
                             copy(error, describedAs: "failure reason")
                         }
@@ -542,6 +561,7 @@ struct ServerJobsPanelView: View {
                             + "clipboard — the row shows only its first lines")
                     }
                     resumeMenuItem(for: job)
+                    mergeReviewMenuItem(for: job)
                     if job.finishedAt == nil {
                         Button("Cancel Job", role: .destructive) {
                             cancelTarget = CancelTarget(id: job.id, kind: job.kind)
@@ -703,6 +723,67 @@ struct ServerJobsPanelView: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(3)
                 .help(note)
+        }
+    }
+
+    /// The review control on a job whose merge is held: every shard finished,
+    /// they did not all run under one environment, and the engine waits for
+    /// the researcher. Shown only when the job's record carries
+    /// `result.mergeHeld`, which an engine from before held merges never
+    /// writes. The button opens the review; the request is the review's own
+    /// button.
+    ///
+    /// A separate `@ViewBuilder` for the same reason as the Resume control:
+    /// the row body is at the type-checker's budget.
+    @ViewBuilder
+    private func mergeReviewControl(for job: RemoteJobRecord) -> some View {
+        if let held = job.mergeHeld {
+            Button(HeldMergeText.reviewLabel) {
+                mergeReviewTarget = MergeReviewTarget(
+                    id: job.id, held: held, origin: jobsOrigin)
+            }
+            .buttonStyle(.borderless)
+            .controlSize(.small)
+            .help(HeldMergeText.reviewHelp)
+        }
+    }
+
+    /// The context-menu twin of `mergeReviewControl`.
+    @ViewBuilder
+    private func mergeReviewMenuItem(for job: RemoteJobRecord) -> some View {
+        if let held = job.mergeHeld {
+            Button(HeldMergeText.reviewLabel) {
+                mergeReviewTarget = MergeReviewTarget(
+                    id: job.id, held: held, origin: jobsOrigin)
+            }
+            .help(HeldMergeText.reviewHelp)
+            Button("Copy the Engine's Account") {
+                copy(job.error ?? held.account, describedAs: "engine's account of the held merge")
+            }
+            .help("put the engine's whole account of this held merge on the "
+                + "clipboard: what differs, which conditions each shard ran, "
+                + "and every way to accept it")
+        }
+    }
+
+    /// Under a job whose merge is held: what it waits for, in place of a
+    /// failure. Under a job whose held merge was accepted: that it was.
+    @ViewBuilder
+    private func mergeLine(for job: RemoteJobRecord) -> some View {
+        if let held = job.mergeHeld {
+            let line = HeldMergeText.rowLine(held: held)
+            Label(line, systemImage: "pause.circle")
+                .font(.caption2)
+                .foregroundStyle(.orange)
+                .lineLimit(3)
+                .help(line)
+        } else if let acceptance = job.mergeAccepted {
+            let line = HeldMergeText.acceptedRowLine(acceptance)
+            Text(line)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .help(line)
         }
     }
 
@@ -1345,6 +1426,37 @@ struct ServerJobsPanelView: View {
         }
     }
 
+    /// Send the acceptance of a held merge: the review's own button. The
+    /// client reads the job's record again first and sends nothing unless it
+    /// still carries the held merge. The engine then merges on its next
+    /// pass, so the refreshed row reads `merging`. Its refusal of a job that
+    /// stopped waiting meanwhile shows in its own words.
+    private func acceptMerge(_ target: MergeReviewTarget) async {
+        let jobID = target.id
+        guard let client = clientForRows(origin: target.origin) else { return }
+        do {
+            let answer = try await client.acceptMixedMerge(jobID)
+            guard service.cluster.evidenceImportOrigin == target.origin else { return }
+            await refreshJobs(selectFirstWhenEmpty: false)
+            status = HeldMergeText.acceptedLine(
+                jobID: jobID,
+                accepted: answer.accepted.isEmpty
+                    ? target.held.needsAcceptance : answer.accepted)
+        } catch let error as ClusterClient.ClientError {
+            await refreshJobs(selectFirstWhenEmpty: false)
+            showRefusal(RefusalPresentation(
+                ClusterClient.unwrappingDetail(error), context: "Couldn't merge job \(jobID).",
+                advice: HeldMergeText.refusedAdvice))
+        } catch {
+            // The engine's sentence (the job stopped waiting meanwhile), or
+            // this client's, when the record no longer carries the held merge.
+            await refreshJobs(selectFirstWhenEmpty: false)
+            showRefusal(RefusalPresentation(
+                error, context: "Couldn't merge job \(jobID).",
+                advice: HeldMergeText.refusedAdvice))
+        }
+    }
+
     private func cancel(_ jobID: String, origin: EvidenceImportOrigin?) async {
         guard let client = clientForRows(origin: origin) else { return }
         do {
@@ -1426,6 +1538,9 @@ struct ServerJobsPanelView: View {
     /// amber (transitional), distinct from plain in-flight blue.
     private func statusColor(for job: RemoteJobRecord) -> Color {
         if job.status.lowercased().contains("cancelling") { return .orange }
+        // A held merge reads `failed` on the record. Nothing went wrong: it
+        // waits for the researcher, as a parked job does.
+        if job.mergeHeld != nil { return .orange }
         switch RemoteJobStatusClass.classify(status: job.status, finishedAt: job.finishedAt) {
         case .resumable: return .orange
         case .parked: return .orange
