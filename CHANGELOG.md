@@ -189,37 +189,52 @@ migration that rewrites frozen bytes.
   `notes.modelCapabilities` from the shards' own `config.json` files and
   does not ask the workspace.
   - Shards that state two different values are not merged. The refusal
-    names the field and the shards on each side.
+    names the field and the shards on each side. What is compared is what
+    the shards stamped, so two cases are refused although the shards
+    rendered and sampled alike: a capability override set in the workspace
+    between two shards' starts, and a panel fan-out that began on 0.9.25 or
+    earlier and finished on this release, whose shards can stamp two seed
+    policies (above).
   - A capability record's hash covers the time it was probed, so two shards
     started together can each write a record for the same template. Those
     shards are compared on what the records say, and merge; the merged note
     then names no single record.
   - A value the shards do not all state is left unstated: the merged run
-    has no capability note, or a null `dtype`. The seed policy is then taken
-    from the study's manifest or, for a panel, from its turn records.
+    has no capability note (or its note lacks the one fact), or a null
+    `dtype`. A seed policy that some shard does not state is taken from the
+    study's manifest or, for a panel, from its turn records, whatever the
+    other shards state.
   - The stamps are carried as the shards wrote them. Shards written by
     0.9.25 or earlier could stamp a panel's seed policy from the wrong
     folder (above), and a merge of them repeats that stamp.
   - Not changed: `appVersion`, `platform`, and `pythonEnvironment` in a
     merged run still describe the process that merged it, and a run merged
-    by an earlier release keeps the stamp it has.
+    by an earlier release keeps the stamp it has. The merged run's
+    `report.json` is still rebuilt with the answer-parser registry as the
+    workspace holds it when the merge runs.
 - **A steering layer that is not a whole number is refused.** The Python
   engine read a layer with `int()`, so `-0.5` was layer 0, and `1.75` and
   JSON `true` were layer 1. Its authoring route answered 200 and stored the
-  rounded layer, and a saved agent with such a layer steered at it. A whole
-  number in any spelling read before (`7`, `7.0`, `"7"`) is unchanged.
+  layer with its fraction dropped, and a saved agent with such a layer
+  steered there. A whole number in any spelling read before (`7`, `7.0`,
+  `"7"`) is unchanged. Refused now, in these places:
   - Declaring a condition with such a slot is refused and writes nothing.
   - A saved agent's injection is refused when it is run. It is also named
     when a draft study that attaches the agent is verified, and when any
     study that attaches it is submitted or started.
-  - A study file written by hand with such a slot fails `verify` as a
-    draft, so it cannot be frozen. A frozen one still loads and verifies, so
-    its runs stay readable; `verify` says it will be refused, and submission
-    and run start refuse it before the model loads, with the repair to
-    duplicate the study and correct the condition.
-  - The Mac cannot decode a file with such a layer and is unchanged. Other
-    whole-number settings (a condition's `bandWidth`) are still read with
-    `int()`.
+  - A study file written by hand with such a slot, in a condition the
+    study runs, fails `verify` as a draft, so it cannot be frozen. A frozen
+    one still loads and verifies, so its runs stay readable; `verify` says
+    it will be refused, and submission and run start refuse it before the
+    model loads, with the repair to duplicate the study and correct the
+    condition. A slot the study does not run (an ablating slot, or a
+    condition carried beside agent arms) is not judged.
+  - Not changed, and still read with `int()`: a cell given by hand to
+    `promote`, the layer `experiment confirm` copies from an agent, a sweep
+    grid's layers, a custom SAE condition's layer, the layer `validate`
+    reads from a hand-written draft, and other whole-number settings such as
+    a condition's `bandWidth`. The Mac cannot decode a file with such a
+    layer and is unchanged.
 - **A condition is checked against the draft that is saved.** On the Python
   engine, declaring a condition checked its slot's layer against one reading
   of the draft and wrote into a second. Another writer changing the draft in

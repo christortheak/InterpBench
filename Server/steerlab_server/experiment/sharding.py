@@ -726,11 +726,21 @@ def _prove_one_execution_stamp(name: str, manifest, stamps: list[dict],
 
     A field some shard does not state (a shard from before the field was
     stamped, or one that could not learn it) is not a disagreement. It is
-    carried only when every shard states it. Otherwise the precision and the
-    capabilities are left unstated, and the seed policy is taken from what
-    cannot have changed: an ordinary study's hash-matched manifest (the rule
-    :func:`_prove_one_seed_rule` has already held the records to), or a
-    panel's own turn records, which say whether any turn drew a seed."""
+    carried only when every shard states it. Otherwise the precision is left
+    unstated, the capability note is left out (or, when every shard has a
+    note, the one fact some shard's note lacks is), and the seed policy is
+    taken from what cannot have changed: an ordinary study's hash-matched
+    manifest (the rule :func:`_prove_one_seed_rule` has already held the
+    records to), or a panel's own turn records, which say whether any turn
+    drew a seed.
+
+    What is compared is what the shards STAMPED. Two things make stamps
+    differ without the shards having rendered or sampled differently, and
+    both are refused all the same, as a fan-out that did not run under one
+    reading: a capability override set in the workspace between two shards'
+    starts (the note states the record with its overrides, while a prompt is
+    rendered through the loaded tokenizer's own template), and a fan-out
+    that straddles the release that corrected a panel's seed-policy stamp."""
     from . import run_artifacts, sampling
 
     configs: list[dict] = []
@@ -809,10 +819,16 @@ def _prove_one_execution_stamp(name: str, manifest, stamps: list[dict],
         dtype = None
     capabilities = None
     if all(note is not None for note in capability_notes):
-        capabilities = dict(capability_notes[0])
-        for key in _CAPABILITY_RECORD_KEYS:
-            if any(note.get(key) != capabilities.get(key)
+        # Key by key: what every shard states, and states the same. A fact
+        # some shard does not state is left out (two shards that state it
+        # differently were refused above), and so is any other key the
+        # shards do not share. A record no single value names is null.
+        capabilities = {}
+        for key, value in capability_notes[0].items():
+            if all(key in note and note[key] == value
                    for note in capability_notes[1:]):
+                capabilities[key] = value
+            elif key in _CAPABILITY_RECORD_KEYS:
                 capabilities[key] = None
     return run_artifacts.ShardStatements(
         seed_policy=seed_policy, dtype=dtype, capabilities=capabilities)

@@ -223,6 +223,55 @@ def test_one_shard_without_the_note_leaves_the_merged_run_without_it(
     assert "modelCapabilities" not in _config(_merge(target, shards))["notes"]
 
 
+def test_a_fact_one_shards_note_lacks_is_not_stated_for_the_run(tmp_path, monkeypatch):
+    """Every shard has a note, and one of them does not state one fact. The
+    merged note states the rest; shard 0's word for that fact is not the
+    run's."""
+    target, shards = _panel_shards(tmp_path, monkeypatch)
+    _edit_config(shards[1], lambda c: c["notes"]["modelCapabilities"].pop(
+        "effortVariableRead"))
+    stated = dict(_config(shards[0])["notes"]["modelCapabilities"])
+    assert "effortVariableRead" in stated
+    note = _config(_merge(target, shards))["notes"]["modelCapabilities"]
+    assert "effortVariableRead" not in note
+    stated.pop("effortVariableRead")
+    assert note == stated
+
+
+def test_a_key_the_shards_notes_do_not_share_is_left_out(tmp_path, monkeypatch):
+    """A key this engine does not compare (one a later release adds) is
+    carried when the shards agree on it, and left out when they do not."""
+    target, shards = _panel_shards(tmp_path, monkeypatch)
+    _edit_config(shards[0], lambda c: c["notes"]["modelCapabilities"].update(
+        laterKey="one", sharedKey="same"))
+    _edit_config(shards[1], lambda c: c["notes"]["modelCapabilities"].update(
+        laterKey="two", sharedKey="same"))
+    note = _config(_merge(target, shards))["notes"]["modelCapabilities"]
+    assert "laterKey" not in note and note["sharedKey"] == "same"
+
+
+def test_shards_stamped_under_two_sets_of_overrides_are_not_merged(
+        tmp_path, monkeypatch):
+    """An override set in the workspace between two shards' starts."""
+    target, shards = _panel_shards(tmp_path, monkeypatch)
+    _edit_config(shards[1], lambda c: c["notes"]["modelCapabilities"].update(
+        overrides={"systemRole": "unsupported"}))
+    with pytest.raises(sharding.ShardMergeRefusal) as refusal:
+        _merge(target, shards)
+    assert "notes.modelCapabilities.overrides" in str(refusal.value)
+    assert 'shard(s) 1 recorded {"systemRole":"unsupported"}' in str(refusal.value)
+
+
+def test_one_shard_without_a_seed_policy_does_not_let_another_speak_for_the_run(
+        tmp_path, monkeypatch):
+    """Shard 0 states a policy and shard 1 states none: the run's policy is
+    read from its turns, which here show a seeded turn."""
+    target, shards = _panel_shards(tmp_path, monkeypatch)
+    _edit_config(shards[0], lambda c: c.update(seedPolicy=sampling.MANIFEST_SEEDS))
+    _edit_config(shards[1], lambda c: c.update(seedPolicy=None))
+    assert _config(_merge(target, shards))["seedPolicy"] == sampling.DERIVED_SHA256
+
+
 @pytest.mark.parametrize("ava, expected", [(0.7, sampling.DERIVED_SHA256),
                                            (0.0, sampling.MANIFEST_SEEDS)])
 def test_a_panel_whose_shards_state_no_seed_policy_takes_it_from_its_turns(
@@ -273,6 +322,20 @@ def test_a_merged_study_run_states_the_precision_its_shards_ran_in(
     # What the merge itself decides is still the merge's.
     assert config["runId"] == os.path.basename(merged)
     assert config["runType"] == "run"
+
+
+def test_a_study_whose_shards_state_no_seed_policy_takes_it_from_its_manifest(
+        tmp_path, monkeypatch):
+    """An ordinary study's policy is a rule of its manifest, which the
+    shards' hash matched and their records were held to."""
+    root, name, shards = _study_shards(tmp_path, monkeypatch)
+    for directory in shards:
+        _edit_config(directory, lambda c: c.update(seedPolicy=None))
+    merged = sharding.merge_shard_runs(name, shards, root=root)
+    assert _config(merged)["seedPolicy"] == sampling.DERIVED_SHA256
+    with open(os.path.join(merged, "generations.jsonl"), encoding="utf-8") as handle:
+        stated = {json.loads(line).get("seedPolicy") for line in handle if line.strip()}
+    assert sampling.DERIVED_SHA256 in stated
 
 
 def test_a_precision_one_shard_does_not_state_is_not_stated_for_the_run(

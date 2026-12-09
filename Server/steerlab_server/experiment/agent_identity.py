@@ -604,11 +604,9 @@ def _injection_problems(artifact: dict, root: str | None) -> list[str]:
             continue  # a missing vector is the artifact preflight's refusal
         count = sidecar.get("layerCount") if isinstance(sidecar, dict) else None
         concept = str(inj.get("concept") or inj["vectorArtifactID"])
-        layer = steering_layers.whole_layer(inj.get("layer"))
-        if layer is None:
-            continue  # no layer stated (said above when one is misstated)
         if isinstance(count, bool) or not isinstance(count, int):
             continue  # a sidecar that states no depth decides nothing here
+        layer = steering_layers.whole_layer(inj.get("layer"))
         if str(inj.get("mode") or "add") == "ablate":
             # An ablation acts on its listed layers, or every layer: its
             # `layer` is not where it acts. Swift twin: `ablationLayerProblem`.
@@ -618,6 +616,8 @@ def _injection_problems(artifact: dict, root: str | None) -> list[str]:
             except ValueError as exc:
                 problems.append(str(exc).split(": ", 1)[-1])
             continue
+        if layer is None:
+            continue  # no layer stated (said above when one is misstated)
         # The run's own rule and sentence (`variant_injections` refuses with
         # it), said here first so it is met before any queue.
         outside = steering_layers.problem(concept, layer, count)

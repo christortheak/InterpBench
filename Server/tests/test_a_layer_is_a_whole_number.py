@@ -157,9 +157,22 @@ def test_an_agents_file_is_told_so_before_it_is_run(tmp_path):
         "its injection of 'fear' names layer 1.75, which is not a whole number"]
     artifact["injections"][0]["layer"] = 1.0
     assert agent_identity._injection_problems(artifact, str(tmp_path)) == []
-    # An ablation acts on its listed layers: its layer is not read.
-    artifact["injections"][0].update(layer=1.75, mode="ablate")
+
+
+@pytest.mark.parametrize("layer", [1.75, None, 1])
+def test_an_ablations_listed_layers_are_checked_whatever_its_layer_says(
+        tmp_path, layer):
+    """An ablation acts on its listed layers: its ``layer`` is not where it
+    acts, is not judged, and does not decide whether the list is."""
+    vector = agents._save_vector(tmp_path, 4)
+    injection = {"concept": "fear", "vectorArtifactID": vector, "layer": layer,
+                 "alpha": 1.0, "mode": "ablate", "layers": [1, 2]}
+    artifact = {"name": "fear-ablate", "baseModelID": "test/model", "bandWidth": 1,
+                "injections": [injection]}
     assert agent_identity._injection_problems(artifact, str(tmp_path)) == []
+    injection["layers"] = [99]
+    problems = agent_identity._injection_problems(artifact, str(tmp_path))
+    assert len(problems) == 1 and "99" in problems[0]
 
 
 # -- a study document written by hand ----------------------------------------------------
