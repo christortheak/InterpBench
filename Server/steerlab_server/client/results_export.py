@@ -2002,8 +2002,8 @@ def environment_phrase(config, *, code, join):
         return None
 
     def whole(values):
-        return [value for value in values if isinstance(values, list)
-                and isinstance(value, int) and not isinstance(value, bool)]
+        return [value for value in (values if isinstance(values, list) else [])
+                if isinstance(value, int) and not isinstance(value, bool)]
 
     def shown(value):
         if value is None:

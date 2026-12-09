@@ -240,8 +240,15 @@ def test_a_half_written_merge_with_no_acceptance_on_record_is_not_finished(
     run = sharding.merge_shard_runs(name, shards, root=root,
                                     accept_mixed_environment=True)
     merged._half_written(run, lambda config: config["notes"].pop("shardEnvironment"))
-    with pytest.raises(sharding.ShardEnvironmentHeld):
+    with pytest.raises(sharding.ShardMergeError) as refused:
         sharding.complete_merged_run(name, run, shards, root=root)
+    # Not the hold: nothing a researcher accepts now is in this directory's
+    # stamp, which is written. The directory is what cannot be finished.
+    assert not isinstance(refused.value, sharding.ShardEnvironmentHeld)
+    assert str(refused.value) == (
+        f"merged run {run} cannot be completed in place: its shards did not "
+        "all run under one environment (card), and its stamp records no "
+        "acceptance of that")
     assert not os.path.exists(os.path.join(run, "report.json"))
 
 
@@ -258,7 +265,63 @@ def test_a_half_written_merge_whose_record_names_another_difference_is_refused(
         sharding.complete_merged_run(name, run, shards, root=root)
 
 
+def test_a_half_written_merge_whose_acceptance_does_not_cover_the_difference_is_not_finished(
+        tmp_path, monkeypatch):
+    root, name, shards = _two_cards(tmp_path, monkeypatch)
+    run = sharding.merge_shard_runs(name, shards, root=root,
+                                    accept_mixed_environment=True)
+
+    def narrower(config):
+        config["notes"]["shardEnvironment"]["accepted"]["differences"] = ["engine build"]
+    merged._half_written(run, narrower)
+    with pytest.raises(sharding.ShardMergeError, match="records no acceptance of that"):
+        sharding.complete_merged_run(name, run, shards, root=root)
+    assert not os.path.exists(os.path.join(run, "report.json"))
+
+
+def test_what_was_loaded_is_named_when_it_tells_other_shards_apart(tmp_path):
+    """A shard's ``substrate.json`` says what was loaded and its stamp what
+    was installed. Where both differ and divide the shards alike, one name
+    says it. Here they divide three shards differently, and both are named."""
+    stamps = []
+    for index, (installed, loaded) in enumerate(
+            [("2.8.0", "2.8.0"), ("2.8.0", "2.9.0"), ("2.9.0", "2.9.0")]):
+        directory = tmp_path / f"shard{index}"
+        directory.mkdir()
+        (directory / "config.json").write_text(json.dumps({
+            "appVersion": "build", "platform": "linux-x86_64",
+            "pythonEnvironment": {"python": "3.12.0",
+                                  "packages": {"torch": installed}}}), encoding="utf-8")
+        (directory / "substrate.json").write_text(json.dumps({
+            "engine": "python-hf-transformers", "torch": loaded}), encoding="utf-8")
+        stamps.append({"_dir": str(directory), "shardIndex": index})
+    note = sharding._prove_one_environment(
+        "study", stamps, [[{"condition": "baseline"}]] * 3, accepted=True, job_id=None)
+    assert note["needsAcceptance"] == ["library torch", "torch (as loaded)"]
+    assert note["differs"]["library torch"] == [
+        {"shards": [0, 1], "value": "2.8.0"}, {"shards": [2], "value": "2.9.0"}]
+    assert note["differs"]["torch (as loaded)"] == [
+        {"shards": [0], "value": "2.8.0"}, {"shards": [1, 2], "value": "2.9.0"}]
+
+
 # --- the methods --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("note", [
+    {"differs": {"card": None}},
+    {"differs": {"card": [None, {"shards": None, "value": {"a": 1}}]}},
+    {"differs": {"card": [{"shards": [0, True, "1"], "value": None}]},
+     "shardConditions": [None, {"shard": None, "conditions": [None, {"condition": None}]}],
+     "needsAcceptance": "card", "accepted": "yes"},
+    {"differs": {"card": CARDS}, "shardConditions": {"shard": 0},
+     "needsAcceptance": [], "accepted": {"at": 7}},
+])
+def test_no_shape_of_the_record_stops_an_export(tmp_path, monkeypatch, note):
+    root, name, shards = _two_cards(tmp_path, monkeypatch)
+    run = sharding.merge_shard_runs(name, shards, root=root,
+                                    accept_mixed_environment=True)
+    ran._edit_config(run, lambda config: config["notes"].update(shardEnvironment=note))
+    lines, facts, _ = merged._exported(root, name, run)
+    assert merged._line(lines, "Software that made the run")
 
 def test_the_methods_say_what_differed_who_ran_what_and_that_it_was_accepted(
         tmp_path, monkeypatch):

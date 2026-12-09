@@ -5538,6 +5538,10 @@ shards stamps the merging process here, as it does in `appVersion` and
 the value every shard states, or `null`: with an entry under `mixed` that lists
 which shards stated what when they differ, and with none when no shard stated
 it), and `results export` reports that as the software that made the run.
+Where the shards' environments differed, `notes.shardEnvironment` records what
+differed (`differs`), which of those the merge asked about (`needsAcceptance`),
+which conditions each shard ran (`shardConditions`), and the researcher's
+acceptance (`accepted`, with its time); see §5.3.
 
 `experiment run` additionally prints a **non-blocking** `ADVISORY:` line (and
 appends it to the run's `advisories.txt`) when the installed torch or
@@ -6300,6 +6304,27 @@ shards. Missing or duplicated cells refuse loudly and leave the partials intact
 so the merge can re-run once the incomplete shard completes. Runs stay
 immutable — the merge writes a new directory and never mutates a partial.
 
+The merge **waits for the researcher** when the shards did not all run under
+one environment. Compared: each shard's engine build, platform, Python, every
+library version (its `config.json`), and the versions as loaded, CUDA, and the
+card (its `substrate.json`). A shard that does not record what another does is
+a difference. Shards are consecutive slices of condition-ordered records, so
+such a difference lies between conditions. The parent job becomes `failed`
+with the account in `error`, and `result.mergeHeld` carries it in fields:
+`differences` (`{name: [{shards, value}]}`), `needsAcceptance`,
+`shardConditions` (`[{shard, conditions: [{condition, records}]}]`), and
+`repairAction`. The partials are kept. `jobs merge <job-id>` (§5.4) shows what
+would be accepted; with `--accept-mixed-environment` the acceptance is recorded
+in the job store and the controller, which is the one writer of job records,
+applies it on its next pass and merges. A client sends the same acceptance as
+`POST /api/jobs/{id}/merge` with `{"acceptMixedEnvironment": true}`. The merged
+run records `notes.shardEnvironment`, and its `substrate.json` has `null` for
+each field the shards differ in, with `mixed` listing which shards ran under
+what. Only the operating system's build string (`substrate.json`'s `platform`)
+is recorded without asking. A difference in what the shards ran (any other
+`substrate.json` field: engine, model, revision, precision, device, sampling)
+is refused whatever is accepted.
+
 ### 5.4 `jobs`, `profile`, `housekeeping`
 
 <!-- GENERATED:server-jobs BEGIN -->
@@ -6328,6 +6353,13 @@ exit, the returned review token and a recorded reason. A known live controller
 or changed snapshot refuses. See [controller recovery](CONTROLLER-RECOVERY.md)
 for legacy records and deployment details. These operations use the engine's
 metadata database, not a client's local study workspace.
+
+`jobs merge <job-id>` is for a split run whose merge is held because its shards
+did not all run under one environment (§5.3). Without a flag it prints what
+would be accepted and changes nothing (`needsApproval`, exit `11`). With
+`--accept-mixed-environment` it records the acceptance; the controller applies
+it and merges the kept shards on its next pass, or when one next starts. A job
+that is not waiting for an acceptance is refused (`mergeAcceptRefused`, `65`).
 
 The rest of this group is not on the agent path:
 

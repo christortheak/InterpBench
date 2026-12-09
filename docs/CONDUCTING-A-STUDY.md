@@ -1402,13 +1402,33 @@ GPU memory (§7.5).
 A run merged from shards is stamped by the process that merged it, which
 generates nothing and may be another build on another machine. What the shards
 ran under is recorded beside it, in `notes.shardSoftware`, and the exported
-methods report that as the software that made the run. Shards whose stamps name
-different engine builds or library versions are still merged: the methods then
-say "mixed across shards" and name each shard's software, and you should say so
-wherever you report the results. A merge refuses, as it always has, a study's
-shards whose `substrate.json` files differ: that file holds a shard's Python,
-torch, and transformers versions, its platform, and its card. A panel's shards
-write no such file, so theirs are merged and recorded as mixed.
+methods report that as the software that made the run.
+
+**Shards that ran under different environments wait for you.** Each shard is a
+consecutive slice of the run's records, and the records are in condition order.
+If two shards ran under different software or hardware (another engine build,
+another library version, another card), that difference lies between
+conditions, and it can move the numbers you compare. So the merge does not
+decide for you. The split run's job stops and tells you what differs, which
+shards ran under what, and which conditions each shard ran. Every shard is
+kept. You then choose:
+
+- **Run it again under one environment.** This is the clean answer when the
+  comparison between those conditions is what the study reports. On a cluster,
+  ask for one card type so every shard lands on the same hardware.
+- **Accept the difference.** In the app, use the job's action under Server
+  Jobs. On the command line, `steerlab-cli remote merge <job-id>` (or
+  `steerlab runner merge <job-id> --runner <url>` from the Python client)
+  shows what you would be accepting, and the same command with
+  `--accept-mixed-environment` accepts it. The engine merges the kept shards
+  and nothing is run again. The merged run records what differed, which
+  conditions each shard ran, and when you accepted it, and the exported methods
+  carry a "Mixed environment" line that says so. Report it wherever you report
+  the results.
+
+Only the operating system's build string is recorded without asking. Shards
+that ran different things (another model, revision, precision, or sampling
+setting) are refused, and no acceptance merges them.
 
 ### 7.5 Long prompts: how a prompt is read
 

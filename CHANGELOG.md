@@ -12,6 +12,55 @@ migration that rewrites frozen bytes.
 
 ## [Unreleased]
 
+- **Shards that ran under different environments are merged only when you
+  accept the difference.** A run split into shards gives each shard a
+  consecutive slice of the run's records, and the records are in condition
+  order. So when two shards ran under different software or hardware, the
+  difference lies between conditions, which is the comparison a study
+  reports. Until now a study's shards that differed in Python, torch,
+  transformers, the platform, or the card were refused outright, with a
+  message about nondeterminism and no way forward, while shards that differed
+  in the engine build or another library were merged with a line in the
+  methods, and a panel's shards were merged whatever they differed in.
+  - One rule now, for study runs and panels alike. When the shards did not
+    all run under one environment, the merge waits. The split run's job
+    stops and says what differs, which shards ran under what, and which
+    conditions each shard ran. Every shard is kept. Nothing is merged
+    until you accept the difference.
+  - What is compared is everything a shard records about where it ran: the
+    engine build, the platform, Python, every library version, CUDA, and the
+    card. A shard that does not record what another does counts as a
+    difference. One difference is recorded without asking: the operating
+    system's build string, which two nodes of one cluster can differ in.
+  - Accepting is a request on the split run's job, and each client has it:
+    the job's action in the app's Server Jobs list,
+    `steerlab-cli remote merge <job-id> --accept-mixed-environment`,
+    `steerlab runner merge <job-id> --accept-mixed-environment --runner <url>`,
+    and `steerlab-server jobs merge <job-id> --accept-mixed-environment` on
+    the engine itself. Each command without the flag shows what would be
+    accepted and changes nothing (state `needsApproval`, exit code `11`).
+    The engine then merges the kept shards. Nothing is run again.
+  - An accepted merge is recorded for good. The merged run's `config.json`
+    carries `notes.shardEnvironment`: what differed, which conditions each
+    shard ran, and when the difference was accepted. The exported methods
+    and the results page carry a "Mixed environment" line that says the
+    same, and that says the difference lies between conditions. The merged
+    run's `substrate.json` no longer copies one shard's: each field the
+    shards differ in is `null`, and `mixed` lists which shards ran under
+    what.
+  - Not changed: shards that ran different things are refused, and no
+    acceptance merges them. That is a shard whose `substrate.json` names
+    another model, revision, precision, device kind, engine, or sampling
+    setting, and every difference the merge already refused in the shards'
+    stamps.
+  - A merge this release holds is one an earlier release would have refused
+    or merged without asking. Runs already merged are not changed and read
+    as they did.
+  - The engine's job record carries what a held merge waits on, in
+    `result.mergeHeld`, and the job's status read carries it as `mergeHeld`.
+    The request is `POST /api/jobs/{id}/merge` with
+    `{"acceptMixedEnvironment": true}`; a request without that is refused.
+
 - **The Python engine on this Mac is updated with the app.** After an update,
   the app's own engine stayed on the earlier version until you opened its
   setup and chose Refresh Engine, and then Reinstall Packages when the new
@@ -235,20 +284,11 @@ migration that rewrites frozen bytes.
     is given as the software that made the run, and the merging process's
     in a line of its own, "Software that merged the shards". The three
     top-level fields keep their meaning.
-  - Shards whose stamps name different software are merged, and the mix is
-    recorded. `notes.shardSoftware.mixed` lists which shards stated what, a
-    shard that stated nothing included. The methods say "mixed across
-    shards" with each value and its shards, name any library the shards
-    differ on, and add a line saying that results made under different
-    versions can differ in their numbers. For a study's run, what can be
-    mixed this way is the engine build and the libraries a shard's
-    `substrate.json` does not name. Not changed: a merge still refuses
-    shards whose `substrate.json` files differ, and that file holds a
-    shard's Python, torch, and transformers versions, its platform, and its
-    card, so a study's shards that differ in one of those are refused as
-    they were. A panel's shards write no `substrate.json`, so a panel's
-    shards are merged and recorded as mixed whichever of these they differ
-    in.
+  - Where shards' stamps name different software, the mix is recorded.
+    `notes.shardSoftware.mixed` lists which shards stated what, a shard
+    that stated nothing included, and the methods say "mixed across shards"
+    with each value and its shards and name any library the shards differ
+    on. Whether such shards are merged at all is the next entry's rule.
   - A run merged by an earlier release has no such record: its stamp holds
     only the merger's software. It stays readable. Its methods take the
     platform, Python, torch, and transformers from the run's

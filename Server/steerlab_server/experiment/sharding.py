@@ -929,9 +929,18 @@ def complete_merged_run(name: str, merged_dir: str, shard_dirs: list[str], *,
     notes = stamp.get("notes") if isinstance(stamp.get("notes"), dict) else {}
     recorded = notes.get("shardEnvironment")
     recorded = recorded.get("accepted") if isinstance(recorded, dict) else None
-    proven = _prove_shards(
-        name, shard_dirs, root=root,
-        accept_mixed_environment=recorded if isinstance(recorded, dict) else False)
+    try:
+        proven = _prove_shards(
+            name, shard_dirs, root=root,
+            accept_mixed_environment=recorded if isinstance(recorded, dict) else False)
+    except ShardEnvironmentHeld as held:
+        # Not the hold: this directory's stamp is written, and nothing a
+        # researcher accepts now is in it.
+        raise ShardMergeError(
+            f"merged run {merged_dir} cannot be completed in place: its shards "
+            "did not all run under one environment "
+            f"({', '.join(held.needs_acceptance)}), and its stamp records no "
+            "acceptance of that") from held
     _verify_stream(os.path.join(merged_dir, "generations.jsonl"),
                    b"".join(proven.shard_blobs), what="generations.jsonl",
                    merged_dir=merged_dir, required=True)

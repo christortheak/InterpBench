@@ -106,7 +106,9 @@ Cite the software and the exact version you used. The citation details are in
 "Cite this repository". The version that made a run is in `methods.md`, under
 "Software that made the run" (for a run merged from shards, that line gives what
 the shards ran under, and says so when they differ or when the run did not
-record it); `steerlab-cli --version` and `steerlab --version` print the
+record it; a "Mixed environment" line then says what differed, which conditions
+each shard ran, and that the difference was accepted before the merge, and you
+should report it); `steerlab-cli --version` and `steerlab --version` print the
 installed one. Also cite the model and its exact revision, and the
 published sources of the method you used, which are listed in
 [METHODS.md](METHODS.md). Say whether the study was frozen before it was run,
