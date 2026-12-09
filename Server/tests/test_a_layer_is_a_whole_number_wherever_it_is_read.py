@@ -888,12 +888,44 @@ def test_the_reader_itself_refuses_a_quoted_layer(tmp_path):
 # loaded and the vectors have been extracted. ``verify`` names each one, and a
 # draft's verify only warns.
 
+BESIDE_A_LIST = ("give validationLayer as a whole number (or remove it: a list "
+                 "of depths is declared, and a study declares only one depth field)")
+TOO_LARGE = ", which is too large to be a share of a model's depth"
+
+
+def _the_rule(declared, depth=4):
+    """What validate does with the four fields once the model's depth is
+    known (``validation_layer_resolutions`` without its reader)."""
+    from steerlab_server.experiment import validation_layer as vl
+    refusal = vl.range_refusal(declared.get("validationLayer"), depth)
+    assert refusal is None, refusal
+    return [r.layer for r in vl.resolve_all(
+        declared_layers=declared.get("validationLayers"),
+        declared_fractions=declared.get("validationLayerFractions"),
+        declared_layer=declared.get("validationLayer"),
+        declared_fraction=declared.get("validationLayerFraction"),
+        condition_layer=1, layer_count=depth)]
+
+
 @pytest.mark.parametrize("declared, sentence, repair", [
     # The depth rule reads the scalar whatever else is declared.
     ({"validationLayers": [1, 2], "validationLayer": "3"},
-     _quoted("validationLayer", '"3"', 3), "give validationLayer as a whole number"),
+     _quoted("validationLayer", '"3"', 3), BESIDE_A_LIST),
     ({"validationLayerFractions": [0.2, 0.6], "validationLayer": "3"},
-     _quoted("validationLayer", '"3"', 3), "give validationLayer as a whole number"),
+     _quoted("validationLayer", '"3"', 3), BESIDE_A_LIST),
+    ({"validationLayers": [1, 2], "validationLayer": [3]},
+     "validationLayer names layer [3], which is not a whole number", BESIDE_A_LIST),
+    ({"validationLayers": True}, "validationLayers is true, which is not a list of layers",
+     "give validationLayers as a list of whole numbers"),
+    ({"validationLayers": {"a": 1}},
+     'validationLayers is {"a": 1}, which is not a list of layers',
+     "give validationLayers as a list of whole numbers"),
+    ({"validationLayerFractions": [0.2, 1e308]},
+     "validationLayerFractions names the fraction 1e+308" + TOO_LARGE,
+     "give every entry of validationLayerFractions as a number from 0 to 1"),
+    ({"validationLayerFraction": 1e308},
+     "validationLayerFraction is 1e+308" + TOO_LARGE,
+     "give validationLayerFraction as a number from 0 to 1"),
     ({"validationLayers": 3}, "validationLayers is 3, which is not a list of layers",
      "give validationLayers as a list of whole numbers"),
     ({"validationLayers": "35"},
@@ -918,17 +950,69 @@ def test_a_depth_declaration_the_rule_cannot_read_is_refused_before_the_model_lo
     refusal = _validate_loading_nothing(root)
     assert str(refusal) == sentence
     assert refusal.repair_action.startswith(repair + " in the study's manifest")
+    # And each is a form the rule ends on, with the model already loaded.
+    with pytest.raises((TypeError, ValueError, OverflowError)):
+        _the_rule(declared)
+
+
+@pytest.mark.parametrize("declared, sentence", [
+    ({"validationLayerFraction": 10 ** 400},
+     f"validationLayerFraction is {10 ** 400}" + TOO_LARGE)])
+def test_a_whole_number_too_large_to_ask_is_named_and_the_reader_does_not_raise(
+        tmp_path, declared, sentence):
+    """The rule asks a declared fraction whether it is finite, which a whole
+    number too large for a float cannot answer (``OverflowError``). The reader
+    asked the same question and raised with it."""
+    manifest = _wired(str(tmp_path), **declared)
+    assert _sentences(manifest) == [sentence]
+    with pytest.raises(OverflowError):
+        _the_rule(declared)
+
+
+@pytest.mark.parametrize("declared, was_read_at", [
+    ({"validationLayerFractions": ["1"]}, [3]),
+    ({"validationLayerFractions": "1"}, [3])])
+def test_digits_in_quotes_were_repeated_and_read_as_a_layer_and_are_now_refused(
+        tmp_path, declared, was_read_at):
+    """The one form that did not end in an error: ``"1" * 4`` is ``"1111"``,
+    which ``int()`` reads and the rule clamps to the last layer. No fraction
+    was read. ``verify`` names it; a draft's verify only warns."""
+    assert _the_rule(declared) == was_read_at
+    assert layer_resolution.read_layer_refusal(_wired(str(tmp_path), **declared))
+
+
+def test_a_frozen_studys_repair_for_a_depth_field_names_the_copy(tmp_path):
+    frozen = _wired(str(tmp_path), status="frozen",
+                    validationLayerFractions=[0.2, "0.5"])
+    assert layer_resolution.read_layer_refusal(frozen).repair_action.startswith(
+        "duplicate the study, give every entry of validationLayerFractions as a "
+        "number from 0 to 1 in the copy's manifest (a share of the model's "
+        "depth), then validate and freeze the copy: ")
+
+
+def test_two_depth_fields_at_fault_are_each_given_their_repair(tmp_path):
+    refusal = layer_resolution.read_layer_refusal(_wired(
+        str(tmp_path), validationLayerFractions=[0.2, "0.5"], validationLayer="3"))
+    assert refusal.repair_action == (
+        "give every entry of validationLayerFractions as a number from 0 to 1 and "
+        + BESIDE_A_LIST[len("give "):] + " in the study's manifest: a share of the "
+        "model's depth; one of the model's layers, counting from 0")
 
 
 @pytest.mark.parametrize("declared, layers", [
     # A scalar beside a list is verify's violation, and it does not stop the
     # depth rule: the list is read, as before.
     ({"validationLayers": [1, 2], "validationLayer": 1.75}, [1, 2]),
+    ({"validationLayers": [1, 2], "validationLayer": True}, [1, 2]),
     ({"validationLayerFractions": [0.0, True]}, [0, 3]),
+    ({"validationLayerFractions": [0.0, 10 ** 400]}, [0, 3]),
+    ({"validationLayerFractions": [0.0, 7.5]}, [0, 3]),
+    ({"validationLayerFraction": True}, [3]),
     ({"validationLayerFraction": 0.5}, [2])])
 def test_a_depth_declaration_the_rule_reads_is_read_as_it_was(tmp_path, declared, layers):
     manifest = _wired(str(tmp_path), **declared)
     assert layer_resolution.read_layer_refusal(manifest) is None
+    assert _the_rule(declared) == layers
     assert [r.layer for r in layer_resolution.validation_layer_resolutions(
         manifest, "fear", 4)] == layers
 
@@ -958,3 +1042,24 @@ def test_pipeline_recovery_does_not_take_such_evidence_for_a_selection(
     run = _evidence_study(root, "ev", layer)
     identity = pipeline_evidence.expected_promotion_identity("ev", "fear", root)
     assert identity == ((run, {"layer": 3, "alpha": 0.4}) if found else None)
+
+
+def test_an_agent_at_the_rounded_layer_is_not_adopted_by_a_recovering_pipeline(tmp_path):
+    """The agent is there, minted by the criterion at layer 3 while the sweep
+    run recorded layer 3. The record is then changed to 3.75."""
+    import json
+    from steerlab_server.experiment import pipeline_evidence
+    root = str(tmp_path)
+    run = _evidence_study(root, "ev", 3)
+    promote_mod.promote("ev", "fear", sweep_run=run, root=root, log=lambda *_: None)
+    ledger = {"experimentHash": Manifest.load("ev", root).content_hash(),
+              "stageResults": {"sweep": {"runDirectory": os.path.join(root, "runs", run)}}}
+    assert pipeline_evidence.find_minted_agent("ev", "fear", ledger, root)
+    path = os.path.join(root, "runs", run, "recommendations.json")
+    with open(path, encoding="utf-8") as handle:
+        text = handle.read()
+    assert text.count('"layer": 3') == 1
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(text.replace('"layer": 3', '"layer": 3.75'))
+    assert json.load(open(path, encoding="utf-8"))
+    assert pipeline_evidence.find_minted_agent("ev", "fear", ledger, root) is None

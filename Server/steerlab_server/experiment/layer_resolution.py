@@ -72,9 +72,16 @@ def _first_slot(document: dict, concept_name: str):
 #: slot, or an ablating one (which ``declare-condition --slots`` cannot write).
 SLOT = "slot"
 ABLATING_SLOT = "ablatingSlot"
-#: Or a depth field that is not the list it should be.
+#: Or a depth field that is not the list it should be, or the declared index
+#: where a list is declared too.
 LAYERS_SHAPE = "validationLayersShape"
 FRACTIONS_SHAPE = "validationLayerFractionsShape"
+INDEX_BESIDE_A_LIST = "validationLayerBesideAList"
+
+#: No model is this deep. A fraction is scaled by the model's depth, which is
+#: not known until the model has loaded; a finite number that is still finite
+#: at this depth is finite at any real one.
+_DEEPEST = 1e6
 
 _A_LAYER = "one of the model's layers, counting from 0"
 _A_SHARE = "a share of the model's depth"
@@ -90,13 +97,18 @@ _REPAIRS = {
         "every entry of validationLayerFractions as a number from 0 to 1", _A_SHARE),
     "validationLayerFraction": ("validationLayerFraction as a number from 0 to 1",
                                 _A_SHARE),
+    # `verify` refuses an index beside a list whatever the index is, so the
+    # repair that only rewrites it leaves a study that cannot be frozen.
+    INDEX_BESIDE_A_LIST: (
+        "validationLayer as a whole number (or remove it: a list of depths is "
+        "declared, and a study declares only one depth field)", _A_LAYER),
 }
 _SLOT_REPAIR = ("each named slot's layer as a whole number", _A_LAYER)
 
 
 def read_layer_findings(manifest: manifest_module.Manifest,
                         concept_names=None) -> list[tuple[str, str]]:
-    """``(sentence, where)`` (``where`` is the declaring field's name, or
+    """``(sentence, where)`` (``where`` is a key of ``_REPAIRS``, or
     :data:`SLOT` or :data:`ABLATING_SLOT`) for every layer
     :func:`validation_layer_resolutions` would read that is not a whole number
     (``steering_layers.whole_layer``). Settings alone: no model, no file.
@@ -135,8 +147,28 @@ def read_layer_findings(manifest: manifest_module.Manifest,
         # read `"3"` there, and still does.
         return isinstance(value, str) or steering_layers.whole_layer(value) is None
 
-    def number(value) -> bool:
-        return isinstance(value, (int, float)) and math.isfinite(value)
+    not_a_number = "which is not a number"
+    too_large = "which is too large to be a share of a model's depth"
+
+    def fraction_fault(value, *, entry: bool) -> str | None:
+        """Why the rule cannot scale a declared fraction by a model's depth,
+        or None. It never raises: this is asked at submission."""
+        if not isinstance(value, (int, float)):
+            return not_a_number
+        if isinstance(value, int):
+            # A list's whole number is scaled and clamped whatever its size.
+            # The scalar is first asked whether it is finite, which a whole
+            # number too large for a float cannot answer (OverflowError).
+            try:
+                math.isfinite(value)
+            except OverflowError:
+                return None if entry else too_large
+            return None
+        if not math.isfinite(value):
+            # In a list it cannot be turned into a layer. The scalar rule
+            # passes over it and reads the slot.
+            return not_a_number if entry else None
+        return None if math.isfinite(value * _DEEPEST) else too_large
 
     # What follows the four fields is `validation_layer.resolve_all`'s own
     # reading of them. `verify` names each of these as a violation, and a
@@ -162,23 +194,26 @@ def read_layer_findings(manifest: manifest_module.Manifest,
                 "list of fractions", FRACTIONS_SHAPE))
         else:
             found += [("validationLayerFractions names the fraction "
-                       f"{steering_layers.written(value)}, which is not a number",
+                       f"{steering_layers.written(value)}, "
+                       f"{fraction_fault(value, entry=True)}",
                        "validationLayerFractions")
-                      for value in declared_fractions if not number(value)]
+                      for value in declared_fractions
+                      if fraction_fault(value, entry=True)]
         # The rule that holds a declared index to the model's depth
         # (`validation_layer.range_refusal`) compares the scalar with a number
         # whatever else is declared, so text there raised beside a list too.
         if declared is not None and not isinstance(declared, (int, float)):
-            found.append(named("validationLayer", declared))
+            found.append((named("validationLayer", declared)[0], INDEX_BESIDE_A_LIST))
         return found
     if declared is not None:
         return [named("validationLayer", declared)] if unreadable(declared) else []
     fraction = raw.get("validationLayerFraction")
     if fraction is not None:
-        if not isinstance(fraction, (int, float)):
+        fault = fraction_fault(fraction, entry=False)
+        if fault:
             return [(f"validationLayerFraction is {steering_layers.written(fraction)}, "
-                     "which is not a number", "validationLayerFraction")]
-        if math.isfinite(fraction):
+                     f"{fault}", "validationLayerFraction")]
+        if not (isinstance(fraction, float) and not math.isfinite(fraction)):
             return []
         # Not finite: the rule passes over it and reads the slot, below.
     found: list[tuple[str, str]] = []
@@ -210,7 +245,7 @@ def read_layer_refusal(manifest: manifest_module.Manifest):
         return None
     name, frozen = manifest.name, manifest.status != "draft"
     # A declared field is read instead of any slot, so the findings are of
-    # one declared field or of slots alone.
+    # declared fields or of slots, never of both.
     kinds = {where for _, where in found}
     if kinds == {SLOT}:
         repair = condition_slot_layers.repair(
@@ -222,7 +257,8 @@ def read_layer_refusal(manifest: manifest_module.Manifest):
         # field's is.
         places = list(dict.fromkeys(
             _REPAIRS.get(where, _SLOT_REPAIR) for _, where in found))
-        what, gloss = " and ".join(place for place, _ in places), places[0][1]
+        what = " and ".join(place for place, _ in places)
+        gloss = "; ".join(dict.fromkeys(gloss for _, gloss in places))
         if frozen:
             repair = (f"duplicate the study, give {what} in the copy's manifest "
                       f"({gloss}), then validate and freeze the copy: "

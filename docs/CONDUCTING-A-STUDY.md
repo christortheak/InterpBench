@@ -1405,9 +1405,10 @@ ran under is recorded beside it, in `notes.shardSoftware`, and the exported
 methods report that as the software that made the run. Shards whose stamps name
 different engine builds or library versions are still merged: the methods then
 say "mixed across shards" and name each shard's software, and you should say so
-wherever you report the results. A merge refuses, as it always has, shards whose
-`substrate.json` files differ: that file holds a shard's Python, torch, and
-transformers versions, its platform, and its card.
+wherever you report the results. A merge refuses, as it always has, a study's
+shards whose `substrate.json` files differ: that file holds a shard's Python,
+torch, and transformers versions, its platform, and its card. A panel's shards
+write no such file, so theirs are merged and recorded as mixed.
 
 ### 7.5 Long prompts: how a prompt is read
 

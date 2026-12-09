@@ -1860,6 +1860,8 @@ def unit_lines(context):
 MERGED_BY_AN_EARLIER_RELEASE = (
     "this run was merged from shards by a release that recorded only the "
     "software that merged them")
+#: Why a merged run with no stamp at all cannot.
+MERGED_WITHOUT_A_STAMP = "this merged run has no readable config.json stamp"
 #: Why a merged run whose shards' stamps name no software cannot either.
 NO_SHARD_RECORDED_IT = "no shard of this merged run recorded it"
 #: Why a note that is not in the form a merge writes cannot.
@@ -1904,12 +1906,14 @@ def stamp_time_label(config, report) -> str:
     return "Shards merged" if run_software(config, report)["merged"] else "Run started"
 
 
-def merged_by_an_earlier_release(config, report) -> bool:
+def merged_without_a_shard_record(config, report) -> bool:
     """A run assembled from shards whose stamp has no note of what they ran
-    under: the one case in which a run's ``substrate.json`` is read."""
+    under (an earlier release's merge, or no stamp at all): the one case in
+    which a run's ``substrate.json`` is read."""
     software = run_software(config, report)
-    return software["merged"] and software["appVersion"] == (
-        "unrecorded", MERGED_BY_AN_EARLIER_RELEASE)
+    return software["merged"] and software["appVersion"] in (
+        ("unrecorded", MERGED_BY_AN_EARLIER_RELEASE),
+        ("unrecorded", MERGED_WITHOUT_A_STAMP))
 
 
 def run_software(config, report, substrate=None):
@@ -1947,7 +1951,7 @@ def run_software(config, report, substrate=None):
     own = {field: stated(kind, config.get(field)) for field, kind in _SOFTWARE_FIELDS}
     facts = {}
     if block is None:
-        why = MERGED_BY_AN_EARLIER_RELEASE
+        why = MERGED_BY_AN_EARLIER_RELEASE if config else MERGED_WITHOUT_A_STAMP
         facts = {field: ("unrecorded", why) for field, _ in _SOFTWARE_FIELDS}
         substrate = substrate if isinstance(substrate, dict) else {}
         if stated(str, substrate.get("platform")):
@@ -2779,7 +2783,7 @@ def _collect(root, study, run_name, steps, now):
     # Read for no other run, so that no other run's list of sources changes.
     shard_substrate = (
         sources.json(os.path.join(run_directory, "substrate.json"), "run")
-        if merged_by_an_earlier_release(config, report) else None)
+        if merged_without_a_shard_record(config, report) else None)
     stamp = sources.text(os.path.join(run_directory, "experiment-hash.txt"), "run")
     experiment_hash = (stamp or "").strip() or config.get("experimentHash") or (
         loaded["observed"]["experimentHash"][0] if loaded["observed"]["experimentHash"] else None)

@@ -240,18 +240,23 @@ migration that rewrites frozen bytes.
     shard that stated nothing included. The methods say "mixed across
     shards" with each value and its shards, name any library the shards
     differ on, and add a line saying that results made under different
-    versions can differ in their numbers. What can be mixed this way is the
-    engine build and the libraries a shard's `substrate.json` does not
-    name. Not changed: a merge still refuses shards whose `substrate.json`
-    files differ, and that file holds a shard's Python, torch, and
-    transformers versions, its platform, and its card, so shards that
-    differ in one of those are refused as they were.
+    versions can differ in their numbers. For a study's run, what can be
+    mixed this way is the engine build and the libraries a shard's
+    `substrate.json` does not name. Not changed: a merge still refuses
+    shards whose `substrate.json` files differ, and that file holds a
+    shard's Python, torch, and transformers versions, its platform, and its
+    card, so a study's shards that differ in one of those are refused as
+    they were. A panel's shards write no `substrate.json`, so a panel's
+    shards are merged and recorded as mixed whichever of these they differ
+    in.
   - A run merged by an earlier release has no such record: its stamp holds
     only the merger's software. It stays readable. Its methods take the
     platform, Python, torch, and transformers from the run's
     `substrate.json`, which is its shards' own, and say that the engine
-    build and the other libraries' versions are not available. Without that
-    file, all three lines say not available. Exporting such a run again
+    build and the other libraries' versions are not available. The platform
+    is given as that file spells it, which is the operating system's full
+    description and not the short form a stamp uses. Without that file, as
+    for a panel, all three lines say not available. Exporting such a run again
     changes those lines, adds the line for the software that merged the
     shards, and lists `substrate.json` among the files read; a run made in
     one job reads as it did.
@@ -335,10 +340,13 @@ migration that rewrites frozen bytes.
     extracted, and ended in a `TypeError`. The refusal names the field and
     the number to write. A slot's layer written in quotes is still read as
     that layer, as it always was. The same refusal covers the other forms
-    of the four depth fields that ended the same way, each named with what
-    to write: a quoted `validationLayer` beside a declared list, a
-    `validationLayers` or `validationLayerFractions` that is not a list, and
-    a fraction that is not a number.
+    of the four depth fields that the depth rule cannot read, each named
+    with what to write: a quoted `validationLayer` beside a declared list,
+    a `validationLayers` or `validationLayerFractions` that is not a list, a
+    fraction that is not a number, and a fraction too large to scale by a
+    depth. All but one ended the same way. The exception is a fraction list
+    holding digits in quotes (`["1"]`): the text was repeated and read as
+    the last layer, and it is now refused.
   - `promote` refuses sweep evidence whose layer is not a whole number. A
     sweep writes whole layers, but a recommendation that was imported,
     recovered, or edited by hand could hold `3.75` or JSON `true`, and
@@ -355,7 +363,9 @@ migration that rewrites frozen bytes.
     recovering an interrupted promote stage read the same layer with
     `int()` to find the agent the criterion's cell would have made; it now
     finds no selection in such evidence, so an agent at the rounded layer
-    is not adopted as the criterion's.
+    is not adopted as the criterion's. A run with an arm that takes its
+    agent from a promotion (`fromPromotion`) reads the same evidence, and
+    now refuses as it does when there is no selection.
   - A Playground steering cell whose layer is JSON `true` or `false` is
     refused (422). It used to steer layer 1 or 0. A fraction there was
     already refused.
