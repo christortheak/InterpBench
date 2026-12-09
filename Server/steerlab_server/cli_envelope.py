@@ -632,6 +632,11 @@ VERB_SPECS: tuple[VerbSpec, ...] = (
              boolean_flags=frozenset({"--skip-model-fixtures"}),
              accepts_legacy_json_path=True),
     VerbSpec("jobs", "list", purpose="List this engine's durable jobs."),
+    VerbSpec("jobs", "merge", positional="<job-id>",
+             purpose="Merge a split run whose shards ran under different "
+                     "environments, with the difference accepted and recorded; "
+                     "without the flag, show what would be accepted.",
+             boolean_flags=frozenset({"--accept-mixed-environment"})),
     VerbSpec("jobs", "recovery", positional="<job-id>",
              purpose="Review controller ownership and a snapshot token without changing jobs."),
     VerbSpec("jobs", "recover", positional="<job-id>",

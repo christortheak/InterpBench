@@ -1606,6 +1606,14 @@ class RunnerClient:
             raise RunnerError("Diagnostic submission returned no job ID; its outcome is uncertain.", repair_action="Inspect runner jobs on the same endpoint before considering another submission.")
         return response
 
+    def accept_mixed_merge(self, job_id: str) -> dict:
+        """``POST /api/jobs/{id}/merge`` with the acceptance in so many words:
+        the runner merges a split run's kept shards, recording that they ran
+        under different environments and that this was accepted. Ask only of
+        a job whose record carries ``result.mergeHeld``."""
+        return self._json("POST", f"/api/jobs/{quote(job_id, safe='')}/merge",
+                          json_body={"acceptMixedEnvironment": True})
+
     def reconcile_jobs(self) -> dict:
         return self._json("POST", "/api/jobs/reconcile", json_body={})
 

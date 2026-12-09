@@ -291,6 +291,20 @@ when cancellation is intended. `steerlab runner resubmit <job-id> --runner
 <url> [--walltime <hh:mm:ss>] --json` continues eligible checkpointed or
 cancelled jobs.
 
+**A split run whose parts ran under different environments waits for the
+researcher.** When the parts (shards) of a run did not all run under the same
+software and hardware, the runner does not merge them on its own: parts are
+consecutive slices of the run in condition order, so a difference between
+parts is a difference between conditions. The job stops, its record carries
+`result.mergeHeld`, and every part is kept.
+`steerlab runner merge <job-id> --runner <url> --json` shows what differs and
+which conditions each part ran, and changes nothing (`needsApproval`, exit
+11). This is the researcher's decision: show them that answer, and add
+`--accept-mixed-environment` only when they accept it. The runner then merges
+the parts and records what differed and the acceptance in the run and its
+methods. Parts that ran different things (another model, revision,
+precision, or sampling setting) are refused whatever is accepted.
+
 **A cancelled run can be resumed, by a person.** Cancelling a managed run
 keeps every response it completed. To continue it, resume the cancelled job:
 `steerlab runner resubmit <job-id> --runner <url> --json`. If the engine says to wait, wait a minute and retry; do not submit the

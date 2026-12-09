@@ -6307,6 +6307,7 @@ immutable — the merge writes a new directory and never mutates a partial.
 
 ```
 steerlab-server jobs list
+steerlab-server jobs merge <job-id> [--accept-mixed-environment]
 steerlab-server jobs recovery <job-id>
 steerlab-server jobs recover <job-id> --confirm-owner-exited --reason <text> --review-token <sha256>
 ```
@@ -6314,6 +6315,7 @@ steerlab-server jobs recover <job-id> --confirm-owner-exited --reason <text> --r
 | Verb | Purpose |
 |---|---|
 | `jobs list` | List this engine's durable jobs. |
+| `jobs merge` | Merge a split run whose shards ran under different environments, with the difference accepted and recorded; without the flag, show what would be accepted. |
 | `jobs recovery` | Review controller ownership and a snapshot token without changing jobs. |
 | `jobs recover` | Recover one orphan after verifying its controller exited; records an audit. |
 

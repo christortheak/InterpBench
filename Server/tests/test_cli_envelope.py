@@ -362,10 +362,10 @@ def test_the_declared_verbs_are_the_audits_fourteen_plus_site_qualify():
         "experiment complete-judgment", "experiment complete-sweep-judgment",
         "experiment list", "experiment promote", "experiment run",
         "experiment sweep", "experiment validate", "experiment verify",
-        "jobs list", "jobs recovery", "jobs recover", "model capabilities", "site qualify", "study submit",
+        "jobs list", "jobs merge", "jobs recovery", "jobs recover", "model capabilities", "site qualify", "study submit",
         "vectors compare", "vectors mirror-poles",
     ])
-    assert len(cli_envelope.VERB_SPECS) == 24
+    assert len(cli_envelope.VERB_SPECS) == 25
 
 
 # =============================================================================

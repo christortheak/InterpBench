@@ -88,8 +88,78 @@ def status(client, invocation, common: dict) -> CLIResult:
     document = client.job_status(asked)
     for line in status_lines(document):
         print(line)
+    held = document.get("mergeHeld") if isinstance(document, dict) else None
+    if isinstance(held, dict):
+        # Every part finished and the merge waits for the researcher. The
+        # review is this client's own command, which changes nothing.
+        from ..cli_envelope import next_action
+        review = f"steerlab runner merge {asked} --runner {client.base_url}"
+        print(f"  to see what would be accepted: {review}")
+        return CLIResult(
+            message=(f"job {asked}: every part finished, and the merge is held "
+                     "for your acceptance (the parts did not all run under one "
+                     "environment)"),
+            payload={**common, "jobId": asked, "response": document},
+            next_action=next_action(
+                review, detail="shows what differs and which conditions each "
+                               "part ran; nothing changes without "
+                               "--accept-mixed-environment"))
     return CLIResult(message=status_message(document),
                      payload={**common, "jobId": asked, "response": document})
+
+
+def merge(client, invocation, common: dict) -> CLIResult:
+    """``runner merge <job-id> [--accept-mixed-environment]``: a split run
+    whose shards did not all run under one environment waits for the
+    researcher (the job's record carries ``result.mergeHeld``). Without the
+    flag this shows what would be accepted and sends nothing; with it, the
+    runner merges the kept shards and records the difference and the
+    acceptance in the run. A job that is not waiting is never asked about,
+    so a runner that predates the request cannot answer "not found"."""
+    from ..cli_envelope import next_action
+    from ..experiment import sharding
+    args = invocation.positionals
+    if len(args) != 1:
+        raise _refusal(code="usage", reason="runner merge needs one job id",
+                       repair_action="steerlab runner merge <job-id> --runner <url>",
+                       payload=dict(common))
+    asked = job_id(args[0], "merge", common)
+    record = client.job(asked)
+    result = record.get("result") if isinstance(record, dict) else None
+    held = result.get("mergeHeld") if isinstance(result, dict) else None
+    watch = f"steerlab runner status {asked} --runner {client.base_url}"
+    if not isinstance(held, dict):
+        status = record.get("status") if isinstance(record, dict) else None
+        raise _refusal(
+            code="mergeNotHeld", state="refused",
+            reason=(f"job {asked} is not waiting for an acceptance (it is "
+                    f"{status or 'unknown'}): there is no held merge to accept"),
+            repair_action=watch, payload={**common, "jobId": asked})
+    needs = [str(name) for name in held.get("needsAcceptance") or []]
+    accept = (f"steerlab runner merge {asked} --accept-mixed-environment "
+              f"--runner {client.base_url}")
+    if not invocation.has("--accept-mixed-environment"):
+        raise _refusal(
+            code="mergeNeedsAcceptance", state="needsApproval",
+            reason=(f"the merge of job {asked} is held for your acceptance: its "
+                    "shards did not all run under one environment — "
+                    + sharding.held_account(held.get("differences"), needs,
+                                            held.get("shardConditions"))
+                    + " Nothing was sent. With --accept-mixed-environment the "
+                      "runner merges the kept shards and records what differed "
+                      "and your acceptance in the run and its methods."),
+            repair_action=accept,
+            payload={**common, "jobId": asked, "mergeHeld": held})
+    document = client.accept_mixed_merge(asked)
+    line = (f"accepted ({', '.join(needs)}): the runner is merging the kept "
+            f"shards of job {asked}, and records what differed and your "
+            "acceptance in the run")
+    print(line)
+    return CLIResult(
+        message=line, changed=True,
+        payload={**common, "jobId": asked, "accepted": needs, "response": document},
+        next_action=next_action(watch, detail="the merged run is ready when "
+                                               "this job is succeeded"))
 
 
 def log_tail(client, invocation, common: dict) -> CLIResult:

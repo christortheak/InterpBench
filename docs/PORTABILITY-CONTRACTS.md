@@ -773,6 +773,7 @@ keys and invents no wire format.
 | `install_model(model, revision, plan_sha256)` | `POST /api/models/install` | `{modelID, revision, planSHA256}` → a durable job. Exactly one POST: a response with no `jobId` is an uncertain outcome to inspect, never a reason to send it again |
 | `reconcile_jobs()` | `POST /api/jobs/reconcile` | `{}` → folds child records for every records directory the runner knows, then runs the shard-merge pass |
 | `resubmit_job(id, walltime)` | `POST /api/jobs/{id}/resubmit` | `{walltime}` when given, and `retryRefusedWalltime` only when asked → resumes a checkpointed or cancelled job, once the job's instrumentation requirements are checked against the runner's capabilities. A request that was sent and never answered is `ResumeOutcomeUnknown`, and nothing is retried |
+| `accept_mixed_merge(id)` | `POST /api/jobs/{id}/merge` | `{acceptMixedEnvironment: true}`, in so many words → the runner merges a split run's kept shards, recording that they ran under different environments and that this was accepted. Asked only of a job whose record carries `result.mergeHeld`, so a runner that predates the route is never asked |
 | `job_recovery(id)` | `GET /api/jobs/{id}/recovery` | → the controller's ownership evidence and the review token a recovery must quote |
 | `recover_job(id, review_token, reason)` | `POST /api/jobs/{id}/recover` | `{reviewToken, reason, confirmOwnerExited: true}` → records an explicit owner-exited attestation through the existing recovery gate |
 | `stage_diagnostic(path, sha256)` | `POST /api/science/stage` | `{bundlePath, bundleSHA256}` → verifies the bundle and stages isolated execution copies |
@@ -1615,7 +1616,7 @@ not this authorization setting.
 | `workbench` | Interactive serving of a **live, authored** workspace: authoring writes, the workspace switch, concept and manifest writes, server-side freeze, the playground and every synchronous compute the app drives turn by turn, catalog browsing. | `POST /api/authoring/{name}/freeze`, `POST /api/workspace/switch`, `POST /api/generate`, `GET /api/concepts`, `PUT /api/experiment/{name}/manifest` |
 | `both` | Genuinely used by **both roles today**. Identity reads, the cluster deployment's remote-workbench surface, managed scientific operations and their method catalog, the lens library, and job recovery. | `GET /api/info`, `POST /api/experiment/{name}/{verb}`, `POST /api/variants/upload`, the `/api/session` family, the deferred-judging intake, `POST /api/science/submit`, the `/api/lens-library` family |
 
-**166 routes: 21 `runner`, 96 `workbench`, 49 `both`.**
+**167 routes: 22 `runner`, 96 `workbench`, 49 `both`.**
 
 That line is read by a test (§11.2, **stated-counts-match-the-census**), which
 fails when it disagrees with the census. Keep its wording when the numbers

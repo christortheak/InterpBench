@@ -236,6 +236,11 @@ def request_is_privileged(method: str, path: str) -> bool:
     if (method == "POST" and path.startswith("/api/jobs/")
             and path.endswith("/resubmit")):
         return True
+    # Accepting a held merge (POST /api/jobs/{id}/merge) makes the controller
+    # write a run directory: privileged, and said so here for the same reason.
+    if (method == "POST" and path.startswith("/api/jobs/")
+            and path.endswith("/merge")):
+        return True
     if method in _MUTATING_METHODS and path.startswith("/api/"):
         return not any(_path_matches_template(path, template)
                        for template in _OPEN_MUTATING_PATHS)

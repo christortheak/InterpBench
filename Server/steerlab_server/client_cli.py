@@ -589,6 +589,13 @@ CLIENT_VERB_SPECS: tuple[VerbSpec, ...] = (
              boolean_flags=frozenset({"--cancel"}),
              value_flags=_RUNNER_FLAGS,
              required_flags=frozenset({"--runner"})),
+    VerbSpec("runner", "merge", positional="<job-id>",
+             purpose="Merge a split run whose shards ran under different "
+                     "environments, with the difference accepted and recorded; "
+                     "without the flag, show what would be accepted.",
+             boolean_flags=frozenset({"--accept-mixed-environment"}),
+             value_flags=_RUNNER_FLAGS,
+             required_flags=frozenset({"--runner"})),
     VerbSpec("runner", "status", positional="<job-id>",
              purpose="Report one job's scheduler view, records written so "
                      "far, and how it ended, then exit; a split run reports "
@@ -3907,6 +3914,10 @@ def _runner_verb(client, invocation: Invocation, common: dict) -> CLIResult:
     if verb == "status":
         from .client import job_reads
         return job_reads.status(client, invocation, common)
+
+    if verb == "merge":
+        from .client import job_reads
+        return job_reads.merge(client, invocation, common)
 
     if verb == "logs":
         _require(args, 1, spec)

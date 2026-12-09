@@ -3834,6 +3834,32 @@ def build_router(state: ServiceState) -> APIRouter:
         return {"ok": True, "resubmitOf": job.id, "jobId": continuation.id,
                 "manualResubmit": True}
 
+    @router.post("/api/jobs/{job_id}/merge")
+    def merge_job(job_id: str, body: dict | None = None):
+        """Merge a split run's kept shards with their mixed environment
+        accepted. A merge whose shards did not all run under one environment
+        stops its job and waits for the researcher
+        (``result.mergeHeld`` says what differs and which conditions each
+        shard ran); this is the acceptance. The body must say so in so many
+        words, ``{"acceptMixedEnvironment": true}``: a bare POST merges
+        nothing. The merge itself runs on the monitor, as every merge does,
+        and records the difference and the acceptance in the run."""
+        if (body or {}).get("acceptMixedEnvironment") is not True:
+            raise HTTPException(
+                status_code=400,
+                detail=("this request merges a split run whose shards ran "
+                        "under different environments, and it must say that "
+                        "the difference is accepted: send "
+                        '{"acceptMixedEnvironment": true}'))
+        from .jobs import MergeAcceptRefused
+        try:
+            return state.jobs.accept_mixed_merge(job_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="no such job")
+        except MergeAcceptRefused as exc:
+            return JSONResponse(status_code=409, content={
+                "detail": str(exc), "code": "mergeAcceptRefused"})
+
     @router.post("/api/jobs/{job_id}/resubmit")
     def resubmit_job(job_id: str, body: dict | None = None):
         """Manual resume of a checkpointed or cancelled job (the app's

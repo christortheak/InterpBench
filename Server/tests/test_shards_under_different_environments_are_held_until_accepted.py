@@ -304,3 +304,317 @@ def test_a_run_whose_shards_agree_has_no_such_line(tmp_path, monkeypatch):
     lines, facts, _ = merged._exported(root, name, run)
     assert merged._line(lines, "Mixed environment") is None
     assert "Mixed environment" not in facts
+
+
+# --- the job ------------------------------------------------------------------------------
+#
+# The merge runs unattended, on the controller's monitor. A held merge stops
+# the fan-out's parent job with what it waits for, on the record, and the
+# researcher's acceptance is a request on that job: the monitor then merges
+# the kept shards.
+
+import test_manual_resubmit as routes
+import test_sharding as fanout
+
+from steerlab_server.api.jobs import MergeAcceptRefused
+
+
+def _parent(tmp_path, jobs, name, shards, root):
+    children = [jobs.record_external(
+        "study-submit-bundle-shard", status="succeeded", executor="slurm",
+        executor_job_id=str(100 + index),
+        result={"runDirectory": directory,
+                "shard": {"index": index, "count": len(shards)}})
+        for index, directory in enumerate(shards)]
+    return jobs.record_external(
+        "study-submit-bundle", status="running", executor="slurm",
+        requested_resources={
+            "shardChildren": [child.id for child in children],
+            "recordsDirectory": str(tmp_path / "records"),
+            "shardMerge": {"experiment": name, "verb": "run",
+                           "targetRoot": root, "packageEvidence": False}},
+        result={"shardJobs": [child.id for child in children]})
+
+
+def _held_parent(tmp_path, monkeypatch, jobs=None):
+    root, name, shards = _two_cards(tmp_path, monkeypatch)
+    jobs = jobs or fanout._manager(tmp_path)
+    parent = _parent(tmp_path, jobs, name, shards, root)
+    assert jobs._reconcile_shard_parents() == 1
+    return jobs, jobs.get(parent.id)
+
+
+def test_a_held_merge_stops_the_parent_job_and_says_what_it_waits_for(tmp_path, monkeypatch):
+    jobs, parent = _held_parent(tmp_path, monkeypatch)
+    assert parent.status == "failed"
+    assert parent.error.startswith("shard merge held for the researcher's acceptance")
+    command = f"steerlab-server jobs merge {parent.id} --accept-mixed-environment"
+    assert command in parent.error
+    held = parent.result["mergeHeld"]
+    assert held["reason"] == "mixedShardEnvironment"
+    assert held["needsAcceptance"] == ["card"]
+    assert held["differences"] == {"card": CARDS}
+    assert [entry["shard"] for entry in held["shardConditions"]] == [0, 1]
+    assert held["repairAction"] == command
+    assert "runDirectory" not in parent.result
+    # Nothing more happens on its own, and the partials are not read again.
+    assert jobs._reconcile_shard_parents() == 0
+    assert jobs.get(parent.id).status == "failed"
+
+
+def test_accepting_merges_the_kept_shards_and_records_the_acceptance(tmp_path, monkeypatch):
+    jobs, parent = _held_parent(tmp_path, monkeypatch)
+    assert jobs.accept_mixed_merge(parent.id) == {
+        "ok": True, "jobId": parent.id, "status": "merging", "accepted": ["card"]}
+    waiting = jobs.get(parent.id)
+    assert (waiting.status, waiting.error, waiting.finished_at) == ("merging", None, None)
+    assert "mergeHeld" not in waiting.result
+    assert waiting.result["mergeAccepted"]["differences"] == ["card"]
+    assert jobs._reconcile_shard_parents() == 1
+    done = jobs.get(parent.id)
+    assert done.status == "succeeded"
+    note = _note(done.result["runDirectory"])
+    assert note["accepted"]["differences"] == ["card"]
+    assert done.result["mergeAccepted"]["differences"] == ["card"]
+
+
+def test_an_acceptance_is_for_a_merge_that_is_waiting_for_one(tmp_path, monkeypatch):
+    jobs, parent = _held_parent(tmp_path, monkeypatch)
+    with pytest.raises(KeyError):
+        jobs.accept_mixed_merge("no-such-job")
+    shard = jobs.get(parent.requested_resources["shardChildren"][0])
+    with pytest.raises(MergeAcceptRefused, match="is not a run that was split"):
+        jobs.accept_mixed_merge(shard.id)
+    jobs.accept_mixed_merge(parent.id)
+    with pytest.raises(MergeAcceptRefused, match="has already been accepted"):
+        jobs.accept_mixed_merge(parent.id)
+    jobs._reconcile_shard_parents()
+    with pytest.raises(MergeAcceptRefused, match="is already merged"):
+        jobs.accept_mixed_merge(parent.id)
+
+
+def test_a_parent_that_failed_for_another_reason_is_not_merged_by_an_acceptance(
+        tmp_path, monkeypatch):
+    root, name, shards = merged._shards(tmp_path, monkeypatch)
+    merged._edit_substrate(shards[1], modelRevision="another-revision")
+    jobs = fanout._manager(tmp_path)
+    parent = _parent(tmp_path, jobs, name, shards, root)
+    jobs._reconcile_shard_parents()
+    assert "mergeHeld" not in jobs.get(parent.id).result
+    with pytest.raises(MergeAcceptRefused, match="is not waiting for an acceptance"):
+        jobs.accept_mixed_merge(parent.id)
+    assert jobs.get(parent.id).status == "failed"
+
+
+def test_shards_under_one_environment_merge_without_anyone_asking(tmp_path, monkeypatch):
+    root, name, shards = merged._shards(tmp_path, monkeypatch)
+    jobs = fanout._manager(tmp_path)
+    parent = _parent(tmp_path, jobs, name, shards, root)
+    jobs._reconcile_shard_parents()
+    done = jobs.get(parent.id)
+    assert done.status == "succeeded" and "mergeHeld" not in done.result
+
+
+def test_the_route_takes_the_acceptance_in_so_many_words(tmp_path, monkeypatch):
+    client, state = routes._route_client(tmp_path, monkeypatch)
+    jobs, parent = _held_parent(tmp_path, monkeypatch, jobs=state.jobs)
+    url = f"/api/jobs/{parent.id}/merge"
+    assert client.post("/api/jobs/no-such-job/merge",
+                       json={"acceptMixedEnvironment": True}).status_code == 404
+    for body in ({}, {"acceptMixedEnvironment": "yes"}, {"acceptMixedEnvironment": False}):
+        unasked = client.post(url, json=body)
+        assert unasked.status_code == 400
+        assert "acceptMixedEnvironment" in unasked.json()["detail"]
+        assert jobs.get(parent.id).status == "failed"
+    accepted = client.post(url, json={"acceptMixedEnvironment": True})
+    assert accepted.status_code == 200
+    assert accepted.json() == {"ok": True, "jobId": parent.id, "status": "merging",
+                               "accepted": ["card"]}
+    again = client.post(url, json={"acceptMixedEnvironment": True})
+    assert again.status_code == 409
+    assert again.json()["code"] == "mergeAcceptRefused"
+    assert "has already been accepted" in again.json()["detail"]
+
+
+def test_a_jobs_record_says_a_merge_is_held_wherever_the_job_is_read(tmp_path, monkeypatch):
+    client, state = routes._route_client(tmp_path, monkeypatch)
+    jobs, parent = _held_parent(tmp_path, monkeypatch, jobs=state.jobs)
+    record = client.get(f"/api/jobs/{parent.id}").json()
+    assert record["status"] == "failed"
+    assert record["result"]["mergeHeld"]["needsAcceptance"] == ["card"]
+    status = client.get(f"/api/jobs/{parent.id}/status").json()
+    assert status["status"] == "failed"
+    assert status["mergeHeld"] == record["result"]["mergeHeld"]
+    assert [note for note in status["notes"] if note.startswith(
+        "every part finished, and the merge is held for your acceptance: the "
+        "parts did not all run under one environment (card). ")]
+    # The engine cannot know which client is reading, so its note names none.
+    assert "steerlab" not in " ".join(status["notes"])
+    # A job with nothing held says nothing about it.
+    shard = parent.requested_resources["shardChildren"][0]
+    assert "mergeHeld" not in client.get(f"/api/jobs/{shard}/status").json()
+
+
+# --- the commands -------------------------------------------------------------------------
+#
+# The same request from the engine's own command line and from the Python
+# client. Without the flag each shows what would be accepted and changes
+# nothing (state ``needsApproval``, exit 11); the flag is the acceptance.
+
+def _engine(monkeypatch, tmp_path, capsys, *argv):
+    from steerlab_server import cli
+    monkeypatch.setenv("STEERLAB_JOBS_DB", str(tmp_path / "jobs.sqlite"))
+    code = cli.main(["jobs", "merge", *argv, "--json"])
+    return code, json.loads(capsys.readouterr().out)
+
+
+def test_the_engines_command_shows_what_would_be_accepted_and_then_accepts(
+        tmp_path, monkeypatch, capsys):
+    jobs, parent = _held_parent(tmp_path, monkeypatch)
+    command = f"steerlab-server jobs merge {parent.id} --accept-mixed-environment"
+    code, shown = _engine(monkeypatch, tmp_path, capsys, parent.id)
+    assert code == 11 and shown["state"] == "needsApproval"
+    assert shown["changed"] is False
+    assert shown["error"]["code"] == "mergeNeedsAcceptance"
+    assert shown["error"]["repairAction"] == command
+    assert shown["result"]["mergeHeld"]["differences"] == {"card": CARDS}
+    assert "card: card A (shard 0), card B (shard 1)" in shown["message"]
+    assert jobs.get(parent.id).status == "failed"
+
+    code, accepted = _engine(monkeypatch, tmp_path, capsys, parent.id,
+                             "--accept-mixed-environment")
+    assert code == 0 and accepted["changed"] is True
+    assert accepted["result"] == {"ok": True, "jobId": parent.id,
+                                  "status": "accepted", "accepted": ["card"]}
+    # The command is another process than the controller, which holds its
+    # jobs in memory and is the one writer of their rows: the acceptance is
+    # recorded, and the job's row is as it was.
+    assert jobs.store.load_all()[parent.id].status == "failed"
+    assert jobs.get(parent.id).status == "failed"
+
+    code, again = _engine(monkeypatch, tmp_path, capsys, parent.id,
+                          "--accept-mixed-environment")
+    assert code == 65 and again["error"]["code"] == "mergeAcceptRefused"
+    assert "has already been accepted" in again["message"]
+    code, missing = _engine(monkeypatch, tmp_path, capsys, "no-such-job",
+                            "--accept-mixed-environment")
+    assert code == 66 and missing["state"] == "notFound"
+
+    # The controller's next pass applies it and merges.
+    assert jobs._reconcile_shard_parents() >= 1
+    done = jobs.get(parent.id)
+    assert done.status == "succeeded"
+    assert _note(done.result["runDirectory"])["accepted"]["differences"] == ["card"]
+    assert jobs.store.merge_acceptance_requests() == []
+
+
+def test_a_recorded_acceptance_for_a_job_that_is_not_waiting_is_dropped(
+        tmp_path, monkeypatch):
+    jobs, parent = _held_parent(tmp_path, monkeypatch)
+    shard = parent.requested_resources["shardChildren"][0]
+    jobs.store.request_merge_acceptance(shard)
+    jobs.store.request_merge_acceptance("no-such-job")
+    assert jobs._reconcile_shard_parents() == 0
+    assert jobs.store.merge_acceptance_requests() == []
+    assert jobs.get(parent.id).status == "failed"
+    assert any("a recorded acceptance was not applied" in line
+               for line in jobs.get(shard).all_logs())
+
+
+import httpx
+
+from steerlab_server import client_cli
+from steerlab_server.client import runner as runner_module
+
+ENDPOINT = "https://runner.example.invalid"
+
+
+def _client(monkeypatch, capsys, record, *argv, accept=None):
+    """The Python client against a runner that holds ``record``."""
+    sent = []
+
+    def respond(request):
+        sent.append((request.method, request.url.path, request.content))
+        if request.method == "POST" and request.url.path.endswith("/merge"):
+            return accept(request)
+        if request.url.path.endswith("/status"):
+            return httpx.Response(200, json={
+                "jobId": record["id"], "status": record["status"], "notes": [],
+                **({"mergeHeld": record["result"]["mergeHeld"]}
+                   if "mergeHeld" in (record.get("result") or {}) else {})})
+        return httpx.Response(200, json=record)
+
+    original = runner_module.RunnerClient
+    monkeypatch.setattr(runner_module, "RunnerClient", lambda **kwargs: original(
+        **kwargs, http_client=httpx.Client(transport=httpx.MockTransport(respond))))
+    code = client_cli.main(["runner", *argv, "--runner", ENDPOINT, "--json"])
+    return code, json.loads(capsys.readouterr().out), sent
+
+
+HELD_RECORD = {
+    "id": "job-7", "kind": "study-submit-bundle", "status": "failed",
+    "executor": "slurm", "error": "shard merge held for the researcher's acceptance: …",
+    "result": {"mergeHeld": {
+        "reason": "mixedShardEnvironment", "needsAcceptance": ["card"],
+        "differences": {"card": CARDS},
+        "shardConditions": [
+            {"shard": 0, "conditions": [{"condition": "baseline", "records": 7}]},
+            {"shard": 1, "conditions": [{"condition": "fear-a1", "records": 7}]}],
+        "repairAction": "steerlab-server jobs merge job-7 --accept-mixed-environment"}}}
+CLIENT_COMMAND = (f"steerlab runner merge job-7 --accept-mixed-environment "
+                  f"--runner {ENDPOINT}")
+
+
+def test_the_python_client_shows_what_would_be_accepted_and_sends_nothing(
+        monkeypatch, capsys):
+    code, shown, sent = _client(monkeypatch, capsys, HELD_RECORD, "merge", "job-7")
+    assert code == 11 and shown["state"] == "needsApproval"
+    assert shown["error"]["code"] == "mergeNeedsAcceptance"
+    assert shown["error"]["repairAction"] == CLIENT_COMMAND
+    assert shown["result"]["mergeHeld"] == HELD_RECORD["result"]["mergeHeld"]
+    for said in ("card: card A (shard 0), card B (shard 1)",
+                 "shard 0 ran baseline (7 records); shard 1 ran fear-a1 (7 records)",
+                 "a difference between shards is a difference between conditions"):
+        assert said in shown["message"], said
+    assert not [request for request in sent if request[0] == "POST"]
+
+
+def test_the_python_client_accepts_in_so_many_words(monkeypatch, capsys):
+    def accept(request):
+        assert json.loads(request.content) == {"acceptMixedEnvironment": True}
+        return httpx.Response(200, json={"ok": True, "jobId": "job-7",
+                                         "status": "merging", "accepted": ["card"]})
+
+    code, done, sent = _client(monkeypatch, capsys, HELD_RECORD, "merge", "job-7",
+                               "--accept-mixed-environment", accept=accept)
+    assert code == 0 and done["changed"] is True
+    assert done["result"]["accepted"] == ["card"]
+    assert done["result"]["response"]["status"] == "merging"
+    assert "card" in done["message"] and "merg" in done["message"]
+    assert done["nextAction"]["verb"] == (
+        f"steerlab runner status job-7 --runner {ENDPOINT}")
+    assert [request[:2] for request in sent if request[0] == "POST"] == [
+        ("POST", "/api/jobs/job-7/merge")]
+
+
+@pytest.mark.parametrize("flags", [(), ("--accept-mixed-environment",)])
+def test_the_python_client_sends_nothing_for_a_job_that_is_not_waiting(
+        monkeypatch, capsys, flags):
+    """So a runner whose engine predates the request is never asked, and its
+    "not found" never reads as "no such job"."""
+    record = {"id": "job-7", "kind": "study-submit-bundle", "status": "succeeded",
+              "result": {"runDirectory": "/runs/merged"}}
+    code, refused, sent = _client(monkeypatch, capsys, record, "merge", "job-7", *flags)
+    assert code == 65 and refused["error"]["code"] == "mergeNotHeld"
+    assert "is not waiting for an acceptance (it is succeeded)" in refused["message"]
+    assert not [request for request in sent if request[0] == "POST"]
+
+
+def test_the_python_clients_status_names_its_own_command(monkeypatch, capsys):
+    monkeypatch.setattr(runner_module.RunnerClient, "capabilities",
+                        lambda self: {"cluster": {"jobStatus": True}})
+    code, status, _ = _client(monkeypatch, capsys, HELD_RECORD, "status", "job-7")
+    assert code == 0
+    assert status["nextAction"]["verb"] == (
+        f"steerlab runner merge job-7 --runner {ENDPOINT}")
+    assert "merge is held for your acceptance" in status["message"]

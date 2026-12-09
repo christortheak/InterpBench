@@ -220,6 +220,13 @@ def _kept_record_count(run_dir: str, saved: dict, verb: str):
     return saved.get("completedRecords")
 
 
+class MergeAcceptRefused(Exception):
+    """A request to merge a fan-out's shards with their mixed environment
+    accepted, refused with a plain-language reason: the job is not a split
+    run, is not waiting for an acceptance, or has had one. Raised only by
+    ``JobManager.accept_mixed_merge``; the API maps it to HTTP 409."""
+
+
 class ResubmitRefused(Exception):
     """A manual resume request refused with a plain-language reason.
 
@@ -415,6 +422,38 @@ class DurableJobStore:
                 CREATE INDEX IF NOT EXISTS idx_job_logs_job_seq
                 ON job_logs(job_id, seq)
             """)
+            # A researcher's acceptance of a held merge, asked for by a
+            # process that is not the controller (`steerlab-server jobs
+            # merge`). The controller holds its jobs in memory and is the
+            # one writer of their rows, so such a process records the
+            # request here and the controller applies it on its next pass
+            # (`JobManager._apply_merge_acceptance_requests`).
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS merge_acceptance_requests (
+                    job_id TEXT PRIMARY KEY,
+                    requested_at REAL NOT NULL
+                )
+            """)
+
+    def request_merge_acceptance(self, job_id: str) -> bool:
+        """Record that the held merge of ``job_id`` is accepted, for the
+        controller to apply. False when one is already on record."""
+        with self._lock, self._connect() as conn:
+            return conn.execute(
+                "INSERT OR IGNORE INTO merge_acceptance_requests "
+                "(job_id, requested_at) VALUES (?, ?)",
+                (job_id, time.time())).rowcount == 1
+
+    def merge_acceptance_requests(self) -> list[str]:
+        with self._lock, self._connect() as conn:
+            return [row["job_id"] for row in conn.execute(
+                "SELECT job_id FROM merge_acceptance_requests "
+                "ORDER BY requested_at")]
+
+    def clear_merge_acceptance(self, job_id: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM merge_acceptance_requests WHERE job_id = ?",
+                         (job_id,))
 
     def insert(self, job: "Job") -> None:
         allocation = job_ownership.current_allocation()
@@ -3097,7 +3136,7 @@ class JobManager:
         every shard has succeeded, run the merge (completeness-refusing) and,
         for a run-first pipeline, submit the continuation job. Returns the
         number of parents whose state changed."""
-        changed = 0
+        changed = self._apply_merge_acceptance_requests()
         self._sweep_merge_staging_once()
         # "pending" parents are still ATTACHING their shard children (the
         # fan-out submit loop creates the parent first, finding 3) — deriving
@@ -3433,6 +3472,9 @@ class JobManager:
                     str(merge_cfg.get("experiment") or ""),
                     [str(d) for d in run_dirs],
                     root=str(merge_cfg.get("targetRoot") or ""),
+                    # Only a literal true, set by `accept_mixed_merge`.
+                    accept_mixed_environment=(
+                        merge_cfg.get("acceptMixedEnvironment") is True),
                     shard_job_ids=[child.id for child in children],
                     # The parent record's id, explicitly: the merge runs on
                     # the controller's monitor thread, where the env fallback
@@ -3467,6 +3509,26 @@ class JobManager:
             parent.log(f"sharded run complete → {merged}")
             self.store.update(parent)
             return True
+        except sharding.ShardEnvironmentHeld as exc:
+            # Not a fault: the shards ran under different environments and
+            # the merge waits for the researcher. The job stops with what it
+            # waits for ON THE RECORD (``result.mergeHeld``), which is what a
+            # client reads to offer the acceptance, and is not looked at
+            # again until one arrives (`accept_mixed_merge`).
+            parent.status = "failed"
+            parent.error = str(exc)
+            parent.finished_at = time.time()
+            result = dict(parent.result or {})
+            result["mergeHeld"] = {
+                "reason": "mixedShardEnvironment",
+                "differences": exc.differences,
+                "needsAcceptance": exc.needs_acceptance,
+                "shardConditions": exc.shard_conditions,
+                "repairAction": exc.repair_action}
+            parent.result = result
+            parent.log(str(exc))
+            self.store.update(parent)
+            return True
         except sharding.ShardMergeError as exc:
             parent.status = "failed"
             parent.error = str(exc)
@@ -3481,6 +3543,91 @@ class JobManager:
             parent.log(parent.error)
             self.store.update(parent)
             return True
+
+    def accept_mixed_merge(self, job_id: str) -> dict:
+        """The researcher accepts that a fan-out's shards ran under
+        different environments: its parent job, stopped by a held merge
+        (``result.mergeHeld``), goes back to ``merging`` with the acceptance
+        on its record, and the monitor merges the kept shards on its next
+        pass (``_reconcile_shard_parents``), recording what differed and the
+        acceptance in the run. Nothing is merged here.
+
+        Raises ``KeyError`` for an unknown job and :class:`MergeAcceptRefused`
+        for one that is not waiting for this."""
+        parent, held = self.held_merge(job_id)
+        rr = parent.requested_resources or {}
+        result = dict(parent.result or {})
+        merge_cfg = dict(rr.get("shardMerge") or {})
+        needs = [str(name) for name in held.get("needsAcceptance") or []]
+        merge_cfg["acceptMixedEnvironment"] = True
+        del result["mergeHeld"]
+        result["mergeAccepted"] = {
+            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "differences": needs}
+        parent.requested_resources = {**rr, "shardMerge": merge_cfg}
+        parent.result = result
+        parent.status = "merging"
+        parent.error = None
+        parent.finished_at = None
+        parent.log("the researcher accepted that the shards ran under different "
+                   f"environments ({', '.join(needs)}) — merging the kept shards")
+        self.store.update(parent)
+        return {"ok": True, "jobId": parent.id, "status": "merging",
+                "accepted": needs}
+
+    def _apply_merge_acceptance_requests(self) -> int:
+        """Apply the acceptances another process recorded in the store
+        (``DurableJobStore.request_merge_acceptance``) to the held merges
+        this controller knows. The store is read only while some parent's
+        merge is held. A request for a job whose merge is not held is
+        dropped, with a line in that job's log."""
+        if not any(isinstance((job.result or {}).get("mergeHeld"), dict)
+                   for job in self.list()):
+            return 0
+        applied = 0
+        for job_id in self.store.merge_acceptance_requests():
+            try:
+                self.accept_mixed_merge(job_id)
+                applied += 1
+            except KeyError:
+                pass
+            except MergeAcceptRefused as exc:
+                job = self.get(job_id)
+                if job is not None:
+                    job.log(f"a recorded acceptance was not applied: {exc}")
+            self.store.clear_merge_acceptance(job_id)
+        return applied
+
+    def held_merge(self, job_id: str) -> tuple["Job", dict]:
+        """The split run's job whose merge waits for an acceptance, and what
+        it waits on (``result.mergeHeld``). Changes nothing. Raises
+        ``KeyError`` for an unknown job and :class:`MergeAcceptRefused` for
+        one that is not waiting."""
+        parent = self.get(job_id)
+        if parent is None:
+            raise KeyError(job_id)
+        rr = parent.requested_resources or {}
+        result = dict(parent.result or {})
+        merge_cfg = dict(rr.get("shardMerge") or {})
+        if not rr.get("shardChildren"):
+            raise MergeAcceptRefused(
+                f"job {job_id} is not a run that was split into parts, so "
+                "there is no merge to accept; give the id of the split run's "
+                "own job")
+        held = result.get("mergeHeld")
+        if not isinstance(held, dict):
+            if result.get("runDirectory"):
+                raise MergeAcceptRefused(
+                    f"job {job_id} is already merged ({result['runDirectory']})")
+            if merge_cfg.get("acceptMixedEnvironment") is True:
+                raise MergeAcceptRefused(
+                    f"the mixed environment of job {job_id} has already been "
+                    f"accepted, and the job is {parent.status}")
+            raise MergeAcceptRefused(
+                f"job {job_id} is not waiting for an acceptance (it is "
+                f"{parent.status}"
+                + (f": {parent.error}" if parent.error else "") + ")")
+        return parent, held
 
     def _adopt_or_finish_prior_merge(self, parent: "Job", children: list["Job"],
                                      run_dirs: list[str],

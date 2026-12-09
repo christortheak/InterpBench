@@ -193,6 +193,19 @@ def _describe(manager, job, deadline: float | None = None) -> dict:
         notes.append(f"this job's run continues as job "
                      f"{result['resubmittedAs']}; ask for that job's status "
                      "to follow it")
+    held = result.get("mergeHeld")
+    if isinstance(held, dict):
+        # Every part finished and the merge waits for the researcher
+        # (``JobManager._merge_shard_parent``). The record's own account,
+        # whole, and the way on.
+        entry["mergeHeld"] = held
+        needs = ", ".join(str(name) for name in held.get("needsAcceptance") or [])
+        notes.append(
+            "every part finished, and the merge is held for your acceptance: "
+            "the parts did not all run under one environment"
+            + (f" ({needs})" if needs else "") + ". The parts are kept; "
+            "accepting the difference on this job merges them, with what "
+            "differed and the acceptance recorded in the run")
     if rr.get("shardChildren"):
         # A parent holds no scheduler job of its own; its parts do.
         notes.append("this run is split across shard jobs; each one's "

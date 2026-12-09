@@ -178,6 +178,11 @@ CENSUS: tuple[RouteRole, ...] = (
     _r("POST", "/api/jobs/{job_id}/resubmit", R,
        "Manual resume of a checkpointed job — runs sbatch on the job's own "
        "script. A scheduler operation over the runner's own job store."),
+    _r("POST", "/api/jobs/{job_id}/merge", R,
+       "Accepts that a split run's shards ran under different environments: "
+       "the controller then merges the kept shards and records the "
+       "difference and the acceptance in the run. Over the runner's own job "
+       "store and run directories."),
     _r("POST", "/api/jobs/reconcile", R,
        "Folds child records and runs the shard-merge pass over the runner's "
        "own job store and run directories."),

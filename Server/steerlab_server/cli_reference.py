@@ -37,7 +37,7 @@ REGIONS: dict = {
         "experiment complete-judgment", "experiment complete-sweep-judgment",
     ],
     "server-study": ["study submit"],
-    "server-jobs": ["jobs list", "jobs recovery", "jobs recover"],
+    "server-jobs": ["jobs list", "jobs merge", "jobs recovery", "jobs recover"],
     "server-model": ["model capabilities"],
     "server-vectors": ["vectors compare", "vectors mirror-poles"],
     "server-site": ["site qualify"],

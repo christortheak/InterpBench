@@ -621,36 +621,57 @@ def _prove_one_environment(name: str, stamps: list[dict],
             "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "differences": needs}}
 
-    def groups_said(groups: list[dict]) -> str:
-        return ", ".join(
-            f"{_shown(group['value'])} ("
-            + ("shard " if len(group["shards"]) == 1 else "shards ")
-            + ", ".join(str(shard) for shard in group["shards"]) + ")"
-            for group in groups)
-
-    what = "; ".join(f"{fact}: {groups_said(differs[fact])}" for fact in needs)
-    who = "; ".join(
-        f"shard {entry['shard']} ran " + ", ".join(
-            f"{ran['condition']} ({ran['records']} "
-            f"record{'' if ran['records'] == 1 else 's'})"
-            for ran in entry["conditions"])
-        for entry in shard_conditions)
-    repair = ("steerlab-server jobs merge "
-              f"{job_id or '<parent-job-id>'} --accept-mixed-environment")
+    job = job_id or "<job-id>"
+    repair = f"steerlab-server jobs merge {job} --accept-mixed-environment"
     raise ShardEnvironmentHeld(
         "shard merge held for the researcher's acceptance: the shards of "
-        f"'{name}' did not all run under one environment — {what}. Shards are "
-        "consecutive slices of the run, in condition order, so a difference "
-        f"between shards is a difference between conditions: {who}. Results "
-        "made under different software or hardware can differ in their "
-        "numbers, and here that difference would lie on the comparison "
-        "between those conditions. Each shard's own records are sound, and "
-        "the shard partials are kept. To merge them, with what differed and "
-        f"your acceptance recorded in the run and its methods: {repair}. To "
-        "avoid the difference, run the study again with every shard under one "
-        "environment.",
+        f"'{name}' did not all run under one environment — "
+        f"{held_account(differs, needs, shard_conditions)} Each shard's own "
+        "records are sound, and the shard partials are kept. To merge them, "
+        "with what differed and your acceptance recorded in the run and its "
+        "methods, accept the mixed environment on this run's job: in the "
+        "app, on the job under Server Jobs; on the Mac command line, "
+        f"steerlab-cli remote merge {job} --accept-mixed-environment; with "
+        f"the Python client, steerlab runner merge {job} "
+        f"--accept-mixed-environment --runner <url>; on the engine itself, "
+        f"{repair}. To avoid the difference, run the study again with every "
+        "shard under one environment.",
         differences=differs, needs_acceptance=needs,
         shard_conditions=shard_conditions, repair=repair)
+
+
+def held_account(differences, needs_acceptance, shard_conditions) -> str:
+    """What a held merge waits on, in sentences: what differs, which
+    conditions each shard ran, and why that matters. One wording for the
+    refusal, the engine's command, and the Python client; it reads a job
+    record's ``result.mergeHeld`` as well as the proof's own values, so no
+    shape of either can make it raise."""
+    def shards_said(shards) -> str:
+        shards = [shard for shard in shards if isinstance(shard, int)] if isinstance(
+            shards, list) else []
+        return (("shard " if len(shards) == 1 else "shards ")
+                + ", ".join(str(shard) for shard in shards))
+
+    differences = differences if isinstance(differences, dict) else {}
+    names = [name for name in needs_acceptance
+             if isinstance(name, str)] if isinstance(needs_acceptance, list) else []
+    what = "; ".join(
+        f"{name}: " + ", ".join(
+            f"{_shown(group.get('value'))} ({shards_said(group.get('shards'))})"
+            for group in differences.get(name) or [] if isinstance(group, dict))
+        for name in names)
+    who = "; ".join(
+        f"shard {entry.get('shard')} ran " + ", ".join(
+            f"{ran.get('condition')} ({ran.get('records')} "
+            f"record{'' if ran.get('records') == 1 else 's'})"
+            for ran in entry.get("conditions") or [] if isinstance(ran, dict))
+        for entry in (shard_conditions if isinstance(shard_conditions, list) else [])
+        if isinstance(entry, dict))
+    return (f"{what}. Shards are consecutive slices of the run, in condition "
+            "order, so a difference between shards is a difference between "
+            f"conditions: {who}. Results made under different software or "
+            "hardware can differ in their numbers, and here that difference "
+            "would lie on the comparison between those conditions.")
 
 
 def _merged_substrate(stamps: list[dict], payloads: list[bytes]) -> bytes | None:

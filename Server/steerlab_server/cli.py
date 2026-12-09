@@ -115,7 +115,7 @@ def _usage_text() -> str:
         "| serve [--port N] [--root DIR] [--host H] [--dev-open-loopback] "
         "[--service-role runner|workbench] "
         "| experiment <verb> <name> … | profile show|validate "
-        "| jobs list|recovery|recover|reconcile … | bundle run|evidence|inspect|import|create|submit … "
+        "| jobs list|merge|recovery|recover|reconcile … | bundle run|evidence|inspect|import|create|submit … "
         "| study submit <experiment> … "
         "| finetune execute <job-dir> [--record rec.json] | finetune plan|train <config.json> "
         "| finetune submit <finetune-request.json> [--plan-only] "
@@ -1542,11 +1542,66 @@ def _jobs(args: list[str]):
             return CLIResult(state="refused", exit_code=65, code="jobRecoveryRefused",
                              message=str(exc), repair_action="Use jobs recovery <job-id>; "
                              "establish controller exit before confirming recovery.")
+    if args[0] == "merge":
+        # Merge a split run's kept shards with their mixed environment
+        # accepted (`sharding._prove_one_environment`). Without the flag:
+        # what would be accepted, and nothing changes. With it, the
+        # acceptance is RECORDED in the job store: this process is not the
+        # controller, which holds its jobs in memory and is the one writer
+        # of their rows. The controller applies the acceptance and merges on
+        # its next pass, or when one next starts.
+        from .api.jobs import MergeAcceptRefused
+        from .cli_envelope import CLIResult
+        from .experiment import sharding
+        mgr = JobManager(sweep_orphans=False)
+        job_id = args[1] if len(args) > 1 and not args[1].startswith("--") else None
+        if job_id is None:
+            return CLIResult(state="blocked", exit_code=64, code="usage",
+                             message="jobs merge needs the split run's job id",
+                             repair_action="steerlab-server jobs merge <job-id>")
+        try:
+            _parent, held = mgr.held_merge(job_id)
+            if "--accept-mixed-environment" not in args:
+                repair = f"steerlab-server jobs merge {job_id} --accept-mixed-environment"
+                message = (
+                    f"the merge of job {job_id} is held for your acceptance: its "
+                    "shards did not all run under one environment — "
+                    + sharding.held_account(held.get("differences"),
+                                            held.get("needsAcceptance"),
+                                            held.get("shardConditions"))
+                    + " Nothing was changed. To merge the kept shards, with "
+                    f"what differed and your acceptance recorded: {repair}")
+                sys.stderr.write(message + "\n")
+                return CLIResult(state="needsApproval", exit_code=11,
+                                 code="mergeNeedsAcceptance", message=message,
+                                 repair_action=repair,
+                                 payload={"jobId": job_id, "mergeHeld": held})
+            needs = [str(name) for name in held.get("needsAcceptance") or []]
+            if not mgr.store.request_merge_acceptance(job_id):
+                raise MergeAcceptRefused(
+                    f"the mixed environment of job {job_id} has already been "
+                    "accepted; the controller merges its kept shards on its "
+                    "next pass")
+            answer = {"ok": True, "jobId": job_id, "status": "accepted",
+                      "accepted": needs}
+        except KeyError:
+            return CLIResult(state="notFound", exit_code=66, code="notFound",
+                             message=f"no job {job_id} in this engine's job store",
+                             repair_action="steerlab-server jobs list")
+        except MergeAcceptRefused as exc:
+            return CLIResult(state="refused", exit_code=65,
+                             code="mergeAcceptRefused", message=str(exc),
+                             repair_action="steerlab-server jobs list")
+        print(json.dumps(answer, sort_keys=True))
+        return CLIResult(
+            message=(f"accepted ({', '.join(answer['accepted'])}): the controller "
+                     f"merges the kept shards of job {job_id} on its next pass"),
+            changed=True, payload=answer)
     if args[0] == "reconcile" and len(args) >= 2:
         mgr = JobManager(sweep_orphans=False)
         print(json.dumps({"reconciled": mgr.reconcile(args[1])}, sort_keys=True))
         return 0
-    sys.stderr.write("usage: jobs list | jobs recovery <job-id> | jobs recover <job-id> --review-token <token> --confirm-owner-exited --reason <reason> | jobs reconcile <records-dir>\n")
+    sys.stderr.write("usage: jobs list | jobs merge <job-id> [--accept-mixed-environment] | jobs recovery <job-id> | jobs recover <job-id> --review-token <token> --confirm-owner-exited --reason <reason> | jobs reconcile <records-dir>\n")
     return 64
 
 

@@ -836,7 +836,7 @@ def test_the_client_table_is_separate_from_the_engines_twin_literal():
     do not belong to an authoring client."""
     engine = {spec.label for spec in cli_envelope.VERB_SPECS}
     client = {spec.label for spec in client_cli.CLIENT_VERB_SPECS}
-    assert len(cli_envelope.VERB_SPECS) == 24
+    assert len(cli_envelope.VERB_SPECS) == 25
     assert {"jobs recovery", "jobs recover"} <= engine
     assert not {"jobs recovery", "jobs recover"} & client
     assert "battery run" in engine and "battery run" not in client

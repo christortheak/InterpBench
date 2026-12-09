@@ -157,6 +157,7 @@ _ADAPTER_ROUTES = (
     ("GET", "/api/jobs/{job_id}/status"),
     ("GET", "/api/jobs/{job_id}/log-tail"),
     ("POST", "/api/jobs/{job_id}/cancel"),
+    ("POST", "/api/jobs/{job_id}/merge"),
     ("GET", "/api/bundles/download"),
     # The site's lens library (public issues #13 and #14): what `lens-push`
     # and `lens-status` call. A runner is where a lens sent once is kept, so
