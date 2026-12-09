@@ -180,8 +180,8 @@ def variant_injections(variant: ModelVariant, *,
             # A steering layer the vector does not have refuses too. It used
             # to be moved to the last layer, and the run then reported as
             # steered at a layer nobody declared (see steering_layers).
-            center = steering_layers.center(
-                variant.name, inj.get("concept"), inj["layer"], vectors.layer_count)
+            center = steering_layers.injection_center(
+                variant.name, inj, vectors.layer_count)
             layer_range = range(max(0, center - half),
                                 min(vectors.layer_count - 1, center + half) + 1)
         # Ablation-direction centering — declared per injection, never silent.

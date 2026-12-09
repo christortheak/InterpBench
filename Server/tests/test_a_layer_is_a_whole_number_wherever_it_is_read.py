@@ -14,7 +14,8 @@ for ``-0.5``:
 * a Playground steering cell sent as ``true``.
 
 An agent's injection that names no layer at all is named where the agent's
-file is checked and refused by ``confirm``.
+file is checked, refused by ``confirm``, and refused when it is run, where it
+used to end the run with a ``KeyError``.
 
 The whole-number spellings each place already read (``7``, ``7.0``, ``"7"``
 where a string was read) are the same layer as before.
@@ -29,7 +30,7 @@ from steerlab_server.api import dto
 from steerlab_server.experiment import (agent_identity, confirmation,
                                         experiment_store as store, layer_resolution,
                                         lifecycle_gates, model_variant,
-                                        promote as promote_mod,
+                                        promote as promote_mod, steering_layers,
                                         tasks)
 from steerlab_server.experiment.manifest import Manifest
 from steerlab_server.experiment.manifest_errors import ExperimentStoreError
@@ -592,6 +593,37 @@ def test_the_playground_route_answers_422(tmp_path, monkeypatch):
 
 
 # -- an injection that names no layer ---------------------------------------------------------
+
+def _steering_without_a_layer(vector, **more):
+    return model_variant.ModelVariant(
+        name="fear-steer", base_model_id="test/model",
+        injections=[{"concept": "fear", "vectorArtifactID": vector, "alpha": 2.0,
+                     **more}],
+        band_width=1, alpha_in_norm_units=False)
+
+
+def test_a_steering_injection_that_names_no_layer_refuses_when_it_is_run(tmp_path):
+    """It used to end the run with ``KeyError: 'layer'``, wherever nothing had
+    checked the agent's file first (a Playground turn)."""
+    vector = agents._save_vector(tmp_path, 4)
+    with pytest.raises(steering_layers.Refusal) as refused:
+        model_variant.variant_injections(
+            _steering_without_a_layer(vector), root=str(tmp_path))
+    assert str(refused.value) == (
+        "variant 'fear-steer': its injection of 'fear' names no layer; set the "
+        "injection's layer to a whole number, one of the vector's layers; in a "
+        "frozen study, save the corrected agent as a new agent, duplicate the "
+        "study, attach the new agent to the copy, then validate and freeze it")
+
+
+def test_an_ablation_that_names_no_layer_still_runs_on_its_listed_layers(tmp_path):
+    """Its ``layer`` is not where it acts, and was never read."""
+    vector = agents._save_vector(tmp_path, 4)
+    cells = model_variant.variant_injections(
+        _steering_without_a_layer(vector, mode="ablate", layers=[1, 2]),
+        root=str(tmp_path))
+    assert sorted(cell.layer for cell in cells) == [1, 2]
+
 
 def test_an_agents_file_is_told_it_names_no_layer(tmp_path):
     vector = agents._save_vector(tmp_path, 4)

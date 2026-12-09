@@ -281,9 +281,10 @@ migration that rewrites frozen bytes.
     refused (422). It used to steer layer 1 or 0. A fraction there was
     already refused.
   - An agent's steering injection that names no layer at all is named where
-    the agent's file is checked (verify, submission, run start). Running
-    such an agent where nothing checked its file, as in a Playground turn,
-    still ends in an error that is not a refusal.
+    the agent's file is checked (verify, submission, run start), and is
+    refused when it is run. Running such an agent where nothing had checked
+    its file, as in a Playground turn, used to end in an error that was not
+    a refusal. An ablating injection needs no layer and is unchanged.
   - A custom SAE condition's layer needed no change: its declaration
     already refused anything but a whole number.
   - Not changed: layers the engine reads from files it wrote itself (a

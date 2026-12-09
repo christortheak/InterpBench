@@ -93,9 +93,8 @@ def not_whole_problem(concept, value) -> str:
 
 def no_layer_problem(concept) -> str:
     """What is wrong with a steering injection that has no ``layer`` at all.
-    Said where an agent's file is checked and where ``confirm`` copies its
-    layer. The run itself (``model_variant.variant_injections``) still ends
-    on such an injection with a ``KeyError``."""
+    Said where an agent's file is checked, where ``confirm`` copies its
+    layer, and where the injection is run (:func:`injection_center`)."""
     return f"its injection of '{concept}' names no layer"
 
 
@@ -154,6 +153,19 @@ def center(variant: str, concept, layer, layer_count: int) -> int:
     if found:
         raise Refusal(f"variant '{variant}': {found}; {REPAIR}")
     return declared
+
+
+def injection_center(variant: str, injection: dict, layer_count: int) -> int:
+    """:func:`center` for a stored injection, which may name no layer at all.
+    That is refused in the same words; it used to end the run with a
+    ``KeyError``. An injection that names a layer is :func:`center`'s, with
+    the same arguments as before."""
+    if "layer" not in injection:
+        raise Refusal(f"variant '{variant}': "
+                      f"{no_layer_problem(injection.get('concept'))}; "
+                      f"{NOT_WHOLE_REPAIR}")
+    return center(variant, injection.get("concept"), injection["layer"],
+                  layer_count)
 
 
 #: The same, for a condition's own slot: there is no agent to save anew.
