@@ -190,8 +190,8 @@ migration that rewrites frozen bytes.
   validation battery recorded an error for it. Both batteries now look in
   the workspace the same way. A path that names a file is still read where
   it is. A frozen study with such a path is refused when it is verified, as
-  before, and the file found in the workspace is not compared with the
-  pinned hash, on the measured path or the batteries'.
+  before. For a draft, the file found in the workspace is not compared
+  with the pinned hash, on the measured path or the batteries'.
 - **The Mac's "declare an arm" repairs name the α unit.**
   `steerlab-cli experiment declare-condition … --slots` requires
   `--alpha-units norm|raw`, and the commands SteerLab printed for it left

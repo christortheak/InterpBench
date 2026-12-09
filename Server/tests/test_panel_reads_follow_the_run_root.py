@@ -123,6 +123,7 @@ def test_a_warm_panel_study_whose_seats_are_all_greedy_stamps_manifest_seeds(
     _study(target, temperature=0.7)
     config, records = _run(target, monkeypatch)
     assert config["seedPolicy"] == sampling.MANIFEST_SEEDS
+    assert len(records) == 2
     assert all(r["temperature"] == 0.0 and r["seed"] is None for r in records)
 
 
