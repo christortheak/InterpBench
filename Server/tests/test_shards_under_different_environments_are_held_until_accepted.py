@@ -225,6 +225,9 @@ def test_shards_that_ran_different_things_are_refused_whatever_is_accepted(
             sharding.merge_shard_runs(name, shards, root=root,
                                       accept_mixed_environment=accept)
         assert not isinstance(refused.value, sharding.ShardEnvironmentHeld)
+        # Said as what it is, and not as files that happen to differ.
+        assert "did not run the same thing, which no acceptance changes" in str(
+            refused.value)
 
 
 def test_what_ran_is_judged_before_where_it_ran(tmp_path, monkeypatch):
