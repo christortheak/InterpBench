@@ -36,6 +36,12 @@ def validate(name: str, root: str | None = None, dtype: str = "auto",
     manifest = manifest_module.Manifest.load(name, root)
     manifest = _autopin_capability_battery(name, manifest, root, log or print)
     study_admission.verify_or_warn(manifest, root)
+    # A read layer that is not a whole number is refused here, before the
+    # model loads. On a draft it used to be a verify warning and a read at
+    # the layer `int()` made of it.
+    refusal = layer_resolution.read_layer_refusal(manifest)
+    if refusal is not None:
+        raise refusal
     with model_resources.acquire_model(manifest, dtype, device, model_provider) as model:
         manifest = model_resources.pin_model_revision(name, manifest, model, root, log or print)
         return _validate_impl(name, manifest, model, root, log or print)

@@ -591,10 +591,12 @@ def _injection_problems(artifact: dict, root: str | None) -> list[str]:
         # A steering layer that is not a whole number: the run refuses it
         # (`steering_layers.center`), and it needs no vector file to see. It
         # used to be skipped here, or judged as the whole number below it.
-        if (str(inj.get("mode") or "add") != "ablate" and "layer" in inj
-                and steering_layers.whole_layer(inj["layer"]) is None):
-            problems.append(steering_layers.not_whole_problem(
-                str(inj.get("concept") or inj["vectorArtifactID"]), inj["layer"]))
+        if (str(inj.get("mode") or "add") != "ablate"
+                and steering_layers.whole_layer(inj.get("layer")) is None):
+            named = str(inj.get("concept") or inj["vectorArtifactID"])
+            problems.append(
+                steering_layers.not_whole_problem(named, inj["layer"])
+                if "layer" in inj else steering_layers.no_layer_problem(named))
             continue
         sidecar_path = paths.resolve_artifact(str(inj["vectorArtifactID"]), root) + ".json"
         try:
@@ -617,7 +619,7 @@ def _injection_problems(artifact: dict, root: str | None) -> list[str]:
                 problems.append(str(exc).split(": ", 1)[-1])
             continue
         if layer is None:
-            continue  # no layer stated (said above when one is misstated)
+            continue  # unreachable for a steering injection: said above
         # The run's own rule and sentence (`variant_injections` refuses with
         # it), said here first so it is met before any queue.
         outside = steering_layers.problem(concept, layer, count)

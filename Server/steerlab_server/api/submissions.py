@@ -917,10 +917,17 @@ def _refuse_settings(manifest: Manifest | None, verb: str,
     (``_bundle_json_members``), never this engine's root; when that helper
     extracts nothing (the bundle cannot be read, or breaks a limit), run
     start's ``settings_refusal`` judges the unpacked bundle."""
-    if manifest is None or not _runs_the_study(verb, stages):
+    if manifest is None:
         return
-    from ..experiment import study_admission
-    refusal = study_admission.settings_refusal(manifest, root)
+    refusal = None
+    if _runs_the_study(verb, stages):
+        from ..experiment import study_admission
+        refusal = study_admission.settings_refusal(manifest, root)
+    if refusal is None and (verb == "validate" or (
+            verb == "pipeline" and bool(stages) and "validate" in stages)):
+        # The layer `validate` reads at, when it is not a whole number.
+        from ..experiment import layer_resolution
+        refusal = layer_resolution.read_layer_refusal(manifest)
     if refusal is None:
         return
     raise SubmissionRefusal(

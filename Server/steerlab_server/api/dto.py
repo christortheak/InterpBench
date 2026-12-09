@@ -9,7 +9,7 @@ exists, so the web UI can be pointed here with minimal change.
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class LoadRequest(BaseModel):
@@ -49,6 +49,15 @@ class InjectionDTO(BaseModel):
     vector: list[float] | None = None
     vectorPath: str | None = None      # run directory holding <name>.safetensors
     name: str | None = None            # artifact base name within vectorPath
+
+    @field_validator("layer", mode="before")
+    @classmethod
+    def _a_boolean_is_no_layer(cls, value):
+        # pydantic reads JSON `true` as the integer 1. A fraction is refused
+        # by the field's own type; this is the one spelling it let through.
+        if isinstance(value, bool):
+            raise ValueError("layer must be a whole number, not a Boolean")
+        return value
 
 
 class GenerateRequest(BaseModel):

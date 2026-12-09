@@ -1510,11 +1510,20 @@ def build_router(state: ServiceState) -> APIRouter:
         concept = str(body.get("concept") or "").strip()
         if not concept:
             raise HTTPException(status_code=400, detail="concept is required")
+        from ..experiment import steering_layers
+
+        def _cell(raw) -> tuple[int, float]:
+            # A layer is a whole number: `int()` read 1.75 and `true` as 1.
+            layer = steering_layers.whole_layer(raw["layer"])
+            if layer is None:
+                raise ValueError("the layer is not a whole number")
+            return layer, float(raw["alpha"])
+
         cell = None
         raw_cell = body.get("cell")
         if raw_cell is not None:
             try:
-                cell = (int(raw_cell["layer"]), float(raw_cell["alpha"]))
+                cell = _cell(raw_cell)
             except (TypeError, KeyError, ValueError):
                 raise HTTPException(
                     status_code=400,
@@ -1534,8 +1543,7 @@ def build_router(state: ServiceState) -> APIRouter:
             pinned_cell = raw_pins.get("winningCell")
             if pinned_cell is not None:
                 try:
-                    pinned_cell = (int(pinned_cell["layer"]),
-                                   float(pinned_cell["alpha"]))
+                    pinned_cell = _cell(pinned_cell)
                 except (TypeError, KeyError, ValueError):
                     raise HTTPException(
                         status_code=400,

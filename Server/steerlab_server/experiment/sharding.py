@@ -413,6 +413,9 @@ class _ProvenShards:
     #: What the shards stated about how they ran
     #: (``run_artifacts.ShardStatements``), for the merged run's stamp.
     statements: object = None
+    #: The answer parser the shards' reports name, or None
+    #: (:func:`_prove_one_parser_stamp`).
+    parser_stamp: dict | None = None
 
     @property
     def shard_runs(self) -> list[str]:
@@ -710,6 +713,72 @@ def _prove_one_seed_rule(name: str, manifest, stamps: list[dict],
                 "engine release; do not merge these partials)"))
 
 
+def _one_stated(name: str, stamps: list[dict], where: str, what: str,
+                values: list) -> object:
+    """The value every shard that states it states, or a refusal naming the
+    shards on each side. ``values`` holds ``_UNSTATED`` for a shard that does
+    not state it; ``where`` names the file and key it was read from. None
+    when no shard states it."""
+    def show(value) -> str:
+        return value if isinstance(value, str) else json.dumps(
+            value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+    stated: dict[str, list[int]] = {}
+    chosen: dict[str, object] = {}
+    for stamp, value in zip(stamps, values):
+        if value is _UNSTATED:
+            continue
+        key = json.dumps(value, sort_keys=True)
+        stated.setdefault(key, []).append(int(stamp["shardIndex"]))
+        chosen[key] = value
+    if len(stated) > 1:
+        found = ", but ".join(
+            f"shard(s) {', '.join(str(i) for i in shards)} recorded "
+            f"{show(chosen[key])}"
+            for key, shards in sorted(stated.items(), key=lambda kv: kv[1]))
+        raise ShardMergeRefusal(
+            f"shard merge refused: the shards of '{name}' do not state one "
+            f"{what}: {found} ({where}). A merged run states "
+            "one, and merging would describe as one run what ran as two; "
+            "the shard partials are untouched",
+            gate=MANIFEST_EPOCH,
+            repair=(f"steerlab-server study submit {name} --verb run "
+                    f"--executor slurm --parallel {len(stamps)}  (a fresh "
+                    f"fan-out whose shards all run under one {what}; do "
+                    "not merge these partials)"))
+    return next(iter(chosen.values()), None)
+
+
+def _prove_one_parser_stamp(name: str, stamps: list[dict]) -> dict | None:
+    """The answer parser the shards' own ``report.json`` files say they
+    parsed with (``numericParser``: name, kind, registry file, registry
+    hash), or None. Refuses a shard set that states two.
+
+    A declared parser reads each answer while it is generated, and the
+    merge carries those records as they are: it parses nothing. It used to
+    resolve the registry again, as the workspace held it at the merge, only
+    to write this stamp, so a registry edited after the shards finished put
+    the hash of a file no answer was parsed with on the merged run, and a
+    registry removed by then stopped the merge. Nothing here reads the
+    workspace. Carried only when every shard states it, as the other stamps
+    are (:func:`_prove_one_execution_stamp`)."""
+    stated: list = []
+    for stamp in stamps:
+        try:
+            with open(os.path.join(stamp["_dir"], "report.json"),
+                      encoding="utf-8") as handle:
+                report = json.load(handle)
+        except (OSError, ValueError):
+            report = None
+        block = report.get("numericParser") if isinstance(report, dict) else None
+        stated.append(block if isinstance(block, dict) and block else _UNSTATED)
+    agreed = _one_stated(name, stamps, "report.json numericParser",
+                         "answer parser", stated)
+    if agreed is None or any(value is _UNSTATED for value in stated):
+        return None
+    return dict(agreed)
+
+
 def _prove_one_execution_stamp(name: str, manifest, stamps: list[dict],
                                shard_records: list[list[dict]]):
     """What the shards stated, in their own ``config.json``, about how they
@@ -752,40 +821,9 @@ def _prove_one_execution_stamp(name: str, manifest, stamps: list[dict],
         except (OSError, ValueError):
             config = None
         configs.append(config if isinstance(config, dict) else {})
-    indices = [int(stamp["shardIndex"]) for stamp in stamps]
-
-    def show(value) -> str:
-        return value if isinstance(value, str) else json.dumps(
-            value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
     def one(field: str, what: str, values: list) -> object:
-        """The value every shard that states ``field`` states, or a refusal
-        naming the shards on each side. ``values`` holds ``_UNSTATED`` for
-        a shard that does not state it."""
-        stated: dict[str, list[int]] = {}
-        chosen: dict[str, object] = {}
-        for index, value in zip(indices, values):
-            if value is _UNSTATED:
-                continue
-            key = json.dumps(value, sort_keys=True)
-            stated.setdefault(key, []).append(index)
-            chosen[key] = value
-        if len(stated) > 1:
-            found = ", but ".join(
-                f"shard(s) {', '.join(str(i) for i in shards)} recorded "
-                f"{show(chosen[key])}"
-                for key, shards in sorted(stated.items(), key=lambda kv: kv[1]))
-            raise ShardMergeRefusal(
-                f"shard merge refused: the shards of '{name}' do not state one "
-                f"{what}: {found} (config.json {field}). A merged run states "
-                "one, and merging would describe as one run what ran as two; "
-                "the shard partials are untouched",
-                gate=MANIFEST_EPOCH,
-                repair=(f"steerlab-server study submit {name} --verb run "
-                        f"--executor slurm --parallel {len(stamps)}  (a fresh "
-                        f"fan-out whose shards all run under one {what}; do "
-                        "not merge these partials)"))
-        return next(iter(chosen.values()), None)
+        return _one_stated(name, stamps, f"config.json {field}", what, values)
 
     def text(config: dict, key: str):
         value = config.get(key)
@@ -1142,6 +1180,7 @@ def _prove_shards(name: str, shard_dirs: list[str], *, root: str) -> _ProvenShar
     _prove_one_prompt_reading(name, stamps)
     _prove_one_readout_reading(name, manifest, stamps)
     statements = _prove_one_execution_stamp(name, manifest, stamps, shard_records)
+    parser_stamp = _prove_one_parser_stamp(name, stamps)
 
     merged_records = [record for records in shard_records
                       for record in records]
@@ -1176,7 +1215,7 @@ def _prove_shards(name: str, shard_dirs: list[str], *, root: str) -> _ProvenShar
         stamps=stamps, count=count, experiment_hash=experiment_hash,
         shard_blobs=shard_blobs, merged_records=merged_records,
         battery_blobs=battery_blobs, battery_records=battery_records,
-        manifest=manifest, statements=statements)
+        manifest=manifest, statements=statements, parser_stamp=parser_stamp)
 
 
 def _assemble(name: str, proven: _ProvenShards, into: str, *, root: str,
@@ -1243,6 +1282,17 @@ def _assemble(name: str, proven: _ProvenShards, into: str, *, root: str,
                              sharded_block=proven.sharded_block(shard_job_ids))
 
 
+class _StatedParser:
+    """The parser stamp a finished run recorded, in the shape
+    ``run_reporting.write_report`` stamps one from. It can parse nothing."""
+
+    def __init__(self, stamp: dict):
+        self._stamp = dict(stamp)
+
+    def provenance(self) -> dict:
+        return dict(self._stamp)
+
+
 def _write_derived_artifacts(name: str, proven: _ProvenShards, into: str, *,
                              root: str, sharded_block: dict) -> None:
     """Everything a merged run derives from its records — metrics, summaries,
@@ -1253,11 +1303,10 @@ def _write_derived_artifacts(name: str, proven: _ProvenShards, into: str, *,
     from . import reasoning_style, run_reporting
 
     style = reasoning_style.load_pinned(proven.manifest, root)
-    numeric_parser = None
-    if proven.manifest.numeric_parser:
-        from . import parser_registry
-        numeric_parser = parser_registry.resolve(proven.manifest.numeric_parser,
-                                                 root)
+    # The parser the shards parsed with, as their own reports name it. The
+    # merge parses nothing and reads no registry (`_prove_one_parser_stamp`).
+    numeric_parser = (_StatedParser(proven.parser_stamp)
+                      if proven.parser_stamp is not None else None)
     battery_summary = (
         _battery_summary(proven.battery_records) if proven.battery_records
         else None)

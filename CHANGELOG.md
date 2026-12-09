@@ -207,11 +207,20 @@ migration that rewrites frozen bytes.
   - The stamps are carried as the shards wrote them. Shards written by
     0.9.25 or earlier could stamp a panel's seed policy from the wrong
     folder (above), and a merge of them repeats that stamp.
+  - The merged run's `report.json` names the answer parser its shards
+    parsed with. A study that declares a `numericParser` has each answer
+    parsed while it is generated, and the merge parses nothing; it read the
+    parser registry again, as the workspace held it when the merge ran, only
+    to stamp `numericParser` (name, kind, registry file, registry hash). A
+    registry edited after the shards finished put the hash of a file no
+    answer was parsed with on the merged run, and a registry removed by then
+    stopped the merge. The merge now carries the stamp from the shards' own
+    `report.json` files and reads no registry. Shards that state two
+    different stamps are not merged, and a stamp the shards do not all state
+    is left out. No record, parse, or number in a merged run changes.
   - Not changed: `appVersion`, `platform`, and `pythonEnvironment` in a
     merged run still describe the process that merged it, and a run merged
-    by an earlier release keeps the stamp it has. The merged run's
-    `report.json` is still rebuilt with the answer-parser registry as the
-    workspace holds it when the merge runs.
+    by an earlier release keeps the stamp it has.
 - **A steering layer that is not a whole number is refused.** The Python
   engine read a layer with `int()`, so `-0.5` was layer 0, and `1.75` and
   JSON `true` were layer 1. Its authoring route answered 200 and stored the
@@ -231,13 +240,42 @@ migration that rewrites frozen bytes.
     it acts (declaring one is still refused), and a condition the study does
     not run (one carried beside agent arms, or kept inert by the study's
     declared type).
-  - Not changed: other readers of a layer still use `int()`. Among them are
-    a cell given by hand to `promote`, the layer `experiment confirm` copies
-    from an agent, a sweep grid's layers, a declared `validationLayer`, a
-    custom SAE condition's layer, and the layer `validate` reads from a
-    hand-written draft; so do other whole-number settings such as a
-    condition's `bandWidth`. The Mac cannot decode a file with such a layer
-    and is unchanged.
+  - A cell given by hand to `promote` over HTTP is refused (400) and mints
+    no agent; `{"layer": 1.75}` used to mint one at layer 1. A pinned
+    winning cell is held to the same rule: a pin of layer 3.75 used to be
+    read as 3 and agree with a sweep that selected layer 3. The command
+    line's `--cell` already refused both.
+  - `experiment confirm` refuses an agent whose injection is at such a
+    layer, or names no layer, and writes nothing. It used to write every
+    generated condition at the layer with its fraction dropped.
+  - A sweep grid's absolute layers sent to the authoring route are refused
+    and nothing is written; `[13, 18.5]` used to store the depths of layers
+    13 and 18. The command line's `--layers` already refused such a value.
+  - `validate` refuses, at submission and before the model loads, a layer
+    it would read at that is not a whole number: a declared
+    `validationLayer`, an entry of `validationLayers`, or, when no
+    validation layer or fraction is declared, the first slot that names the
+    concept. On a draft such a layer was a `verify` warning and the read
+    went ahead at the layer with its fraction dropped. A slot `validate`
+    does not read (because a validation layer or fraction is declared) is
+    not its refusal. The logit-lens report `extract` writes asks the same
+    reader, and records that it skipped instead of reporting such a layer.
+  - A Playground steering cell whose layer is JSON `true` or `false` is
+    refused (422). It used to steer layer 1 or 0. A fraction there was
+    already refused.
+  - An agent's steering injection that names no layer at all is named where
+    the agent's file is checked (verify, submission, run start). Running
+    such an agent where nothing checked its file, as in a Playground turn,
+    still ends in an error that is not a refusal.
+  - A custom SAE condition's layer needed no change: its declaration
+    already refused anything but a whole number.
+  - Not changed: layers the engine reads from files it wrote itself (a
+    sweep's recommendation, a promotion record), a J-lens readout's layer
+    lists, and other whole-number settings such as a condition's
+    `bandWidth` are still read with `int()`. A whole-number
+    `validationLayer` below 0 is still read as layer 0 on a draft, with a
+    `verify` warning. The Mac cannot decode a file with such a layer and is
+    unchanged.
 - **A condition is checked against the draft that is saved.** On the Python
   engine, declaring a condition checked its slot's layer against one reading
   of the draft and wrote into a second. Another writer changing the draft in

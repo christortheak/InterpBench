@@ -23,7 +23,7 @@ import os
 from datetime import datetime, timezone
 
 from . import command_vocabulary as vocabulary
-from . import lifecycle_gates, model_variant, paths
+from . import lifecycle_gates, model_variant, paths, steering_layers
 from .experiment_store import load_raw, save_raw
 
 
@@ -179,6 +179,21 @@ def attach_perturbations(name: str, agent: str, deltas=(0.2,),
                     + f" ; then steerlab-server experiment confirm {name} "
                       f"--agent {agent_name}"))
 
+    # A layer is a whole number (`steering_layers.whole_layer`). `int()` read
+    # an agent's layer 1.75 as 1 and wrote every generated condition there.
+    layer = steering_layers.whole_layer(injection.get("layer"))
+    if layer is None:
+        raise ConfirmationError(
+            f"agent '{agent_name}': " + (
+                steering_layers.not_whole_problem(concept, injection["layer"])
+                if "layer" in injection
+                else steering_layers.no_layer_problem(concept)),
+            gate=lifecycle_gates.CONFIRMATION_AGENT_SHAPE,
+            repair=("set the injection's layer to a whole number, one of the "
+                    "vector's layers, save the corrected agent as a new agent, "
+                    f"then: steerlab-server experiment confirm {name} --agent "
+                    "<the new agent>"))
+
     base = paths.project_root() if root is None else root
     rel_path = os.path.relpath(path, base) if os.path.isabs(path) else path
     policy = {
@@ -192,7 +207,7 @@ def attach_perturbations(name: str, agent: str, deltas=(0.2,),
             "promoted": isinstance(artifact.get("promotion"), dict),
         },
         "concept": concept,
-        "cell": {"layer": int(injection["layer"]),
+        "cell": {"layer": layer,
                  "alpha": float(injection["alpha"])},
         "alphaDeltas": normalized,
         "includeMatchedNormControl": bool(include_control),

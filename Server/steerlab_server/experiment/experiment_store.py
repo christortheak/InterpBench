@@ -1562,7 +1562,21 @@ def set_sweep_grid(name: str, *, layer_fractions=None, layers=None,
     fractions = list(layer_fractions) if layer_fractions is not None \
         else list(spec["layerFractions"])
     if layers is not None:
-        absolute = [int(layer) for layer in layers]
+        # A layer is a whole number (`steering_layers.whole_layer`): `int()`
+        # read 18.5 as 18 and `true` as 1, and stored that layer's depth.
+        from . import steering_layers
+        declared = list(layers)
+        absolute = [steering_layers.whole_layer(layer) for layer in declared]
+        if None in absolute:
+            raise ExperimentStoreError(
+                "the layer axis names layer "
+                + steering_layers.written(declared[absolute.index(None)])
+                + ", which is not a whole number",
+                gate=lifecycle_gates.SWEEP_GRID_RULE,
+                repair=vocabulary.authoring(
+                    f"experiment set-sweep-grid {name} --layers <L>,…")
+                + "  (each a whole number, one of the model's layers "
+                  "counting from 0)")
         if known.conflict:
             raise ExperimentStoreError(
                 conflicting_depth_message(model_id, known.conflict),

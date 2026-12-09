@@ -1,0 +1,411 @@
+"""The other places this engine read a layer with ``int()``.
+
+``test_a_layer_is_a_whole_number`` covers a condition's slot and a saved
+agent's injection. These read one from a request or a document too, and
+``int()`` gave them layer 1 for ``1.75`` and for JSON ``true``, and layer 0
+for ``-0.5``:
+
+* a cell given by hand to ``promote`` over HTTP, and a pinned winning cell;
+* the layer ``experiment confirm`` copies from an agent's injection;
+* a sweep grid's absolute layers;
+* the layer ``validate`` reads at: a declared ``validationLayer`` (or an
+  entry of ``validationLayers``), and, when none is declared, the first slot
+  that names the concept;
+* a Playground steering cell sent as ``true``.
+
+An agent's injection that names no layer at all is named where the agent's
+file is checked and refused by ``confirm``.
+
+The whole-number spellings each place already read (``7``, ``7.0``, ``"7"``
+where a string was read) are the same layer as before.
+"""
+import os
+from contextlib import contextmanager
+from types import SimpleNamespace
+
+import pytest
+
+from steerlab_server.api import dto
+from steerlab_server.experiment import (agent_identity, confirmation,
+                                        experiment_store as store, layer_resolution,
+                                        lifecycle_gates, model_variant,
+                                        promote as promote_mod,
+                                        tasks)
+from steerlab_server.experiment.manifest import Manifest
+from steerlab_server.experiment.manifest_errors import ExperimentStoreError
+
+import test_condition_slot_layers as slots
+import test_confirmation as confirms
+import test_steering_layer_refusal as agents
+import test_sweep_grid as grids
+import test_sweep_promote as sweeps
+
+NOT_WHOLE = [(1.75, "1.75"), (-0.5, "-0.5"), (True, "true")]
+
+
+def _router_client(monkeypatch, root):
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from steerlab_server.api.routes import ServiceState, build_router
+    monkeypatch.setenv("STEERLAB_ROOT", root)
+    app = FastAPI()
+    app.include_router(build_router(ServiceState()))
+    return TestClient(app)
+
+
+def _agents(root):
+    return sorted(v["name"] for v in model_variant.list_variants(root))
+
+
+# -- promote: a cell given by hand ------------------------------------------------------
+
+@pytest.mark.parametrize("layer, _", NOT_WHOLE)
+def test_a_hand_given_cell_at_no_whole_layer_mints_no_agent(
+        tmp_path, monkeypatch, layer, _):
+    """``{"layer": 1.75}`` used to answer 200 with an agent at layer 1."""
+    root = str(tmp_path)
+    sweeps._promotable(root, name="rt")
+    client = _router_client(monkeypatch, root)
+    before = _agents(root)
+    refused = client.post("/api/experiment/rt/promote", json={
+        "concept": "fear", "cell": {"layer": layer, "alpha": 0.2},
+        "overrideReason": "the adjacent layer"})
+    assert refused.status_code == 400, refused.text
+    assert refused.json()["detail"] == (
+        'cell must be {"layer": int, "alpha": number}')
+    assert _agents(root) == before
+
+
+@pytest.mark.parametrize("layer", [5, 5.0, "5"])
+def test_a_hand_given_cell_in_an_older_whole_spelling_is_that_layer(
+        tmp_path, monkeypatch, layer):
+    root = str(tmp_path)
+    sweeps._promotable(root, name="rt")
+    client = _router_client(monkeypatch, root)
+    minted = client.post("/api/experiment/rt/promote", json={
+        "concept": "fear", "cell": {"layer": layer, "alpha": 0.2},
+        "overrideReason": "the adjacent layer"})
+    assert minted.status_code == 200, minted.text
+    variant = minted.json()["variant"]
+    assert variant["promotion"]["winningCell"] == {"layer": 5, "alpha": 0.2}
+    assert type(variant["injections"][0]["layer"]) is int
+    assert variant["injections"][0]["layer"] == 5
+
+
+def test_a_pinned_cell_at_no_whole_layer_does_not_agree_with_the_sweeps(
+        tmp_path, monkeypatch):
+    """A pin of layer 3.75 used to be read as 3, agree with the sweep's
+    layer 3, and mint."""
+    root = str(tmp_path)
+    sweeps._experiment_with_concept(root, "rtp")
+    stimulus_hash = Manifest.load("rtp", root).concepts[0].stimulus_set_hash
+    sweeps._vector_artifact(root, stimulus_hash=stimulus_hash)
+    named = sweeps._sweep_evidence_run(root, "rtp", sweeps._pinned_entry())
+    client = _router_client(monkeypatch, root)
+    before = _agents(root)
+    refused = client.post("/api/experiment/rtp/promote", json={
+        "concept": "fear",
+        "pins": {"sweepRun": named, "winningCell": {"layer": 3.75, "alpha": 0.4}}})
+    assert refused.status_code == 400, refused.text
+    assert "pins.winningCell must be" in refused.json()["detail"]
+    assert _agents(root) == before
+    agreed = client.post("/api/experiment/rtp/promote", json={
+        "concept": "fear",
+        "pins": {"sweepRun": named, "winningCell": {"layer": 3.0, "alpha": 0.4}}})
+    assert agreed.status_code == 200, agreed.text
+
+
+@pytest.mark.parametrize("layer, shown", NOT_WHOLE)
+def test_promote_itself_refuses_such_a_cell_from_any_caller(tmp_path, layer, shown):
+    root = str(tmp_path)
+    sweeps._promotable(root, name="ov")
+    before = _agents(root)
+    with pytest.raises(promote_mod.PromoteError) as refused:
+        promote_mod.promote("ov", "fear", cell=(layer, 0.2), root=root,
+                            override_reason="the adjacent layer",
+                            log=lambda *_: None)
+    assert str(refused.value) == (
+        f"promote: the cell given by hand names layer {shown}, which is not a "
+        "whole number")
+    assert _agents(root) == before
+
+
+def test_promote_itself_refuses_such_a_pinned_cell(tmp_path):
+    root = str(tmp_path)
+    sweeps._experiment_with_concept(root, "rtp")
+    stimulus_hash = Manifest.load("rtp", root).concepts[0].stimulus_set_hash
+    sweeps._vector_artifact(root, stimulus_hash=stimulus_hash)
+    named = sweeps._sweep_evidence_run(root, "rtp", sweeps._pinned_entry())
+    with pytest.raises(promote_mod.PromoteError) as refused:
+        promote_mod.promote(
+            "rtp", "fear", root=root, log=lambda *_: None,
+            pins=promote_mod.PromotionPins(sweep_run=named,
+                                           winning_cell=(3.75, 0.4)))
+    assert str(refused.value) == (
+        "promote: the pinned contract's cell names layer 3.75, which is not a "
+        "whole number")
+
+
+# -- confirm: the layer copied from an agent --------------------------------------------
+
+@pytest.mark.parametrize("layer, shown", NOT_WHOLE)
+def test_confirm_refuses_an_agent_at_no_whole_layer_and_writes_nothing(
+        tmp_path, layer, shown):
+    """It used to write conditions at the layer ``int()`` made of it."""
+    root = str(tmp_path)
+    confirms._experiment_with_concept(root, "cf")
+    confirms._agent_fixture(root, layer=layer)
+    before = store.load_raw("cf", root)
+    with pytest.raises(confirmation.ConfirmationError) as refused:
+        confirmation.attach_perturbations("cf", "fear-agent", root=root,
+                                          log=lambda *_: None)
+    assert str(refused.value) == (
+        f"agent 'fear-agent': its injection of 'fear' names layer {shown}, "
+        "which is not a whole number")
+    assert "whole number" in refused.value.repair_action
+    assert store.load_raw("cf", root) == before
+
+
+@pytest.mark.parametrize("layer", [17, 17.0, "17"])
+def test_confirm_reads_an_older_whole_spelling_as_that_layer(tmp_path, layer):
+    root = str(tmp_path)
+    confirms._experiment_with_concept(root, "cf")
+    confirms._agent_fixture(root, layer=layer)
+    document = confirmation.attach_perturbations("cf", "fear-agent", root=root,
+                                                 log=lambda *_: None)
+    cell = document["perturbationPolicy"]["cell"]
+    assert cell["layer"] == 17 and type(cell["layer"]) is int
+    assert {s["layer"] for c in document["conditions"] for s in c["slots"]} == {17}
+
+
+def test_confirm_refuses_an_agent_whose_injection_names_no_layer(tmp_path):
+    root = str(tmp_path)
+    confirms._experiment_with_concept(root, "cf")
+    confirms._agent_fixture(root, injections=[
+        {"concept": "fear", "vectorArtifactID": "runs/x/fear", "alpha": 0.75}])
+    with pytest.raises(confirmation.ConfirmationError) as refused:
+        confirmation.attach_perturbations("cf", "fear-agent", root=root,
+                                          log=lambda *_: None)
+    assert str(refused.value) == (
+        "agent 'fear-agent': its injection of 'fear' names no layer")
+
+
+# -- a sweep grid's absolute layers -------------------------------------------------------
+
+@pytest.mark.parametrize("layers, shown", [([1.75], "1.75"), ([True], "true"),
+                                            ([13, 18.5], "18.5"),
+                                            ([-0.5, 3], "-0.5")])
+def test_a_grid_layer_that_is_not_whole_is_refused_and_writes_nothing(
+        tmp_path, layers, shown):
+    """``[13, 18.5]`` used to be stored as the depths of layers 13 and 18."""
+    root = str(tmp_path)
+    grids._draft(root)
+    grids._vector_sidecar(root, layer_count=34)
+    with pytest.raises(ExperimentStoreError) as refused:
+        store.set_sweep_grid("s", layers=layers, root=root)
+    assert str(refused.value) == (
+        f"the layer axis names layer {shown}, which is not a whole number")
+    assert refused.value.gate == lifecycle_gates.SWEEP_GRID_RULE
+    assert "--layers" in refused.value.repair_action
+    assert "sweep" not in store.load_raw("s", root)
+
+
+def test_a_grid_in_the_older_whole_spellings_is_those_layers(tmp_path):
+    root = str(tmp_path)
+    grids._draft(root)
+    grids._vector_sidecar(root, layer_count=34)
+    document = store.set_sweep_grid("s", layers=[13.0, "18", 28], root=root)
+    assert document["_sweepGrid"]["resolvedLayers"] == [13, 18, 28]
+
+
+def test_the_grid_route_refuses_it_too(tmp_path, monkeypatch):
+    client = grids._http_client(tmp_path, monkeypatch)
+    refused = client.post("/api/authoring/web/sweep-grid",
+                          json={"layers": [13, 18.5]})
+    assert refused.status_code == 400, refused.text
+    assert "names layer 18.5, which is not a whole number" in refused.json()["detail"]
+    assert "sweep" not in store.load_raw("web", str(tmp_path))
+
+
+# -- the layer validate reads at ----------------------------------------------------------
+
+def _wired(root, *, slot_layer=1, status=None, **declared):
+    slots._wired_study(root)
+    raw = store.load_raw("wired", root)
+    raw["conditions"][0]["slots"][0]["layer"] = slot_layer
+    raw.update(declared)
+    if status:
+        raw["status"] = status
+    store.save_raw(raw, root)
+    return Manifest.load("wired", root)
+
+
+def _validate_loading_nothing(root):
+    loads = []
+
+    @contextmanager
+    def counting_model(model_id, revision=None):
+        loads.append(model_id)
+        yield SimpleNamespace(model_id=model_id, revision=revision or slots.REVISION)
+
+    with pytest.raises(lifecycle_gates.LifecycleError) as refused:
+        tasks.validate("wired", root, model_provider=counting_model,
+                       log=lambda *_: None)
+    assert loads == []
+    assert not os.path.isdir(os.path.join(root, "runs"))
+    return refused.value
+
+
+@pytest.mark.parametrize("layer, shown", NOT_WHOLE)
+def test_validate_refuses_a_declared_layer_that_is_not_whole_before_the_model_loads(
+        tmp_path, layer, shown):
+    """It used to print a verify warning and read at layer 1 (or 0)."""
+    root = str(tmp_path)
+    _wired(root, validationLayer=layer)
+    refusal = _validate_loading_nothing(root)
+    assert str(refusal) == (
+        f"validationLayer names layer {shown}, which is not a whole number")
+    assert refusal.gate == lifecycle_gates.STUDY_DECLARATION
+    assert "validationLayer" in refusal.repair_action
+    assert "whole number" in refusal.repair_action
+
+
+def test_validate_refuses_a_listed_layer_that_is_not_whole(tmp_path):
+    root = str(tmp_path)
+    _wired(root, validationLayers=[1, 2.5])
+    assert str(_validate_loading_nothing(root)) == (
+        "validationLayers names layer 2.5, which is not a whole number")
+
+
+@pytest.mark.parametrize("frozen", [False, True])
+def test_validate_refuses_the_slot_layer_it_would_inherit(tmp_path, frozen):
+    """With no validationLayer declared, a concept is read at the layer of the
+    first slot that names it: the Manifest's ``int()`` of ``0.5``, layer 0."""
+    root = str(tmp_path)
+    _wired(root, slot_layer=0.5, status="frozen" if frozen else None)
+    refusal = _validate_loading_nothing(root)
+    assert str(refusal) == (
+        "condition 'steered': its slot for 'fear' names layer 0.5, which is "
+        "not a whole number (no validationLayer is declared, so 'fear' is "
+        "read at that slot's layer)")
+    assert ("experiment duplicate wired wired-v2" in refusal.repair_action) is frozen
+
+
+@pytest.mark.parametrize("declared", [{"validationLayer": 2},
+                                      {"validationLayerFraction": 0.5},
+                                      {"validationLayers": [1, 2]},
+                                      {"validationLayerFractions": [0.2, 0.6]}])
+def test_a_slot_layer_validate_does_not_read_is_not_its_refusal(tmp_path, declared):
+    manifest = _wired(str(tmp_path), slot_layer=0.5, **declared)
+    assert layer_resolution.read_layer_refusal(manifest) is None
+    assert [r.layer for r in layer_resolution.validation_layer_resolutions(
+        manifest, "fear", 4)] == [r.layer for r in _resolutions(declared)]
+
+
+def _resolutions(declared):
+    from steerlab_server.experiment import validation_layer as vl
+    return vl.resolve_all(
+        declared_layers=declared.get("validationLayers"),
+        declared_fractions=declared.get("validationLayerFractions"),
+        declared_layer=declared.get("validationLayer"),
+        declared_fraction=declared.get("validationLayerFraction"),
+        condition_layer=None, layer_count=4)
+
+
+@pytest.mark.parametrize("declared, layers", [
+    ({"validationLayer": 3}, [3]), ({"validationLayer": 3.0}, [3]),
+    ({"validationLayers": [1, 2.0]}, [1, 2]), ({}, [1])])
+def test_whole_layers_are_read_where_they_were(tmp_path, declared, layers):
+    manifest = _wired(str(tmp_path), **declared)
+    assert layer_resolution.read_layer_refusal(manifest) is None
+    assert [r.layer for r in layer_resolution.validation_layer_resolutions(
+        manifest, "fear", 4)] == layers
+
+
+@pytest.mark.parametrize("slot_layer", [2, 2.0, "2"])
+def test_an_inherited_slot_layer_in_an_older_whole_spelling_is_that_layer(
+        tmp_path, slot_layer):
+    manifest = _wired(str(tmp_path), slot_layer=slot_layer)
+    assert layer_resolution.read_layer_refusal(manifest) is None
+    assert [r.layer for r in layer_resolution.validation_layer_resolutions(
+        manifest, "fear", 4)] == [2]
+
+
+def test_the_reader_itself_refuses_so_no_caller_reads_a_made_up_layer(tmp_path):
+    """Extract's logit-lens report asks the same reader, and records the
+    reason it skipped."""
+    manifest = _wired(str(tmp_path), slot_layer=0.5)
+    with pytest.raises(RuntimeError, match="names layer 0.5, which is not a whole"):
+        layer_resolution.validation_layer_resolutions(manifest, "fear", 4)
+    manifest = _wired_again(tmp_path, validationLayer=1.75)
+    with pytest.raises(RuntimeError, match="validationLayer names layer 1.75"):
+        layer_resolution.validation_layer_resolutions(manifest, "fear", 4)
+
+
+def _wired_again(tmp_path, **declared):
+    root = str(tmp_path / "again")
+    os.makedirs(root)
+    return _wired(root, **declared)
+
+
+@pytest.mark.parametrize("verb, stages, refused", [
+    ("validate", None, True), ("pipeline", ["extract", "validate"], True),
+    ("pipeline", ["extract", "sweep"], False), ("extract", None, False)])
+def test_a_submission_that_would_validate_is_refused_before_the_queue(
+        tmp_path, verb, stages, refused):
+    from steerlab_server.api import submissions
+    root = str(tmp_path)
+    manifest = _wired(root, validationLayer=1.75)
+    if not refused:
+        submissions._refuse_settings(manifest, verb, stages, root)
+        return
+    with pytest.raises(submissions.SubmissionRefusal) as refusal:
+        submissions._refuse_settings(manifest, verb, stages, root)
+    assert "validationLayer names layer 1.75, which is not a whole number" in str(
+        refusal.value)
+    assert refusal.value.code == lifecycle_gates.STUDY_DECLARATION
+
+
+# -- a Playground steering cell ---------------------------------------------------------------
+
+@pytest.mark.parametrize("layer", [True, False])
+def test_a_playground_cell_whose_layer_is_a_boolean_is_refused(layer):
+    """``true`` used to be read as layer 1. A fraction was refused already."""
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError, match="whole number"):
+        dto.InjectionDTO(layer=layer, alpha=1.0)
+
+
+@pytest.mark.parametrize("layer", [1.75, -0.5])
+def test_a_playground_cell_at_a_fraction_is_refused_as_before(layer):
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        dto.InjectionDTO(layer=layer, alpha=1.0)
+
+
+@pytest.mark.parametrize("layer", [7, 7.0, "7"])
+def test_a_playground_cell_in_an_older_whole_spelling_is_that_layer(layer):
+    cell = dto.InjectionDTO(layer=layer, alpha=1.0)
+    assert cell.layer == 7 and type(cell.layer) is int
+
+
+# -- an injection that names no layer ---------------------------------------------------------
+
+def test_an_agents_file_is_told_it_names_no_layer(tmp_path):
+    vector = agents._save_vector(tmp_path, 4)
+    artifact = {"name": "fear-steer", "baseModelID": "test/model", "bandWidth": 1,
+                "injections": [{"concept": "fear", "vectorArtifactID": vector,
+                                "alpha": 2.0}]}
+    assert agent_identity._injection_problems(artifact, str(tmp_path)) == [
+        "its injection of 'fear' names no layer"]
+
+
+def test_an_ablation_that_names_no_layer_is_not_told_so(tmp_path):
+    """Its ``layer`` is not where it acts."""
+    vector = agents._save_vector(tmp_path, 4)
+    artifact = {"name": "fear-ablate", "baseModelID": "test/model", "bandWidth": 1,
+                "injections": [{"concept": "fear", "vectorArtifactID": vector,
+                                "alpha": 1.0, "mode": "ablate", "layers": [1, 2]}]}
+    assert agent_identity._injection_problems(artifact, str(tmp_path)) == []

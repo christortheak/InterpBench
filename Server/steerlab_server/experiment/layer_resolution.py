@@ -3,6 +3,7 @@
 This owner never imports the task compatibility facade.
 """
 from __future__ import annotations
+import math
 from . import manifest as manifest_mod
 from . import manifest as manifest_module
 
@@ -57,6 +58,94 @@ def matrix_layers(manifest, bundles) -> list[int]:
     return [r.layer for r in resolutions]
 
 
+def _first_slot(document: dict, concept_name: str):
+    """``(condition name, slot)`` for the first slot that names the concept,
+    in the order :func:`validation_layer_resolutions` meets them, or None."""
+    for condition in document.get("conditions") or []:
+        for slot in condition.get("slots") or []:
+            if slot.get("concept") == concept_name:
+                return condition.get("name"), slot
+    return None
+
+
+def read_layer_findings(manifest: manifest_module.Manifest,
+                        concept_names=None) -> list[tuple[str, bool]]:
+    """``(sentence, whether it is about a condition's slot)`` for every layer
+    :func:`validation_layer_resolutions` would read that is not a whole number
+    (``steering_layers.whole_layer``). Settings alone: no model, no file.
+
+    The declared layers are read from the document as written, and the slot a
+    concept inherits from was decoded with ``int()`` (``Manifest`` keeps doing
+    that so a frozen study loads). Either way ``1.75`` and JSON ``true`` were
+    read at layer 1 and ``-0.5`` at layer 0. Only what is READ is judged, in
+    ``validation_layer.resolve_all``'s own order: a declared list, else a
+    declared fraction list, else the declared index, else the declared
+    fraction, else the first slot that names the concept."""
+    from . import steering_layers
+    raw = manifest.raw
+
+    def named(field: str, value) -> tuple[str, bool]:
+        return (f"{field} names layer {steering_layers.written(value)}, which "
+                "is not a whole number", False)
+
+    declared_layers = raw.get("validationLayers")
+    if declared_layers:
+        if not isinstance(declared_layers, (list, tuple)):
+            return []   # not a list of layers at all: verify's own violation
+        return [named("validationLayers", value) for value in declared_layers
+                if steering_layers.whole_layer(value) is None]
+    if raw.get("validationLayerFractions"):
+        return []
+    declared = raw.get("validationLayer")
+    if declared is not None:
+        return ([named("validationLayer", declared)]
+                if steering_layers.whole_layer(declared) is None else [])
+    fraction = raw.get("validationLayerFraction")
+    if fraction is not None and not (isinstance(fraction, float)
+                                     and not math.isfinite(fraction)):
+        return []
+    found: list[tuple[str, bool]] = []
+    for concept_name in ([c.name for c in manifest.concepts]
+                         if concept_names is None else concept_names):
+        first = _first_slot(raw, concept_name)
+        if first is None:
+            continue
+        condition_name, slot = first
+        if steering_layers.whole_layer(slot.get("layer")) is None:
+            found.append((
+                f"condition '{condition_name}': "
+                + steering_layers.slot_not_whole_problem(
+                    concept_name, slot.get("layer"))
+                + f" (no validationLayer is declared, so '{concept_name}' is "
+                  "read at that slot's layer)", True))
+    return found
+
+
+def read_layer_refusal(manifest: manifest_module.Manifest):
+    """The refusal ``validate`` gives when a layer it would read at is not a
+    whole number, or None: at submission and before the model loads."""
+    from . import command_vocabulary as vocabulary
+    from . import condition_slot_layers, lifecycle_gates
+    found = read_layer_findings(manifest)
+    if not found:
+        return None
+    name, frozen = manifest.name, manifest.status != "draft"
+    if all(about_slot for _, about_slot in found):
+        repair = condition_slot_layers.repair(
+            name, [(sentence, "") for sentence, _ in found], frozen=frozen)
+    elif frozen:
+        repair = ("duplicate the study, give validationLayer as a whole number "
+                  "in the copy (one of the model's layers, counting from 0), "
+                  "then validate and freeze the copy: "
+                  + vocabulary.authoring(f"experiment duplicate {name} {name}-v2"))
+    else:
+        repair = ("give validationLayer as a whole number in the study's "
+                  "manifest: one of the model's layers, counting from 0")
+    return lifecycle_gates.refusing(
+        lifecycle_gates.STUDY_DECLARATION,
+        "; ".join(sentence for sentence, _ in found), repair=repair)
+
+
 def validation_layer_resolutions(manifest: manifest_module.Manifest, concept_name: str,
                                   layer_count: int) -> list:
     """Every read layer AND why it is that layer (D4). The legacy rule —
@@ -66,6 +155,11 @@ def validation_layer_resolutions(manifest: manifest_module.Manifest, concept_nam
     entry (the validate-at-the-sweep-layers policy: one run measures every
     depth). Swift twin: ``validationLayerResolutions``."""
     from . import validation_layer as vl
+    # Behind `read_layer_refusal`, for a caller that did not ask it: no layer
+    # is read where the document names none.
+    not_whole = read_layer_findings(manifest, [concept_name])
+    if not_whole:
+        raise RuntimeError("; ".join(sentence for sentence, _ in not_whole))
     condition_layer = None
     for condition in manifest.conditions:
         for slot in condition.slots:

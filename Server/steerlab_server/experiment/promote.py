@@ -18,7 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 
 from ..build_identity import engine_version
@@ -259,6 +259,19 @@ def _existing_promotion(key: str, root: str | None) -> dict | None:
     return None
 
 
+def _whole_cell(cell, what: str):
+    """``cell`` with its layer as the whole number it states, or a refusal."""
+    if cell is None:
+        return None
+    from . import steering_layers
+    layer = steering_layers.whole_layer(cell[0])
+    if layer is None:
+        raise PromoteError(
+            f"promote: {what} names layer {steering_layers.written(cell[0])}, "
+            "which is not a whole number")
+    return (layer, cell[1])
+
+
 def promote(name: str, concept: str, agent_name: str | None = None,
             cell: tuple[int, float] | None = None,
             override_reason: str | None = None,
@@ -291,6 +304,13 @@ def promote(name: str, concept: str, agent_name: str | None = None,
 
     Returns ``{"variant": <dict>, "path": ..., "hash": ..., "runDirectory": ...}``.
     """
+    # A layer is a whole number (`steering_layers.whole_layer`). `int()` below
+    # read a hand-given layer 1.75 as 1 and minted an agent there; a pinned
+    # 3.75 was read as 3 and agreed with a sweep that selected layer 3.
+    cell = _whole_cell(cell, "the cell given by hand")
+    if pins is not None and pins.winning_cell is not None:
+        pins = replace(pins, winning_cell=_whole_cell(
+            pins.winning_cell, "the pinned contract's cell"))
     manifest = Manifest.load(name, root)
     ref = next((c for c in manifest.concepts if c.name == concept), None)
     if ref is None:

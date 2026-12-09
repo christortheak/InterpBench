@@ -76,7 +76,7 @@ def whole_layer(value) -> int | None:
     return None
 
 
-def _written(value) -> str:
+def written(value) -> str:
     """A value as the document spells it (``true``, ``1.75``, ``"two"``)."""
     try:
         return json.dumps(value)
@@ -87,13 +87,21 @@ def _written(value) -> str:
 def not_whole_problem(concept, value) -> str:
     """What is wrong with an agent's steering injection whose layer is not a
     whole number."""
-    return (f"its injection of '{concept}' names layer {_written(value)}, "
+    return (f"its injection of '{concept}' names layer {written(value)}, "
             "which is not a whole number")
+
+
+def no_layer_problem(concept) -> str:
+    """What is wrong with a steering injection that has no ``layer`` at all.
+    Said where an agent's file is checked and where ``confirm`` copies its
+    layer. The run itself (``model_variant.variant_injections``) still ends
+    on such an injection with a ``KeyError``."""
+    return f"its injection of '{concept}' names no layer"
 
 
 def slot_not_whole_problem(concept, value) -> str:
     """The same, for a condition's own slot."""
-    return (f"its slot for '{concept}' names layer {_written(value)}, which "
+    return (f"its slot for '{concept}' names layer {written(value)}, which "
             "is not a whole number")
 
 
