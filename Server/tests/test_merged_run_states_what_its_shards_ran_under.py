@@ -275,6 +275,14 @@ def test_a_merged_study_run_states_the_precision_its_shards_ran_in(
     assert config["runType"] == "run"
 
 
+def test_a_precision_one_shard_does_not_state_is_not_stated_for_the_run(
+        tmp_path, monkeypatch):
+    """One shard's word is not the run's: the other may have run otherwise."""
+    root, name, shards = _study_shards(tmp_path, monkeypatch)
+    _edit_config(shards[1], lambda c: c.update(dtype=None))
+    assert _config(sharding.merge_shard_runs(name, shards, root=root))["dtype"] is None
+
+
 def test_a_merge_writes_no_advisory_its_shards_did_not(tmp_path, monkeypatch):
     """The merge used to judge the study against the workspace's capability
     record of the day and append what it found to the merged run's
