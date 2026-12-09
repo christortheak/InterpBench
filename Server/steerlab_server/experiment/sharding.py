@@ -376,6 +376,24 @@ MERGE_STAGING_DIRNAME = ".merge-staging"
 STALE_STAGING_AGE_SECONDS = 3600.0
 
 
+#: The chat-template facts a run's ``notes.modelCapabilities`` states: what
+#: its prompts were rendered under. Shards must agree on each one both state.
+_CAPABILITY_FACTS = ("templateSha256", "systemRole", "thinkingSwitch",
+                     "thinkOpenInPrompt", "effortVariableRead", "effortLevels",
+                     "overrides")
+
+#: Which record said so, rather than what was said. ``recordHash`` covers the
+#: time a record was probed, and ``record`` is a path: two shards started
+#: together on a workspace with no record each probe the same template and
+#: write their own, and state the same facts under two hashes. Never
+#: compared; named in the merged run only where every shard names the same.
+_CAPABILITY_RECORD_KEYS = ("source", "record", "recordHash")
+
+#: A field a shard's ``config.json`` does not state, as distinct from one it
+#: states as null.
+_UNSTATED = object()
+
+
 @dataclass
 class _ProvenShards:
     """A shard set that has passed every completeness proof — the only input
@@ -392,6 +410,9 @@ class _ProvenShards:
     battery_blobs: list[bytes]
     battery_records: list[dict]
     manifest: object
+    #: What the shards stated about how they ran
+    #: (``run_artifacts.ShardStatements``), for the merged run's stamp.
+    statements: object = None
 
     @property
     def shard_runs(self) -> list[str]:
@@ -687,6 +708,114 @@ def _prove_one_seed_rule(name: str, manifest, stamps: list[dict],
         repair=(f"steerlab-server study submit {name} --verb run --executor "
                 f"slurm --parallel {len(stamps)}  (a fresh fan-out on one "
                 "engine release; do not merge these partials)"))
+
+
+def _prove_one_execution_stamp(name: str, manifest, stamps: list[dict],
+                               shard_records: list[list[dict]]):
+    """What the shards stated, in their own ``config.json``, about how they
+    ran: the seed policy in force, the precision the model ran in, and the
+    chat-template capabilities their prompts were rendered under. Refuses a
+    shard set that states two different things; returns the
+    ``run_artifacts.ShardStatements`` the merged run is stamped with.
+
+    The merge used to ask the workspace for the first and the last when it
+    wrote the merged run's stamp. A panel file or a capability record changed
+    after the shards finished then stamped a run none of them ran, beside
+    records that said otherwise; the manifest hash cannot see either file
+    change. Nothing here reads the workspace.
+
+    A field some shard does not state (a shard from before the field was
+    stamped, or one that could not learn it) is not a disagreement. It is
+    carried only when every shard states it. Otherwise the precision and the
+    capabilities are left unstated, and the seed policy is taken from what
+    cannot have changed: an ordinary study's hash-matched manifest (the rule
+    :func:`_prove_one_seed_rule` has already held the records to), or a
+    panel's own turn records, which say whether any turn drew a seed."""
+    from . import run_artifacts, sampling
+
+    configs: list[dict] = []
+    for stamp in stamps:
+        try:
+            with open(os.path.join(stamp["_dir"], "config.json"),
+                      encoding="utf-8") as handle:
+                config = json.load(handle)
+        except (OSError, ValueError):
+            config = None
+        configs.append(config if isinstance(config, dict) else {})
+    indices = [int(stamp["shardIndex"]) for stamp in stamps]
+
+    def show(value) -> str:
+        return value if isinstance(value, str) else json.dumps(
+            value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+    def one(field: str, what: str, values: list) -> object:
+        """The value every shard that states ``field`` states, or a refusal
+        naming the shards on each side. ``values`` holds ``_UNSTATED`` for
+        a shard that does not state it."""
+        stated: dict[str, list[int]] = {}
+        chosen: dict[str, object] = {}
+        for index, value in zip(indices, values):
+            if value is _UNSTATED:
+                continue
+            key = json.dumps(value, sort_keys=True)
+            stated.setdefault(key, []).append(index)
+            chosen[key] = value
+        if len(stated) > 1:
+            found = ", but ".join(
+                f"shard(s) {', '.join(str(i) for i in shards)} recorded "
+                f"{show(chosen[key])}"
+                for key, shards in sorted(stated.items(), key=lambda kv: kv[1]))
+            raise ShardMergeRefusal(
+                f"shard merge refused: the shards of '{name}' do not state one "
+                f"{what}: {found} (config.json {field}). A merged run states "
+                "one, and merging would describe as one run what ran as two; "
+                "the shard partials are untouched",
+                gate=MANIFEST_EPOCH,
+                repair=(f"steerlab-server study submit {name} --verb run "
+                        f"--executor slurm --parallel {len(stamps)}  (a fresh "
+                        f"fan-out whose shards all run under one {what}; do "
+                        "not merge these partials)"))
+        return next(iter(chosen.values()), None)
+
+    def text(config: dict, key: str):
+        value = config.get(key)
+        return value if isinstance(value, str) and value else _UNSTATED
+
+    seed_policies = [text(config, "seedPolicy") for config in configs]
+    seed_policy = one("seedPolicy", "seed policy", seed_policies)
+    dtypes = [text(config, "dtype") for config in configs]
+    dtype = one("dtype", "model precision", dtypes)
+    notes = [config.get("notes") if isinstance(config.get("notes"), dict) else {}
+             for config in configs]
+    capability_notes = [note.get("modelCapabilities")
+                        if isinstance(note.get("modelCapabilities"), dict) else None
+                        for note in notes]
+    for fact in _CAPABILITY_FACTS:
+        one(f"notes.modelCapabilities.{fact}", "reading of the chat template",
+            [note[fact] if note is not None and fact in note else _UNSTATED
+             for note in capability_notes])
+
+    if any(policy is _UNSTATED for policy in seed_policies):
+        if manifest.study_kind == "multiAgent":
+            recorded = {record.get("seedPolicy") for records in shard_records
+                        for record in records} - {None}
+            seed_policy = (None if not recorded
+                           else sampling.DERIVED_SHA256
+                           if sampling.DERIVED_SHA256 in recorded
+                           else sampling.MANIFEST_SEEDS)
+        else:
+            seed_policy = sampling.run_seed_policy(manifest)
+    if any(value is _UNSTATED for value in dtypes):
+        dtype = None
+    capabilities = None
+    if all(note is not None for note in capability_notes):
+        capabilities = dict(capability_notes[0])
+        for key in _CAPABILITY_RECORD_KEYS:
+            if any(note.get(key) != capabilities.get(key)
+                   for note in capability_notes[1:]):
+                capabilities[key] = None
+    return run_artifacts.ShardStatements(
+        seed_policy=seed_policy, dtype=dtype, capabilities=capabilities)
 
 
 def _prove_one_panel_rule(name: str, manifest, stamps: list[dict],
@@ -995,6 +1124,7 @@ def _prove_shards(name: str, shard_dirs: list[str], *, root: str) -> _ProvenShar
     _prove_one_panel_rule(name, manifest, stamps, shard_records, root)
     _prove_one_prompt_reading(name, stamps)
     _prove_one_readout_reading(name, manifest, stamps)
+    statements = _prove_one_execution_stamp(name, manifest, stamps, shard_records)
 
     merged_records = [record for records in shard_records
                       for record in records]
@@ -1029,7 +1159,7 @@ def _prove_shards(name: str, shard_dirs: list[str], *, root: str) -> _ProvenShar
         stamps=stamps, count=count, experiment_hash=experiment_hash,
         shard_blobs=shard_blobs, merged_records=merged_records,
         battery_blobs=battery_blobs, battery_records=battery_records,
-        manifest=manifest)
+        manifest=manifest, statements=statements)
 
 
 def _assemble(name: str, proven: _ProvenShards, into: str, *, root: str,
@@ -1060,11 +1190,11 @@ def _assemble(name: str, proven: _ProvenShards, into: str, *, root: str,
         proven.stamps[0]["_dir"])
     if reading_entry is not None:
         notes[prompt_reading.RECORD_KEY] = reading_entry
-    # ``root``: a panel's seed policy is read from its panel file, and the
-    # model's capability record from the workspace, under the root the merge
-    # was handed, as each shard's own stamp was.
+    # The seed policy, the model's precision, and its chat-template
+    # capabilities, as the shards stated them
+    # (``_prove_one_execution_stamp``): the workspace is not asked again.
     run_artifacts.write_config_snapshot(proven.manifest, into, "run", job_id=job_id,
-                                 notes=notes or None, root=root)
+                                 notes=notes or None, carried=proven.statements)
 
     # Deterministic shared artifacts (vectors, substrate.json, …): identical
     # across shards by the determinism claim — verified byte-for-byte, then

@@ -2,6 +2,7 @@
 from __future__ import annotations
 import json
 import os
+from dataclasses import dataclass
 from . import paths, prompt_render, sampling, source_snapshot
 from .manifest import Manifest
 from .run_config import write_run_config
@@ -33,10 +34,32 @@ def actual_dtype(model) -> str | None:
 
 
 
+@dataclass(frozen=True)
+class ShardStatements:
+    """What the shards of a merged run stated, in their own ``config.json``,
+    about how they ran: the three things a run's stamp says that depend on
+    more than the manifest. A merge writes these as its shards wrote them
+    (``sharding._prove_one_execution_stamp`` proved they agree) instead of
+    asking the workspace again: a panel file or a capability record changed
+    since the shards finished is not what they ran under. ``None`` is a
+    field the shards do not all state, which the merged run leaves unstated."""
+    #: The operative seed policy.
+    seed_policy: str | None
+    #: The precision the model ran in.
+    dtype: str | None
+    #: ``notes.modelCapabilities``: the chat-template facts the prompts were
+    #: rendered under.
+    capabilities: dict | None
+
+
 def write_config_snapshot(manifest: Manifest, run_directory: str, task: str,
                            notes: dict | None = None, *, model=None,
                            job_id: str | None = None,
-                           root: str | None = None, log=None) -> None:
+                           root: str | None = None, log=None,
+                           carried: ShardStatements | None = None) -> None:
+    """``carried``: a shard merge's statements, written as they are. Nothing
+    is probed, looked up, or judged against the workspace for them, and no
+    advisory is raised: a shard's own advisories come with its files."""
     with open(os.path.join(run_directory, "experiment.json"), "w", encoding="utf-8") as handle:
         json.dump(manifest.raw, handle, indent=2, sort_keys=True)
     with open(os.path.join(run_directory, "experiment-hash.txt"), "w", encoding="utf-8") as handle:
@@ -52,12 +75,17 @@ def write_config_snapshot(manifest: Manifest, run_directory: str, task: str,
     # against it, as an ADVISORY: a submitted run never dies on a fact
     # probed after its freeze (post-submit drift policy), it continues
     # loudly and stamps.
-    capabilities = _model_capabilities_for_run(manifest, model, root, log, task)
-    if capabilities is not None:
-        notes = dict(notes or {})
-        notes["modelCapabilities"] = capabilities.stamp()
-        if task in ("run", "sweep"):
-            _advise_capabilities(manifest, capabilities, run_directory, log)
+    if carried is not None:
+        if carried.capabilities is not None:
+            notes = dict(notes or {})
+            notes["modelCapabilities"] = dict(carried.capabilities)
+    else:
+        capabilities = _model_capabilities_for_run(manifest, model, root, log, task)
+        if capabilities is not None:
+            notes = dict(notes or {})
+            notes["modelCapabilities"] = capabilities.stamp()
+            if task in ("run", "sweep"):
+                _advise_capabilities(manifest, capabilities, run_directory, log)
     # Canonical cross-engine per-run stamp (additive — never replaces the
     # richer per-task artifacts above). Sampling-policy fields are stamped
     # only for generation-bearing tasks (study runs — incl. the multi-agent
@@ -68,19 +96,25 @@ def write_config_snapshot(manifest: Manifest, run_directory: str, task: str,
     # a declared derivedSHA256 at temperature 0 draws no seed, and the stamp
     # used to say otherwise (and to disagree with the Mac engine's).
     generates = task in ("run", "sweep")
+    if carried is not None:
+        seed_policy, dtype = carried.seed_policy, carried.dtype
+    else:
+        seed_policy = sampling.run_seed_policy(manifest, root) if generates else None
+        dtype = actual_dtype(model)
     write_run_config(run_directory, task,
                      model_id=manifest.model_id, revision=manifest.model_revision,
                      experiment=manifest.name, experiment_hash=manifest.content_hash(),
                      temperature=manifest.temperature if generates else None,
                      samples_per_item=manifest.samples_per_item if generates else None,
-                     seed_policy=(sampling.run_seed_policy(manifest, root)
-                                  if generates else None),
+                     seed_policy=seed_policy,
                      # Schema 3: the precision the model ACTUALLY ran in.
                      # Stamped for every task that loaded a model, not just
                      # generation-bearing ones — extraction reads activations
                      # in that precision too, and the residual-norm
                      # denominator that alpha is expressed in comes with it.
-                     dtype=actual_dtype(model),
+                     # A shard merge loads none: it states the precision its
+                     # shards stated.
+                     dtype=dtype,
                      # Explicit for directories created OUTSIDE the producing
                      # job (shard merges, pipeline seeds, assembled on the
                      # controller): without it the env fallback stamped the

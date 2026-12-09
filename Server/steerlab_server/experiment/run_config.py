@@ -156,7 +156,8 @@ def write_run_config(run_directory: str, run_type: str, *,
         "seedPolicy": seed_policy,
         # The numeric precision the model ACTUALLY ran in, read off the
         # loaded parameters — not the dtype anything requested. Null for a
-        # run that loaded no model (analyze, merges, pipeline roots).
+        # run that loaded no model (analyze, pipeline roots). A shard merge
+        # loads none either, and states the precision its shards stated.
         #
         # Greedy decoding is not precision-proof: at a near-tie between two
         # tokens, bf16 and fp16 round differently, the argmax flips, and the
