@@ -135,7 +135,8 @@ def merge(client, invocation, common: dict) -> CLIResult:
             reason=(f"job {asked} is not waiting for an acceptance (it is "
                     f"{status or 'unknown'}): there is no held merge to accept"),
             repair_action=watch, payload={**common, "jobId": asked})
-    needs = [str(name) for name in held.get("needsAcceptance") or []]
+    needs = held.get("needsAcceptance")
+    needs = [name for name in needs if isinstance(name, str)] if isinstance(needs, list) else []
     accept = (f"steerlab runner merge {asked} --accept-mixed-environment "
               f"--runner {client.base_url}")
     if not invocation.has("--accept-mixed-environment"):

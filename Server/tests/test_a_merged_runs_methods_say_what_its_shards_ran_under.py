@@ -243,6 +243,7 @@ def test_the_methods_say_which_shards_ran_under_what(tmp_path, monkeypatch):
     # The fuller line, from the record of what was accepted, stands in for
     # the plain one.
     assert _line(lines, "Mixed software") is None
+    assert "Mixed software" not in facts
     assert _line(lines, "Mixed environment").endswith(results_export.MIXED_ENVIRONMENT)
     assert _line(lines, "Software that merged the shards") == MERGED_BY
     _same_on_the_page(lines, facts, "Software that made the run", "Back end",

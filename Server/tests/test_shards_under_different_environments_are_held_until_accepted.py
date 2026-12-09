@@ -116,6 +116,18 @@ def test_what_the_stamps_name_is_held_too(tmp_path, monkeypatch):
     assert held.needs_acceptance == ["engine build", "library numpy"]
 
 
+def test_a_library_only_a_later_shard_names_is_a_difference(tmp_path, monkeypatch):
+    """What is compared is what any shard states, not what the first does."""
+    root, name, shards = merged._shards(tmp_path, monkeypatch)
+    ran._edit_config(shards[1], lambda config: config.update(
+        pythonEnvironment=merged._environment("2.8.0", sae_lens="6.0.0")))
+    held = _held(name, shards, root)
+    assert held.needs_acceptance == ["library sae_lens"]
+    assert held.differences["library sae_lens"] == [
+        {"shards": [0], "value": None}, {"shards": [1], "value": "6.0.0"}]
+    assert "library sae_lens: not recorded (shard 0), 6.0.0 (shard 1)" in str(held)
+
+
 def test_a_loaded_library_is_named_once_when_the_stamp_names_it_too(tmp_path, monkeypatch):
     root, name, shards = merged._shards(tmp_path, monkeypatch)
     ran._edit_config(shards[1], lambda config: config.update(
@@ -516,6 +528,28 @@ def test_a_jobs_record_says_a_merge_is_held_wherever_the_job_is_read(tmp_path, m
     # A job with nothing held says nothing about it.
     shard = parent.requested_resources["shardChildren"][0]
     assert "mergeHeld" not in client.get(f"/api/jobs/{shard}/status").json()
+
+
+@pytest.mark.parametrize("differences, needs, conditions", [
+    (None, None, None), (7, 7, 7), ({"card": 7}, ["card", 7, None], [7, None]),
+    ({"card": [7, {"shards": 7, "value": {"a": 1}}]}, ["card"],
+     [{"shard": None, "conditions": 7}, {"conditions": [7, {"records": 1}]}]),
+])
+def test_the_account_reads_a_record_in_any_shape(differences, needs, conditions):
+    """A client reads it from a job record it did not write."""
+    said = sharding.held_account(differences, needs, conditions)
+    assert said.endswith("the comparison between those conditions.")
+
+
+def test_the_engines_sentence_names_each_clients_command_as_it_is_typed(
+        tmp_path, monkeypatch):
+    root, name, shards = _two_cards(tmp_path, monkeypatch)
+    held = _held(name, shards, root, job_id="job-7")
+    for command in (
+            "steerlab-cli remote merge job-7 --accept-mixed-environment --site <id>",
+            "steerlab runner merge job-7 --accept-mixed-environment --runner <url>",
+            "steerlab-server jobs merge job-7 --accept-mixed-environment"):
+        assert command in str(held), command
 
 
 # --- the commands -------------------------------------------------------------------------

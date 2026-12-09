@@ -631,7 +631,8 @@ def _prove_one_environment(name: str, stamps: list[dict],
         "with what differed and your acceptance recorded in the run and its "
         "methods, accept the mixed environment on this run's job: in the "
         "app, on the job under Server Jobs; on the Mac command line, "
-        f"steerlab-cli remote merge {job} --accept-mixed-environment; with "
+        f"steerlab-cli remote merge {job} --accept-mixed-environment --site "
+        "<id>; with "
         f"the Python client, steerlab runner merge {job} "
         f"--accept-mixed-environment --runner <url>; on the engine itself, "
         f"{repair}. To avoid the difference, run the study again with every "
@@ -652,21 +653,24 @@ def held_account(differences, needs_acceptance, shard_conditions) -> str:
         return (("shard " if len(shards) == 1 else "shards ")
                 + ", ".join(str(shard) for shard in shards))
 
+    def objects(value) -> list[dict]:
+        return [item for item in value if isinstance(item, dict)] if isinstance(
+            value, list) else []
+
     differences = differences if isinstance(differences, dict) else {}
     names = [name for name in needs_acceptance
              if isinstance(name, str)] if isinstance(needs_acceptance, list) else []
     what = "; ".join(
         f"{name}: " + ", ".join(
             f"{_shown(group.get('value'))} ({shards_said(group.get('shards'))})"
-            for group in differences.get(name) or [] if isinstance(group, dict))
+            for group in objects(differences.get(name)))
         for name in names)
     who = "; ".join(
         f"shard {entry.get('shard')} ran " + ", ".join(
             f"{ran.get('condition')} ({ran.get('records')} "
             f"record{'' if ran.get('records') == 1 else 's'})"
-            for ran in entry.get("conditions") or [] if isinstance(ran, dict))
-        for entry in (shard_conditions if isinstance(shard_conditions, list) else [])
-        if isinstance(entry, dict))
+            for ran in objects(entry.get("conditions")))
+        for entry in objects(shard_conditions))
     return (f"{what}. Shards are consecutive slices of the run, in condition "
             "order, so a difference between shards is a difference between "
             f"conditions: {who}. Results made under different software or "
