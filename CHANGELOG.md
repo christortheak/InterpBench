@@ -166,9 +166,8 @@ migration that rewrites frozen bytes.
   agent and a panel played outside a study have no run root and still use
   the engine's.
   - **Two more reads of a panel run, for the same reason.** The seed policy
-    a panel run stamps in `config.json`, when it starts and when its shards
-    are merged, asks the panel file whether any speaking seat runs above
-    temperature 0. Read under the engine's root, the panel was not found,
+    a panel run stamps in `config.json` when it starts asks the panel file
+    whether any speaking seat runs above temperature 0. Read under the engine's root, the panel was not found,
     or another one was: a study at temperature 0 with one seat at 0.7 was
     stamped `manifestSeeds` while that seat's turns drew derived seeds and
     recorded them. Only the stamp was wrong. And when a turn's model cannot
@@ -177,8 +176,58 @@ migration that rewrites frozen bytes.
     the workspace's probed record for the model. That record was read under
     the engine's root when the seat spoke, and under the run's root in the
     check made before a run is continued, so the two could disagree. Both
-    now read the run's workspace. A merged run's note of the model's
-    capabilities is read there too.
+    now read the run's workspace.
+- **A merged run's stamp says what its shards ran under.** When a run is
+  split into shards, the merge writes the merged run's `config.json`. It
+  asked the workspace, at the time of the merge, for a panel's seed policy
+  (from the panel file) and for the model's chat-template capabilities (from
+  the workspace's record), and it stamped no model precision. A panel file
+  or a capability record changed after the shards finished, with the study
+  unchanged, gave the merged run a stamp that none of its shards ran under,
+  beside records that said otherwise, and could add an advisory no shard had
+  raised. The merge now takes `seedPolicy`, `dtype`, and
+  `notes.modelCapabilities` from the shards' own `config.json` files and
+  does not ask the workspace.
+  - Shards that state two different values are not merged. The refusal
+    names the field and the shards on each side.
+  - A capability record's hash covers the time it was probed, so two shards
+    started together can each write a record for the same template. Those
+    shards are compared on what the records say, and merge; the merged note
+    then names no single record.
+  - A value the shards do not all state is left unstated: the merged run
+    has no capability note, or a null `dtype`. The seed policy is then taken
+    from the study's manifest or, for a panel, from its turn records.
+  - The stamps are carried as the shards wrote them. Shards written by
+    0.9.25 or earlier could stamp a panel's seed policy from the wrong
+    folder (above), and a merge of them repeats that stamp.
+  - Not changed: `appVersion`, `platform`, and `pythonEnvironment` in a
+    merged run still describe the process that merged it, and a run merged
+    by an earlier release keeps the stamp it has.
+- **A steering layer that is not a whole number is refused.** The Python
+  engine read a layer with `int()`, so `-0.5` was layer 0, and `1.75` and
+  JSON `true` were layer 1. Its authoring route answered 200 and stored the
+  rounded layer, and a saved agent with such a layer steered at it. A whole
+  number in any spelling read before (`7`, `7.0`, `"7"`) is unchanged.
+  - Declaring a condition with such a slot is refused and writes nothing.
+  - A saved agent's injection is refused when it is run. It is also named
+    when a draft study that attaches the agent is verified, and when any
+    study that attaches it is submitted or started.
+  - A study file written by hand with such a slot fails `verify` as a
+    draft, so it cannot be frozen. A frozen one still loads and verifies, so
+    its runs stay readable; `verify` says it will be refused, and submission
+    and run start refuse it before the model loads, with the repair to
+    duplicate the study and correct the condition.
+  - The Mac cannot decode a file with such a layer and is unchanged. Other
+    whole-number settings (a condition's `bandWidth`) are still read with
+    `int()`.
+- **A condition is checked against the draft that is saved.** On the Python
+  engine, declaring a condition checked its slot's layer against one reading
+  of the draft and wrote into a second. Another writer changing the draft in
+  between (dropping its agent arms, so its conditions run) had the slot
+  written into a draft it was never checked against, and the request
+  answered that it was declared. The checked draft is now the one saved, so
+  that request is refused as a write over a draft that changed
+  (`staleManifest`).
 - **A capability battery finds an agent named by another machine's path.**
   A draft study that pins an agent by path, with no copy of the agent in
   the study file (the Mac app always stores a copy), can carry a path

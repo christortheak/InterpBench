@@ -44,6 +44,65 @@ where it acts.
 
 from __future__ import annotations
 
+import json
+
+
+def whole_layer(value) -> int | None:
+    """``value`` as a layer number, or None when it does not state one.
+
+    A layer is a whole number. The spellings this engine has always read as
+    one still are: an integer, a float with no fractional part (``7.0``), and
+    a string ``int()`` reads (``"7"``). Anything else is no layer: a
+    fraction, a Boolean, null, a list. ``int()`` alone, which every reader
+    of a layer used to call, read ``-0.5`` as layer 0, ``1.75`` as layer 1,
+    and JSON ``true`` as layer 1, so a document that named no layer of the
+    model was stored, verified, and steered at one. Whether a whole layer is
+    one the vector HAS is the range rule's question (:func:`problem`,
+    :func:`slot_problem`), not this one's.
+
+    The Swift engine cannot decode a study or an agent file whose layer is
+    not an integer, so it has no twin of this: there the file does not load."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value) if value.is_integer() else None
+    if isinstance(value, str):
+        try:
+            return int(value)
+        except ValueError:
+            return None
+    return None
+
+
+def _written(value) -> str:
+    """A value as the document spells it (``true``, ``1.75``, ``"two"``)."""
+    try:
+        return json.dumps(value)
+    except (TypeError, ValueError):
+        return repr(value)
+
+
+def not_whole_problem(concept, value) -> str:
+    """What is wrong with an agent's steering injection whose layer is not a
+    whole number."""
+    return (f"its injection of '{concept}' names layer {_written(value)}, "
+            "which is not a whole number")
+
+
+def slot_not_whole_problem(concept, value) -> str:
+    """The same, for a condition's own slot."""
+    return (f"its slot for '{concept}' names layer {_written(value)}, which "
+            "is not a whole number")
+
+
+#: What to do about an injection whose layer is not a whole number.
+NOT_WHOLE_REPAIR = (
+    "set the injection's layer to a whole number, one of the vector's layers; "
+    "in a frozen study, save the corrected agent as a new agent, duplicate the "
+    "study, attach the new agent to the copy, then validate and freeze it")
+
 #: What to do about it, said after the problem wherever a run refuses.
 REPAIR = (
     "set the injection's layer to one the vector has; in a frozen study, save "
@@ -75,11 +134,14 @@ def center(variant: str, concept, layer, layer_count: int) -> int:
     :class:`Refusal`, a ``ValueError`` (which the routes map to a 400), when
     the vector does not have it.
 
-    ``layer`` is read with ``int()``, as it was before the refusal: a
-    stored ``"7"`` or ``7.0`` is layer 7, and a value ``int()`` cannot read
-    raises what ``int()`` raises. The Swift engine cannot decode an agent
-    file whose layer is not an integer, so the two differ there, and did."""
-    declared = int(layer)
+    ``layer`` is read by :func:`whole_layer`: a stored ``"7"`` or ``7.0`` is
+    layer 7, as before. A value that states no whole number is refused the
+    same way; it used to be rounded toward zero and steered there (``-0.5``
+    at layer 0), or to raise whatever ``int()`` raised."""
+    declared = whole_layer(layer)
+    if declared is None:
+        raise Refusal(f"variant '{variant}': {not_whole_problem(concept, layer)}; "
+                      f"{NOT_WHOLE_REPAIR}")
     found = problem(concept, declared, layer_count)
     if found:
         raise Refusal(f"variant '{variant}': {found}; {REPAIR}")

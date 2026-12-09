@@ -31,6 +31,14 @@ known only sometimes:
 An ablating slot covers every layer and is not judged by its layer, and a
 study whose declared type keeps its concept conditions inert has no slot that
 runs. Swift twin: ``ConditionSlotLayers``, same sentences.
+
+A slot whose layer is not a whole number (``1.75``, ``true``) is said in the
+same places, whatever is known of the vector's depth: it names no layer at
+all. ``Manifest`` still loads such a study, reading the layer as ``int()``
+does, so a frozen one's runs stay readable; these checks are what keep it
+from running. The write refuses it outright
+(``experiment_store._condition_entry``). No Swift twin: the Mac engine
+cannot decode such a document.
 """
 
 from __future__ import annotations
@@ -132,11 +140,17 @@ def findings(document: dict, root: str | None, *,
         for slot in condition.get("slots") or []:
             if not isinstance(slot, dict) or str(slot.get("mode") or "add") == "ablate":
                 continue
-            try:
-                layer = int(slot.get("layer"))
-            except (TypeError, ValueError):
-                continue
             concept = str(slot.get("concept") or "")
+            layer = steering_layers.whole_layer(slot.get("layer"))
+            if layer is None:
+                # No layer of any vector. Nothing was read to learn it, so
+                # the finding names no source.
+                if "layer" in slot:
+                    found.append((
+                        f"condition '{condition.get('name')}': "
+                        + steering_layers.slot_not_whole_problem(concept, slot["layer"]),
+                        ""))
+                continue
             known = depths.of(concept)
             if known is None:
                 continue
@@ -155,18 +169,22 @@ def problems(manifest, root: str | None) -> list[str]:
 def repair(name: str, found: list[tuple[str, str]], *, frozen: bool) -> str:
     """What to do about ``found``, for the reader's authoring client."""
     from . import command_vocabulary as vocabulary
-    sources = list(dict.fromkeys(source for _, source in found))
-    read_from = "the layers are read from " + " and ".join(sources)
+    # A layer that is not a whole number was read from no file.
+    sources = list(dict.fromkeys(source for _, source in found if source))
+    read_from = (" (the layers are read from " + " and ".join(sources) + ")"
+                 if sources else "")
+    a_layer = ("a layer its vector has" if all(source for _, source in found)
+               else "a whole-number layer its vector has")
     again = vocabulary.authoring(
         f"experiment declare-condition {name + '-v2' if frozen else name} "
         "<condition> --slots <concept>:<layer>:<alpha> --alpha-units norm|raw")
     if frozen:
         return ("duplicate the study, declare the condition again in the copy "
-                "with a layer its vector has, then validate and freeze the copy: "
+                f"with {a_layer}, then validate and freeze the copy: "
                 + vocabulary.authoring(f"experiment duplicate {name} {name}-v2")
-                + ", then " + again + " (" + read_from + ")")
-    return ("declare the condition again with a layer its vector has (the "
-            "same name replaces it): " + again + " (" + read_from + ")")
+                + ", then " + again + read_from)
+    return (f"declare the condition again with {a_layer} (the "
+            "same name replaces it): " + again + read_from)
 
 
 def refusal(manifest, root: str | None):

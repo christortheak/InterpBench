@@ -2397,7 +2397,18 @@ def _condition_entry(condition: dict) -> dict:
     name = condition["name"]
     slots = []
     for s in condition.get("slots", []):
-        slot = {"concept": s["concept"], "layer": int(s["layer"]),
+        from . import steering_layers
+        layer = steering_layers.whole_layer(s["layer"])
+        if layer is None:
+            # ``int()`` used to round it toward zero and store that: the
+            # value sent was gone, and the stored layer verified.
+            repair = ("give the slot's layer as a whole number: one of the "
+                      "model's layers, counting from 0")
+            raise ExperimentStoreError(
+                f"condition '{name}': "
+                + steering_layers.slot_not_whole_problem(s["concept"], s["layer"])
+                + f". {repair}", repair=repair)
+        slot = {"concept": s["concept"], "layer": layer,
                 "alpha": float(s["alpha"])}
         mode = s.get("mode")
         if mode is not None:
@@ -2482,11 +2493,16 @@ def declare_condition(name: str, condition: dict, root: str | None = None) -> di
     from the vectors themselves. Swift twin: ``ExperimentStore.upsertCondition``."""
     from . import condition_slot_layers
     document = load_raw(name, root)
+    entry = _condition_entry(condition)
     # A study that is no longer a draft is refused as that, by the write.
     if (document.get("status") or "draft") == "draft":
-        condition_slot_layers.refuse_declared(
-            name, document, [_condition_entry(condition)], root)
-    return add_condition(name, condition, root)
+        condition_slot_layers.refuse_declared(name, document, [entry], root)
+    # The document that was checked is the one that is saved. It used to be
+    # read a second time for the write: a writer that changed the draft in
+    # between (dropping its agent arms, so its conditions run) had the slot
+    # written into a draft it was never checked against, and the save's
+    # guard against a changed file covered only that second read.
+    return _write_conditions(document, [entry], root)
 
 
 def add_conditions(name: str, conditions: list[dict],
@@ -2496,9 +2512,15 @@ def add_conditions(name: str, conditions: list[dict],
     A's `<concept>-recommended` and die before concept B's, leaving a
     partial projection in the manifest with no completion marker)."""
     d = load_raw(name, root)
+    return _write_conditions(d, [_condition_entry(c) for c in conditions], root)
+
+
+def _write_conditions(d: dict, entries: list[dict], root: str | None) -> dict:
+    """Put ``entries`` (conditions in the stored shape; one of the same name
+    replaces it) into the loaded document ``d`` and save it, under the file
+    precondition ``d`` was read with."""
     conds = list(d.get("conditions", []))
-    for condition in conditions:
-        entry = _condition_entry(condition)
+    for entry in entries:
         conds = [c for c in conds if c.get("name") != entry["name"]]
         conds.append(entry)
     d["conditions"] = conds

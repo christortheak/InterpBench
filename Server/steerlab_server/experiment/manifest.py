@@ -645,6 +645,11 @@ class Manifest:
                 hashes={str(k): str(v) for k, v in (gmc.get("hashes") or {}).items()})
         conditions = []
         for c in d.get("conditions", []):
+            # ``int()`` on purpose: a study whose slot names a layer that is
+            # not a whole number (``1.75``) still LOADS, so a frozen one's
+            # runs stay readable. It does not run: ``condition_slot_layers``
+            # reads the document itself and says so at verify, at submission,
+            # and at run start, and the write refuses such a slot.
             slots = [Slot(concept=s["concept"], layer=int(s["layer"]),
                           alpha=float(s["alpha"]), mode=s.get("mode"))
                      for s in c.get("slots", [])]

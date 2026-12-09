@@ -588,6 +588,14 @@ def _injection_problems(artifact: dict, root: str | None) -> list[str]:
     for inj in artifact.get("injections") or []:
         if not isinstance(inj, dict) or not inj.get("vectorArtifactID"):
             continue
+        # A steering layer that is not a whole number: the run refuses it
+        # (`steering_layers.center`), and it needs no vector file to see. It
+        # used to be skipped here, or judged as the whole number below it.
+        if (str(inj.get("mode") or "add") != "ablate" and "layer" in inj
+                and steering_layers.whole_layer(inj["layer"]) is None):
+            problems.append(steering_layers.not_whole_problem(
+                str(inj.get("concept") or inj["vectorArtifactID"]), inj["layer"]))
+            continue
         sidecar_path = paths.resolve_artifact(str(inj["vectorArtifactID"]), root) + ".json"
         try:
             with open(sidecar_path, encoding="utf-8") as handle:
@@ -596,10 +604,9 @@ def _injection_problems(artifact: dict, root: str | None) -> list[str]:
             continue  # a missing vector is the artifact preflight's refusal
         count = sidecar.get("layerCount") if isinstance(sidecar, dict) else None
         concept = str(inj.get("concept") or inj["vectorArtifactID"])
-        try:
-            layer = int(inj.get("layer"))
-        except (TypeError, ValueError):
-            continue
+        layer = steering_layers.whole_layer(inj.get("layer"))
+        if layer is None:
+            continue  # no layer stated (said above when one is misstated)
         if isinstance(count, bool) or not isinstance(count, int):
             continue  # a sidecar that states no depth decides nothing here
         if str(inj.get("mode") or "add") == "ablate":
