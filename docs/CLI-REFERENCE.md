@@ -2599,6 +2599,7 @@ steerlab-cli remote status <job-id> [--site <id>] [--token <token>] [--url <serv
 steerlab-cli remote logs <job-id> [--site <id>] [--tail <n>] [--token <token>] [--url <server>]
 steerlab-cli remote cancel <job-id> [--site <id>] [--token <token>] [--url <server>]
 steerlab-cli remote resubmit <job-id> [--retry-refused-walltime] [--site <id>] [--token <token>] [--url <server>] [--walltime <hh:mm:ss>]
+steerlab-cli remote merge <job-id> [--accept-mixed-environment] [--site <id>] [--token <token>] [--url <server>]
 steerlab-cli remote fetch <artifact-path> [--out <dir>] [--path <server-path>] [--site <id>] [--token <token>] [--url <server>]
 steerlab-cli remote import <server-evidence-path> [--out <dir>] [--path <server-path>] [--sha256 <hex>] [--site <id>] [--token <token>] [--url <server>]
 steerlab-cli remote import-chain <pipeline-run-id-or-experiment> [--site <id>] [--token <token>] [--url <server>]
@@ -2634,6 +2635,7 @@ steerlab-cli remote chat [--hash <sha256>] [--max-tokens <n>] --prompt <text> [-
 | `remote logs` | Stream one job's log; with --tail N, print its last N lines and those of its own scheduler output, then exit. |
 | `remote cancel` | Request cancellation of one job. |
 | `remote resubmit` | Resume a checkpointed or cancelled job: the server re-submits the job's own rendered sbatch script byte-for-byte, optionally under a longer walltime. |
+| `remote merge` | Review a split run's merge that is held because its shards did not all run under one environment: what differs and which conditions each shard ran. Nothing is sent without --accept-mixed-environment; with it, the engine merges the kept shards and records the difference and the acceptance in the run. |
 | `remote fetch` | Download one server artifact without importing it. |
 | `remote import` | Download, hash-verify, and import an evidence bundle into runs/. |
 | `remote import-chain` | Import a whole pipeline chain, verifying existing evidence without overwriting it. |
