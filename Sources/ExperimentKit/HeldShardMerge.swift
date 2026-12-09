@@ -391,13 +391,27 @@ public enum HeldMergeText {
             + ". The shards are kept. \(reviewLabel) shows what differs."
     }
 
-    /// The line under a job whose held merge was accepted.
-    public static func acceptedRowLine(_ acceptance: ShardMergeAcceptance) -> String {
+    /// The line under a job whose held merge was accepted. The acceptance is
+    /// on the record from the moment it is given and the merge follows it,
+    /// so the line says "merged" only of a job that succeeded.
+    public static func acceptedRowLine(
+        _ acceptance: ShardMergeAcceptance, status: String
+    ) -> String {
         let covered = acceptance.differences.joined(separator: ", ")
-        return "merged with its shards' different environments accepted"
-            + (covered.isEmpty ? "" : " (\(covered))")
+        let accepted = (covered.isEmpty ? "" : " (\(covered))")
             + (acceptance.at.map { " at \($0)" } ?? "")
-            + "; the run and its methods record what differed"
+        switch RemoteJobStatusClass.classify(status: status) {
+        case .succeeded:
+            return "merged with its shards' different environments accepted"
+                + accepted + "; the run and its methods record what differed"
+        case .inFlight:
+            return "its shards' different environments were accepted" + accepted
+                + "; the engine merges the kept shards, and the run and its "
+                + "methods record what differed"
+        default:
+            return "its shards' different environments were accepted" + accepted
+                + ", and the job then stopped without a merged run"
+        }
     }
 
     public static func reviewTitle(jobID: String) -> String {

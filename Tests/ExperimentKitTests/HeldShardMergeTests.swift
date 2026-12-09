@@ -198,9 +198,20 @@ import Testing
         let acceptance = try #require(merging.mergeAccepted)
         #expect(acceptance.at == "2026-01-01T00:00:00Z")
         #expect(acceptance.differences == ["card"])
-        #expect(HeldMergeText.acceptedRowLine(acceptance)
+        // The acceptance is on the record from the moment it is given, and
+        // the merge follows it: the row says "merged" only of a job that did.
+        #expect(HeldMergeText.acceptedRowLine(acceptance, status: "merging")
+            == "its shards' different environments were accepted (card) at "
+            + "2026-01-01T00:00:00Z; the engine merges the kept shards, and the run "
+            + "and its methods record what differed")
+        #expect(HeldMergeText.acceptedRowLine(acceptance, status: "succeeded")
             == "merged with its shards' different environments accepted (card) at "
             + "2026-01-01T00:00:00Z; the run and its methods record what differed")
+        for stopped in ["failed", "cancelled"] {
+            #expect(HeldMergeText.acceptedRowLine(acceptance, status: stopped)
+                == "its shards' different environments were accepted (card) at "
+                + "2026-01-01T00:00:00Z, and the job then stopped without a merged run")
+        }
     }
 
     // MARK: - The request

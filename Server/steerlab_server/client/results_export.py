@@ -1990,7 +1990,7 @@ def run_software(config, report, substrate=None):
 def environment_phrase(config, *, code, join):
     """What a merged run's stamp records of a difference between its shards'
     environments (``notes.shardEnvironment``, written by
-    ``sharding._prove_one_environment``): what differed, which conditions
+    ``sharding._held_unless_accepted``): what differed, which conditions
     each shard ran, and the researcher's acceptance. None when the shards ran
     under one environment. One wording for the Methods summary and the
     results page; no shape of the note can make it raise."""

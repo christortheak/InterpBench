@@ -1605,6 +1605,12 @@ class JobManager:
                 # a controller cycle between the stamp and the merge did
                 # exactly that. So the cancel is accepted as the no-op it is,
                 # and says so.
+                if isinstance((job.result or {}).get("mergeHeld"), dict):
+                    job.log("cancel requested, but every shard has already "
+                            "succeeded and nothing is running — there is "
+                            "nothing to stop; the merge is held for an "
+                            "acceptance, and the shards are kept")
+                    return True
                 job.log("cancel requested, but every shard has already "
                         "succeeded and nothing is running — there is nothing "
                         "to stop; the reconciler completes the merge of the "
@@ -3524,6 +3530,21 @@ class JobManager:
             parent.error = str(exc)
             parent.finished_at = time.time()
             result = dict(parent.result or {})
+            # An acceptance already on the record did not cover this (the
+            # shards' files changed since, or the record named less): it is
+            # no longer the job's, and the next one answers what is shown
+            # now.
+            earlier = result.pop("mergeAccepted", None)
+            if merge_cfg.pop("acceptMixedEnvironment", None) is not None:
+                parent.requested_resources = {**rr, "shardMerge": merge_cfg}
+            if earlier is not None:
+                parent.log(
+                    "the difference accepted earlier ("
+                    + (", ".join(sharding.needs_named(
+                        {"needsAcceptance": earlier.get("differences")})
+                        if isinstance(earlier, dict) else []) or "none named")
+                    + ") does not cover what the shards now show; the merge "
+                    "is held again")
             result["mergeHeld"] = {
                 "reason": "mixedShardEnvironment",
                 "differences": exc.differences,
@@ -3563,7 +3584,8 @@ class JobManager:
         rr = parent.requested_resources or {}
         result = dict(parent.result or {})
         merge_cfg = dict(rr.get("shardMerge") or {})
-        needs = [str(name) for name in held.get("needsAcceptance") or []]
+        from ..experiment import sharding
+        needs = sharding.needs_named(held)
         merge_cfg["acceptMixedEnvironment"] = True
         del result["mergeHeld"]
         result["mergeAccepted"] = {
@@ -3585,23 +3607,32 @@ class JobManager:
     def _apply_merge_acceptance_requests(self) -> int:
         """Apply the acceptances another process recorded in the store
         (``DurableJobStore.request_merge_acceptance``) to the held merges
-        this controller knows. The store is read only while some parent's
-        merge is held. A request for a job whose merge is not held is
-        dropped, with a line in that job's log."""
-        if not any(isinstance((job.result or {}).get("mergeHeld"), dict)
-                   for job in self.list()):
+        this controller knows. Every request is answered once and then
+        cleared: one for a job whose merge is not held, or that cannot be
+        applied, is dropped with a line in that job's log (the monitor's,
+        for a job this controller does not know), and never kept for a later
+        hold of the same job. Nothing here stops the pass that follows."""
+        try:
+            requests = self.store.merge_acceptance_requests()
+        except Exception as exc:  # noqa: BLE001 - the merge pass goes on
+            self._monitor_note("recorded merge acceptances could not be read: "
+                               f"{type(exc).__name__}: {exc}")
             return 0
         applied = 0
-        for job_id, requested_at in self.store.merge_acceptance_requests():
+        for job_id, requested_at in requests:
             try:
                 self.accept_mixed_merge(job_id, at=requested_at)
                 applied += 1
             except KeyError:
-                pass
-            except MergeAcceptRefused as exc:
+                self._monitor_note("a recorded merge acceptance names job "
+                                   f"{job_id}, which this controller does "
+                                   "not know; dropped")
+            except Exception as exc:  # noqa: BLE001 - answered, then cleared
+                said = (str(exc) if isinstance(exc, MergeAcceptRefused)
+                        else f"{type(exc).__name__}: {exc}")
                 job = self.get(job_id)
                 if job is not None:
-                    job.log(f"a recorded acceptance was not applied: {exc}")
+                    job.log(f"a recorded acceptance was not applied: {said}")
             self.store.clear_merge_acceptance(job_id)
         return applied
 

@@ -1428,7 +1428,15 @@ kept. You then choose:
 
 Only the operating system's build string is recorded without asking. Shards
 that ran different things (another model, revision, precision, or sampling
-setting) are refused, and no acceptance merges them.
+setting) are refused, and no acceptance merges them. So are shards whose shared
+files differ, such as their vectors: you are asked only about a merge that your
+acceptance completes.
+
+One limit to know. A shard records where it ran when it starts. If a shard
+stopped at its time limit and continued in another job on a different card, or
+after a library changed, it still records only the first environment, and the
+merge cannot see the difference. When a long shard was continued, check that
+its jobs ran on the same card type before you rely on the comparison.
 
 ### 7.5 Long prompts: how a prompt is read
 

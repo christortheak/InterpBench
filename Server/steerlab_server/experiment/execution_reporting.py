@@ -27,9 +27,16 @@ def sampling_metadata(model, temperature: float) -> dict:
     }
 
 
-def write_substrate(model, run_directory: str, sampling: dict) -> None:
+def write_substrate(model, run_directory: str, sampling: dict | None) -> None:
     """Write substrate.json: engine/library/GPU provenance for the run, so cross-
-    engine claims can distinguish MLX from HF and pin exact versions (plan §8)."""
+    engine claims can distinguish MLX from HF and pin exact versions (plan §8).
+
+    ``sampling`` is None for a panel, and the file then names where the run
+    was made and nothing about a model: a panel's seats may name different
+    models and sample each by their own settings (there may be no one model
+    in hand), and every turn's record carries what ran. A fan-out's merge
+    reads this file to see whether its shards ran under one environment
+    (``sharding._shard_environment``)."""
     import platform
     import sys
     import transformers
@@ -41,12 +48,15 @@ def write_substrate(model, run_directory: str, sampling: dict) -> None:
         "transformers": transformers.__version__,
         "cuda": (torch.version.cuda if torch.cuda.is_available() else None),
         "gpu": (torch.cuda.get_device_name(0) if torch.cuda.is_available() else None),
-        "modelID": model.model_id,
-        "modelRevision": model.revision,
-        "dtype": sampling.get("dtype"),
-        "device": sampling.get("device"),
-        "sampling": sampling,
     }
+    if sampling is not None:
+        info.update({
+            "modelID": model.model_id,
+            "modelRevision": model.revision,
+            "dtype": sampling.get("dtype"),
+            "device": sampling.get("device"),
+            "sampling": sampling,
+        })
     with open(os.path.join(run_directory, "substrate.json"), "w", encoding="utf-8") as handle:
         json.dump(info, handle, indent=2, sort_keys=True)
 

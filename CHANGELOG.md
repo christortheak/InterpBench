@@ -32,6 +32,23 @@ migration that rewrites frozen bytes.
     card. A shard that does not record what another does counts as a
     difference. One difference is recorded without asking: the operating
     system's build string, which two nodes of one cluster can differ in.
+  - A panel run now writes `substrate.json`, as a study run does, so a
+    panel's shards are held to one card, CUDA, and set of loaded libraries
+    too. A panel's file says where the run was made and nothing about a
+    model: its seats may name different models and sample by their own
+    settings, which every turn's record carries.
+  - Every refusal comes before the question. Shards whose shared files
+    differ (their vectors, for one) are refused outright, as they were, and
+    you are never asked to accept a difference that a refusal then follows.
+    One shared file may differ with the environment: a shard's advisory
+    that its libraries are not the lock's names the installed versions. Once
+    the difference is accepted, the merged `advisories.txt` keeps every line
+    any shard wrote, and marks a line that not every shard wrote with whose
+    it is (`[shard 1 only]`).
+  - One limit. A shard records where it ran when it starts. A shard that
+    stopped at its time limit and continued in another job, under another
+    card or library, still records only the first, and the merge cannot see
+    that difference.
   - Accepting is a request on the split run's job, and each client has it:
     the job's action in the app's Server Jobs list,
     `steerlab-cli remote merge <job-id> --accept-mixed-environment`,

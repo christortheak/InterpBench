@@ -22,8 +22,8 @@ _JOB_ID = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 LACKS_JOB_READS_CODE = "jobStatusUnsupported"
 
 #: What a part SteerLab holds says when the runner sent no sentence (issue
-#: #12). Twin literal of ``api/jobs.HELD_PART_NOTE`` (this module never
-#: imports the engine) and of the Mac client's
+#: #12). Twin literal of ``api/jobs.HELD_PART_NOTE`` (this module does not
+#: import the engine's job code) and of the Mac client's
 #: ``RemoteJobStatusText.heldPartNote``.
 HELD_PART_NOTE = ("held by SteerLab: the cluster's job limit is reached; it "
                   "is submitted when a slot frees")
@@ -135,8 +135,7 @@ def merge(client, invocation, common: dict) -> CLIResult:
             reason=(f"job {asked} is not waiting for an acceptance (it is "
                     f"{status or 'unknown'}): there is no held merge to accept"),
             repair_action=watch, payload={**common, "jobId": asked})
-    needs = held.get("needsAcceptance")
-    needs = [name for name in needs if isinstance(name, str)] if isinstance(needs, list) else []
+    needs = sharding.needs_named(held)
     accept = (f"steerlab runner merge {asked} --accept-mixed-environment "
               f"--runner {client.base_url}")
     if not invocation.has("--accept-mixed-environment"):

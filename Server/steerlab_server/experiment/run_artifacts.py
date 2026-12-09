@@ -55,11 +55,12 @@ class ShardStatements:
     #: The merged run's top-level ``appVersion``, ``platform``, and
     #: ``pythonEnvironment`` are the merging process's, which generated
     #: nothing; this is what made the records. Recorded shard by shard where
-    #: the shards differ, never refused.
+    #: the shards differ. Whether such shards are merged at all is
+    #: ``environment``'s question.
     software: dict | None = None
     #: ``notes.shardEnvironment``: what differed between the shards'
     #: environments, which conditions each shard ran, and the researcher's
-    #: acceptance (``sharding._prove_one_environment``). None when the shards
+    #: acceptance (``sharding._held_unless_accepted``). None when the shards
     #: ran under one environment.
     environment: dict | None = None
 
@@ -92,6 +93,7 @@ def write_config_snapshot(manifest: Manifest, run_directory: str, task: str,
             notes = dict(notes or {})
             notes["modelCapabilities"] = dict(carried.capabilities)
         if carried.environment is not None:
+            notes = dict(notes or {})
             notes["shardEnvironment"] = dict(carried.environment)
         if carried.software is not None:
             notes = dict(notes or {})

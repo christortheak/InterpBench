@@ -1544,7 +1544,7 @@ def _jobs(args: list[str]):
                              "establish controller exit before confirming recovery.")
     if args[0] == "merge":
         # Merge a split run's kept shards with their mixed environment
-        # accepted (`sharding._prove_one_environment`). Without the flag:
+        # accepted (`sharding._held_unless_accepted`). Without the flag:
         # what would be accepted, and nothing changes. With it, the
         # acceptance is RECORDED in the job store: this process is not the
         # controller, which holds its jobs in memory and is the one writer
@@ -1576,7 +1576,7 @@ def _jobs(args: list[str]):
                                  code="mergeNeedsAcceptance", message=message,
                                  repair_action=repair,
                                  payload={"jobId": job_id, "mergeHeld": held})
-            needs = [str(name) for name in held.get("needsAcceptance") or []]
+            needs = sharding.needs_named(held)
             if not mgr.store.request_merge_acceptance(job_id):
                 raise MergeAcceptRefused(
                     f"the mixed environment of job {job_id} has already been "

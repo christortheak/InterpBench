@@ -146,14 +146,11 @@ def test_shards_under_different_software_are_merged_and_recorded_as_mixed(
                 {"shards": [1], "value": _environment("2.8.0", numpy="2.1.0")}]}}
 
 
-def test_a_panels_shards_write_no_environment_file_so_theirs_can_be_mixed_in_torch(
+def test_a_panels_shards_under_two_torches_are_recorded_as_mixed_once_accepted(
         tmp_path, monkeypatch):
-    """Nothing holds a panel's shards to one torch: recorded, as the rest is."""
     _software(monkeypatch, "worker-build", "linux-x86_64", "2.8.0")
     target, shards = ran._panel_shards(tmp_path, monkeypatch)
     root, name = str(target), "panel"
-    assert not any(os.path.exists(os.path.join(shard, "substrate.json"))
-                   for shard in shards)
     ran._edit_config(shards[1], lambda config: config.update(
         platform="linux-aarch64", pythonEnvironment=_environment("2.9.0")))
     block = ran._config(_merge(name, shards, root))[

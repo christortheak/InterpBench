@@ -199,7 +199,8 @@ def _describe(manager, job, deadline: float | None = None) -> dict:
         # (``JobManager._merge_shard_parent``). The record's own account,
         # whole, and the way on.
         entry["mergeHeld"] = held
-        needs = ", ".join(str(name) for name in held.get("needsAcceptance") or [])
+        from ..experiment import sharding
+        needs = ", ".join(sharding.needs_named(held))
         notes.append(
             "every part finished, and the merge is held for your acceptance: "
             "the parts did not all run under one environment"

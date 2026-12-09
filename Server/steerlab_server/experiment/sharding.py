@@ -64,8 +64,11 @@ MAX_PARALLEL_JOBS = 64
 #: Files that are PER-SHARD by construction and therefore never copied from a
 #: shard partial into the merged run directory (the merge writes or rebuilds
 #: its own). Everything else in a shard partial is a deterministic run
-#: artifact (vectors, substrate.json, advisories.txt) that must be
-#: byte-identical across shards — verified, then copied once.
+#: artifact (vectors, advisories.txt) that must be byte-identical across
+#: shards — verified, then copied once. Two exceptions, both judged by
+#: :func:`_shard_environment`: ``substrate.json`` may differ in where the
+#: shards ran, and ``advisories.txt`` may differ with it
+#: (:func:`_copy_invariant_artifacts`).
 _PER_SHARD_FILES = frozenset({
     "generations.jsonl", "battery.jsonl", "jlens-readout.jsonl",
     "metrics.csv", "summaries.csv",
@@ -102,7 +105,7 @@ class ShardMergeRefusal(LifecycleRefusalMixin, ShardMergeError):
 
 class ShardEnvironmentHeld(ShardMergeError):
     """The shards did not all run under one environment, and the merge waits
-    for the researcher to accept that (:func:`_prove_one_environment`). Not a
+    for the researcher to accept that (:func:`_held_unless_accepted`). Not a
     fault in the partials: each shard's records are sound and all are kept.
 
     ``differences`` is ``{what: [{"shards": [...], "value": ...}, ...]}``,
@@ -435,10 +438,10 @@ def _shard_software(stamps: list[dict], configs: list[dict]) -> dict:
     Each field is the value every shard states, or null. Where the shards do
     not all state one value, ``mixed`` lists who stated what, a shard that
     states none included (``"value": null``); with no ``mixed`` entry, a null
-    means no shard stated the field. Nothing is refused here: shards run
-    under different software are finished compute the researcher cannot run
-    again under one, so the mix is recorded for the methods to report
-    (maintainer's ruling, 2026-12-09), unlike a seed policy or a precision."""
+    means no shard stated the field. Nothing is refused here: this block
+    records. Whether shards run under different software are merged at all
+    is :func:`_held_unless_accepted`'s question (held until the researcher
+    accepts; maintainer's ruling, 2026-12-09)."""
     block: dict = {}
     mixed: dict = {}
     for field, kind in _SOFTWARE_FIELDS:
@@ -533,12 +536,12 @@ def _shown(value) -> str:
         value, sort_keys=True, ensure_ascii=False)
 
 
-def _prove_one_environment(name: str, stamps: list[dict],
-                           shard_records: list[list[dict]], *, accepted,
-                           job_id: str | None) -> dict | None:
-    """Held, unless accepted: shards that ran under different software or
-    hardware. Returns the merged run's ``notes.shardEnvironment``, or None
-    when the shards ran under one environment.
+def _shard_environment(stamps: list[dict],
+                       shard_records: list[list[dict]]) -> dict | None:
+    """What differs in where the shards ran: the merged run's
+    ``notes.shardEnvironment`` before any acceptance, or None when the
+    shards ran under one environment. :func:`_held_unless_accepted` then
+    holds the merge on it, after every refusal.
 
     A fan-out gives each shard a consecutive slice of the run's records, and
     the records are in condition order (:func:`plan_shard`,
@@ -555,10 +558,7 @@ def _prove_one_environment(name: str, stamps: list[dict],
     operating system's build string is recorded without asking.
 
     First, and whatever is accepted: shards whose ``substrate.json`` files
-    say they ran different things are refused, as they always were.
-
-    ``accepted`` is false, true (accepted now), or the acceptance a
-    half-written merge already records, which must cover what differs."""
+    say they ran different things are refused, as they always were."""
     configs = [_read_json_object(os.path.join(stamp["_dir"], "config.json")) or {}
                for stamp in stamps]
     substrates = [_read_json_object(os.path.join(stamp["_dir"], "substrate.json"))
@@ -606,11 +606,31 @@ def _prove_one_environment(name: str, stamps: list[dict],
             "shard": int(stamp["shardIndex"]),
             "conditions": [{"condition": condition, "records": count}
                            for condition, count in counts.items()]})
-    needs = [fact for fact in differs if fact != OS_BUILD]
-    note = {"differs": differs, "needsAcceptance": needs,
+    return {"differs": differs,
+            "needsAcceptance": [fact for fact in differs if fact != OS_BUILD],
             "shardConditions": shard_conditions}
-    if not needs:
+
+
+def _asks(environment: dict | None) -> bool:
+    """Whether the shards' environments differ in what an acceptance covers."""
+    return bool(environment and environment.get("needsAcceptance"))
+
+
+def _held_unless_accepted(name: str, note: dict | None, *, accepted,
+                          job_id: str | None) -> dict | None:
+    """Held, unless accepted: shards that ran under different software or
+    hardware (``note``, from :func:`_shard_environment`). Returns the note,
+    with the acceptance where one was needed.
+
+    The last step of the proof: a merge that asks for an acceptance is one
+    that an acceptance completes.
+
+    ``accepted`` is false, true (accepted now), or an acceptance given
+    earlier, which must cover what differs."""
+    if note is None or not note["needsAcceptance"]:
         return note
+    differs, needs = note["differs"], note["needsAcceptance"]
+    shard_conditions = note["shardConditions"]
     if isinstance(accepted, dict):
         covered = accepted.get("differences")
         if isinstance(covered, list) and set(needs) <= set(covered):
@@ -639,6 +659,15 @@ def _prove_one_environment(name: str, stamps: list[dict],
         "shard under one environment.",
         differences=differs, needs_acceptance=needs,
         shard_conditions=shard_conditions, repair=repair)
+
+
+def needs_named(held) -> list[str]:
+    """The names a held merge's record (``result.mergeHeld``) says an
+    acceptance covers. Never raises: a record is read in whatever shape it
+    has, and what is not a name is not one."""
+    needs = held.get("needsAcceptance") if isinstance(held, dict) else None
+    return ([name for name in needs if isinstance(name, str)]
+            if isinstance(needs, list) else [])
 
 
 def held_account(differences, needs_acceptance, shard_conditions) -> str:
@@ -678,22 +707,27 @@ def held_account(differences, needs_acceptance, shard_conditions) -> str:
             "would lie on the comparison between those conditions.")
 
 
-def _merged_substrate(stamps: list[dict], payloads: list[bytes]) -> bytes | None:
+def _merged_substrate(stamps: list[dict],
+                      payloads: list[bytes | None]) -> bytes | None:
     """The merged run's ``substrate.json`` when its shards' copies differ in
-    where they ran and in nothing else: shard 0's, with each differing key
-    null and ``mixed`` saying which shards ran under what. None when that is
-    not the case, and the ordinary rule for a shared artifact applies."""
+    where they ran and in nothing else: the first one written, with each
+    differing key null and ``mixed`` saying which shards ran under what. A
+    shard that wrote no copy (None) says nothing, which is a difference from
+    one that does. None when that is not the case, and the ordinary rule for
+    a shared artifact applies."""
     try:
-        parsed = [json.loads(payload.decode("utf-8")) for payload in payloads]
+        parsed = [None if payload is None else json.loads(payload.decode("utf-8"))
+                  for payload in payloads]
     except (UnicodeDecodeError, ValueError):
         return None
-    if not all(isinstance(found, dict) for found in parsed) or any(
-            _what_a_shard_ran(found) != _what_a_shard_ran(parsed[0])
-            for found in parsed[1:]):
+    stated = [found for found in parsed if found is not None]
+    if not stated or not all(isinstance(found, dict) for found in stated) or any(
+            _what_a_shard_ran(found) != _what_a_shard_ran(stated[0])
+            for found in stated[1:]):
         return None
-    merged, mixed = dict(parsed[0]), {}
+    merged, mixed = dict(stated[0]), {}
     for key in _SUBSTRATE_ENVIRONMENT:
-        groups = _differing(stamps, [found.get(key) for found in parsed])
+        groups = _differing(stamps, [(found or {}).get(key) for found in parsed])
         if groups is not None:
             merged[key], mixed[key] = None, groups
     if not mixed:
@@ -829,7 +863,7 @@ def merge_shard_runs(name: str, shard_dirs: list[str], *, root: str,
 
     Shards that did not all run under one environment are merged only with
     ``accept_mixed_environment``; without it the merge raises
-    :class:`ShardEnvironmentHeld` (:func:`_prove_one_environment`). True is
+    :class:`ShardEnvironmentHeld` (:func:`_held_unless_accepted`). True is
     an acceptance given now. A record of one given earlier,
     ``{"at": ..., "differences": [...]}``, is carried into the run as it is,
     and must name everything the merge would ask about.
@@ -1610,11 +1644,7 @@ def _prove_shards(name: str, shard_dirs: list[str], *, root: str,
     _prove_one_readout_reading(name, manifest, stamps)
     statements = _prove_one_execution_stamp(name, manifest, stamps, shard_records)
     parser_stamp = _prove_one_parser_stamp(name, stamps)
-    # Last: every refusal that says the partials are not one run comes first.
-    import dataclasses
-    statements = dataclasses.replace(statements, environment=_prove_one_environment(
-        name, stamps, shard_records, accepted=accept_mixed_environment,
-        job_id=job_id))
+    environment = _shard_environment(stamps, shard_records)
 
     merged_records = [record for records in shard_records
                       for record in records]
@@ -1644,6 +1674,14 @@ def _prove_shards(name: str, shard_dirs: list[str], *, root: str,
             battery_condition_owner[condition] = int(stamp["shardIndex"])
         battery_blobs.append(blob)
         battery_records.extend(records)
+
+    # The shared files, read and not yet copied: a merge that refuses over
+    # one refuses here.
+    _copy_invariant_artifacts(stamps, None, mixed=_asks(environment))
+    # Last, after every refusal: the one thing an acceptance changes.
+    import dataclasses
+    statements = dataclasses.replace(statements, environment=_held_unless_accepted(
+        name, environment, accepted=accept_mixed_environment, job_id=job_id))
 
     return _ProvenShards(
         stamps=stamps, count=count, experiment_hash=experiment_hash,
@@ -1686,11 +1724,12 @@ def _assemble(name: str, proven: _ProvenShards, into: str, *, root: str,
     run_artifacts.write_config_snapshot(proven.manifest, into, "run", job_id=job_id,
                                  notes=notes or None, carried=proven.statements)
 
-    # Deterministic shared artifacts (vectors, substrate.json, …): identical
-    # across shards by the determinism claim — verified byte-for-byte, then
-    # copied once from shard 0. A mismatch is a real cross-shard
-    # nondeterminism signal and refuses the merge.
-    _copy_invariant_artifacts(proven.stamps, into)
+    # Deterministic shared artifacts (vectors, …): identical across shards
+    # by the determinism claim — verified byte-for-byte (`_prove_shards` has
+    # refused a mismatch already, as a real cross-shard nondeterminism
+    # signal), then copied once from shard 0.
+    _copy_invariant_artifacts(proven.stamps, into,
+                              mixed=_asks(proven.statements.environment))
     # Per-transcript SUBDIRECTORIES (a panel's <condition>/replicate-N trees).
     # `_copy_invariant_artifacts` walks only files, so before this every
     # sharded panel merge produced a run directory with a complete
@@ -1920,32 +1959,83 @@ def _differing_json_fields(payload: bytes, other: bytes) -> str | None:
     return ", ".join(diffs) if diffs else None
 
 
-def _copy_invariant_artifacts(stamps: list[dict], merged_dir: str) -> None:
+def _file_bytes(path: str) -> bytes | None:
+    if not os.path.isfile(path):
+        return None
+    with open(path, "rb") as handle:
+        return handle.read()
+
+
+def _merged_advisories(stamps: list[dict],
+                       payloads: list[bytes | None]) -> bytes | None:
+    """The merged run's ``advisories.txt`` when its shards ran under
+    different environments and did not all write one: every line any shard
+    wrote, in the order first written, a line not every shard wrote marked
+    with whose it is. A shard's advisory of the libraries it loaded names
+    their versions, so such shards never write the same file. None when
+    every shard wrote the same bytes, or a copy cannot be read as text."""
+    if all(payload == payloads[0] for payload in payloads):
+        return None
+    wrote: dict[str, list[int]] = {}
+    try:
+        for stamp, payload in zip(stamps, payloads):
+            for line in (payload or b"").decode("utf-8").splitlines():
+                shards = wrote.setdefault(line, [])
+                if int(stamp["shardIndex"]) not in shards:
+                    shards.append(int(stamp["shardIndex"]))
+    except UnicodeDecodeError:
+        return None
+    lines = []
+    for line, shards in wrote.items():
+        if len(shards) == len(stamps):
+            lines.append(line)
+        else:
+            whose = ("shard" if len(shards) == 1 else "shards") + " " + ", ".join(
+                str(shard) for shard in shards)
+            lines.append(f"[{whose} only] {line}")
+    return "".join(line + "\n" for line in lines).encode("utf-8")
+
+
+def _copy_invariant_artifacts(stamps: list[dict], merged_dir: str | None, *,
+                              mixed: bool = False) -> None:
+    """Hold the shards' shared files to one another, then copy each once.
+    With ``merged_dir`` None nothing is written: the refusals alone, which
+    :func:`_prove_shards` makes before it asks for anything.
+
+    ``mixed``: the shards ran under different software or hardware, in what
+    an acceptance covers (:func:`_shard_environment`)."""
+    def write(entry: str, payload: bytes) -> None:
+        if merged_dir is not None:
+            with open(os.path.join(merged_dir, entry), "wb") as handle:
+                handle.write(payload)
+
     reference = stamps[0]["_dir"]
+    written: set[str] = set()
+    # Where the shards ran may differ, once accepted or when it is the
+    # operating system's build alone (`_shard_environment` has judged it).
+    # The merged file then says which shards ran under what, and is no
+    # shard's own copy. Their advisories may differ with it.
+    for entry, merge in (("substrate.json", _merged_substrate),
+                         ("advisories.txt", _merged_advisories if mixed else None)):
+        if merge is None:
+            continue
+        payloads = [_file_bytes(os.path.join(stamp["_dir"], entry))
+                    for stamp in stamps]
+        if all(payload is None for payload in payloads):
+            continue
+        one = merge(stamps, payloads)
+        if one is not None:
+            write(entry, one)
+            written.add(entry)
     for entry in sorted(os.listdir(reference)):
         source = os.path.join(reference, entry)
-        if not os.path.isfile(source) or entry in _PER_SHARD_FILES:
+        if (not os.path.isfile(source) or entry in _PER_SHARD_FILES
+                or entry in written):
             continue
         if entry.endswith(".evidence-bundle.tar.gz"):
             continue
         with open(source, "rb") as handle:
             payload = handle.read()
-        if entry == "substrate.json":
-            # Where the shards ran may differ, once accepted or when it is
-            # the operating system's build alone (`_prove_one_environment`
-            # has judged it). The merged file then says which shards ran
-            # under what, and is no shard's own copy.
-            others = [os.path.join(stamp["_dir"], entry) for stamp in stamps[1:]]
-            if all(os.path.isfile(other) for other in others):
-                payloads = [payload]
-                for other in others:
-                    with open(other, "rb") as other_handle:
-                        payloads.append(other_handle.read())
-                merged = _merged_substrate(stamps, payloads)
-                if merged is not None:
-                    with open(os.path.join(merged_dir, entry), "wb") as handle:
-                        handle.write(merged)
-                    continue
         for stamp in stamps[1:]:
             other = os.path.join(stamp["_dir"], entry)
             if not os.path.isfile(other):
@@ -1964,7 +2054,8 @@ def _copy_invariant_artifacts(stamps: list[dict], merged_dir: str) -> None:
                     + (f" in {fields}" if fields else "")
                     + " — cross-shard nondeterminism; do not trust these "
                     "partials")
-        shutil.copyfile(source, os.path.join(merged_dir, entry))
+        if merged_dir is not None:
+            shutil.copyfile(source, os.path.join(merged_dir, entry))
 
 
 def _copy_shard_subdirectories(stamps: list[dict], merged_dir: str) -> int:

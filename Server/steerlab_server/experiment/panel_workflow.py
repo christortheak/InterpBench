@@ -318,6 +318,9 @@ def run_multi_agent_study(name, manifest, model, root, model_provider=None,
             manifest, run_directory, "run", model=model, root=root, log=log,
             notes={prompt_reading.RECORD_KEY: prompt_reading.record(
                 reading, device=device, counts=None)})
+        # Where it ran, as a study run says it: what a fan-out's merge holds
+        # the shards to (a panel's shards on two cards were merged unasked).
+        execution_reporting.write_substrate(model, run_directory, None)
     else:
         # Same admission guards the ordinary resume path enforces. Accepting
         # any supplied directory would permit mutating a COMPLETE run, or

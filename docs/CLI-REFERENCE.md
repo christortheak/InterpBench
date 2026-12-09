@@ -6309,8 +6309,10 @@ immutable — the merge writes a new directory and never mutates a partial.
 The merge **waits for the researcher** when the shards did not all run under
 one environment. Compared: each shard's engine build, platform, Python, every
 library version (its `config.json`), and the versions as loaded, CUDA, and the
-card (its `substrate.json`). A shard that does not record what another does is
-a difference. Shards are consecutive slices of condition-ordered records, so
+card (its `substrate.json`; a panel run writes those fields of it and no model's).
+A shard that does not record what another does is a difference; a shard records
+where it ran when it starts, so one continued under another environment still
+names only the first. Shards are consecutive slices of condition-ordered records, so
 such a difference lies between conditions. The parent job becomes `failed`
 with the account in `error`, and `result.mergeHeld` carries it in fields:
 `differences` (`{name: [{shards, value}]}`), `needsAcceptance`,
@@ -6325,7 +6327,12 @@ each field the shards differ in, with `mixed` listing which shards ran under
 what. Only the operating system's build string (`substrate.json`'s `platform`)
 is recorded without asking. A difference in what the shards ran (any other
 `substrate.json` field: engine, model, revision, precision, device, sampling)
-is refused whatever is accepted.
+is refused whatever is accepted. Every refusal, a shared file that differs
+between shards included, is made before the hold, so an accepted merge is not
+then refused for one. Where an acceptance is needed, `advisories.txt` may differ
+between the shards (the dependency advisory names the installed versions): the
+merged file keeps every line, a line not every shard wrote marked `[shard N
+only]`.
 
 ### 5.4 `jobs`, `profile`, `housekeeping`
 
