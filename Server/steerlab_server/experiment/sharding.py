@@ -823,12 +823,16 @@ class _ProvenShards:
 def merge_shard_runs(name: str, shard_dirs: list[str], *, root: str,
                      shard_job_ids: list[str] | None = None,
                      job_id: str | None = None,
-                     log=None, accept_mixed_environment: bool = False) -> str:
+                     log=None,
+                     accept_mixed_environment: bool | dict = False) -> str:
     """Assemble one ordinary immutable run directory from K shard partials.
 
     Shards that did not all run under one environment are merged only with
     ``accept_mixed_environment``; without it the merge raises
-    :class:`ShardEnvironmentHeld` (:func:`_prove_one_environment`).
+    :class:`ShardEnvironmentHeld` (:func:`_prove_one_environment`). True is
+    an acceptance given now. A record of one given earlier,
+    ``{"at": ..., "differences": [...]}``, is carried into the run as it is,
+    and must name everything the merge would ask about.
 
     Completeness is proved BEFORE anything is written: every expected cell
     present exactly once across shards (an errored variant condition — one
@@ -862,7 +866,10 @@ def merge_shard_runs(name: str, shard_dirs: list[str], *, root: str,
     """
     _log = log or (lambda *_: None)
     proven = _prove_shards(name, shard_dirs, root=root,
-                           accept_mixed_environment=bool(accept_mixed_environment),
+                           accept_mixed_environment=(
+                               accept_mixed_environment
+                               if isinstance(accept_mixed_environment, dict)
+                               else accept_mixed_environment is True),
                            job_id=job_id)
     sweep_stale_merge_staging(root, log=_log)
 

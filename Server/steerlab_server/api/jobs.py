@@ -444,11 +444,13 @@ class DurableJobStore:
                 "(job_id, requested_at) VALUES (?, ?)",
                 (job_id, time.time())).rowcount == 1
 
-    def merge_acceptance_requests(self) -> list[str]:
+    def merge_acceptance_requests(self) -> list[tuple[str, float]]:
+        """``(job id, when it was recorded)``, oldest first."""
         with self._lock, self._connect() as conn:
-            return [row["job_id"] for row in conn.execute(
-                "SELECT job_id FROM merge_acceptance_requests "
-                "ORDER BY requested_at")]
+            return [(row["job_id"], float(row["requested_at"]))
+                    for row in conn.execute(
+                        "SELECT job_id, requested_at FROM "
+                        "merge_acceptance_requests ORDER BY requested_at")]
 
     def clear_merge_acceptance(self, job_id: str) -> None:
         with self._lock, self._connect() as conn:
@@ -3472,9 +3474,12 @@ class JobManager:
                     str(merge_cfg.get("experiment") or ""),
                     [str(d) for d in run_dirs],
                     root=str(merge_cfg.get("targetRoot") or ""),
-                    # Only a literal true, set by `accept_mixed_merge`.
+                    # Only a literal true, set by `accept_mixed_merge`,
+                    # which also wrote the acceptance the run then carries:
+                    # when it was given and what it named.
                     accept_mixed_environment=(
-                        merge_cfg.get("acceptMixedEnvironment") is True),
+                        merge_cfg.get("acceptMixedEnvironment") is True
+                        and ((parent.result or {}).get("mergeAccepted") or True)),
                     shard_job_ids=[child.id for child in children],
                     # The parent record's id, explicitly: the merge runs on
                     # the controller's monitor thread, where the env fallback
@@ -3544,7 +3549,7 @@ class JobManager:
             self.store.update(parent)
             return True
 
-    def accept_mixed_merge(self, job_id: str) -> dict:
+    def accept_mixed_merge(self, job_id: str, *, at: float | None = None) -> dict:
         """The researcher accepts that a fan-out's shards ran under
         different environments: its parent job, stopped by a held merge
         (``result.mergeHeld``), goes back to ``merging`` with the acceptance
@@ -3562,7 +3567,9 @@ class JobManager:
         merge_cfg["acceptMixedEnvironment"] = True
         del result["mergeHeld"]
         result["mergeAccepted"] = {
-            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            # ``at`` is when another process recorded the acceptance.
+            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ",
+                                time.gmtime(at) if at is not None else time.gmtime()),
             "differences": needs}
         parent.requested_resources = {**rr, "shardMerge": merge_cfg}
         parent.result = result
@@ -3585,9 +3592,9 @@ class JobManager:
                    for job in self.list()):
             return 0
         applied = 0
-        for job_id in self.store.merge_acceptance_requests():
+        for job_id, requested_at in self.store.merge_acceptance_requests():
             try:
-                self.accept_mixed_merge(job_id)
+                self.accept_mixed_merge(job_id, at=requested_at)
                 applied += 1
             except KeyError:
                 pass

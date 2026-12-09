@@ -27,6 +27,7 @@ stamps name.
 """
 import json
 import os
+import time
 
 import pytest
 
@@ -453,6 +454,36 @@ def test_accepting_merges_the_kept_shards_and_records_the_acceptance(tmp_path, m
     assert done.result["mergeAccepted"]["differences"] == ["card"]
 
 
+def test_the_run_records_when_the_researcher_accepted_not_when_it_was_merged(
+        tmp_path, monkeypatch):
+    """The merge follows the acceptance by a monitor's pass, or by a
+    controller's restart."""
+    from steerlab_server.api import jobs as jobs_module
+    jobs, parent = _held_parent(tmp_path, monkeypatch)
+    with monkeypatch.context() as clock:
+        clock.setattr(jobs_module.time, "gmtime",
+                      lambda *_: time.struct_time((2026, 1, 2, 3, 4, 5, 4, 2, 0)))
+        jobs.accept_mixed_merge(parent.id)
+    assert jobs.get(parent.id).result["mergeAccepted"]["at"] == "2026-01-02T03:04:05Z"
+    jobs._reconcile_shard_parents()
+    done = jobs.get(parent.id)
+    assert _note(done.result["runDirectory"])["accepted"] == {
+        "at": "2026-01-02T03:04:05Z", "differences": ["card"]}
+
+
+def test_an_acceptance_covers_what_was_shown_and_no_more(tmp_path, monkeypatch):
+    """A merge that would now need more than the job's acceptance names is
+    held again, with that."""
+    root, name, shards = _two_cards(tmp_path, monkeypatch)
+    held = _held(name, shards, root, accept_mixed_environment={
+        "at": "2026-01-02T03:04:05Z", "differences": ["engine build"]})
+    assert held.needs_acceptance == ["card"]
+    run = sharding.merge_shard_runs(name, shards, root=root, accept_mixed_environment={
+        "at": "2026-01-02T03:04:05Z", "differences": ["card", "CUDA"]})
+    assert _note(run)["accepted"] == {"at": "2026-01-02T03:04:05Z",
+                                      "differences": ["card", "CUDA"]}
+
+
 def test_an_acceptance_is_for_a_merge_that_is_waiting_for_one(tmp_path, monkeypatch):
     jobs, parent = _held_parent(tmp_path, monkeypatch)
     with pytest.raises(KeyError):
@@ -558,6 +589,11 @@ def test_the_engines_sentence_names_each_clients_command_as_it_is_typed(
 # client. Without the flag each shows what would be accepted and changes
 # nothing (state ``needsApproval``, exit 11); the flag is the acceptance.
 
+def _later(gmtime):
+    """A clock an hour on, for times the controller would stamp itself."""
+    return lambda *given: gmtime(*given) if given else gmtime(time.time() + 3600)
+
+
 def _engine(monkeypatch, tmp_path, capsys, *argv):
     from steerlab_server import cli
     monkeypatch.setenv("STEERLAB_JOBS_DB", str(tmp_path / "jobs.sqlite"))
@@ -588,6 +624,10 @@ def test_the_engines_command_shows_what_would_be_accepted_and_then_accepts(
     # recorded, and the job's row is as it was.
     assert jobs.store.load_all()[parent.id].status == "failed"
     assert jobs.get(parent.id).status == "failed"
+    [(asked, at)] = jobs.store.merge_acceptance_requests()
+    requested = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))
+    assert asked == parent.id
+    monkeypatch.setattr("steerlab_server.api.jobs.time.gmtime", _later(time.gmtime))
 
     code, again = _engine(monkeypatch, tmp_path, capsys, parent.id,
                           "--accept-mixed-environment")
@@ -603,6 +643,9 @@ def test_the_engines_command_shows_what_would_be_accepted_and_then_accepts(
     assert done.status == "succeeded"
     assert _note(done.result["runDirectory"])["accepted"]["differences"] == ["card"]
     assert jobs.store.merge_acceptance_requests() == []
+    # The time on record is the time the command was given.
+    assert done.result["mergeAccepted"]["at"] == requested
+    assert _note(done.result["runDirectory"])["accepted"]["at"] == requested
 
 
 def test_a_recorded_acceptance_for_a_job_that_is_not_waiting_is_dropped(
