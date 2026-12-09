@@ -68,9 +68,14 @@ def _first_slot(document: dict, concept_name: str):
     return None
 
 
+#: Where :func:`read_layer_findings` found a layer: a condition's slot.
+SLOT = "slot"
+
+
 def read_layer_findings(manifest: manifest_module.Manifest,
-                        concept_names=None) -> list[tuple[str, bool]]:
-    """``(sentence, whether it is about a condition's slot)`` for every layer
+                        concept_names=None) -> list[tuple[str, str]]:
+    """``(sentence, where)`` (``where`` is the declaring field's name, or
+    :data:`SLOT`) for every layer
     :func:`validation_layer_resolutions` would read that is not a whole number
     (``steering_layers.whole_layer``). Settings alone: no model, no file.
 
@@ -84,9 +89,9 @@ def read_layer_findings(manifest: manifest_module.Manifest,
     from . import steering_layers
     raw = manifest.raw
 
-    def named(field: str, value) -> tuple[str, bool]:
+    def named(field: str, value) -> tuple[str, str]:
         return (f"{field} names layer {steering_layers.written(value)}, which "
-                "is not a whole number", False)
+                "is not a whole number", field)
 
     declared_layers = raw.get("validationLayers")
     if declared_layers:
@@ -104,7 +109,7 @@ def read_layer_findings(manifest: manifest_module.Manifest,
     if fraction is not None and not (isinstance(fraction, float)
                                      and not math.isfinite(fraction)):
         return []
-    found: list[tuple[str, bool]] = []
+    found: list[tuple[str, str]] = []
     for concept_name in ([c.name for c in manifest.concepts]
                          if concept_names is None else concept_names):
         first = _first_slot(raw, concept_name)
@@ -117,7 +122,7 @@ def read_layer_findings(manifest: manifest_module.Manifest,
                 + steering_layers.slot_not_whole_problem(
                     concept_name, slot.get("layer"))
                 + f" (no validationLayer is declared, so '{concept_name}' is "
-                  "read at that slot's layer)", True))
+                  "read at that slot's layer)", SLOT))
     return found
 
 
@@ -130,16 +135,20 @@ def read_layer_refusal(manifest: manifest_module.Manifest):
     if not found:
         return None
     name, frozen = manifest.name, manifest.status != "draft"
-    if all(about_slot for _, about_slot in found):
+    # One kind at a time: a declared field is read instead of any slot.
+    where = found[0][1]
+    what = ("every entry of validationLayers" if where == "validationLayers"
+            else "validationLayer")
+    if where == SLOT:
         repair = condition_slot_layers.repair(
             name, [(sentence, "") for sentence, _ in found], frozen=frozen)
     elif frozen:
-        repair = ("duplicate the study, give validationLayer as a whole number "
+        repair = (f"duplicate the study, give {what} as a whole number "
                   "in the copy (one of the model's layers, counting from 0), "
                   "then validate and freeze the copy: "
                   + vocabulary.authoring(f"experiment duplicate {name} {name}-v2"))
     else:
-        repair = ("give validationLayer as a whole number in the study's "
+        repair = (f"give {what} as a whole number in the study's "
                   "manifest: one of the model's layers, counting from 0")
     return lifecycle_gates.refusing(
         lifecycle_gates.STUDY_DECLARATION,

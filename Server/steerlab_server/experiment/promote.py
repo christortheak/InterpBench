@@ -304,6 +304,11 @@ def promote(name: str, concept: str, agent_name: str | None = None,
 
     Returns ``{"variant": <dict>, "path": ..., "hash": ..., "runDirectory": ...}``.
     """
+    manifest = Manifest.load(name, root)
+    ref = next((c for c in manifest.concepts if c.name == concept), None)
+    if ref is None:
+        raise PromoteError(
+            f"concept '{concept}' is not attached to experiment '{name}'")
     # A layer is a whole number (`steering_layers.whole_layer`). `int()` below
     # read a hand-given layer 1.75 as 1 and minted an agent there; a pinned
     # 3.75 was read as 3 and agreed with a sweep that selected layer 3.
@@ -311,11 +316,6 @@ def promote(name: str, concept: str, agent_name: str | None = None,
     if pins is not None and pins.winning_cell is not None:
         pins = replace(pins, winning_cell=_whole_cell(
             pins.winning_cell, "the pinned contract's cell"))
-    manifest = Manifest.load(name, root)
-    ref = next((c for c in manifest.concepts if c.name == concept), None)
-    if ref is None:
-        raise PromoteError(
-            f"concept '{concept}' is not attached to experiment '{name}'")
     # The request as typed, so a refusal's repair can repeat every flag.
     request = {"agent_name": agent_name, "cell": cell, "override_reason": override_reason,
                "sweep_run": sweep_run if pins is None else pins.sweep_run, "pins": pins,

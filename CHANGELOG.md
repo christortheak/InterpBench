@@ -217,7 +217,12 @@ migration that rewrites frozen bytes.
     stopped the merge. The merge now carries the stamp from the shards' own
     `report.json` files and reads no registry. Shards that state two
     different stamps are not merged, and a stamp the shards do not all state
-    is left out. No record, parse, or number in a merged run changes.
+    is left out. No record, parse, or number in a merged run changes. Two
+    consequences: the whole stamp is compared, so on a study whose registry
+    is not yet pinned, an edit to any entry of the registry between two
+    shards' starts refuses the merge although the answers were parsed alike;
+    and a merged panel run no longer carries the stamp at all, as a panel
+    run in one job never did, because a panel's shards do not state one.
   - Not changed: `appVersion`, `platform`, and `pythonEnvironment` in a
     merged run still describe the process that merged it, and a run merged
     by an earlier release keeps the stamp it has.
@@ -251,15 +256,21 @@ migration that rewrites frozen bytes.
   - A sweep grid's absolute layers sent to the authoring route are refused
     and nothing is written; `[13, 18.5]` used to store the depths of layers
     13 and 18. The command line's `--layers` already refused such a value.
-  - `validate` refuses, at submission and before the model loads, a layer
-    it would read at that is not a whole number: a declared
-    `validationLayer`, an entry of `validationLayers`, or, when no
-    validation layer or fraction is declared, the first slot that names the
-    concept. On a draft such a layer was a `verify` warning and the read
-    went ahead at the layer with its fraction dropped. A slot `validate`
-    does not read (because a validation layer or fraction is declared) is
-    not its refusal. The logit-lens report `extract` writes asks the same
-    reader, and records that it skipped instead of reporting such a layer.
+  - `validate` refuses, at submission and before the model loads or
+    anything is written, a layer it would read at that is not a whole
+    number: a declared `validationLayer`, an entry of `validationLayers`,
+    or, when no validation layer or fraction is declared, the first slot
+    that names the concept. The read used to go ahead at the layer with its
+    fraction dropped; on a draft, a declared layer or a slot in a condition
+    the study runs also drew a `verify` warning. `validate` reads that first
+    slot whatever its kind, so this refusal also covers the slots the run's
+    check above does not judge: an ablating slot and a slot in a condition
+    the study does not run. A frozen study with such a slot and no declared
+    validation layer can therefore still be run, with no advisory from
+    `verify`, while its `validate` is refused. A slot `validate` does not
+    read (because a validation layer or fraction is declared) is not its
+    refusal. The logit-lens report `extract` writes asks the same reader,
+    and records that it skipped instead of reporting such a layer.
   - A Playground steering cell whose layer is JSON `true` or `false` is
     refused (422). It used to steer layer 1 or 0. A fraction there was
     already refused.
@@ -270,12 +281,13 @@ migration that rewrites frozen bytes.
   - A custom SAE condition's layer needed no change: its declaration
     already refused anything but a whole number.
   - Not changed: layers the engine reads from files it wrote itself (a
-    sweep's recommendation, a promotion record), a J-lens readout's layer
-    lists, and other whole-number settings such as a condition's
-    `bandWidth` are still read with `int()`. A whole-number
-    `validationLayer` below 0 is still read as layer 0 on a draft, with a
-    `verify` warning. The Mac cannot decode a file with such a layer and is
-    unchanged.
+    sweep's recommendation, a promotion record, and the checks that compare
+    them), a J-lens readout's layer lists, the layer sent to the vector
+    geometry route (`POST /api/geometry`), and other whole-number settings
+    such as a condition's `bandWidth` are still read with `int()`. A
+    whole-number `validationLayer` below 0 is still read as layer 0 on a
+    draft, with a `verify` warning. The Mac cannot decode a file with such
+    a layer and is unchanged.
 - **A condition is checked against the draft that is saved.** On the Python
   engine, declaring a condition checked its slot's layer against one reading
   of the draft and wrote into a second. Another writer changing the draft in

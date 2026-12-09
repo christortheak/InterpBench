@@ -100,15 +100,24 @@ def test_shards_parsed_under_two_registries_are_not_merged(tmp_path, monkeypatch
         registryHash="f" * 64))
     with pytest.raises(sharding.ShardMergeRefusal) as refusal:
         sharding.merge_shard_runs(name, shards, root=root)
-    message = str(refusal.value)
-    assert message.startswith(
+    def shown(digest):
+        return json.dumps(dict(stamp, registryHash=digest), sort_keys=True,
+                          separators=(",", ":"))
+
+    assert str(refusal.value) == (
         f"shard merge refused: the shards of '{name}' do not state one answer "
-        "parser: shard(s) 0 recorded ")
-    assert stamp["registryHash"] in message and "f" * 64 in message
-    assert "(report.json numericParser)" in message
-    assert "fresh fan-out" in refusal.value.repair_action
-    assert not [entry for entry in os.listdir(os.path.join(root, "runs"))
-                if "merged" in entry]
+        f"parser: shard(s) 0 recorded {shown(stamp['registryHash'])}, but "
+        f"shard(s) 1 recorded {shown('f' * 64)} (report.json numericParser). "
+        "A merged run states one, and merging would describe as one run what "
+        "ran as two; the shard partials are untouched")
+    assert refusal.value.repair_action == (
+        f"steerlab-server study submit {name} --verb run --executor slurm "
+        "--parallel 2  (a fresh fan-out whose shards all run under one answer "
+        "parser; do not merge these partials)")
+    # Refused before anything was written: no merged run, no staging left.
+    runs = sorted(os.listdir(os.path.join(root, "runs")))
+    assert [entry for entry in runs if not entry.startswith(".")] == sorted(
+        os.path.basename(directory) for directory in shards)
 
 
 def test_shards_parsed_by_two_named_parsers_are_not_merged(tmp_path, monkeypatch):
@@ -150,3 +159,25 @@ def test_the_merged_records_are_the_shards_own_parses(tmp_path, monkeypatch):
     merged = sharding.merge_shard_runs(name, shards, root=root)
     with open(os.path.join(merged, "generations.jsonl"), encoding="utf-8") as handle:
         assert sorted(line for line in handle if line.strip()) == sorted(lines)
+
+
+def test_a_shard_report_that_cannot_be_read_states_no_stamp(tmp_path, monkeypatch):
+    root, name, shards, _ = _shards(tmp_path, monkeypatch)
+    with open(os.path.join(shards[1], "report.json"), "w", encoding="utf-8") as handle:
+        handle.write("{")
+    merged = sharding.merge_shard_runs(name, shards, root=root)
+    assert "numericParser" not in _report(merged)
+
+
+def test_a_half_written_merge_is_finished_with_the_shards_stamp(tmp_path, monkeypatch):
+    """The in-place completion of a merge that lost its report rebuilds it
+    from the shards too, whatever the registry says by then."""
+    root, name, shards, stamp = _shards(tmp_path, monkeypatch)
+    merged = sharding.merge_shard_runs(name, shards, root=root)
+    whole = _report(merged)
+    os.unlink(os.path.join(merged, "report.json"))
+    _write_registry(root, extra={"other": {"kind": "number"}})
+    assert sharding.complete_merged_run(name, merged, shards, root=root) == [
+        "report.json"]
+    assert _report(merged) == whole
+    assert whole["numericParser"] == stamp

@@ -132,6 +132,17 @@ def test_promote_itself_refuses_such_a_cell_from_any_caller(tmp_path, layer, sho
     assert _agents(root) == before
 
 
+def test_a_missing_study_or_concept_is_still_said_before_the_cell(tmp_path):
+    root = str(tmp_path)
+    with pytest.raises(FileNotFoundError):
+        promote_mod.promote("absent", "fear", cell=(1.75, 0.2), root=root,
+                            log=lambda *_: None)
+    sweeps._promotable(root, name="ov")
+    with pytest.raises(promote_mod.PromoteError, match="is not attached"):
+        promote_mod.promote("ov", "joy", cell=(1.75, 0.2), root=root,
+                            log=lambda *_: None)
+
+
 def test_promote_itself_refuses_such_a_pinned_cell(tmp_path):
     root = str(tmp_path)
     sweeps._experiment_with_concept(root, "rtp")
@@ -178,6 +189,16 @@ def test_confirm_reads_an_older_whole_spelling_as_that_layer(tmp_path, layer):
     cell = document["perturbationPolicy"]["cell"]
     assert cell["layer"] == 17 and type(cell["layer"]) is int
     assert {s["layer"] for c in document["conditions"] for s in c["slots"]} == {17}
+
+
+def test_the_confirm_route_answers_400(tmp_path, monkeypatch):
+    root = str(tmp_path)
+    confirms._experiment_with_concept(root, "cf")
+    confirms._agent_fixture(root, layer=1.75)
+    client = _router_client(monkeypatch, root)
+    refused = client.post("/api/experiment/cf/confirm", json={"agent": "fear-agent"})
+    assert refused.status_code == 400, refused.text
+    assert "names layer 1.75, which is not a whole number" in refused.json()["detail"]
 
 
 def test_confirm_refuses_an_agent_whose_injection_names_no_layer(tmp_path):
@@ -368,6 +389,139 @@ def test_a_submission_that_would_validate_is_refused_before_the_queue(
     assert refusal.value.code == lifecycle_gates.STUDY_DECLARATION
 
 
+def test_the_repair_names_the_field_that_was_found(tmp_path):
+    """A list's repair used to say to give ``validationLayer``: followed, it
+    adds a scalar beside the list, which is a second violation."""
+    listed = _wired(str(tmp_path), validationLayers=[1, 2.5])
+    assert layer_resolution.read_layer_refusal(listed).repair_action == (
+        "give every entry of validationLayers as a whole number in the study's "
+        "manifest: one of the model's layers, counting from 0")
+    scalar = _wired_again(tmp_path, validationLayer=1.75)
+    assert layer_resolution.read_layer_refusal(scalar).repair_action == (
+        "give validationLayer as a whole number in the study's manifest: one "
+        "of the model's layers, counting from 0")
+
+
+def test_a_frozen_studys_repair_names_the_field_too(tmp_path):
+    frozen = _wired(str(tmp_path), status="frozen", validationLayers=[1, 2.5])
+    repair = layer_resolution.read_layer_refusal(frozen).repair_action
+    assert repair.startswith(
+        "duplicate the study, give every entry of validationLayers as a whole "
+        "number in the copy (one of the model's layers, counting from 0), then "
+        "validate and freeze the copy: ")
+    assert "experiment duplicate wired wired-v2" in repair
+
+
+def test_a_refused_validate_writes_nothing_first(tmp_path, monkeypatch):
+    """Not even the battery pin validate writes into an unpinned draft."""
+    from steerlab_server.experiment import validation_workflow
+    root = str(tmp_path)
+    _wired(root, validationLayer=1.75)
+
+    def no_write(*_args, **_kwargs):
+        raise AssertionError("validate wrote before it refused")
+
+    monkeypatch.setattr(validation_workflow, "_autopin_capability_battery", no_write)
+    before = store.load_raw("wired", root)
+    _validate_loading_nothing(root)
+    assert store.load_raw("wired", root) == before
+
+
+# What is judged is what the rule reads, in the rule's own order.
+
+def _slot_sentence(layer="0.5"):
+    return (f"condition 'steered': its slot for 'fear' names layer {layer}, "
+            "which is not a whole number (no validationLayer is declared, so "
+            "'fear' is read at that slot's layer)")
+
+
+def _sentences(manifest):
+    return [sentence for sentence, _ in layer_resolution.read_layer_findings(manifest)]
+
+
+def test_an_empty_list_declares_nothing_so_the_next_rule_is_judged(tmp_path):
+    from steerlab_server.experiment import validation_layer as vl
+    assert vl.resolve_all(declared_layers=[], declared_layer=3, layer_count=4)[
+        0].source == vl.DECLARED_INDEX
+    assert _sentences(_wired(str(tmp_path), validationLayers=[],
+                             validationLayer=1.75)) == [
+        "validationLayer names layer 1.75, which is not a whole number"]
+    assert _sentences(_wired_again(tmp_path, slot_layer=0.5, validationLayers=[],
+                                   validationLayerFractions=[])) == [_slot_sentence()]
+
+
+def test_a_fraction_that_is_not_a_number_falls_through_to_the_slot(tmp_path):
+    from steerlab_server.experiment import validation_layer as vl
+    assert vl.resolve(declared_layer=None, declared_fraction=float("nan"),
+                      condition_layer=0, layer_count=4).source == vl.STEERING_CONDITION
+    manifest = _wired(str(tmp_path), slot_layer=0.5)
+    manifest.raw["validationLayerFraction"] = float("nan")
+    assert _sentences(manifest) == [_slot_sentence()]
+    manifest.raw["validationLayerFraction"] = float("inf")
+    assert _sentences(manifest) == [_slot_sentence()]
+
+
+@pytest.mark.parametrize("fraction", [0, 1, 0.5])
+def test_a_whole_number_fraction_is_still_a_declared_fraction(tmp_path, fraction):
+    from steerlab_server.experiment import validation_layer as vl
+    assert vl.resolve(declared_layer=None, declared_fraction=fraction,
+                      condition_layer=0, layer_count=4).source == vl.DECLARED_FRACTION
+    assert _sentences(_wired(str(tmp_path), slot_layer=0.5,
+                             validationLayerFraction=fraction)) == []
+
+
+def test_a_null_entry_of_the_list_is_named(tmp_path):
+    assert _sentences(_wired(str(tmp_path), validationLayers=[1, None])) == [
+        "validationLayers names layer null, which is not a whole number"]
+
+
+def test_an_ablating_slot_is_judged_here_because_validate_reads_it(tmp_path):
+    """The run does not act at an ablating slot's ``layer``, so the run's
+    check leaves it alone. ``validate``'s inherited read is the first slot
+    that names the concept, whatever its mode."""
+    root = str(tmp_path)
+    slots._wired_study(root)
+    raw = store.load_raw("wired", root)
+    raw["conditions"][0]["slots"][0].update(layer=0.5, mode="ablate")
+    store.save_raw(raw, root)
+    manifest = Manifest.load("wired", root)
+    assert [r.layer for r in _legacy_read(manifest)] == [0]
+    assert _sentences(manifest) == [_slot_sentence()]
+
+
+def _legacy_read(manifest):
+    """What the rule read before: the Manifest's ``int()`` of the slot."""
+    from steerlab_server.experiment import validation_layer as vl
+    return vl.resolve_all(condition_layer=manifest.conditions[0].slots[0].layer,
+                          layer_count=4)
+
+
+def test_a_pipeline_that_runs_and_validates_is_told_the_runs_refusal_first(tmp_path):
+    from steerlab_server.api import submissions
+    root = str(tmp_path)
+    manifest = _wired(root, slot_layer=0.5)
+    with pytest.raises(submissions.SubmissionRefusal) as refusal:
+        submissions._refuse_settings(manifest, "pipeline", ["run", "validate"], root)
+    assert "names layer 0.5, which is not a whole number" in str(refusal.value)
+    assert "is read at that slot's layer" not in str(refusal.value)
+    declared = _wired_again(tmp_path, validationLayer=1.75)
+    with pytest.raises(submissions.SubmissionRefusal, match="validationLayer names"):
+        submissions._refuse_settings(declared, "pipeline", ["run", "validate"],
+                                     str(tmp_path / "again"))
+
+
+def test_extracts_lens_report_says_why_it_skipped(tmp_path):
+    import json
+    from steerlab_server.experiment import extraction_workflow
+    manifest = _wired(str(tmp_path), slot_layer=0.5)
+    bundles = {"fear": SimpleNamespace(vectors=SimpleNamespace(layer_count=4))}
+    extraction_workflow._write_logit_lens_vocabulary(
+        bundles, manifest, None, str(tmp_path), lambda *_: None)
+    with open(tmp_path / "logit-lens-vocabulary.json", encoding="utf-8") as handle:
+        assert json.load(handle) == {
+            "fear": "logit-lens vocabulary skipped: " + _slot_sentence()}
+
+
 # -- a Playground steering cell ---------------------------------------------------------------
 
 @pytest.mark.parametrize("layer", [True, False])
@@ -391,6 +545,14 @@ def test_a_playground_cell_in_an_older_whole_spelling_is_that_layer(layer):
     assert cell.layer == 7 and type(cell.layer) is int
 
 
+def test_the_playground_route_answers_422(tmp_path, monkeypatch):
+    client = _router_client(monkeypatch, str(tmp_path))
+    refused = client.post("/api/generate", json={"text": "hi", "injections": [
+        {"layer": True, "alpha": 1.0, "vector": [0.0]}]})
+    assert refused.status_code == 422, refused.text
+    assert "layer must be a whole number, not a Boolean" in refused.text
+
+
 # -- an injection that names no layer ---------------------------------------------------------
 
 def test_an_agents_file_is_told_it_names_no_layer(tmp_path):
@@ -409,3 +571,17 @@ def test_an_ablation_that_names_no_layer_is_not_told_so(tmp_path):
                 "injections": [{"concept": "fear", "vectorArtifactID": vector,
                                 "alpha": 1.0, "mode": "ablate", "layers": [1, 2]}]}
     assert agent_identity._injection_problems(artifact, str(tmp_path)) == []
+
+
+def test_a_study_that_attaches_such_an_agent_is_told_at_verify_and_refused(tmp_path):
+    """Verify on a draft, and the check submission and run start make."""
+    import test_agent_round2 as arms
+    from steerlab_server.experiment import study_admission
+    vector = agents._save_vector(tmp_path, 4)
+    manifest = arms.study_with_arm(tmp_path, {"injections": [
+        {"concept": "fear", "vectorArtifactID": vector, "alpha": 2.0}]})
+    sentence = "its injection of 'fear' names no layer"
+    assert any(sentence in problem for problem in
+               agent_identity.manifest_arm_problems(manifest, str(tmp_path)))
+    assert any(sentence in violation for violation in manifest.verify(str(tmp_path)))
+    assert sentence in str(study_admission.agent_arm_refusal(manifest, str(tmp_path)))
