@@ -824,10 +824,11 @@ def _prove_one_execution_stamp(name: str, manifest, stamps: list[dict],
         # differently were refused above), and so is any other key the
         # shards do not share. A record no single value names is null.
         capabilities = {}
-        for key, value in capability_notes[0].items():
-            if all(key in note and note[key] == value
-                   for note in capability_notes[1:]):
-                capabilities[key] = value
+        for key in dict.fromkeys(key for note in capability_notes for key in note):
+            values = [note[key] for note in capability_notes if key in note]
+            if (len(values) == len(capability_notes)
+                    and all(value == values[0] for value in values[1:])):
+                capabilities[key] = values[0]
             elif key in _CAPABILITY_RECORD_KEYS:
                 capabilities[key] = None
     return run_artifacts.ShardStatements(

@@ -227,14 +227,17 @@ migration that rewrites frozen bytes.
     one still loads and verifies, so its runs stay readable; `verify` says
     it will be refused, and submission and run start refuse it before the
     model loads, with the repair to duplicate the study and correct the
-    condition. A slot the study does not run (an ablating slot, or a
-    condition carried beside agent arms) is not judged.
-  - Not changed, and still read with `int()`: a cell given by hand to
-    `promote`, the layer `experiment confirm` copies from an agent, a sweep
-    grid's layers, a custom SAE condition's layer, the layer `validate`
-    reads from a hand-written draft, and other whole-number settings such as
-    a condition's `bandWidth`. The Mac cannot decode a file with such a
-    layer and is unchanged.
+    condition. Not judged there: an ablating slot, whose layer is not where
+    it acts (declaring one is still refused), and a condition the study does
+    not run (one carried beside agent arms, or kept inert by the study's
+    declared type).
+  - Not changed: other readers of a layer still use `int()`. Among them are
+    a cell given by hand to `promote`, the layer `experiment confirm` copies
+    from an agent, a sweep grid's layers, a declared `validationLayer`, a
+    custom SAE condition's layer, and the layer `validate` reads from a
+    hand-written draft; so do other whole-number settings such as a
+    condition's `bandWidth`. The Mac cannot decode a file with such a layer
+    and is unchanged.
 - **A condition is checked against the draft that is saved.** On the Python
   engine, declaring a condition checked its slot's layer against one reading
   of the draft and wrote into a second. Another writer changing the draft in

@@ -250,6 +250,24 @@ def test_a_key_the_shards_notes_do_not_share_is_left_out(tmp_path, monkeypatch):
     assert "laterKey" not in note and note["sharedKey"] == "same"
 
 
+@pytest.mark.parametrize("without", [0, 1])
+def test_a_record_one_shard_does_not_name_is_null_whichever_shard_it_is(
+        tmp_path, monkeypatch, without):
+    target, shards = _panel_shards(tmp_path, monkeypatch)
+    _edit_config(shards[without], lambda c: c["notes"]["modelCapabilities"].pop(
+        "recordHash"))
+    note = _config(_merge(target, shards))["notes"]["modelCapabilities"]
+    assert "recordHash" in note and note["recordHash"] is None
+    assert note["thinkingSwitch"] == mc.SUPPORTED
+
+
+def test_a_key_only_a_later_shard_states_is_left_out(tmp_path, monkeypatch):
+    target, shards = _panel_shards(tmp_path, monkeypatch)
+    _edit_config(shards[1], lambda c: c["notes"]["modelCapabilities"].update(
+        laterKey="two"))
+    assert "laterKey" not in _config(_merge(target, shards))["notes"]["modelCapabilities"]
+
+
 def test_shards_stamped_under_two_sets_of_overrides_are_not_merged(
         tmp_path, monkeypatch):
     """An override set in the workspace between two shards' starts."""
