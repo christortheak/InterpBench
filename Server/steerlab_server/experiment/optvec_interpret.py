@@ -360,9 +360,14 @@ class OptVecInterpretConfig:
             if not math.isfinite(temperature) or temperature < 0:
                 raise ValueError
         except (ValueError, OverflowError):
+            try:
+                got = repr(self.temperature)
+            except ValueError:     # a whole number too long to print
+                got = "a whole number too large to read"
             raise OptVecInterpretConfigError(
                 "temperature must be a number, 0 or more (0 decodes greedily, "
-                f"the default) — got {str(self.temperature)[:40]!r}") from None
+                f"the default) — got {got if len(got) <= 40 else got[:40] + '…'}"
+            ) from None
         self.temperature = temperature
         samples = self.samples_per_prompt
         if (isinstance(samples, bool) or not isinstance(samples, int)

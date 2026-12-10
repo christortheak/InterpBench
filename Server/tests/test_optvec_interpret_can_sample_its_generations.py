@@ -221,7 +221,15 @@ def test_a_record_is_the_draw_its_seed_names(tmp_path, monkeypatch):
     from steerlab_server.experiment.prompt_render import RAW_COMPLETION
     config, target, records, _s = _sampled(tmp_path, monkeypatch)
     model = tiny_model()
-    for record in records:
+    # The test tokenizer numbers a word when it first meets it, so it meets
+    # the prompts in the order the run did.
+    for prompt in PROBES:
+        model.tokenizer(prompt)
+    # Last record first, from another process state: only the record's own
+    # seed can give its output again.
+    torch.manual_seed(2468)
+    torch.rand(5)
+    for record in reversed(records):
         injections = (None if record["alphaMultiple"] == 0.0
                       else [cell_injection(target, record["alphaMultiple"])])
         with sampling.seeded_generation(record["temperature"], record["seed"]):
@@ -248,10 +256,23 @@ def test_two_doses_under_one_name_are_refused_when_sampling(multiples):
         {"vectorArtifact": "vectors/toy", "alphaMultiples": multiples})
 
 
-def test_a_whole_number_too_large_for_a_float_is_refused_as_a_setting():
+@pytest.mark.parametrize("digits", [400, 5000])
+def test_a_whole_number_too_large_for_a_float_is_refused_as_a_setting(digits):
+    """…and one too long to print, which the message must not try to."""
     with pytest.raises(ConfigError):
         optvec_interpret.OptVecInterpretConfig.from_dict(
-            {"vectorArtifact": "vectors/toy", "temperature": 10 ** 400})
+            {"vectorArtifact": "vectors/toy", "temperature": 10 ** digits})
+
+
+def test_the_refusal_shows_a_number_as_a_number():
+    with pytest.raises(ConfigError) as refusal:
+        optvec_interpret.OptVecInterpretConfig.from_dict(
+            {"vectorArtifact": "vectors/toy", "temperature": -0.1})
+    assert str(refusal.value).endswith("got -0.1")
+    with pytest.raises(ConfigError) as refusal:
+        optvec_interpret.OptVecInterpretConfig.from_dict(
+            {"vectorArtifact": "vectors/toy", "temperature": "-0.1"})
+    assert str(refusal.value).endswith("got '-0.1'")
 
 
 def test_a_whole_number_temperature_and_a_negative_zero_are_read():

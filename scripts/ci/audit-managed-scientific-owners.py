@@ -116,7 +116,6 @@ ANALYSIS_WORKFLOW_CHANGES = (
      "        allow_unverified_epoch=allow_unverified_epoch)"),
 )
 
-#: Reviewed wording changes in other owners (approved by the maintainer,
 #: Reviewed additions to optvec_interpret, each removed exactly once before
 #: the AST comparison; anything else in the module must match the base.
 #: Public issue #24 (reviewed, approved 2026-12-10): the generations stage can
@@ -138,7 +137,7 @@ OPTVEC_INTERPRET_CHANGES = (
      ''),
     ("    #: The generations stage's sampling (public issue #24). 0 decodes\n    #: greedily, one generation per prompt and dose, as the stage always\n    #: has. Above 0 each prompt gets ``samples_per_prompt`` seeded draws per\n    #: dose, the unsteered dose included. The self-explanation stage is\n    #: read greedily either way.\n    temperature: float = 0.0\n    samples_per_prompt: int = 1\n",
      ''),
-    ('        temperature = self.temperature\n        try:\n            if (isinstance(temperature, bool)\n                    or not isinstance(temperature, (int, float))):\n                raise ValueError\n            # A whole number too large to be a float is refused like any\n            # other, and a negative zero is zero.\n            temperature = float(temperature) + 0.0\n            if not math.isfinite(temperature) or temperature < 0:\n                raise ValueError\n        except (ValueError, OverflowError):\n            raise OptVecInterpretConfigError(\n                "temperature must be a number, 0 or more (0 decodes greedily, "\n                f"the default) — got {str(self.temperature)[:40]!r}") from None\n        self.temperature = temperature\n        samples = self.samples_per_prompt\n        if (isinstance(samples, bool) or not isinstance(samples, int)\n                or samples < 1):\n            raise OptVecInterpretConfigError(\n                "samplesPerPrompt must be a whole number, 1 or more — got "\n                f"{samples!r}")\n        if samples > 1 and self.temperature <= 0:\n            # The rule of public issue #9, here: greedy decoding draws no\n            # random number, so N samples would be N copies of one response\n            # and a reader would count them as N observations.\n            raise OptVecInterpretConfigError(\n                f"samplesPerPrompt is {samples} at temperature 0, where "\n                "decoding is greedy and every sample gives the same response. "\n                "Set a temperature above 0 to sample, or leave "\n                "samplesPerPrompt at 1")\n        if self.temperature > 0:\n            # A seed is derived from the dose\'s condition name, so two doses\n            # that share a name would draw the same samples: one set written\n            # twice and read as two. Greedy doses were never checked and are\n            # not now.\n            named: dict = {}\n            for multiple in multiples:\n                name = f"alpha-{_condition_suffix(multiple)}"\n                if name in named:\n                    raise OptVecInterpretConfigError(\n                        f"alphaMultiples {named[name]:g} and {multiple:g} are "\n                        f"both the condition {name!r}, so when sampling they "\n                        "would draw the same samples. Name each dose once")\n                named[name] = multiple\n',
+    ('        temperature = self.temperature\n        try:\n            if (isinstance(temperature, bool)\n                    or not isinstance(temperature, (int, float))):\n                raise ValueError\n            # A whole number too large to be a float is refused like any\n            # other, and a negative zero is zero.\n            temperature = float(temperature) + 0.0\n            if not math.isfinite(temperature) or temperature < 0:\n                raise ValueError\n        except (ValueError, OverflowError):\n            try:\n                got = repr(self.temperature)\n            except ValueError:     # a whole number too long to print\n                got = "a whole number too large to read"\n            raise OptVecInterpretConfigError(\n                "temperature must be a number, 0 or more (0 decodes greedily, "\n                f"the default) — got {got if len(got) <= 40 else got[:40] + \'…\'}"\n            ) from None\n        self.temperature = temperature\n        samples = self.samples_per_prompt\n        if (isinstance(samples, bool) or not isinstance(samples, int)\n                or samples < 1):\n            raise OptVecInterpretConfigError(\n                "samplesPerPrompt must be a whole number, 1 or more — got "\n                f"{samples!r}")\n        if samples > 1 and self.temperature <= 0:\n            # The rule of public issue #9, here: greedy decoding draws no\n            # random number, so N samples would be N copies of one response\n            # and a reader would count them as N observations.\n            raise OptVecInterpretConfigError(\n                f"samplesPerPrompt is {samples} at temperature 0, where "\n                "decoding is greedy and every sample gives the same response. "\n                "Set a temperature above 0 to sample, or leave "\n                "samplesPerPrompt at 1")\n        if self.temperature > 0:\n            # A seed is derived from the dose\'s condition name, so two doses\n            # that share a name would draw the same samples: one set written\n            # twice and read as two. Greedy doses were never checked and are\n            # not now.\n            named: dict = {}\n            for multiple in multiples:\n                name = f"alpha-{_condition_suffix(multiple)}"\n                if name in named:\n                    raise OptVecInterpretConfigError(\n                        f"alphaMultiples {named[name]:g} and {multiple:g} are "\n                        f"both the condition {name!r}, so when sampling they "\n                        "would draw the same samples. Name each dose once")\n                named[name] = multiple\n',
      ''),
     ('def seed_identity(inputs: dict) -> str:\n    """The identity a sampled interpretation derives its seeds from: the\n    SHA-256 of its inputs\' canonical JSON. It stands where a measured study\'s\n    experiment hash stands in :func:`sampling.derive_seed`."""\n    blob = json.dumps(inputs, sort_keys=True, separators=(",", ":"),\n                      ensure_ascii=False)\n    return hashlib.sha256(blob.encode("utf-8")).hexdigest()\n\n\ndef seed_identity_inputs(model, target: OptVecTarget,\n                         config: OptVecInterpretConfig) -> dict:\n    """What a draw is a draw OF: the model, the vector, how a prompt is\n    rendered, the temperature, and the config\'s own ``seed`` (change it to\n    draw another set). Deliberately not the sample count, the doses, or the\n    token cap. Asking for more samples or another dose leaves every record\n    already drawn as it was, and under another cap each record keeps its\n    seed. The vector is in it, so the\n    unsteered samples of two interpretations are separate draws, not one\n    set of samples written twice."""\n    return {\n        "runType": RUN_TYPE,\n        "modelID": target.artifact.sidecar.modelID,\n        "modelRevision": getattr(model, "revision", None),\n        "artifactTensorSHA256": target.artifact.tensor_sha256,\n        "layer": target.layer,\n        "alphaAbsolute": float(target.alpha_absolute),\n        "promptMode": config.prompt_mode,\n        "systemPromptHash": sha256_text(config.system_prompt),\n        "qwenThinkingEnabled": bool(config.qwen_thinking_enabled),\n        "temperature": float(config.temperature),\n        "seed": int(config.seed),\n    }\n\n\n',
      ''),
@@ -164,6 +163,7 @@ OPTVEC_INTERPRET_CHANGES = (
      ''),
 )
 
+#: Reviewed wording changes in other owners (approved by the maintainer,
 #: 2026-10-23): researcher-facing text states facts instead of citability
 #: verdicts ("citable", "not citable evidence"). Each is removed exactly once
 #: before the AST comparison, and the whole module must ALSO differ from the
@@ -311,10 +311,10 @@ def check_wording_only(name, before, after):
     assert tree(without_declared_changes(after, changes)) == tree(before), name + ' changed scientific AST'
 
 
-def without_declared_changes(after, changes):
+def without_declared_changes(after, changes, name='analysis_workflow'):
     """Remove each declared change exactly once; refuse when one is missing or altered."""
     for new, old in changes:
-        assert after.count(new) == 1, 'Declared analysis_workflow change missing or altered: ' + new.strip().splitlines()[0]
+        assert after.count(new) == 1, f'Declared {name} change missing or altered: ' + new.strip().splitlines()[0]
         after = after.replace(new, old)
     return after
 
@@ -376,7 +376,7 @@ def main():
                 raise AssertionError('Negative control was accepted: ' + label)
             after = without_declared_changes(after, ANALYSIS_WORKFLOW_CHANGES)
         elif name == 'optvec_interpret':
-            assert tree(before) == tree(without_declared_changes(after, OPTVEC_INTERPRET_CHANGES)), \
+            assert tree(before) == tree(without_declared_changes(after, OPTVEC_INTERPRET_CHANGES, 'optvec_interpret')), \
                 'optvec_interpret changed scientific AST'
             # Mutation controls through the SAME gate: sampling on by default,
             # an unseeded draw, a greedy record given a seed, and a changed
@@ -390,11 +390,11 @@ def main():
                     ('changed existing body', after.replace('DEFAULT_LOGIT_LENS_TOP_K = 50', 'DEFAULT_LOGIT_LENS_TOP_K = 51', 1))):
                 assert mutant != after, 'Mutation control did not apply: ' + label
                 try:
-                    assert tree(before) == tree(without_declared_changes(mutant, OPTVEC_INTERPRET_CHANGES))
+                    assert tree(before) == tree(without_declared_changes(mutant, OPTVEC_INTERPRET_CHANGES, 'optvec_interpret'))
                 except AssertionError:
                     continue
                 raise AssertionError('Negative control was accepted: ' + label)
-            after = without_declared_changes(after, OPTVEC_INTERPRET_CHANGES)
+            after = without_declared_changes(after, OPTVEC_INTERPRET_CHANGES, 'optvec_interpret')
         elif name in OWNER_WORDING_CHANGES:
             check_wording_only(name, before, after)
             # Mutation controls through the SAME gate: a declared change that
