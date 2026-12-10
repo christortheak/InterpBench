@@ -42,6 +42,21 @@ def added_execution_profile(original, current):
                     for backend in profile['backends'].values()))
 
 
+#: Public issue #24 (reviewed, approved 2026-12-10): the optvec-interpret interview
+#: asks two more optional settings, the generation temperature and the samples
+#: per prompt. Neither has a form default, so a request that leaves them blank
+#: is the request it was before they existed. Permitted only as exactly these
+#: fields, each present once, ADDED to an interview whose original fields are
+#: all still there, unchanged and in their order. A base that already carries
+#: them compares them like every other field.
+ADDED_INTERVIEW_FIELDS = {
+    'optvec-interpret': (
+        {'id': 'temperature', 'kind': 'number', 'required': False},
+        {'id': 'samplesPerPrompt', 'kind': 'integer', 'required': False},
+    ),
+}
+
+
 def declaration_preserved(original, current, filename):
     """Allow presentation edits and added routes, preserving execution contracts.
 
@@ -65,7 +80,14 @@ def declaration_preserved(original, current, filename):
             return [{k: v for k, v in field.items()
                      if k not in {'label', 'help', 'example'}}
                     for field in row['fields']]
-        if fields(original) != fields(current):
+        now = fields(current)
+        for field in ADDED_INTERVIEW_FIELDS.get(original.get('id'), ()):
+            if field in fields(original):
+                continue
+            if now.count(field) != 1:
+                return False
+            now.remove(field)
+        if fields(original) != now:
             return False
     return ({k: v for k, v in original.items() if k not in ignored}
             == {k: v for k, v in current.items() if k not in ignored})
@@ -176,6 +198,37 @@ def main():
         rows = {row['id']: row for row in current['operations']}
         assert all(declaration_preserved(row, rows[row['id']], filename)
                    for row in original['operations']), 'Existing operation execution declaration changed'
+        if filename == 'workflows.json':
+            # Mutation controls through the SAME comparison, on the interview
+            # the declared addition applies to and on one it does not.
+            def mutated(operation, change):
+                row = next(r for r in original['operations'] if r['id'] == operation)
+                mutant = copy.deepcopy(rows[operation])
+                change(mutant['fields'])
+                return declaration_preserved(row, mutant, filename)
+            def field(fields, name):
+                return next(f for f in fields if f['id'] == name)
+            sampled = {'id': 'temperature', 'label': '', 'kind': 'number', 'required': False, 'help': ''}
+            for label, operation, change in (
+                    ('a form default on an added field', 'optvec-interpret',
+                     lambda f: field(f, 'temperature').update(default='0.7')),
+                    ('an added field made required', 'optvec-interpret',
+                     lambda f: field(f, 'samplesPerPrompt').update(required=True)),
+                    ('an added field of another kind', 'optvec-interpret',
+                     lambda f: field(f, 'samplesPerPrompt').update(kind='number')),
+                    ('a declared addition missing', 'optvec-interpret',
+                     lambda f: f.remove(field(f, 'temperature'))),
+                    ('a declared addition twice', 'optvec-interpret',
+                     lambda f: f.append(dict(sampled))),
+                    ('an undeclared field', 'optvec-interpret',
+                     lambda f: f.append({**sampled, 'id': 'topP'})),
+                    ('an original field removed', 'optvec-interpret',
+                     lambda f: f.remove(field(f, 'seed'))),
+                    ('the addition on another interview', 'optvec-eval',
+                     lambda f: f.append(dict(sampled)))):
+                assert not mutated(operation, change), 'Interview field control accepted: ' + label
+            assert mutated('optvec-interpret', lambda f: field(f, 'temperature').update(help='Revised')), \
+                'Prose control rejected on an added field'
         declaration_controls(original, filename)
     print('Original operation bindings, input roles, execution declarations, and managed owner bodies preserved; body and declaration mutation controls passed.')
 
