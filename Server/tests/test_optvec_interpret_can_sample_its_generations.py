@@ -41,14 +41,19 @@ def _target(tmp_path, monkeypatch):
     return reference, require_optvec(load_artifact(reference))
 
 
-def _sampled(tmp_path, monkeypatch, **overrides):
+def _sampled(tmp_path, monkeypatch, process_seed=None, **overrides):
     reference, target = _target(tmp_path, monkeypatch)
     settings = dict(temperature=1.0, samples_per_prompt=3,
                     alpha_multiples=(0.5, 2.0), max_tokens=6)
     settings.update(overrides)
     config = _config(reference, tmp_path, **settings)
+    model = tiny_model()            # building it seeds the process itself
+    if process_seed is not None:
+        # Whatever else drew random numbers before this run began.
+        torch.manual_seed(process_seed)
+        torch.rand(17)
     records, summary = optvec_interpret.probe_generations(
-        tiny_model(), target, PROBES, config)
+        model, target, PROBES, config)
     return config, target, records, summary
 
 
@@ -155,11 +160,8 @@ def test_a_seed_is_derived_as_a_study_derives_it(tmp_path, monkeypatch):
 
 
 def test_the_same_plan_gives_the_same_records_again(tmp_path, monkeypatch):
-    _c, _t, first, _s = _sampled(tmp_path, monkeypatch)
-    # Whatever else drew random numbers in between.
-    torch.manual_seed(987654)
-    torch.rand(17)
-    _c, _t, second, _s = _sampled(tmp_path, monkeypatch)
+    _c, _t, first, _s = _sampled(tmp_path, monkeypatch, process_seed=1234)
+    _c, _t, second, _s = _sampled(tmp_path, monkeypatch, process_seed=987654)
     assert first == second
     # …and they are draws: a prompt's samples are not all one response.
     varied = [
