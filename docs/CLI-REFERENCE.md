@@ -7030,7 +7030,22 @@ when configured, J-lens static support stored verbatim with its
 nullEnergyFraction, steered generations on a pinned probe battery, and a
 self-explanation stamped `suggestive: true` — never evidence). A configured
 stage whose dependency is unavailable records `{"skipped": reason}` rather
-than aborting. `family` summarizes ≥2 interpret runs: rows grouped by
+than aborting. The generations are greedy, one per prompt and dose, unless
+the config sets `temperature` above 0; then each prompt gets
+`samplesPerPrompt` generations (default 1) at every dose, the unsteered one
+included. Each sampled record carries `sampleIndex`, `seed`, and
+`seedPolicy: "derivedSHA256"`, and the top-p and top-k in effect, which are
+the checkpoint's own as in a measured study. A seed is
+`derive_seed(seedIdentity, condition, promptID, sampleIndex)`, the rule a
+measured study uses, where `seedIdentity` is the SHA-256 of the stage
+summary's `seedIdentityInputs`: the model and its revision, the vector's
+bytes, its layer and strength, the prompt rendering, the temperature, and
+the config's `seed`. The sample count, the doses, and the token cap are not
+in it, so asking for more of any of them leaves the records already drawn
+as they were. The doses draw separate streams, so compare them as rates
+over a prompt's samples, not sample against sample. `samplesPerPrompt`
+above 1 at temperature 0 is refused (64): every sample would be the same
+response. The self-explanation is read greedily either way. `family` summarizes ≥2 interpret runs: rows grouped by
 condition (`s0`/`s1`/`s2`/`s3` derived from the sidecar's objective;
 shuffled labels outrank the λ rule), library matches gated on the run's own
 random-direction null percentile (default p99), with `no-library-match` as a

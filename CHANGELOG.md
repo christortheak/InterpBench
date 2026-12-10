@@ -12,6 +12,44 @@ migration that rewrites frozen bytes.
 
 ## [Unreleased]
 
+- **`optvec-interpret` can sample several generations per prompt**
+  (public issue #24). The
+  generations stage decoded greedily and nothing else: one generation per
+  prompt and dose, and a config that refused a temperature. One greedy
+  decode cannot tell an answer that moved from a near-tie that tipped.
+  - Two optional config fields, also asked by `science interview
+    optvec-interpret`: `temperature` (default 0, greedy, as before) and
+    `samplesPerPrompt` (default 1). With a temperature above 0, each prompt
+    gets that many generations at every dose, the unsteered one included.
+  - Each sampled record carries `sampleIndex`, `seed`, and
+    `seedPolicy: "derivedSHA256"`. A seed is derived as a measured study
+    derives one, from the interpretation's identity, the dose, the prompt
+    ID, and the sample index, so the same request gives the same records
+    again on the same build. The stage summary in `interpret.json` records
+    the identity and what it was computed from: the model and its revision,
+    the vector's bytes, its layer and strength, the prompt rendering, the
+    temperature, and the config's `seed`. The sample count, the doses, and
+    the token cap are not in it, so asking for more samples, another dose,
+    or a longer cap leaves the records already drawn as they were. Change
+    `seed` to draw another set.
+  - The doses draw separate streams, as a study's conditions do. Compare
+    doses as rates over a prompt's samples, not sample against sample.
+  - Sampling uses the checkpoint's own top-p and top-k, as a measured study
+    does, and each record states them. There is no `topP` or `topK`
+    setting: measured studies have none either.
+  - `samplesPerPrompt` above 1 at temperature 0 is refused when the request
+    is validated, before anything is queued: every sample would be the same
+    response.
+  - A config without the two fields writes the generation records it always
+    wrote, key for key, and a request drafted with the fields left blank is
+    the request it was before. `interpret.json` now states `temperature`
+    and `samplesPerPrompt` in its `config` block for every run. When
+    sampling, the summary's count of prompts whose transcript changed is
+    null, with a note: two draws differ whether or not the vector did
+    anything. The self-explanation stage is read greedily either way.
+  - An engine from before this change refuses a config that names either
+    field, as an unknown key.
+
 - **Shards that ran under different environments are merged only when you
   accept the difference.** A run split into shards gives each shard a
   consecutive slice of the run's records, and the records are in condition

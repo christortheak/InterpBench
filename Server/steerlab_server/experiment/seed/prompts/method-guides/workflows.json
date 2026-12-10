@@ -345,6 +345,20 @@
           "default": "1"
         },
         {
+          "id": "temperature",
+          "label": "Generation temperature",
+          "kind": "number",
+          "required": false,
+          "help": "How the probe prompts are generated. Leave blank, or give 0, for one greedy generation per prompt and dose. Above 0, each prompt is sampled the number of times set below at every dose, the unsteered one included, and each record carries its seed and sample index. The checkpoint's own top-p and top-k apply, as in a measured study, and each record states them."
+        },
+        {
+          "id": "samplesPerPrompt",
+          "label": "Samples per prompt",
+          "kind": "integer",
+          "required": false,
+          "help": "How many generations each probe prompt gets at each dose. Leave blank for one. More than one needs a temperature above 0: at temperature 0 every sample would be the same response. Seeds are derived per record, so the same request gives the same records again, and asking for more samples keeps the ones already drawn."
+        },
+        {
           "id": "jlensLensID",
           "label": "Optional imported J-lens ID",
           "kind": "text",
@@ -356,7 +370,7 @@
           "label": "Random seed",
           "kind": "integer",
           "required": false,
-          "help": "Record the seed before execution.",
+          "help": "Record the seed before execution. It seeds the comparison library's random directions and, when the probe prompts are sampled, their draws: another seed gives another set of samples.",
           "default": "0"
         },
         {

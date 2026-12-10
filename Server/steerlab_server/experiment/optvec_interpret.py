@@ -21,8 +21,10 @@ Six stages, all inference-only, all optional except the first:
 3. **J-lens static support** — the existing :func:`jlens.decompose.decompose`,
    whose report is stored VERBATIM so its mandatory ``nullEnergyFraction``
    travels with every energy figure it states.
-4. **Steered generations** — greedy generations on a pinned probe battery at
-   α=0 and each declared multiple, through the deployed injection path.
+4. **Steered generations** — generations on a pinned probe battery at α=0
+   and each declared multiple, through the deployed injection path. Greedy
+   unless the config sets a ``temperature`` above 0, when each prompt gets
+   ``samplesPerPrompt`` seeded draws per dose (public issue #24).
 5. **Self-explanation** (patchscope/SelfIE-style) — the model asked what the
    direction means, while the direction is injected. Stamped
    ``{"suggestive": true}``: a model's self-report under injection is a
@@ -53,12 +55,13 @@ from __future__ import annotations
 import errno
 import hashlib
 import json
+import math
 import os
 from dataclasses import dataclass, field
 from typing import Callable
 
-from . import gemma_scope, paths, prompt_render, scoring, truncation_gate
-from .generate import CellInjection, generate
+from . import gemma_scope, paths, prompt_render, sampling, scoring, truncation_gate
+from .generate import CellInjection, generate, resolve_sampling
 from .optvec_eval import (FileRef, LoadedArtifact, OptVecArtifactError,
                           OptVecEvalDataError, OptVecTarget, cell_injection,
                           library_comparison, load_artifact,
@@ -286,6 +289,7 @@ _CONFIG_KEYS = {
     "device": "device", "dtype": "dtype",
     "alphaMultiples": "alpha_multiples",
     "maxTokens": "max_tokens", "seed": "seed",
+    "temperature": "temperature", "samplesPerPrompt": "samples_per_prompt",
     "jlensLensID": "jlens_lens_id",
     "promptMode": "prompt_mode", "systemPrompt": "system_prompt",
     "qwenThinkingEnabled": "qwen_thinking_enabled",
@@ -308,6 +312,13 @@ class OptVecInterpretConfig:
     alpha_multiples: tuple[float, ...] = DEFAULT_ALPHA_MULTIPLES
     max_tokens: int = DEFAULT_MAX_TOKENS
     seed: int = 0
+    #: The generations stage's sampling (public issue #24). 0 decodes
+    #: greedily, one generation per prompt and dose, as the stage always
+    #: has. Above 0 each prompt gets ``samples_per_prompt`` seeded draws per
+    #: dose, the unsteered dose included. The self-explanation stage is
+    #: read greedily either way.
+    temperature: float = 0.0
+    samples_per_prompt: int = 1
 
     logit_lens: LogitLensConfig = field(default_factory=LogitLensConfig)
     sae: SAEConfig | None = None
@@ -338,6 +349,29 @@ class OptVecInterpretConfig:
         if self.max_tokens < 1:
             raise OptVecInterpretConfigError("maxTokens must be at least 1")
         self.seed = int(self.seed)
+        temperature = self.temperature
+        if (isinstance(temperature, bool)
+                or not isinstance(temperature, (int, float))
+                or not math.isfinite(temperature) or temperature < 0):
+            raise OptVecInterpretConfigError(
+                "temperature must be a number, 0 or more (0 decodes greedily, "
+                f"the default) — got {temperature!r}")
+        self.temperature = float(temperature)
+        samples = self.samples_per_prompt
+        if (isinstance(samples, bool) or not isinstance(samples, int)
+                or samples < 1):
+            raise OptVecInterpretConfigError(
+                "samplesPerPrompt must be a whole number, 1 or more — got "
+                f"{samples!r}")
+        if samples > 1 and self.temperature <= 0:
+            # The rule of public issue #9, here: greedy decoding draws no
+            # random number, so N samples would be N copies of one response
+            # and a reader would count them as N observations.
+            raise OptVecInterpretConfigError(
+                f"samplesPerPrompt is {samples} at temperature 0, where "
+                "decoding is greedy and every sample gives the same response. "
+                "Set a temperature above 0 to sample, or leave "
+                "samplesPerPrompt at 1")
         if self.jlens_lens_id is not None:
             self.jlens_lens_id = str(self.jlens_lens_id).strip() or None
 
@@ -680,19 +714,68 @@ def jlens_stage(target: OptVecTarget, lens_id: str | None,
 # ----------------------------------------------------- stage 4: generations
 
 
+def seed_identity(inputs: dict) -> str:
+    """The identity a sampled interpretation derives its seeds from: the
+    SHA-256 of its inputs' canonical JSON. It stands where a measured study's
+    experiment hash stands in :func:`sampling.derive_seed`."""
+    blob = json.dumps(inputs, sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=False)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def seed_identity_inputs(model, target: OptVecTarget,
+                         config: OptVecInterpretConfig) -> dict:
+    """What a draw is a draw OF: the model, the vector, how a prompt is
+    rendered, the temperature, and the config's own ``seed`` (change it to
+    draw another set). Deliberately not the sample count, the doses, or the
+    token cap: asking for more samples, another dose, or a longer cap leaves
+    every record already drawn as it was. The vector is in it, so the
+    unsteered samples of two interpretations are separate draws, not one
+    set of samples written twice."""
+    return {
+        "runType": RUN_TYPE,
+        "modelID": target.artifact.sidecar.modelID,
+        "modelRevision": getattr(model, "revision", None),
+        "artifactTensorSHA256": target.artifact.tensor_sha256,
+        "layer": target.layer,
+        "alphaAbsolute": float(target.alpha_absolute),
+        "promptMode": config.prompt_mode,
+        "systemPromptHash": sha256_text(config.system_prompt),
+        "qwenThinkingEnabled": bool(config.qwen_thinking_enabled),
+        "temperature": float(config.temperature),
+        "seed": int(config.seed),
+    }
+
+
 def probe_generations(model, target: OptVecTarget, prompts: list[str],
                       config: OptVecInterpretConfig, *,
                       log: Callable[[str], None] | None = None
                       ) -> tuple[list[dict], dict]:
-    """Greedy generations on every probe prompt at α=0 and each multiple,
-    through the DEPLOYED injection path (``generate`` + ``CellInjection``) —
-    the same call the study runner makes, so a transcript here is commensurable
-    with a transcript in a run.
+    """Generations on every probe prompt at α=0 and each multiple, through
+    the DEPLOYED injection path (``generate`` + ``CellInjection``) — the same
+    call the study runner makes, so a transcript here is commensurable with a
+    transcript in a run.
 
     α=0 passes ``injections=None``: the baseline arm is the unsteered model,
     not "the steered path with a zero" (which would still build an injector
     chain and is a different code path to attribute a difference to).
+
+    Greedy at temperature 0, the default: one generation per prompt and
+    dose. Above 0 (public issue #24) each prompt gets ``samplesPerPrompt``
+    draws per dose, the unsteered dose included, each seeded as a measured
+    study seeds a sampled record: :func:`sampling.derive_seed` over this
+    interpretation's :func:`seed_identity`, the dose's condition name, the
+    prompt ID, and the sample index, inside the same generation-local scope
+    (:func:`sampling.seeded_generation`). The condition is in the
+    derivation, so the doses draw separate streams, as a study's conditions
+    do: compare doses as rates over a prompt's samples, never sample against
+    sample.
     """
+    sampled = config.temperature > 0
+    identity = None
+    if sampled:
+        identity_inputs = seed_identity_inputs(model, target, config)
+        identity = seed_identity(identity_inputs)
     records: list[dict] = []
     per_dose: list[dict] = []
     common = {
@@ -704,9 +787,12 @@ def probe_generations(model, target: OptVecTarget, prompts: list[str],
         "artifactTensorSHA256": target.artifact.tensor_sha256,
         "layer": target.layer,
         "maxTokens": config.max_tokens,
-        # Greedy by construction: an interpretation battery that sampled would
-        # make every transcript a draw rather than a reading of the vector.
-        "temperature": 0.0, "doSample": False, "topP": None, "topK": None,
+        # Greedy unless the config asks to sample. A sampled record states
+        # the top-p and top-k in effect, the checkpoint's own, as a study's
+        # does (``resolve_sampling``): what generation used, never implicit.
+        # At temperature 0 this is the greedy block the stage always wrote:
+        # temperature 0.0, doSample false, topP and topK null.
+        **resolve_sampling(model, config.temperature),
     }
     for multiple in (0.0, *config.alpha_multiples):
         injections = (None if multiple == 0.0
@@ -715,41 +801,61 @@ def probe_generations(model, target: OptVecTarget, prompts: list[str],
                      else f"alpha-{_condition_suffix(multiple)}")
         outputs: list[str] = []
         for index, prompt in enumerate(prompts):
-            token_ids: list = []
-            text = generate(
-                model, prompt, model_id=target.artifact.sidecar.modelID,
-                max_tokens=config.max_tokens, temperature=0.0,
-                injections=injections, prompt_mode=config.prompt_mode,
-                system_prompt=config.system_prompt,
-                qwen_thinking_enabled=config.qwen_thinking_enabled,
-                token_ids_out=token_ids)
-            outputs.append(text)
-            records.append({
-                **common,
-                "condition": condition,
-                "interventionState": ("baseline" if multiple == 0.0
-                                      else "steered"),
-                "alphaMultiple": float(multiple),
-                "alphaAbsolute": float(multiple) * target.alpha_absolute,
-                "promptIndex": index,
-                "promptID": f"probe-{index + 1}",
-                "prompt": prompt,
-                "output": text,
-                "wordCount": scoring.word_count(text),
-                "distinct2": scoring.distinct_bigram_ratio(text),
-                # A probe transcript that hit the cap is a cut-off reading of
-                # the vector, not a short one — and at high α that is exactly
-                # the regime where truncation gets common. Stamped like every
-                # other generation record's.
-                truncation_gate.RECORD_KEY: truncation_gate.finish_reason(
-                    token_ids, max_tokens=config.max_tokens,
-                    stop_ids=truncation_gate.stop_token_ids(model)),
-            })
+            prompt_id = f"probe-{index + 1}"
+            # One greedy generation, or the declared number of seeded draws.
+            # Seeded PER RECORD, and generation-local, exactly as a study's
+            # sampled record is: nothing else that draws random numbers can
+            # move a record's stream, and the process state is put back.
+            draws = ([(sample, sampling.derive_seed(identity, condition,
+                                                    prompt_id, sample))
+                      for sample in range(config.samples_per_prompt)]
+                     if sampled else [(None, None)])
+            for sample_index, seed in draws:
+                token_ids: list = []
+                with sampling.seeded_generation(config.temperature, seed):
+                    text = generate(
+                        model, prompt,
+                        model_id=target.artifact.sidecar.modelID,
+                        max_tokens=config.max_tokens,
+                        temperature=config.temperature,
+                        injections=injections,
+                        prompt_mode=config.prompt_mode,
+                        system_prompt=config.system_prompt,
+                        qwen_thinking_enabled=config.qwen_thinking_enabled,
+                        token_ids_out=token_ids)
+                outputs.append(text)
+                records.append({
+                    **common,
+                    "condition": condition,
+                    "interventionState": ("baseline" if multiple == 0.0
+                                          else "steered"),
+                    "alphaMultiple": float(multiple),
+                    "alphaAbsolute": float(multiple) * target.alpha_absolute,
+                    "promptIndex": index,
+                    "promptID": prompt_id,
+                    "prompt": prompt,
+                    "output": text,
+                    "wordCount": scoring.word_count(text),
+                    "distinct2": scoring.distinct_bigram_ratio(text),
+                    # A probe transcript that hit the cap is a cut-off reading
+                    # of the vector, not a short one — and at high α that is
+                    # exactly the regime where truncation gets common. Stamped
+                    # like every other generation record's.
+                    truncation_gate.RECORD_KEY: truncation_gate.finish_reason(
+                        token_ids, max_tokens=config.max_tokens,
+                        stop_ids=truncation_gate.stop_token_ids(model)),
+                    # Only a sampled record has a seed and an index: a greedy
+                    # record is written key for key as it always was.
+                    **({"sampleIndex": sample_index, "seed": seed,
+                        "seedPolicy": sampling.DERIVED_SHA256}
+                       if sampled else {}),
+                })
         per_dose.append({
             "alphaMultiple": float(multiple),
             "alphaAbsolute": float(multiple) * target.alpha_absolute,
             "condition": condition,
             "promptCount": len(prompts),
+            **({"recordCount": len(outputs)} if sampled else {}),
             "meanWordCount": _mean([scoring.word_count(t) for t in outputs]),
             "meanDistinct2": _mean([scoring.distinct_bigram_ratio(t)
                                     for t in outputs]),
@@ -759,7 +865,30 @@ def probe_generations(model, target: OptVecTarget, prompts: list[str],
             "changedFromBaselineCount": None,
         })
         if log is not None:
-            log(f"probe battery at {multiple}×: {len(prompts)} generation(s)")
+            log(f"probe battery at {multiple}×: {len(outputs)} generation(s)")
+
+    if sampled:
+        # Two draws differ whether or not the vector did anything, so the
+        # count of prompts whose transcript changed is left null and said so.
+        return records, {
+            "promptCount": len(prompts),
+            "recordCount": len(records),
+            "instrument": "sampled generation through the deployed "
+                          "CellInjection path (experiment.generate), "
+                          f"temperature {config.temperature:g}, "
+                          f"{config.samples_per_prompt} per prompt and dose",
+            "temperature": float(config.temperature),
+            "samplesPerPrompt": config.samples_per_prompt,
+            "seedPolicy": sampling.DERIVED_SHA256,
+            "seedIdentity": identity,
+            "seedIdentityInputs": identity_inputs,
+            "seedDerivation": "sampling.derive_seed(seedIdentity, condition, "
+                              "promptID, sampleIndex)",
+            "changedFromBaselineNote": (
+                "not counted when sampling: two draws differ whether or not "
+                "the vector moved anything. Compare doses as rates over each "
+                "prompt's samples."),
+            "doses": per_dose}
 
     baseline = {r["promptID"]: r["output"] for r in records
                 if r["alphaMultiple"] == 0.0}
@@ -961,7 +1090,13 @@ def interpret(config: OptVecInterpretConfig, *, model=None,
                          revision=(getattr(model, "revision", None)
                                    or config.revision
                                    or artifact.sidecar.revision),
-                         dtype=dtype_name, temperature=0.0, notes=notes)
+                         dtype=dtype_name, temperature=config.temperature,
+                         # Stated only by a run that sampled, so a greedy
+                         # run's stamp is the one it always wrote.
+                         **({"samples_per_item": config.samples_per_prompt,
+                             "seed_policy": sampling.DERIVED_SHA256}
+                            if config.temperature > 0 else {}),
+                         notes=notes)
 
 
 # ----------------------------------------------------------- family summary
@@ -1248,6 +1383,7 @@ __all__ = [
     "family_summary", "interpret", "jlens_stage", "library_compared_count",
     "load_config",
     "load_interpret", "logit_lens_stage", "probe_generations",
+    "seed_identity", "seed_identity_inputs",
     "sae_stage", "self_explanation_stage", "s1_s2_contrast",
     "stage_skip_reason", "top_library_match",
 ]
