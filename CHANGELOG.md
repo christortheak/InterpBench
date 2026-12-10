@@ -72,6 +72,11 @@ migration that rewrites frozen bytes.
     (`[shard 1 only]`). Shards under one environment whose advisories
     differed were refused before, and an advisory only a later shard wrote
     was dropped.
+  - A split run made with the memory diagnostic on
+    (`STEERLAB_MEMORY_DIAGNOSTIC`) can be merged. Each shard writes its own
+    `memory-diagnostic.jsonl`, and the merge took it for a shared file and
+    refused every such run. The file is a shard's own: it stays in the
+    shard's partial, and the merged run carries none.
   - **A split run keeps its J-lens trace.** Each shard of a study with a
     J-lens readout writes its observations to `jlens-readout.jsonl`, and
     every traced response's record points at that file. The merge copied

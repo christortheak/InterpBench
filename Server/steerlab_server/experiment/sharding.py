@@ -49,6 +49,7 @@ import shutil
 import time
 from dataclasses import dataclass
 
+from ..memory_diagnostic import FILENAME as _MEMORY_DIAGNOSTIC_FILENAME
 from . import resume as resume_mod
 from . import run_status
 from . import voice_lint
@@ -81,6 +82,14 @@ _PER_SHARD_FILES = frozenset({
     # Peak device memory, measured per generation on each shard's own card:
     # rebuilt over every shard below, never compared.
     "device-memory.json", "device-memory.jsonl",
+    # The memory diagnostic (``STEERLAB_MEMORY_DIAGNOSTIC``): one line per
+    # record of that shard's own process, its memory and counters measured
+    # from that process's start. No two shards' copies are alike, and a line
+    # means nothing beside another process's, so it stays in the shard's
+    # partial: not compared, and not carried into the merged run. Unlisted,
+    # every fan-out made with the diagnostic on was refused as "cross-shard
+    # nondeterminism".
+    _MEMORY_DIAGNOSTIC_FILENAME,
     # A shard's own failure/progress record, timestamped and shard-local by
     # nature. Nothing writes it on the success path a merge consumes, so
     # this is not a bug being fixed — it is the class of file that must
