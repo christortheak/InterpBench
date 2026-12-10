@@ -356,7 +356,7 @@
           "label": "Samples per prompt",
           "kind": "integer",
           "required": false,
-          "help": "How many generations each probe prompt gets at each dose. Leave blank for one. More than one needs a temperature above 0: at temperature 0 every sample would be the same response. Seeds are derived per record, so the same request gives the same records again, and asking for more samples keeps the ones already drawn."
+          "help": "How many generations each probe prompt gets at each dose. Leave blank for one. More than one needs a temperature above 0: at temperature 0 every sample would be the same response. Seeds are derived per record, so the same request gives the same records again, and asking for more samples keeps the ones already drawn. Records are written when the last generation finishes, so size the request to its time limit."
         },
         {
           "id": "jlensLensID",

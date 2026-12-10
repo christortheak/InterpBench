@@ -7041,11 +7041,13 @@ measured study uses, where `seedIdentity` is the SHA-256 of the stage
 summary's `seedIdentityInputs`: the model and its revision, the vector's
 bytes, its layer and strength, the prompt rendering, the temperature, and
 the config's `seed`. The sample count, the doses, and the token cap are not
-in it, so asking for more of any of them leaves the records already drawn
-as they were. The doses draw separate streams, so compare them as rates
-over a prompt's samples, not sample against sample. `samplesPerPrompt`
-above 1 at temperature 0 is refused (64): every sample would be the same
-response. The self-explanation is read greedily either way. `family` summarizes ≥2 interpret runs: rows grouped by
+in it: asking for more samples or another dose leaves the records already
+drawn as they were, and under another cap each record keeps its seed. The
+doses draw separate streams, so compare them as rates over a prompt's
+samples, not sample against sample. `samplesPerPrompt` above 1 at
+temperature 0 is refused (64): every sample would be the same response.
+So are two `alphaMultiples` that name one condition when sampling. The
+self-explanation is read greedily either way. `family` summarizes ≥2 interpret runs: rows grouped by
 condition (`s0`/`s1`/`s2`/`s3` derived from the sidecar's objective;
 shuffled labels outrank the λ rule), library matches gated on the run's own
 random-direction null percentile (default p99), with `no-library-match` as a

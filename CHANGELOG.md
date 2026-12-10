@@ -29,9 +29,9 @@ migration that rewrites frozen bytes.
     the identity and what it was computed from: the model and its revision,
     the vector's bytes, its layer and strength, the prompt rendering, the
     temperature, and the config's `seed`. The sample count, the doses, and
-    the token cap are not in it, so asking for more samples, another dose,
-    or a longer cap leaves the records already drawn as they were. Change
-    `seed` to draw another set.
+    the token cap are not in it. Asking for more samples or another dose
+    leaves the records already drawn as they were, and under another token
+    cap each record keeps its seed. Change `seed` to draw another set.
   - The doses draw separate streams, as a study's conditions do. Compare
     doses as rates over a prompt's samples, not sample against sample.
   - Sampling uses the checkpoint's own top-p and top-k, as a measured study
@@ -39,11 +39,15 @@ migration that rewrites frozen bytes.
     setting: measured studies have none either.
   - `samplesPerPrompt` above 1 at temperature 0 is refused when the request
     is validated, before anything is queued: every sample would be the same
-    response.
+    response. So are two `alphaMultiples` that name one condition when
+    sampling (`1` twice, or two values that print alike), which would draw
+    the same samples twice. A temperature set with no probe prompts samples
+    nothing, and the run says so.
   - A config without the two fields writes the generation records it always
     wrote, key for key, and a request drafted with the fields left blank is
     the request it was before. `interpret.json` now states `temperature`
-    and `samplesPerPrompt` in its `config` block for every run. When
+    and `samplesPerPrompt` in its `config` block for every run, and so does
+    a plan's `effectiveConfig`. When
     sampling, the summary's count of prompts whose transcript changed is
     null, with a note: two draws differ whether or not the vector did
     anything. The self-explanation stage is read greedily either way.

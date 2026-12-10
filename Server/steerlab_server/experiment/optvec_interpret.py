@@ -350,13 +350,20 @@ class OptVecInterpretConfig:
             raise OptVecInterpretConfigError("maxTokens must be at least 1")
         self.seed = int(self.seed)
         temperature = self.temperature
-        if (isinstance(temperature, bool)
-                or not isinstance(temperature, (int, float))
-                or not math.isfinite(temperature) or temperature < 0):
+        try:
+            if (isinstance(temperature, bool)
+                    or not isinstance(temperature, (int, float))):
+                raise ValueError
+            # A whole number too large to be a float is refused like any
+            # other, and a negative zero is zero.
+            temperature = float(temperature) + 0.0
+            if not math.isfinite(temperature) or temperature < 0:
+                raise ValueError
+        except (ValueError, OverflowError):
             raise OptVecInterpretConfigError(
                 "temperature must be a number, 0 or more (0 decodes greedily, "
-                f"the default) — got {temperature!r}")
-        self.temperature = float(temperature)
+                f"the default) — got {str(self.temperature)[:40]!r}") from None
+        self.temperature = temperature
         samples = self.samples_per_prompt
         if (isinstance(samples, bool) or not isinstance(samples, int)
                 or samples < 1):
@@ -372,6 +379,20 @@ class OptVecInterpretConfig:
                 "decoding is greedy and every sample gives the same response. "
                 "Set a temperature above 0 to sample, or leave "
                 "samplesPerPrompt at 1")
+        if self.temperature > 0:
+            # A seed is derived from the dose's condition name, so two doses
+            # that share a name would draw the same samples: one set written
+            # twice and read as two. Greedy doses were never checked and are
+            # not now.
+            named: dict = {}
+            for multiple in multiples:
+                name = f"alpha-{_condition_suffix(multiple)}"
+                if name in named:
+                    raise OptVecInterpretConfigError(
+                        f"alphaMultiples {named[name]:g} and {multiple:g} are "
+                        f"both the condition {name!r}, so when sampling they "
+                        "would draw the same samples. Name each dose once")
+                named[name] = multiple
         if self.jlens_lens_id is not None:
             self.jlens_lens_id = str(self.jlens_lens_id).strip() or None
 
@@ -728,8 +749,9 @@ def seed_identity_inputs(model, target: OptVecTarget,
     """What a draw is a draw OF: the model, the vector, how a prompt is
     rendered, the temperature, and the config's own ``seed`` (change it to
     draw another set). Deliberately not the sample count, the doses, or the
-    token cap: asking for more samples, another dose, or a longer cap leaves
-    every record already drawn as it was. The vector is in it, so the
+    token cap. Asking for more samples or another dose leaves every record
+    already drawn as it was, and under another cap each record keeps its
+    seed. The vector is in it, so the
     unsteered samples of two interpretations are separate draws, not one
     set of samples written twice."""
     return {
@@ -1030,7 +1052,10 @@ def interpret(config: OptVecInterpretConfig, *, model=None,
         else:
             stages["generations"] = {
                 "skipped": "no 'probePrompts' declared — steered generations "
-                           "need a pinned probe battery"}
+                           "need a pinned probe battery"
+                           + (". The config's temperature and "
+                              "samplesPerPrompt were not used: nothing was "
+                              "sampled" if config.temperature > 0 else "")}
 
         notes["stage"] = "selfExplanation"
         stages["selfExplanation"] = self_explanation_stage(model, target,
@@ -1090,12 +1115,16 @@ def interpret(config: OptVecInterpretConfig, *, model=None,
                          revision=(getattr(model, "revision", None)
                                    or config.revision
                                    or artifact.sidecar.revision),
-                         dtype=dtype_name, temperature=config.temperature,
-                         # Stated only by a run that sampled, so a greedy
-                         # run's stamp is the one it always wrote.
-                         **({"samples_per_item": config.samples_per_prompt,
+                         dtype=dtype_name,
+                         # Sampling is stated only by a run that had prompts
+                         # to sample, so a greedy run's stamp is the one it
+                         # always wrote, and so is the stamp of a run with no
+                         # probe battery, whatever its config asked for.
+                         **({"temperature": config.temperature,
+                             "samples_per_item": config.samples_per_prompt,
                              "seed_policy": sampling.DERIVED_SHA256}
-                            if config.temperature > 0 else {}),
+                            if config.temperature > 0 and prompts
+                            else {"temperature": 0.0}),
                          notes=notes)
 
 

@@ -205,6 +205,95 @@ def test_more_samples_or_doses_keep_the_records_already_drawn(
     assert all(again[key(r)] == r for r in few)
 
 
+def test_another_token_cap_keeps_each_records_seed(tmp_path, monkeypatch):
+    _c, _t, short, _s = _sampled(tmp_path, monkeypatch, max_tokens=3)
+    _c, _t, longer, _s = _sampled(tmp_path, monkeypatch, max_tokens=8)
+    assert [r["seed"] for r in short] == [r["seed"] for r in longer]
+    assert {r["maxTokens"] for r in short} == {3}
+    assert {r["maxTokens"] for r in longer} == {8}
+
+
+def test_a_record_is_the_draw_its_seed_names(tmp_path, monkeypatch):
+    """Replayed from the record alone: its seed, through the study's own
+    seeded scope, gives its output again."""
+    from steerlab_server.experiment.generate import generate
+    from steerlab_server.experiment.optvec_eval import cell_injection
+    from steerlab_server.experiment.prompt_render import RAW_COMPLETION
+    config, target, records, _s = _sampled(tmp_path, monkeypatch)
+    model = tiny_model()
+    for record in records:
+        injections = (None if record["alphaMultiple"] == 0.0
+                      else [cell_injection(target, record["alphaMultiple"])])
+        with sampling.seeded_generation(record["temperature"], record["seed"]):
+            again = generate(model, record["prompt"], model_id="test/tiny",
+                             max_tokens=record["maxTokens"],
+                             temperature=record["temperature"],
+                             injections=injections,
+                             prompt_mode=RAW_COMPLETION)
+        assert again == record["output"]
+
+
+@pytest.mark.parametrize("multiples", [[1.0, 1.0], [1.0, 1.0000001],
+                                       [0.5, 2, 2.0]])
+def test_two_doses_under_one_name_are_refused_when_sampling(multiples):
+    """Their seeds would be the same, so one set of draws would be written
+    twice and read as two."""
+    with pytest.raises(ConfigError) as refusal:
+        optvec_interpret.OptVecInterpretConfig.from_dict(
+            {"vectorArtifact": "vectors/toy", "temperature": 0.7,
+             "alphaMultiples": multiples})
+    assert "same samples" in str(refusal.value)
+    # Greedy doses were never checked, and are not now.
+    optvec_interpret.OptVecInterpretConfig.from_dict(
+        {"vectorArtifact": "vectors/toy", "alphaMultiples": multiples})
+
+
+def test_a_whole_number_too_large_for_a_float_is_refused_as_a_setting():
+    with pytest.raises(ConfigError):
+        optvec_interpret.OptVecInterpretConfig.from_dict(
+            {"vectorArtifact": "vectors/toy", "temperature": 10 ** 400})
+
+
+def test_a_whole_number_temperature_and_a_negative_zero_are_read():
+    read = optvec_interpret.OptVecInterpretConfig.from_dict
+    one = read({"vectorArtifact": "vectors/toy", "temperature": 1})
+    assert one.temperature == 1.0 and isinstance(one.temperature, float)
+    zero = read({"vectorArtifact": "vectors/toy", "temperature": -0.0})
+    assert str(zero.temperature) == "0.0"
+
+
+def test_a_temperature_with_no_probe_prompts_samples_nothing_and_says_so(
+        tmp_path, monkeypatch):
+    monkeypatch.setenv("STEERLAB_ROOT", str(tmp_path))
+    monkeypatch.delenv("SLURM_JOB_ID", raising=False)
+    reference = write_optvec_artifact(tmp_path / "v", "toy")
+    config = _config(reference, tmp_path, probe_prompts=None,
+                     temperature=0.9, samples_per_prompt=4)
+    result = optvec_interpret.interpret(config, model=tiny_model(),
+                                        root=str(tmp_path))
+    run = result["runDirectory"]
+    assert "were not used" in result["stages"]["generations"]["skipped"]
+    stamp = json.load(open(os.path.join(run, "config.json")))
+    assert stamp["temperature"] == 0.0
+    assert stamp["samplesPerItem"] is None and stamp["seedPolicy"] is None
+
+
+def test_the_same_request_writes_the_same_file_again(tmp_path, monkeypatch):
+    monkeypatch.setenv("STEERLAB_ROOT", str(tmp_path))
+    monkeypatch.delenv("SLURM_JOB_ID", raising=False)
+    reference = write_optvec_artifact(tmp_path / "v", "toy")
+    config = _config(reference, tmp_path, temperature=0.9, samples_per_prompt=3)
+    files = []
+    for process_seed in (3, 4):
+        model = tiny_model()
+        torch.manual_seed(process_seed)
+        run = optvec_interpret.interpret(config, model=model,
+                                         root=str(tmp_path))["runDirectory"]
+        files.append(open(os.path.join(run, optvec_interpret.GENERATIONS),
+                          "rb").read())
+    assert files[0] == files[1] and files[0]
+
+
 def test_one_sample_above_temperature_0_is_a_seeded_draw(tmp_path, monkeypatch):
     _c, _t, records, summary = _sampled(tmp_path, monkeypatch,
                                         samples_per_prompt=1)
