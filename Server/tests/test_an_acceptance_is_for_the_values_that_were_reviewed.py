@@ -114,8 +114,14 @@ def test_a_half_written_accepted_merge_whose_shards_changed_is_not_finished(
         config["notes"]["shardEnvironment"]["differs"]["card"][1]["value"] = "card C"
     merged._half_written(run, also_the_record)
     merged._edit_substrate(shards[1], gpu="card C")
-    with pytest.raises(sharding.ShardMergeError, match="records no acceptance of that"):
+    with pytest.raises(sharding.ShardMergeError) as refused:
         sharding.complete_merged_run(name, run, shards, root=root)
+    # The stamp does record an acceptance, and the refusal does not say
+    # otherwise.
+    assert str(refused.value) == (
+        f"merged run {run} cannot be completed in place: its shards did not "
+        "all run under one environment (card), and the acceptance its stamp "
+        "records was given for other values than the shards now show")
     assert not os.path.exists(os.path.join(run, "report.json"))
 
 
@@ -256,3 +262,20 @@ def test_a_request_table_from_before_the_review_is_read(tmp_path, monkeypatch):
     assert again.store.merge_acceptance_requests() == [("job-1", 5.0, None)]
     assert again.store.request_merge_acceptance("job-2", review="ab")
     assert again.store.merge_acceptance_requests()[1][2] == "ab"
+
+
+def test_a_job_marked_accepted_with_no_acceptance_on_record_is_held(tmp_path, monkeypatch):
+    """Only ``accept_mixed_merge`` marks a job, and it records what was
+    accepted beside the mark. A mark alone accepts nothing: it would merge
+    whatever the shards show."""
+    jobs, parent = held._held_parent(tmp_path, monkeypatch)
+    jobs.accept_mixed_merge(parent.id)
+    waiting = jobs.get(parent.id)
+    waiting.result = {key: value for key, value in waiting.result.items()
+                      if key != "mergeAccepted"}
+    jobs.store.update(waiting)
+    assert jobs._reconcile_shard_parents() == 1
+    again = jobs.get(parent.id)
+    assert again.status == "failed" and "mergeHeld" in again.result
+    assert "runDirectory" not in again.result
+    assert "acceptMixedEnvironment" not in again.requested_resources["shardMerge"]

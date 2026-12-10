@@ -1032,11 +1032,16 @@ def complete_merged_run(name: str, merged_dir: str, shard_dirs: list[str], *,
     except ShardEnvironmentHeld as held:
         # Not the hold: this directory's stamp is written, and nothing a
         # researcher accepts now is in it.
+        covered = recorded.get("differences") if isinstance(recorded, dict) else None
         raise ShardMergeError(
             f"merged run {merged_dir} cannot be completed in place: its shards "
             "did not all run under one environment "
-            f"({', '.join(held.needs_acceptance)}), and its stamp records no "
-            "acceptance of that") from held
+            f"({', '.join(held.needs_acceptance)}), and "
+            + ("the acceptance its stamp records was given for other values "
+               "than the shards now show"
+               if isinstance(covered, list)
+               and set(held.needs_acceptance) <= set(covered)
+               else "its stamp records no acceptance of that")) from held
     _verify_stream(os.path.join(merged_dir, "generations.jsonl"),
                    b"".join(proven.shard_blobs), what="generations.jsonl",
                    merged_dir=merged_dir, required=True)
@@ -1051,8 +1056,10 @@ def complete_merged_run(name: str, merged_dir: str, shard_dirs: list[str], *,
             "but no shard partial carries battery records — the directory "
             "is not the merge of these shards")
     # The J-lens trace, as the records: what is there must be the shards'
-    # rows in shard order, and a directory without it is given it below (a
-    # merge from before the trace was assembled left the records alone).
+    # rows in shard order, and a half-written directory without it is given
+    # it below (a merge from before the trace was assembled left the records
+    # alone). A directory that already has its report is complete and is not
+    # opened here: an earlier release's finished merge stays as it is.
     trace_path = os.path.join(merged_dir, _TRACE_FILENAME)
     if os.path.exists(trace_path):
         if not proven.trace_paths:
@@ -1224,6 +1231,15 @@ def _prove_one_trace(stamps: list[dict],
         stray = 0
         for row, _raw in scan:
             key = resume_mod.record_key(row)
+            try:
+                hash(key)
+            except TypeError:
+                raise ShardMergeError(
+                    f"shard merge refused: shard {index}'s {_TRACE_FILENAME} "
+                    "holds a row that names no response (its condition, "
+                    "prompt, or sample is not a plain value) — the trace is "
+                    "not the one this shard's run wrote; the shard partials "
+                    "are untouched") from None
             if key in seen:
                 raise ShardMergeError(
                     f"shard merge refused: shard {index}'s {_TRACE_FILENAME} "
@@ -1235,16 +1251,18 @@ def _prove_one_trace(stamps: list[dict],
         if scan.torn:
             raise ShardMergeError(
                 f"shard merge refused: shard {index}'s {_TRACE_FILENAME} is "
-                "cut off in a row — a complete shard's trace ends in a whole "
-                "row; the shard partials are untouched")
+                "cut off in a row, or holds a line that is not a row — a "
+                "complete shard's trace is whole rows to its end; the shard "
+                "partials are untouched")
         if stray:
             raise ShardMergeError(
                 f"shard merge refused: {stray} row(s) of shard {index}'s "
                 f"{_TRACE_FILENAME} belong to no traced response of that "
                 "shard — the trace and the records are not one run's; the "
                 "shard partials are untouched")
+        absent = traced - seen
         missing = [key for key in (resume_mod.record_key(record)
-                                   for record in records) if key in traced - seen]
+                                   for record in records) if key in absent]
         if missing:
             raise ShardMergeError(
                 f"shard merge refused: {len(missing)} traced response(s) of "
@@ -1267,14 +1285,17 @@ def _write_trace(paths: tuple, into: str) -> None:
 
 def _verify_trace(path: str, parts: tuple, *, merged_dir: str) -> None:
     """Refuse a merged trace that is not the shards' rows in shard order.
-    Both sides are digested a block at a time, never held whole."""
-    expected = hashlib.sha256()
-    for part in parts:
-        with open(part, "rb") as source:
-            for block in iter(lambda: source.read(1 << 20), b""):
-                expected.update(block)
-    if (os.path.getsize(path) != sum(os.path.getsize(part) for part in parts)
-            or _sha256_file(path) != expected.hexdigest()):
+    Lengths first; then both sides are digested a block at a time, never
+    held whole."""
+    same = os.path.getsize(path) == sum(os.path.getsize(part) for part in parts)
+    if same:
+        expected = hashlib.sha256()
+        for part in parts:
+            with open(part, "rb") as source:
+                for block in iter(lambda: source.read(1 << 20), b""):
+                    expected.update(block)
+        same = _sha256_file(path) == expected.hexdigest()
+    if not same:
         raise ShardMergeError(
             f"merge completion refused: {merged_dir}/{_TRACE_FILENAME} is not "
             "the byte concatenation of the shard partials' traces — the "
@@ -2183,8 +2204,12 @@ def _copy_invariant_artifacts(stamps: list[dict], merged_dir: str | None) -> Non
                 handle.write(payload)
 
     def shared(directory: str) -> list[str]:
+        # A dotfile or a ``.tmp`` is what a file system or a stopped rewrite
+        # left behind (``.nfs…``, a side stream's ``.tmp``), and no input of
+        # the run: it is neither held to the other shards nor copied.
         return [entry for entry in os.listdir(directory)
                 if entry not in _PER_SHARD_FILES
+                and not entry.startswith(".") and not entry.endswith(".tmp")
                 and not entry.endswith(".evidence-bundle.tar.gz")
                 and os.path.isfile(os.path.join(directory, entry))]
 

@@ -906,6 +906,20 @@ def test_a_shared_file_every_shard_holds_alike_is_copied_once(tmp_path, monkeypa
         assert handle.read() == b"\7"
 
 
+@pytest.mark.parametrize("leftover", [".nfs0000000a1b2c", ".DS_Store",
+                                      "jlens-readout.jsonl.tmp"])
+@pytest.mark.parametrize("where", [0, 1])
+def test_a_leftover_in_one_shard_is_no_shared_file(tmp_path, monkeypatch, leftover, where):
+    """What a file system or a stopped rewrite leaves behind is no input of
+    the run. With every shard's files read, one in a later shard would have
+    refused a finished run."""
+    root, name, shards = merged._shards(tmp_path, monkeypatch)
+    with open(os.path.join(shards[where], leftover), "wb") as handle:
+        handle.write(b"left behind")
+    run = sharding.merge_shard_runs(name, shards, root=root)
+    assert not os.path.exists(os.path.join(run, leftover))
+
+
 def _panel_on_two_cards(tmp_path, monkeypatch):
     target, shards = ran._panel_shards(tmp_path, monkeypatch)
     merged._edit_substrate(shards[0], gpu="card A")

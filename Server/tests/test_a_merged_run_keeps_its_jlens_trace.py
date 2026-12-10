@@ -182,6 +182,94 @@ def test_a_trace_cut_off_in_a_row_is_not_merged(tmp_path, monkeypatch):
     _refused(name, shards, root, "shard 1's jlens-readout.jsonl is cut off")
 
 
+@pytest.mark.parametrize("line, saying", [
+    (b'[1, 2]\n', "is cut off in a row, or holds a line that is not a row"),
+    (b'{"condition": ["a"], "promptIndex": 0, "promptID": "p"}\n',
+     "holds a row that names no response"),
+    (b'{"condition": "baseline", "promptIndex": 0, "promptID": {"a": 1}}\n',
+     "holds a row that names no response"),
+])
+def test_a_line_that_is_no_row_is_refused_in_so_many_words(tmp_path, monkeypatch, line, saying):
+    """And not as a fault of the merge itself."""
+    root, name, shards, _total = _traced(tmp_path, monkeypatch)
+    with open(os.path.join(shards[0], trace.TRACE_FILENAME), "ab") as handle:
+        handle.write(line)
+    _refused(name, shards, root, saying)
+
+
+def test_a_large_shard_is_proved_in_time_that_grows_with_its_size():
+    """The check for a traced response with no row took the difference of two
+    sets once for every record."""
+    import time
+    count = 60_000
+    records = [{"condition": "baseline", "promptID": f"p{index}", "promptIndex": index,
+                "output": "x", "jlensReadout": {"trace": trace.TRACE_FILENAME}}
+               for index in range(count)]
+
+    class _Rows:
+        torn = False
+
+        def __init__(self, path):
+            pass
+
+        def __iter__(self):
+            return ((record, b"") for record in records)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(sharding.resume_mod, "_CompleteLines", _Rows)
+        began = time.monotonic()
+        assert sharding._prove_one_trace(
+            [{"shardIndex": 0, "_dir": "/nowhere"}], [records]) == ("/nowhere/" + trace.TRACE_FILENAME,)
+        assert time.monotonic() - began < 5
+
+
+def test_a_row_the_run_writes_is_keyed_as_its_record_is(tmp_path):
+    """The proof matches rows to records by key. This holds it to what a run
+    writes, through the trace's own session, and not to this file's rows."""
+    import torch
+    from steerlab_server.experiment import generate as gen
+    from steerlab_server.jlens import recorder as rec_mod
+    from steerlab_server.jlens.readout import ReadoutConfig
+
+    class _Reader:
+        def watched_scores(self, h, layer, *, use_jacobian=True):
+            return torch.tensor([1.0])
+
+    class _Lens:
+        lensID = "L"
+
+        class source:
+            tensorSHA256 = "abc"
+
+    class _Condition:
+        name = "steered"
+        injections = [gen.CellInjection(layer=16, vector=[0.0], alpha=1.5, concept="courage")]
+
+    config = ReadoutConfig(layers=[0], watchlist=[1], logitLensCompanion=False)
+    writer = trace.TraceWriter(str(tmp_path))
+    session = trace.TraceSession(record=_Lens(), config=config, readout=_Reader(),
+                                 writer=writer, run_id="run-1", evidence_tier="testing")
+    written = []
+    for prompt_index, sample_index in ((0, None), (1, 0), (1, 1)):
+        recorder = rec_mod.JLensReadoutRecorder(_Reader(), config, 2)
+        recorder.apply(torch.zeros(1, 2, 4), 0, 0)
+        record = {"condition": "steered", "promptID": f"p{prompt_index}",
+                  "promptIndex": prompt_index, "output": "x"}
+        if sample_index is not None:
+            record["sampleIndex"] = sample_index
+        record["jlensReadout"] = session.record_generation(
+            recorder, _Condition(), {"id": f"p{prompt_index}"}, prompt_index, sample_index,
+            model=type("M", (), {"revision": "r", "dtype": "bfloat16"})(),
+            manifest=type("F", (), {"model_id": "org/model"})(), generated_ids=[7, 8])
+        written.append(record)
+    session.close(expected_records=3)
+    assert [resume.record_key(row) for row in _rows(str(tmp_path))] == [
+        resume.record_key(record) for record in written]
+    # And the proof takes them.
+    assert sharding._prove_one_trace(
+        [{"shardIndex": 0, "_dir": str(tmp_path)}], [written]) == (writer.path,)
+
+
 def test_these_refusals_come_before_anything_is_asked(tmp_path, monkeypatch):
     root, name, shards, _total = _traced(tmp_path, monkeypatch)
     merged._edit_substrate(shards[0], gpu="card A")
@@ -229,6 +317,13 @@ def test_a_half_written_merge_whose_trace_is_not_the_shards_is_not_finished(
                        match="jlens-readout.jsonl is not the byte concatenation"):
         sharding.complete_merged_run(name, run, shards, root=root)
     assert not os.path.exists(os.path.join(run, "report.json"))
+    # A trace of another length is told apart without reading either.
+    with open(os.path.join(run, trace.TRACE_FILENAME), "ab") as handle:
+        handle.write(b"{}\n")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(sharding, "_sha256_file", lambda path: pytest.fail("read"))
+        with pytest.raises(sharding.ShardMergeError, match="is not the byte concatenation"):
+            sharding.complete_merged_run(name, run, shards, root=root)
 
 
 def test_a_half_written_merge_with_a_trace_no_shard_wrote_is_not_finished(

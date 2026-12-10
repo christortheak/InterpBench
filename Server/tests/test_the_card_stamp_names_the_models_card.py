@@ -105,6 +105,22 @@ def test_a_model_that_does_not_say_where_it_is_claims_no_card(tmp_path, monkeypa
     assert _stamped(tmp_path, _Model())["gpu"] is None
 
 
+def test_a_card_that_will_not_give_its_name_does_not_stop_the_run(tmp_path, monkeypatch):
+    """Every visible card is asked its name now, and not device 0 alone: one
+    that fails, which the model may not even be on, must not fail the run
+    where it writes this file."""
+    _cards(monkeypatch, ["card A", "card B"])
+
+    def name(index=None):
+        if index == 0:
+            raise RuntimeError("device 0 is not answering")
+        return "card B"
+    monkeypatch.setattr(torch.cuda, "get_device_name", name)
+    stamp = _stamped(tmp_path, _Model("cuda:1"))
+    assert stamp["gpu"] == "card B"
+    assert stamp["visibleGPUs"] == ["device 0 (name unavailable)", "card B"]
+
+
 # --- what the merge then sees -------------------------------------------------------------
 
 def _shards(tmp_path, monkeypatch, *stamps):

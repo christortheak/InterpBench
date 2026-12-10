@@ -60,7 +60,9 @@ migration that rewrites frozen bytes.
     The check read the first shard's files, so a file only a later shard
     held was never looked for: a run whose first shard had lost a vector's
     weights was merged and marked complete with the vector's description
-    and no weights.
+    and no weights. What a file system or a stopped rewrite leaves behind (a
+    dotfile, a `.tmp`) is not a shared file, and is neither compared nor
+    copied.
   - `advisories.txt` is merged line by line, whatever the environment. An
     advisory is a note to the reader, and shards write different ones for
     sound reasons (a shard's advisory that its libraries are not the lock's

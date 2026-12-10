@@ -84,7 +84,7 @@ public struct HeldShardMerge: Sendable, Equatable {
     /// reads any shape without failing.
     ///
     /// Two limits, both outside what the engine writes today (its values are
-    /// strings, or missing). A number arrives here without saying whether it
+    /// strings, lists of strings, or missing). A number arrives here without saying whether it
     /// was written as a whole number, so `1.0` reads as `1`. And a list or
     /// an object where a shard index, a condition, or a record count belongs
     /// is shown as JSON, where Python would show its own notation.

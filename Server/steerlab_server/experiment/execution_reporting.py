@@ -28,11 +28,18 @@ def sampling_metadata(model, temperature: float) -> dict:
 
 
 def _visible_cards() -> list[str]:
-    """The name of every CUDA device this process can see, by index."""
+    """The name of every CUDA device this process can see, by index. A
+    device that will not give its name is listed as that: the run's model
+    may not be on it, and a stamp is no reason to stop a run."""
     if not torch.cuda.is_available():
         return []
-    return [torch.cuda.get_device_name(index)
-            for index in range(torch.cuda.device_count())]
+    names = []
+    for index in range(torch.cuda.device_count()):
+        try:
+            names.append(str(torch.cuda.get_device_name(index)))
+        except Exception:        # noqa: BLE001 - whatever the driver raises
+            names.append(f"device {index} (name unavailable)")
+    return names
 
 
 def _model_cards(model) -> list[int]:

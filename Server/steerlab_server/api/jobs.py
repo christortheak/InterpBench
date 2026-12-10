@@ -3486,16 +3486,21 @@ class JobManager:
             merged = self._adopt_or_finish_prior_merge(
                 parent, children, [str(d) for d in run_dirs], merge_cfg)
             if merged is None:
+                # Only a literal true, set by `accept_mixed_merge`, which
+                # also wrote the acceptance the run then carries: when it
+                # was given, what it named, and what it was given for. A
+                # mark with no acceptance beside it accepts nothing (it
+                # would merge whatever the shards show), and the merge is
+                # held again.
+                accepted = (parent.result or {}).get("mergeAccepted")
+                if not (merge_cfg.get("acceptMixedEnvironment") is True
+                        and isinstance(accepted, dict) and accepted):
+                    accepted = False
                 merged = sharding.merge_shard_runs(
                     str(merge_cfg.get("experiment") or ""),
                     [str(d) for d in run_dirs],
                     root=str(merge_cfg.get("targetRoot") or ""),
-                    # Only a literal true, set by `accept_mixed_merge`,
-                    # which also wrote the acceptance the run then carries:
-                    # when it was given and what it named.
-                    accept_mixed_environment=(
-                        merge_cfg.get("acceptMixedEnvironment") is True
-                        and ((parent.result or {}).get("mergeAccepted") or True)),
+                    accept_mixed_environment=accepted,
                     shard_job_ids=[child.id for child in children],
                     # The parent record's id, explicitly: the merge runs on
                     # the controller's monitor thread, where the env fallback
