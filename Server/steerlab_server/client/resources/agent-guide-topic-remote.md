@@ -300,8 +300,8 @@ parts of one). The job stops, its record carries
 `result.mergeHeld`, and every part is kept.
 `steerlab runner merge <job-id> --runner <url> --json` shows what differs and
 which conditions each part ran, and changes nothing (`needsApproval`, exit
-11). This is the researcher's decision: show them that answer, and add
-`--accept-mixed-environment` only when they accept it. The engine then merges
+11). This is the researcher's decision: show them that answer, and run the
+accept command it names (`--accept-mixed-environment --review <review>`) only when they accept it. The review names what was shown: if the answer is `mergeReviewChanged`, the merge waits on something else now, so show them that instead. The engine then merges
 the parts and records what differed and the acceptance in the run and its
 methods. Parts that ran different things (another model, revision,
 precision, or sampling setting) are refused whatever is accepted.

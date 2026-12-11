@@ -338,14 +338,51 @@ extension RemoteJobRecord {
 public enum HeldMergeText {
 
     public static let acceptFlag = "--accept-mixed-environment"
+    /// Carries the name of what a preview showed (the held record's
+    /// `review`): an acceptance that carries one is for that review only.
+    public static let reviewFlag = "--review"
 
     // MARK: - The command line
 
     /// `steerlab-cli remote merge <id>` aimed where this invocation is.
-    /// `target` is `--site <id>` or `--url <server>`, never a token.
-    public static func mergeCommand(jobID: String, target: String, accept: Bool) -> String {
+    /// `target` is `--site <id>` or `--url <server>`, never a token. An
+    /// accept command names the `review` it was printed for, so running it
+    /// later accepts that and nothing the merge has come to wait on since.
+    public static func mergeCommand(
+        jobID: String, target: String, accept: Bool, review: String? = nil
+    ) -> String {
         "steerlab-cli remote merge \(jobID)" + (accept ? " \(acceptFlag)" : "")
+            + (accept && review != nil ? " \(reviewFlag) \(review!)" : "")
             + " \(target) --json"
+    }
+
+    /// Whether `value` has the form of a review's name: the 64 lowercase
+    /// hexadecimal digits the engine gives (`sharding.is_review`).
+    public static func isReview(_ value: String) -> Bool {
+        value.utf8.count == 64 && value.utf8.allSatisfy {
+            ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x66)
+        }
+    }
+
+    public static let reviewUnusableReason =
+        "\(reviewFlag) takes the review a merge's preview printed in its accept "
+        + "command (64 hexadecimal digits)"
+
+    public static let reviewWithoutAcceptReason =
+        "\(reviewFlag) names the review an acceptance is for; it goes with "
+        + "\(acceptFlag). Without either, remote merge shows what would be accepted"
+
+    /// What `remote merge` answers when the review its command names is not
+    /// what the merge waits on now (twin of the engine's
+    /// `sharding.review_changed_account`, and the Python client's ending).
+    public static func reviewChangedReason(
+        jobID: String, asked: String, held: HeldShardMerge
+    ) -> String {
+        "what the merge of job \(jobID) waits on is not what was reviewed "
+            + "(\(reviewFlag) \(asked.prefix(12))…): it has changed since. It now "
+            + "waits on this: " + held.account
+            + " Nothing was sent. To accept what it waits on now, run the command "
+            + "this answer names."
     }
 
     /// `steerlab-cli remote status <id>` aimed where this invocation is.
@@ -484,7 +521,7 @@ extension ExperimentCLIRunner {
         var index = 1
         while index < args.count {
             let argument = args[index]
-            if ["--site", "--url", "--token"].contains(argument) {
+            if ["--site", "--url", "--token", HeldMergeText.reviewFlag].contains(argument) {
                 index += 2
                 continue
             }
@@ -517,6 +554,22 @@ extension ExperimentCLIRunner {
                 repair: "steerlab-cli remote merge <job-id> --site <id> --json")
         }
         let jobID = try Self.remoteJobID(positionals[0], verb: "merge")
+        let accepting = args.contains(HeldMergeText.acceptFlag)
+        // The review an acceptance is for, when the command names one.
+        var asked: String?
+        if let at = args.firstIndex(of: HeldMergeText.reviewFlag) {
+            let preview = HeldMergeText.mergeCommand(
+                jobID: jobID, target: target, accept: false)
+            guard at + 1 < args.count, HeldMergeText.isReview(args[at + 1]) else {
+                throw ExperimentError.malformed(
+                    HeldMergeText.reviewUnusableReason, repair: preview)
+            }
+            guard accepting else {
+                throw ExperimentError.malformed(
+                    HeldMergeText.reviewWithoutAcceptReason, repair: preview)
+            }
+            asked = args[at + 1]
+        }
         var common: [String: JSONValue] = [
             "endpoint": .string(endpoint), "jobID": .string(jobID),
         ]
@@ -553,8 +606,22 @@ extension ExperimentCLIRunner {
             throw notHeld(status: LenientFields(record)?.string("status"))
         }
         let accepted = held.needsAcceptance
-        guard args.contains(HeldMergeText.acceptFlag) else {
-            let accept = HeldMergeText.mergeCommand(jobID: jobID, target: target, accept: true)
+        // The command names the review this answer shows, so running it
+        // later accepts that and nothing the merge has come to wait on since.
+        let accept = HeldMergeText.mergeCommand(
+            jobID: jobID, target: target, accept: true, review: held.review)
+        if let asked, asked != held.review {
+            var payload = common
+            payload["mergeHeld"] = .object(held.record)
+            let refusal = stop(
+                .needsApproval, code: "mergeReviewChanged",
+                reason: HeldMergeText.reviewChangedReason(
+                    jobID: jobID, asked: asked, held: held),
+                repair: accept, payload: payload)
+            sink.err("  to accept: \(accept)\n")
+            throw refusal
+        }
+        guard accepting else {
             var payload = common
             payload["mergeHeld"] = .object(held.record)
             let refusal = stop(

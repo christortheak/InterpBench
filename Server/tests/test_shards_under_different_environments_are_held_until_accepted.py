@@ -107,7 +107,8 @@ def test_the_refusal_says_what_differs_which_conditions_each_shard_ran_and_how_t
     assert "between conditions" not in said
     assert "Each shard's own records are sound, and the shard partials are kept" in said
     assert held.repair_action == (
-        "steerlab-server jobs merge job-7 --accept-mixed-environment")
+        "steerlab-server jobs merge job-7 --accept-mixed-environment "
+        f"--review {held.review}")
 
 
 def test_what_the_stamps_name_is_held_too(tmp_path, monkeypatch):
@@ -433,7 +434,8 @@ def test_a_held_merge_stops_the_parent_job_and_says_what_it_waits_for(tmp_path, 
     jobs, parent = _held_parent(tmp_path, monkeypatch)
     assert parent.status == "failed"
     assert parent.error.startswith("shard merge held for the researcher's acceptance")
-    command = f"steerlab-server jobs merge {parent.id} --accept-mixed-environment"
+    command = (f"steerlab-server jobs merge {parent.id} --accept-mixed-environment "
+               f"--review {parent.result['mergeHeld']['review']}")
     assert command in parent.error
     held = parent.result["mergeHeld"]
     assert held["reason"] == "mixedShardEnvironment"
@@ -586,10 +588,11 @@ def test_the_engines_sentence_names_each_clients_command_as_it_is_typed(
         tmp_path, monkeypatch):
     root, name, shards = _two_cards(tmp_path, monkeypatch)
     held = _held(name, shards, root, job_id="job-7")
+    accept = f"--accept-mixed-environment --review {held.review}"
     for command in (
-            "steerlab-cli remote merge job-7 --accept-mixed-environment --site <id>",
-            "steerlab runner merge job-7 --accept-mixed-environment --runner <url>",
-            "steerlab-server jobs merge job-7 --accept-mixed-environment"):
+            f"steerlab-cli remote merge job-7 {accept} --site <id>",
+            f"steerlab runner merge job-7 {accept} --runner <url>",
+            f"steerlab-server jobs merge job-7 {accept}"):
         assert command in str(held), command
 
 
@@ -614,7 +617,8 @@ def _engine(monkeypatch, tmp_path, capsys, *argv):
 def test_the_engines_command_shows_what_would_be_accepted_and_then_accepts(
         tmp_path, monkeypatch, capsys):
     jobs, parent = _held_parent(tmp_path, monkeypatch)
-    command = f"steerlab-server jobs merge {parent.id} --accept-mixed-environment"
+    command = (f"steerlab-server jobs merge {parent.id} --accept-mixed-environment "
+               f"--review {parent.result['mergeHeld']['review']}")
     code, shown = _engine(monkeypatch, tmp_path, capsys, parent.id)
     assert code == 11 and shown["state"] == "needsApproval"
     assert shown["changed"] is False
@@ -711,8 +715,10 @@ HELD_RECORD = {
             {"shard": 0, "conditions": [{"condition": "baseline", "records": 7}]},
             {"shard": 1, "conditions": [{"condition": "fear-a1", "records": 7}]}],
         "repairAction": "steerlab-server jobs merge job-7 --accept-mixed-environment"}}}
-CLIENT_COMMAND = (f"steerlab runner merge job-7 --accept-mixed-environment "
-                  f"--runner {ENDPOINT}")
+CLIENT_COMMAND = (
+    "steerlab runner merge job-7 --accept-mixed-environment --review "
+    + sharding.review_named(HELD_RECORD["result"]["mergeHeld"])
+    + f" --runner {ENDPOINT}")
 
 
 def test_the_python_client_shows_what_would_be_accepted_and_sends_nothing(

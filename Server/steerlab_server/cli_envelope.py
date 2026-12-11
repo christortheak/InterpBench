@@ -636,7 +636,8 @@ VERB_SPECS: tuple[VerbSpec, ...] = (
              purpose="Merge a split run whose shards ran under different "
                      "environments, with the difference accepted and recorded; "
                      "without the flag, show what would be accepted.",
-             boolean_flags=frozenset({"--accept-mixed-environment"})),
+             boolean_flags=frozenset({"--accept-mixed-environment"}),
+             value_flags=frozenset({"--review"})),
     VerbSpec("jobs", "recovery", positional="<job-id>",
              purpose="Review controller ownership and a snapshot token without changing jobs."),
     VerbSpec("jobs", "recover", positional="<job-id>",

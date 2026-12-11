@@ -136,9 +136,37 @@ def merge(client, invocation, common: dict) -> CLIResult:
                     f"{status or 'unknown'}): there is no held merge to accept"),
             repair_action=watch, payload={**common, "jobId": asked})
     needs = sharding.needs_named(held)
-    accept = (f"steerlab runner merge {asked} --accept-mixed-environment "
-              f"--runner {client.base_url}")
-    if not invocation.has("--accept-mixed-environment"):
+    # The command names the review this answer shows, so running it later
+    # accepts that and nothing the merge has come to wait on since.
+    named = sharding.review_named(held)
+    accept = (f"steerlab runner merge {asked} {sharding.ACCEPT_FLAG} "
+              f"{sharding.REVIEW_FLAG} {named} --runner {client.base_url}")
+    accepting = invocation.has(sharding.ACCEPT_FLAG)
+    reviewed = invocation.one(sharding.REVIEW_FLAG)
+    if reviewed is not None:
+        preview = f"steerlab runner merge {asked} --runner {client.base_url}"
+        if not sharding.is_review(reviewed):
+            raise _refusal(
+                code="usage",
+                reason="--review takes the review a merge's preview printed in "
+                       "its accept command (64 hexadecimal digits)",
+                repair_action=preview, payload=dict(common))
+        if not accepting:
+            raise _refusal(
+                code="usage",
+                reason="--review names the review an acceptance is for; it "
+                       f"goes with {sharding.ACCEPT_FLAG}. Without either, "
+                       "runner merge shows what would be accepted",
+                repair_action=preview, payload=dict(common))
+        if reviewed != named:
+            raise _refusal(
+                code="mergeReviewChanged", state="needsApproval",
+                reason=(sharding.review_changed_account(asked, reviewed, held)
+                        + " Nothing was sent. To accept what it waits on now, "
+                          "run the command this answer names."),
+                repair_action=accept,
+                payload={**common, "jobId": asked, "mergeHeld": held})
+    if not accepting:
         raise _refusal(
             code="mergeNeedsAcceptance", state="needsApproval",
             reason=(f"the merge of job {asked} is held for your acceptance: its "
@@ -150,11 +178,13 @@ def merge(client, invocation, common: dict) -> CLIResult:
                       "and your acceptance in the run and its methods."),
             repair_action=accept,
             payload={**common, "jobId": asked, "mergeHeld": held})
-    # With the review of the record just read: what is accepted is what this
-    # command would have shown.
+    # With the review the command names, which is the record's just read
+    # (checked above). With none named: the record's own, so what is
+    # accepted is what this command would have shown.
     review = held.get("review")
     document = client.accept_mixed_merge(
-        asked, review=review if isinstance(review, str) and review else None)
+        asked, review=reviewed if reviewed is not None
+        else review if isinstance(review, str) and review else None)
     line = (f"accepted ({', '.join(needs)}): the runner is merging the kept "
             f"shards of job {asked}, and records what differed and your "
             "acceptance in the run")

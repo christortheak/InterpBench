@@ -2599,7 +2599,7 @@ steerlab-cli remote status <job-id> [--site <id>] [--token <token>] [--url <serv
 steerlab-cli remote logs <job-id> [--site <id>] [--tail <n>] [--token <token>] [--url <server>]
 steerlab-cli remote cancel <job-id> [--site <id>] [--token <token>] [--url <server>]
 steerlab-cli remote resubmit <job-id> [--retry-refused-walltime] [--site <id>] [--token <token>] [--url <server>] [--walltime <hh:mm:ss>]
-steerlab-cli remote merge <job-id> [--accept-mixed-environment] [--site <id>] [--token <token>] [--url <server>]
+steerlab-cli remote merge <job-id> [--accept-mixed-environment] [--review <review>] [--site <id>] [--token <token>] [--url <server>]
 steerlab-cli remote fetch <artifact-path> [--out <dir>] [--path <server-path>] [--site <id>] [--token <token>] [--url <server>]
 steerlab-cli remote import <server-evidence-path> [--out <dir>] [--path <server-path>] [--sha256 <hex>] [--site <id>] [--token <token>] [--url <server>]
 steerlab-cli remote import-chain <pipeline-run-id-or-experiment> [--site <id>] [--token <token>] [--url <server>]
@@ -6353,7 +6353,7 @@ the shards' traces, byte for byte, in shard order.
 
 ```
 steerlab-server jobs list
-steerlab-server jobs merge <job-id> [--accept-mixed-environment]
+steerlab-server jobs merge <job-id> [--accept-mixed-environment] [--review <value>]
 steerlab-server jobs recovery <job-id>
 steerlab-server jobs recover <job-id> --confirm-owner-exited --reason <text> --review-token <sha256>
 ```
@@ -6377,9 +6377,18 @@ metadata database, not a client's local study workspace.
 
 `jobs merge <job-id>` is for a split run whose merge is held because its shards
 did not all run under one environment (§5.3). Without a flag it prints what
-would be accepted and changes nothing (`needsApproval`, exit `11`). With
-`--accept-mixed-environment` it records the acceptance; the controller applies
-it and merges the kept shards on its next pass, or when one next starts. A job
+would be accepted and changes nothing (`needsApproval`, exit `11`), and its
+`repairAction` is the accept command for what it showed:
+`--accept-mixed-environment --review <review>`, where the review is the held
+record's own. With the flags it records the acceptance; the controller applies
+it and merges the kept shards on its next pass, or when one next starts. An
+acceptance that names a review is for that review only: when the merge waits
+on something else, nothing is recorded, and the answer (`mergeReviewChanged`,
+`needsApproval`, `11`) says what it waits on now and prints the command for
+that. `steerlab runner merge` and `steerlab-cli remote merge` answer the same
+way. `--accept-mixed-environment` alone accepts what the record holds when the
+command runs. `--review` without it, or with something that is not a review's
+name, is a usage error (`64`). A job
 that is not waiting for an acceptance is refused (`mergeAcceptRefused`, `65`).
 
 The rest of this group is not on the agent path:

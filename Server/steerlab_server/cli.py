@@ -1559,10 +1559,44 @@ def _jobs(args: list[str]):
             return CLIResult(state="blocked", exit_code=64, code="usage",
                              message="jobs merge needs the split run's job id",
                              repair_action="steerlab-server jobs merge <job-id>")
+        accepting = sharding.ACCEPT_FLAG in args
+        asked = None
+        if sharding.REVIEW_FLAG in args:
+            at = args.index(sharding.REVIEW_FLAG)
+            asked = args[at + 1] if at + 1 < len(args) else None
+            unusable = (
+                "--review takes the review a merge's preview printed in its "
+                "accept command (64 hexadecimal digits)"
+                if not sharding.is_review(asked) else
+                "--review names the review an acceptance is for; it goes "
+                f"with {sharding.ACCEPT_FLAG}. Without either, jobs merge "
+                "shows what would be accepted" if not accepting else None)
+            if unusable:
+                # Said on stderr too: without --json the envelope is not
+                # printed, and a refusal nobody can read is no refusal.
+                sys.stderr.write(f"jobs merge: {unusable}\n")
+                return CLIResult(
+                    state="blocked", exit_code=64, code="usage",
+                    message=unusable,
+                    repair_action=f"steerlab-server jobs merge {job_id}")
         try:
             _parent, held = mgr.held_merge(job_id)
-            if "--accept-mixed-environment" not in args:
-                repair = f"steerlab-server jobs merge {job_id} --accept-mixed-environment"
+            # The command a preview prints names the review it showed, so
+            # running it later accepts that and nothing else.
+            repair = (f"steerlab-server jobs merge {job_id} "
+                      f"{sharding.ACCEPT_FLAG} {sharding.REVIEW_FLAG} "
+                      f"{sharding.review_named(held)}")
+            if asked is not None and asked != sharding.review_named(held):
+                message = (
+                    sharding.review_changed_account(job_id, asked, held)
+                    + " Nothing was accepted. To accept what it waits on "
+                    f"now: {repair}")
+                sys.stderr.write(message + "\n")
+                return CLIResult(state="needsApproval", exit_code=11,
+                                 code="mergeReviewChanged", message=message,
+                                 repair_action=repair,
+                                 payload={"jobId": job_id, "mergeHeld": held})
+            if not accepting:
                 message = (
                     f"the merge of job {job_id} is held for your acceptance: its "
                     "shards did not all run under one environment — "
@@ -1577,12 +1611,11 @@ def _jobs(args: list[str]):
                                  repair_action=repair,
                                  payload={"jobId": job_id, "mergeHeld": held})
             needs = sharding.needs_named(held)
-            # With what this process read: the controller applies the
-            # acceptance to that, and to nothing the merge is held on later.
-            shown = held.get("review")
-            if not isinstance(shown, str) or not shown:
-                shown = sharding.review_of(held.get("differences"), needs,
-                                           held.get("shardConditions"))
+            # With the review the command names, which is what this process
+            # read (checked above), or with what it read when none is named:
+            # the controller applies the acceptance to that, and to nothing
+            # the merge is held on later.
+            shown = sharding.review_named(held)
             if not mgr.store.request_merge_acceptance(job_id, review=shown):
                 raise MergeAcceptRefused(
                     f"the mixed environment of job {job_id} has already been "
@@ -1607,7 +1640,7 @@ def _jobs(args: list[str]):
         mgr = JobManager(sweep_orphans=False)
         print(json.dumps({"reconciled": mgr.reconcile(args[1])}, sort_keys=True))
         return 0
-    sys.stderr.write("usage: jobs list | jobs merge <job-id> [--accept-mixed-environment] | jobs recovery <job-id> | jobs recover <job-id> --review-token <token> --confirm-owner-exited --reason <reason> | jobs reconcile <records-dir>\n")
+    sys.stderr.write("usage: jobs list | jobs merge <job-id> [--accept-mixed-environment [--review <review>]] | jobs recovery <job-id> | jobs recover <job-id> --review-token <token> --confirm-owner-exited --reason <reason> | jobs reconcile <records-dir>\n")
     return 64
 
 

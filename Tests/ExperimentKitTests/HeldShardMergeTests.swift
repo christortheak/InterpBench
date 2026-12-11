@@ -556,8 +556,11 @@ import Testing
         let merge = try spec("merge")
         #expect(merge.positional == "<job-id>")
         #expect(merge.booleanFlags == ["--accept-mixed-environment"])
-        #expect(merge.valueFlags == ["--site", "--url", "--token"])
-        #expect(merge.valueFlags.isSubset(of: try spec("resubmit").valueFlags))
+        #expect(merge.valueFlags == ["--site", "--url", "--token", "--review"])
+        #expect(merge.valueFlags.subtracting(["--review"])
+            .isSubset(of: try spec("resubmit").valueFlags))
+        #expect(CLIFlagVocabulary.purpose("--review").contains("for that and nothing else"))
+        #expect(ExperimentCLIHelp.text(for: merge).contains("--review <review>"))
         #expect(merge.purpose.contains("Nothing is sent without --accept-mixed-environment"))
         #expect(CLIFlagVocabulary.purpose("--accept-mixed-environment")
             .contains("The researcher's decision"))
@@ -569,6 +572,146 @@ import Testing
             == "steerlab-cli remote merge job-7 --site alpha --json")
         #expect(HeldMergeText.statusCommand(jobID: "job-7", target: "--site alpha")
             == "steerlab-cli remote status job-7 --site alpha --json")
+        // An accept command names the review it was printed for; a preview
+        // command never does.
+        #expect(HeldMergeText.mergeCommand(
+            jobID: "job-7", target: "--site alpha", accept: true, review: Self.reviewA)
+            == "steerlab-cli remote merge job-7 --accept-mixed-environment --review "
+            + "\(Self.reviewA) --site alpha --json")
+        #expect(HeldMergeText.mergeCommand(
+            jobID: "job-7", target: "--site alpha", accept: false, review: Self.reviewA)
+            == "steerlab-cli remote merge job-7 --site alpha --json")
+        #expect(ExperimentCLIRunner.remoteMergePositionals(
+            ["merge", "--review", Self.reviewA, "job-7", "--accept-mixed-environment"])
+            == ["job-7"])
+        #expect(HeldMergeText.isReview(Self.reviewA))
+        for other in ["", "ab", String(repeating: "AB", count: 32),
+                      String(repeating: "g", count: 64), Self.reviewA + "0"] {
+            #expect(!HeldMergeText.isReview(other), "\(other)")
+        }
+    }
+
+    // MARK: - The accept command is for the review it showed
+
+    static let reviewA = String(repeating: "ab", count: 32)
+    static let reviewB = String(repeating: "cd", count: 32)
+
+    /// The held record naming `review`, with shard 1 on `second`.
+    static func heldRecord(review: String, second: String = "card B") -> [String: Any] {
+        var block = heldBlock
+        block["review"] = review
+        block["differences"] = ["card": [
+            ["shards": [0], "value": "card A"] as [String: Any],
+            ["shards": [1], "value": second] as [String: Any],
+        ]]
+        var record = heldRecord
+        record["result"] = ["mergeHeld": block]
+        return record
+    }
+
+    static func acceptCommand(review: String) -> String {
+        "steerlab-cli remote merge job-7 --accept-mixed-environment --review \(review) "
+            + "--url \(endpoint) --json"
+    }
+
+    @Test func thePreviewPrintsTheCommandForWhatItShowed() async throws {
+        let outcome = try await run(
+            ["merge", "job-7", "--json"],
+            routes: ["GET /api/jobs/job-7": (200, Self.heldRecord(review: Self.reviewA))])
+        #expect(outcome.envelope.exitCode == 11)
+        #expect(outcome.envelope.error?.repairAction == Self.acceptCommand(review: Self.reviewA))
+        #expect(outcome.stderr.contains("to accept: \(Self.acceptCommand(review: Self.reviewA))"))
+        #expect(outcome.posts.isEmpty)
+    }
+
+    @Test func thePrintedCommandSendsTheReviewItNames() async throws {
+        let outcome = try await run(
+            ["merge", "job-7", "--accept-mixed-environment", "--review", Self.reviewA, "--json"],
+            routes: [
+                "GET /api/jobs/job-7": (200, Self.heldRecord(review: Self.reviewA)),
+                "POST /api/jobs/job-7/merge": (200, Self.accepted),
+            ])
+        #expect(outcome.envelope.exitCode == 0)
+        #expect(outcome.envelope.changed == true)
+        let body = try #require(
+            try JSONSerialization.jsonObject(with: outcome.posts[0].body) as? [String: Any])
+        #expect(body["review"] as? String == Self.reviewA)
+        #expect(body["acceptMixedEnvironment"] as? Bool == true && body.count == 2)
+    }
+
+    /// Copied from a preview of cards A and B; the merge now waits on A and C.
+    @Test func aCommandFromAnEarlierPreviewAcceptsNothing() async throws {
+        let outcome = try await run(
+            ["merge", "job-7", "--accept-mixed-environment", "--review", Self.reviewA, "--json"],
+            routes: [
+                "GET /api/jobs/job-7": (
+                    200, Self.heldRecord(review: Self.reviewB, second: "card C")),
+                "POST /api/jobs/job-7/merge": (200, Self.accepted),
+            ])
+        #expect(outcome.envelope.exitCode == 11)
+        #expect(outcome.exitCode == 11)
+        #expect(outcome.envelope.state == .needsApproval)
+        #expect(outcome.envelope.changed == false)
+        #expect(outcome.envelope.error?.code == "mergeReviewChanged")
+        #expect(outcome.posts.isEmpty)
+        #expect(outcome.envelope.message.hasPrefix(
+            "what the merge of job job-7 waits on is not what was reviewed "
+            + "(--review abababababab…): it has changed since. It now waits on this: "
+            + "card: card A (shard 0), card C (shard 1)."))
+        #expect(outcome.envelope.message.hasSuffix(
+            " Nothing was sent. To accept what it waits on now, run the command "
+            + "this answer names."))
+        #expect(outcome.envelope.error?.repairAction == Self.acceptCommand(review: Self.reviewB))
+        #expect(outcome.stderr.contains("to accept: \(Self.acceptCommand(review: Self.reviewB))"))
+    }
+
+    /// A record from before reviews were named shows none, so no review can
+    /// be the one it showed.
+    @Test func aReviewNamedForARecordThatNamesNoneAcceptsNothing() async throws {
+        let outcome = try await run(
+            ["merge", "job-7", "--accept-mixed-environment", "--review", Self.reviewA, "--json"],
+            routes: [
+                "GET /api/jobs/job-7": (200, Self.heldRecord),
+                "POST /api/jobs/job-7/merge": (200, Self.accepted),
+            ])
+        #expect(outcome.envelope.exitCode == 11)
+        #expect(outcome.envelope.error?.code == "mergeReviewChanged")
+        #expect(outcome.envelope.error?.repairAction == Self.acceptCommand)
+        #expect(outcome.posts.isEmpty)
+    }
+
+    @Test func aReviewThatCannotBeUsedIsRefusedBeforeAnythingIsAsked() async throws {
+        let cases: [([String], String)] = [
+            (["--review", Self.reviewA], "it goes with --accept-mixed-environment"),
+            (["--accept-mixed-environment", "--review", "not-a-review"],
+             "--review takes the review"),
+            (["--accept-mixed-environment", "--review", String(repeating: "AB", count: 32)],
+             "--review takes the review"),
+        ]
+        for (flags, says) in cases {
+            let outcome = try await run(
+                ["merge", "job-7"] + flags + ["--json"],
+                routes: ["GET /api/jobs/job-7": (200, Self.heldRecord(review: Self.reviewA))])
+            #expect(outcome.envelope.exitCode == 64, "\(flags)")
+            #expect(outcome.envelope.message.contains(says), "\(flags)")
+            #expect(outcome.envelope.error?.repairAction == Self.reviewCommand, "\(flags)")
+            #expect(outcome.sent.filter { $0.path != "/api/capabilities" }.isEmpty, "\(flags)")
+        }
+    }
+
+    /// Unchanged: with no review named, the acceptance is for the record the
+    /// accepting command read.
+    @Test func theFlagAloneStillAcceptsWhatTheCommandReads() async throws {
+        let outcome = try await run(
+            ["merge", "job-7", "--accept-mixed-environment", "--json"],
+            routes: [
+                "GET /api/jobs/job-7": (200, Self.heldRecord(review: Self.reviewA)),
+                "POST /api/jobs/job-7/merge": (200, Self.accepted),
+            ])
+        #expect(outcome.envelope.exitCode == 0)
+        let body = try #require(
+            try JSONSerialization.jsonObject(with: outcome.posts[0].body) as? [String: Any])
+        #expect(body["review"] as? String == Self.reviewA)
     }
 
     // MARK: - steerlab-cli remote status

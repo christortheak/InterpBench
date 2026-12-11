@@ -45,6 +45,7 @@ public enum CLIFlagVocabulary {
         "--file-sha256": "<sha256>",
         "--manifest-sha256": "<sha256>",
         "--review-sha256": "<sha256>",
+        "--review": "<review>",
         "--sidecar-sha256": "<sha256>",
         "--source-concept": "<concept>",
         "--eval-run": "<run>",
@@ -209,6 +210,12 @@ public enum CLIFlagVocabulary {
             + "which conditions each shard ran, and the acceptance in the run "
             + "and its methods. The researcher's decision; without it, remote "
             + "merge shows what would be accepted and sends nothing.",
+        "--review":
+            "The review an acceptance is for: the name remote merge prints in "
+            + "its accept command for what it showed. With it, the acceptance "
+            + "is for that and nothing else; when the merge waits on something "
+            + "else by then, nothing is sent and the answer shows what it "
+            + "waits on now.",
         "--agent": "The promoted agent the policy perturbs.",
         "--agent-name": "Name the minted variant artifact.",
         "--allow-bootstrap": "Authorize the bootstrap step to run.",

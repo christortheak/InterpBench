@@ -1421,13 +1421,15 @@ kept. You then choose:
 - **Accept the difference.** In the app, use the job's action under Server
   Jobs. On the command line, `steerlab-cli remote merge <job-id>` (or
   `steerlab runner merge <job-id> --runner <url>` from the Python client)
-  shows what you would be accepting, and the same command with
-  `--accept-mixed-environment` accepts it. The engine merges the kept shards
+  shows what you would be accepting and prints the command that accepts it:
+  the same command with `--accept-mixed-environment --review <review>`,
+  where the review names what you were shown. The engine merges the kept shards
   and nothing is run again. The merged run records what differed, which
   conditions each shard ran, and when you accepted it, and the exported methods
   carry a "Mixed environment" line that says so. Report it wherever you report
   the results. Your acceptance is for the values you were shown: if a shard
-  runs again on another card before the merge, the merge waits for you again.
+  runs again on another card before the merge, the merge waits for you again,
+  and the command printed for the earlier values accepts nothing.
 
 Only the operating system's build string is recorded without asking. Shards
 that ran different things (another model, revision, precision, or sampling

@@ -665,7 +665,7 @@ public enum ExperimentCLIParser {
                 + "merges the kept shards and records the difference and the "
                 + "acceptance in the run.",
             booleanFlags: ["--accept-mixed-environment"],
-            valueFlags: remoteConnection),
+            valueFlags: remoteConnection.union(["--review"])),
         .init(
             namespace: "remote", verb: "fetch", positional: "<artifact-path>",
             purpose: "Download one server artifact without importing it.",

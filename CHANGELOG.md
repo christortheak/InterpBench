@@ -150,10 +150,18 @@ migration that rewrites frozen bytes.
     shards show something else when the merge runs (a shard ran again on
     another card, or two shards' cards changed places), the merge is held
     again, even though the same kind of thing differs. The app sends the
-    `review` its sheet showed, and each command sends the one it read, so
-    the engine refuses an acceptance of something the merge no longer waits
-    on. On the command lines, showing and accepting are two commands: the
-    acceptance is for what the job's record holds when the second one runs.
+    `review` its sheet showed, so the engine refuses an acceptance of
+    something the merge no longer waits on.
+  - On the command lines, showing and accepting are two commands, and the
+    accept command each one prints names the review it showed
+    (`--accept-mixed-environment --review <review>`). Run later, it accepts
+    that and nothing else: when the merge has come to wait on something
+    else, nothing is accepted (`mergeReviewChanged`, state `needsApproval`,
+    exit code `11`), and the answer says what it waits on now and prints
+    the command for that. The sentence a held job stops with names its
+    review in each command too. `--accept-mixed-environment` with no
+    `--review` still accepts what the job's record holds when the command
+    runs.
   - An accepted merge is recorded for good. The merged run's `config.json`
     carries `notes.shardEnvironment`: what differed, which conditions each
     shard ran, and when the difference was accepted. The exported methods

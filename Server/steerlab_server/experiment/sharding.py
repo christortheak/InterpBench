@@ -688,7 +688,10 @@ def _held_unless_accepted(name: str, note: dict | None, *, accepted,
             "differences": needs, "review": review}}
 
     job = job_id or "<job-id>"
-    repair = f"steerlab-server jobs merge {job} --accept-mixed-environment"
+    # Each command names the review this sentence shows, so running one
+    # accepts this and nothing the merge may come to wait on later.
+    accept = f"{ACCEPT_FLAG} {REVIEW_FLAG} {review}"
+    repair = f"steerlab-server jobs merge {job} {accept}"
     raise ShardEnvironmentHeld(
         "shard merge held for the researcher's acceptance: the shards of "
         f"'{name}' did not all run under one environment — "
@@ -697,14 +700,51 @@ def _held_unless_accepted(name: str, note: dict | None, *, accepted,
         "with what differed and your acceptance recorded in the run and its "
         "methods, accept the mixed environment on this run's job: in the "
         "app, on the job under Server Jobs; on the Mac command line, "
-        f"steerlab-cli remote merge {job} --accept-mixed-environment --site "
-        "<id>; with "
-        f"the Python client, steerlab runner merge {job} "
-        f"--accept-mixed-environment --runner <url>; on the engine itself, "
+        f"steerlab-cli remote merge {job} {accept} --site <id>; with "
+        f"the Python client, steerlab runner merge {job} {accept} "
+        "--runner <url>; on the engine itself, "
         f"{repair}. To avoid the difference, run the study again with every "
         "shard under one environment.",
         differences=differs, needs_acceptance=needs,
         shard_conditions=shard_conditions, repair=repair, review=review)
+
+
+#: The two flags of an acceptance on a command line. ``--review`` carries
+#: the name of what a preview showed (:func:`review_of`), and an acceptance
+#: that carries one is for that review only.
+ACCEPT_FLAG = "--accept-mixed-environment"
+REVIEW_FLAG = "--review"
+
+
+def is_review(value) -> bool:
+    """Whether ``value`` has the form of a review's name: the 64 lowercase
+    hexadecimal digits :func:`review_of` gives."""
+    return (isinstance(value, str) and len(value) == 64
+            and all(digit in "0123456789abcdef" for digit in value))
+
+
+def review_named(held) -> str:
+    """The review a held merge's record (``result.mergeHeld``) names, or, for
+    a record from before reviews were named, the name of what it shows.
+    Never raises."""
+    review = held.get("review") if isinstance(held, dict) else None
+    if isinstance(review, str) and review:
+        return review
+    held = held if isinstance(held, dict) else {}
+    return review_of(held.get("differences"), needs_named(held),
+                     held.get("shardConditions"))
+
+
+def review_changed_account(job, asked: str, held) -> str:
+    """What a command line answers when the review its command names is not
+    what the merge waits on now. One wording for the engine's command and
+    the Python client."""
+    return (f"what the merge of job {job} waits on is not what was reviewed "
+            f"({REVIEW_FLAG} {asked[:12]}…): it has changed since. It now "
+            "waits on this: "
+            + held_account(held.get("differences") if isinstance(held, dict) else None,
+                           needs_named(held),
+                           held.get("shardConditions") if isinstance(held, dict) else None))
 
 
 def needs_named(held) -> list[str]:

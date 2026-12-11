@@ -594,7 +594,7 @@ CLIENT_VERB_SPECS: tuple[VerbSpec, ...] = (
                      "environments, with the difference accepted and recorded; "
                      "without the flag, show what would be accepted.",
              boolean_flags=frozenset({"--accept-mixed-environment"}),
-             value_flags=_RUNNER_FLAGS,
+             value_flags=_RUNNER_FLAGS | frozenset({"--review"}),
              required_flags=frozenset({"--runner"})),
     VerbSpec("runner", "status", positional="<job-id>",
              purpose="Report one job's scheduler view, records written so "
