@@ -12,6 +12,8 @@ migration that rewrites frozen bytes.
 
 ## [Unreleased]
 
+## [0.9.26] — 2026-12-10
+
 - **`optvec-interpret` can sample several generations per prompt**
   (public issue #24). The
   generations stage decoded greedily and nothing else: one generation per
