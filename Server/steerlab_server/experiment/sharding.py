@@ -735,6 +735,23 @@ def review_named(held) -> str:
                      held.get("shardConditions"))
 
 
+REVIEW_UNUSABLE = ("--review takes the review a merge's preview printed in "
+                   "its accept command (64 hexadecimal digits)")
+REVIEW_GIVEN_TWICE = ("--review is given once: an acceptance is for one "
+                      "review")
+
+
+def accept_flags(held) -> str:
+    """The flags of the accept command for what a held record shows: the
+    accept flag and the review the record names. A record whose own review
+    has not the form of one (another engine wrote it) gets the flag alone,
+    since ``--review`` would refuse that name: a printed command is one
+    that can be run."""
+    named = review_named(held)
+    return (f"{ACCEPT_FLAG} {REVIEW_FLAG} {named}" if is_review(named)
+            else ACCEPT_FLAG)
+
+
 def review_changed_account(job, asked: str, held) -> str:
     """What a command line answers when the review its command names is not
     what the merge waits on now. One wording for the engine's command and

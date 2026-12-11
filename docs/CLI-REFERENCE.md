@@ -6386,9 +6386,14 @@ acceptance that names a review is for that review only: when the merge waits
 on something else, nothing is recorded, and the answer (`mergeReviewChanged`,
 `needsApproval`, `11`) says what it waits on now and prints the command for
 that. `steerlab runner merge` and `steerlab-cli remote merge` answer the same
-way. `--accept-mixed-environment` alone accepts what the record holds when the
-command runs. `--review` without it, or with something that is not a review's
-name, is a usage error (`64`). A job
+way. That check is on the record the command reads. The review it names is
+what is recorded, so a change after that read is refused when the controller
+applies the acceptance: a client is answered `mergeAcceptRefused`, and for
+this command the controller's log says the recorded acceptance was not
+applied and the job stays held. `--accept-mixed-environment` alone accepts
+what the record holds when the command runs. `--review` without it, given
+twice, or with something that is not a review's name, is a usage error
+(`64`). A job
 that is not waiting for an acceptance is refused (`mergeAcceptRefused`, `65`).
 
 The rest of this group is not on the agent path:

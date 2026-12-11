@@ -124,6 +124,24 @@ def merge(client, invocation, common: dict) -> CLIResult:
                        repair_action="steerlab runner merge <job-id> --runner <url>",
                        payload=dict(common))
     asked = job_id(args[0], "merge", common)
+    accepting = invocation.has(sharding.ACCEPT_FLAG)
+    reviewed = invocation.one(sharding.REVIEW_FLAG)
+    if reviewed is not None:
+        # Before anything is asked of the runner: what is wrong is in the
+        # command itself, whatever the job turns out to be.
+        unusable = (
+            sharding.REVIEW_GIVEN_TWICE
+            if len(invocation.all(sharding.REVIEW_FLAG)) > 1 else
+            sharding.REVIEW_UNUSABLE if not sharding.is_review(reviewed) else
+            "--review names the review an acceptance is for; it goes with "
+            f"{sharding.ACCEPT_FLAG}. Without either, runner merge shows "
+            "what would be accepted" if not accepting else None)
+        if unusable:
+            raise _refusal(
+                code="usage", reason=unusable,
+                repair_action=(f"steerlab runner merge {asked} "
+                               f"--runner {client.base_url}"),
+                payload=dict(common))
     record = client.job(asked)
     result = record.get("result") if isinstance(record, dict) else None
     held = result.get("mergeHeld") if isinstance(result, dict) else None
@@ -139,33 +157,16 @@ def merge(client, invocation, common: dict) -> CLIResult:
     # The command names the review this answer shows, so running it later
     # accepts that and nothing the merge has come to wait on since.
     named = sharding.review_named(held)
-    accept = (f"steerlab runner merge {asked} {sharding.ACCEPT_FLAG} "
-              f"{sharding.REVIEW_FLAG} {named} --runner {client.base_url}")
-    accepting = invocation.has(sharding.ACCEPT_FLAG)
-    reviewed = invocation.one(sharding.REVIEW_FLAG)
-    if reviewed is not None:
-        preview = f"steerlab runner merge {asked} --runner {client.base_url}"
-        if not sharding.is_review(reviewed):
-            raise _refusal(
-                code="usage",
-                reason="--review takes the review a merge's preview printed in "
-                       "its accept command (64 hexadecimal digits)",
-                repair_action=preview, payload=dict(common))
-        if not accepting:
-            raise _refusal(
-                code="usage",
-                reason="--review names the review an acceptance is for; it "
-                       f"goes with {sharding.ACCEPT_FLAG}. Without either, "
-                       "runner merge shows what would be accepted",
-                repair_action=preview, payload=dict(common))
-        if reviewed != named:
-            raise _refusal(
-                code="mergeReviewChanged", state="needsApproval",
-                reason=(sharding.review_changed_account(asked, reviewed, held)
-                        + " Nothing was sent. To accept what it waits on now, "
-                          "run the command this answer names."),
-                repair_action=accept,
-                payload={**common, "jobId": asked, "mergeHeld": held})
+    accept = (f"steerlab runner merge {asked} {sharding.accept_flags(held)} "
+              f"--runner {client.base_url}")
+    if reviewed is not None and reviewed != named:
+        raise _refusal(
+            code="mergeReviewChanged", state="needsApproval",
+            reason=(sharding.review_changed_account(asked, reviewed, held)
+                    + " Nothing was sent. To accept what it waits on now, "
+                      "run the command this answer names."),
+            repair_action=accept,
+            payload={**common, "jobId": asked, "mergeHeld": held})
     if not accepting:
         raise _refusal(
             code="mergeNeedsAcceptance", state="needsApproval",

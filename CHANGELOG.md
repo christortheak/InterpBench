@@ -161,7 +161,9 @@ migration that rewrites frozen bytes.
     the command for that. The sentence a held job stops with names its
     review in each command too. `--accept-mixed-environment` with no
     `--review` still accepts what the job's record holds when the command
-    runs.
+    runs. `--review` without that flag, given twice, or with something that
+    is not a review's name is a usage error (exit code `64`), answered
+    before anything is asked of the engine.
   - An accepted merge is recorded for good. The merged run's `config.json`
     carries `notes.shardEnvironment`: what differed, which conditions each
     shard ran, and when the difference was accepted. The exported methods

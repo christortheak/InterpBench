@@ -368,6 +368,9 @@ public enum HeldMergeText {
         "\(reviewFlag) takes the review a merge's preview printed in its accept "
         + "command (64 hexadecimal digits)"
 
+    public static let reviewGivenTwiceReason =
+        "\(reviewFlag) is given once: an acceptance is for one review"
+
     public static let reviewWithoutAcceptReason =
         "\(reviewFlag) names the review an acceptance is for; it goes with "
         + "\(acceptFlag). Without either, remote merge shows what would be accepted"
@@ -378,9 +381,13 @@ public enum HeldMergeText {
     public static func reviewChangedReason(
         jobID: String, asked: String, held: HeldShardMerge
     ) -> String {
+        // A record that names no review (an engine from before reviews were
+        // named) shows none, so nothing can be said to have changed.
         "what the merge of job \(jobID) waits on is not what was reviewed "
-            + "(\(reviewFlag) \(asked.prefix(12))…): it has changed since. It now "
-            + "waits on this: " + held.account
+            + "(\(reviewFlag) \(asked.prefix(12))…): "
+            + (held.review == nil
+                ? "its record names no review. It" : "it has changed since. It now")
+            + " waits on this: " + held.account
             + " Nothing was sent. To accept what it waits on now, run the command "
             + "this answer names."
     }
@@ -560,6 +567,10 @@ extension ExperimentCLIRunner {
         if let at = args.firstIndex(of: HeldMergeText.reviewFlag) {
             let preview = HeldMergeText.mergeCommand(
                 jobID: jobID, target: target, accept: false)
+            guard args.filter({ $0 == HeldMergeText.reviewFlag }).count == 1 else {
+                throw ExperimentError.malformed(
+                    HeldMergeText.reviewGivenTwiceReason, repair: preview)
+            }
             guard at + 1 < args.count, HeldMergeText.isReview(args[at + 1]) else {
                 throw ExperimentError.malformed(
                     HeldMergeText.reviewUnusableReason, repair: preview)
@@ -608,8 +619,11 @@ extension ExperimentCLIRunner {
         let accepted = held.needsAcceptance
         // The command names the review this answer shows, so running it
         // later accepts that and nothing the merge has come to wait on since.
+        // A record whose own review has not the form of one (another engine
+        // wrote it) gets the flag alone: `--review` would refuse that name.
         let accept = HeldMergeText.mergeCommand(
-            jobID: jobID, target: target, accept: true, review: held.review)
+            jobID: jobID, target: target, accept: true,
+            review: held.review.flatMap { HeldMergeText.isReview($0) ? $0 : nil })
         if let asked, asked != held.review {
             var payload = common
             payload["mergeHeld"] = .object(held.record)

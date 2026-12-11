@@ -56,8 +56,19 @@ def test_a_reviews_name_is_64_lowercase_hexadecimal_digits(value, is_one):
 @pytest.mark.parametrize("record", [None, "held", 7, [], {}, {"review": 7},
                                     {"review": "", "differences": "x"}])
 def test_no_shape_of_a_record_stops_its_review_being_named(record):
-    assert sharding.is_review(sharding.review_named(record))
+    named = sharding.review_named(record)
+    assert sharding.is_review(named)
+    assert sharding.accept_flags(record) == f"{ACCEPT} --review {named}"
     assert "waits on" in sharding.review_changed_account("job-7", "ab" * 32, record)
+
+
+@pytest.mark.parametrize("review", ["v2:abc", "AB" * 32, "ab" * 33, "abcd"])
+def test_a_review_of_another_form_is_named_as_it_is_and_gets_the_flag_alone(review):
+    """Another engine's record: the name is its own (the controller compares
+    with it), and the printed command is one ``--review`` would not refuse."""
+    record = {"review": review, "needsAcceptance": ["card"]}
+    assert sharding.review_named(record) == review
+    assert sharding.accept_flags(record) == ACCEPT
 
 
 # --- the Python client ------------------------------------------------------------------
@@ -114,19 +125,77 @@ def test_the_python_clients_command_from_an_earlier_preview_accepts_nothing(
     assert answer["result"]["mergeHeld"] == now["result"]["mergeHeld"]
 
 
+def _asked(monkeypatch, capsys, record, *argv, accept=None):
+    """``held._client``, for a test that asks more than once: its stand-in
+    for the runner is taken down again after each call."""
+    with monkeypatch.context() as once:
+        return held._client(once, capsys, record, *argv, accept=accept)
+
+
 @pytest.mark.parametrize("flags, says", [
     (("--review", "ab" * 32), ACCEPT),
     ((ACCEPT, "--review", "not-a-review"), "--review"),
     ((ACCEPT, "--review", "AB" * 32), "--review"),
     ((ACCEPT, "--review", "abcd"), "--review"),
+    ((ACCEPT, "--review", "ab" * 32, "--review", "cd" * 32), "given once"),
+    ((ACCEPT, "--review", "ab" * 32, "--review", "ab" * 32), "given once"),
 ])
 def test_the_python_client_refuses_a_review_it_cannot_use(
         monkeypatch, capsys, flags, says):
-    code, answer, sent = held._client(
-        monkeypatch, capsys, _record(), "merge", "job-7", *flags)
-    assert code == 64 and answer["state"] == "blocked"
-    assert says in answer["message"]
+    """Before anything is asked of the runner: the same answer whatever the
+    job is, one that is not waiting included."""
+    for record in (_record(), {"id": "job-7", "status": "succeeded", "result": {}}):
+        code, answer, sent = _asked(
+            monkeypatch, capsys, record, "merge", "job-7", *flags)
+        assert code == 64 and answer["state"] == "blocked"
+        assert says in answer["message"]
+        assert answer["error"]["repairAction"] == (
+            f"steerlab runner merge job-7 --runner {held.ENDPOINT}")
+        assert not [request for request in sent if "job-7" in request[1]]
+
+
+def _reviewed_record(review, **cards):
+    record = _record(**cards)
+    record["result"]["mergeHeld"]["review"] = review
+    return record
+
+
+def test_the_python_client_goes_by_the_review_a_record_names(monkeypatch, capsys):
+    """A record that names its review (every engine of this release): the
+    command is printed with that name and compared with it."""
+    mine, other = "ab" * 32, "cd" * 32
+    record = _reviewed_record(mine)
+    command = (f"steerlab runner merge job-7 {ACCEPT} --review {mine} "
+               f"--runner {held.ENDPOINT}")
+    code, shown, _sent = _asked(monkeypatch, capsys, record, "merge", "job-7")
+    assert code == 11 and shown["error"]["repairAction"] == command
+
+    code, answer, sent = _asked(
+        monkeypatch, capsys, record, "merge", "job-7", ACCEPT, "--review", mine,
+        accept=lambda request: httpx.Response(200, json={"ok": True}))
+    assert code == 0
+    assert [json.loads(body) for method, _path, body in sent if method == "POST"] == [
+        {"acceptMixedEnvironment": True, "review": mine}]
+
+    code, answer, sent = _asked(
+        monkeypatch, capsys, record, "merge", "job-7", ACCEPT, "--review", other)
+    assert code == 11 and answer["error"]["code"] == "mergeReviewChanged"
+    assert answer["error"]["repairAction"] == command
     assert not [request for request in sent if request[0] == "POST"]
+
+
+def test_the_python_client_prints_the_flag_alone_for_a_review_of_another_form(
+        monkeypatch, capsys):
+    record = _reviewed_record("v2:abc")
+    bare = f"steerlab runner merge job-7 {ACCEPT} --runner {held.ENDPOINT}"
+    code, shown, _sent = _asked(monkeypatch, capsys, record, "merge", "job-7")
+    assert code == 11 and shown["error"]["repairAction"] == bare
+    code, answer, sent = _asked(
+        monkeypatch, capsys, record, "merge", "job-7", ACCEPT,
+        accept=lambda request: httpx.Response(200, json={"ok": True}))
+    assert code == 0
+    assert [json.loads(body) for method, _path, body in sent if method == "POST"] == [
+        {"acceptMixedEnvironment": True, "review": "v2:abc"}]
 
 
 def test_the_python_clients_status_still_names_the_preview(monkeypatch, capsys):
@@ -212,6 +281,8 @@ def test_the_engines_command_from_an_earlier_preview_accepts_nothing(
     (("--review", "ab" * 32), ACCEPT),
     ((ACCEPT, "--review", "not-a-review"), "--review"),
     ((ACCEPT, "--review", "abcd"), "--review"),
+    ((ACCEPT, "--review", "ab" * 32, "--review", "cd" * 32), "given once"),
+    ((ACCEPT, "--review", "ab" * 32, "--review", "ab" * 32), "given once"),
 ])
 def test_the_engine_refuses_a_review_it_cannot_use(
         tmp_path, monkeypatch, capsys, flags, says):
@@ -223,9 +294,12 @@ def test_the_engine_refuses_a_review_it_cannot_use(
 
 
 @pytest.mark.parametrize("flags", [(ACCEPT, "--review"), ("--review", "zz"),
-                                   ("--review", "ab" * 32)])
+                                   ("--review", "ab" * 32),
+                                   (ACCEPT, "--review", "--json")])
 def test_the_engines_refusal_is_said_without_json_too(
         tmp_path, monkeypatch, capsys, flags):
+    """``--review --json`` included: the flag takes ``--json`` as its value,
+    which is no review, so no envelope is printed and stderr says why."""
     from steerlab_server import cli
     jobs, parent = held._held_parent(tmp_path, monkeypatch)
     monkeypatch.setenv("STEERLAB_JOBS_DB", str(tmp_path / "jobs.sqlite"))
@@ -233,6 +307,47 @@ def test_the_engines_refusal_is_said_without_json_too(
     assert cli.main(["jobs", "merge", parent.id, *flags]) == 64
     assert "--review" in capsys.readouterr().err
     assert jobs.store.merge_acceptance_requests() == []
+
+
+def test_the_engine_takes_the_job_id_first(tmp_path, monkeypatch, capsys):
+    jobs, parent = held._held_parent(tmp_path, monkeypatch)
+    review = parent.result["mergeHeld"]["review"]
+    code, answer = held._engine(
+        monkeypatch, tmp_path, capsys, ACCEPT, "--review", review, parent.id)
+    assert code == 64 and "needs the split run's job id" in answer["message"]
+    assert jobs.store.merge_acceptance_requests() == []
+
+
+def test_the_engine_says_a_changed_review_without_json_too(
+        tmp_path, monkeypatch, capsys):
+    from steerlab_server import cli
+    jobs, parent = held._held_parent(tmp_path, monkeypatch)
+    review = parent.result["mergeHeld"]["review"]
+    monkeypatch.setenv("STEERLAB_JOBS_DB", str(tmp_path / "jobs.sqlite"))
+    capsys.readouterr()
+    assert cli.main(["jobs", "merge", parent.id, ACCEPT, "--review", "ab" * 32]) == 11
+    said = capsys.readouterr().err
+    assert "is not what was reviewed (--review abababababab…)" in said
+    assert (f"To accept what it waits on now: steerlab-server jobs merge "
+            f"{parent.id} {ACCEPT} --review {review}") in said
+    assert jobs.store.merge_acceptance_requests() == []
+
+
+def test_the_engine_prints_the_flag_alone_for_a_review_of_another_form(
+        tmp_path, monkeypatch, capsys):
+    from steerlab_server.api import jobs as jobs_module
+    jobs, parent = held._held_parent(tmp_path, monkeypatch)
+    read = jobs_module.JobManager.held_merge
+
+    def another_engines(self, job_id):
+        job, waits = read(self, job_id)
+        return job, {**waits, "review": "v2:abc"}
+
+    monkeypatch.setattr(jobs_module.JobManager, "held_merge", another_engines)
+    code, shown = held._engine(monkeypatch, tmp_path, capsys, parent.id)
+    assert code == 11
+    assert shown["error"]["repairAction"] == (
+        f"steerlab-server jobs merge {parent.id} {ACCEPT}")
 
 
 def test_the_flag_alone_still_accepts_what_the_command_reads(

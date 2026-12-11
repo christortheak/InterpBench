@@ -1565,8 +1565,9 @@ def _jobs(args: list[str]):
             at = args.index(sharding.REVIEW_FLAG)
             asked = args[at + 1] if at + 1 < len(args) else None
             unusable = (
-                "--review takes the review a merge's preview printed in its "
-                "accept command (64 hexadecimal digits)"
+                sharding.REVIEW_GIVEN_TWICE
+                if args.count(sharding.REVIEW_FLAG) > 1 else
+                sharding.REVIEW_UNUSABLE
                 if not sharding.is_review(asked) else
                 "--review names the review an acceptance is for; it goes "
                 f"with {sharding.ACCEPT_FLAG}. Without either, jobs merge "
@@ -1584,8 +1585,7 @@ def _jobs(args: list[str]):
             # The command a preview prints names the review it showed, so
             # running it later accepts that and nothing else.
             repair = (f"steerlab-server jobs merge {job_id} "
-                      f"{sharding.ACCEPT_FLAG} {sharding.REVIEW_FLAG} "
-                      f"{sharding.review_named(held)}")
+                      f"{sharding.accept_flags(held)}")
             if asked is not None and asked != sharding.review_named(held):
                 message = (
                     sharding.review_changed_account(job_id, asked, held)

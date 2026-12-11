@@ -241,13 +241,20 @@ import Testing
     /// A client whose every request is answered from `routes`, keyed by
     /// "METHOD path"; anything else is a 404, as an engine from before the
     /// request would answer.
+    /// `later` answers a route from its second request on, for a record
+    /// that changes between two reads.
     static func stubbed(
-        routes: [String: (Int, Any)]
+        routes: [String: (Int, Any)], later: [String: (Int, Any)] = [:]
     ) throws -> (session: URLSession, sent: WiringLocked<[Sent]>) {
         var routeData: [String: (Int, Data)] = [:]
         for (key, (status, body)) in routes {
             routeData[key] = (status, try JSONSerialization.data(withJSONObject: body))
         }
+        var laterData: [String: (Int, Data)] = [:]
+        for (key, (status, body)) in later {
+            laterData[key] = (status, try JSONSerialization.data(withJSONObject: body))
+        }
+        let servedLater = laterData
         let capabilities = try JSONSerialization.data(withJSONObject: [
             "apiSchemaVersion": "2026-07-01", "engine": "python-hf-transformers",
             "cluster": ["jobStatus": true, "jobLogTail": true],
@@ -258,8 +265,14 @@ import Testing
             let method = request.httpMethod ?? "GET"
             let path = request.url?.path ?? ""
             let body = SubmitBundleExecutorWiringTests.bodyData(from: request) ?? Data()
-            sent.withLock { $0.append(Sent(method: method, path: path, body: body)) }
+            let earlier = sent.withLock { all in
+                defer { all.append(Sent(method: method, path: path, body: body)) }
+                return all.filter { $0.method == method && $0.path == path }.count
+            }
             if path == "/api/capabilities" { return (capabilities, 200) }
+            if earlier > 0, let (status, data) = servedLater["\(method) \(path)"] {
+                return (data, status)
+            }
             if let (status, data) = served["\(method) \(path)"] { return (data, status) }
             return (Data(#"{"detail":"Not Found"}"#.utf8), 404)
         }
@@ -394,8 +407,10 @@ import Testing
         var posts: [Sent] { sent.filter { $0.method == "POST" } }
     }
 
-    func run(_ args: [String], routes: [String: (Int, Any)]) async throws -> Outcome {
-        let (session, sent) = try Self.stubbed(routes: routes)
+    func run(
+        _ args: [String], routes: [String: (Int, Any)], later: [String: (Int, Any)] = [:]
+    ) async throws -> Outcome {
+        let (session, sent) = try Self.stubbed(routes: routes, later: later)
         defer { HeldMergeStubURLProtocol.handler = nil }
         let stdout = WiringLocked("")
         let stderr = WiringLocked("")
@@ -666,7 +681,7 @@ import Testing
     }
 
     /// A record from before reviews were named shows none, so no review can
-    /// be the one it showed.
+    /// be the one it showed; and the answer does not say it changed.
     @Test func aReviewNamedForARecordThatNamesNoneAcceptsNothing() async throws {
         let outcome = try await run(
             ["merge", "job-7", "--accept-mixed-environment", "--review", Self.reviewA, "--json"],
@@ -677,7 +692,41 @@ import Testing
         #expect(outcome.envelope.exitCode == 11)
         #expect(outcome.envelope.error?.code == "mergeReviewChanged")
         #expect(outcome.envelope.error?.repairAction == Self.acceptCommand)
+        #expect(outcome.envelope.message.contains(
+            "(--review abababababab…): its record names no review. It waits on this: "))
+        #expect(!outcome.envelope.message.contains("changed since"))
         #expect(outcome.posts.isEmpty)
+    }
+
+    /// A review another engine named in a form `--review` would refuse: the
+    /// preview prints the flag alone, a command that can be run.
+    @Test func aRecordWhoseReviewHasAnotherFormGetsTheFlagAlone() async throws {
+        let outcome = try await run(
+            ["merge", "job-7", "--json"],
+            routes: ["GET /api/jobs/job-7": (200, Self.heldRecord(review: "v2:abc"))])
+        #expect(outcome.envelope.exitCode == 11)
+        #expect(outcome.envelope.error?.repairAction == Self.acceptCommand)
+    }
+
+    /// The record changes between this command's check and the read the
+    /// acceptance is sent from: what is sent is the review the command
+    /// named, which the engine then refuses.
+    @Test func whatIsSentIsTheReviewTheCommandNamedWhateverIsReadNext() async throws {
+        let outcome = try await run(
+            ["merge", "job-7", "--accept-mixed-environment", "--review", Self.reviewA, "--json"],
+            routes: [
+                "GET /api/jobs/job-7": (200, Self.heldRecord(review: Self.reviewA)),
+                "POST /api/jobs/job-7/merge": (200, Self.accepted),
+            ],
+            later: [
+                "GET /api/jobs/job-7": (
+                    200, Self.heldRecord(review: Self.reviewB, second: "card C")),
+            ])
+        #expect(outcome.sent.filter { $0.method == "GET" && $0.path == "/api/jobs/job-7" }
+            .count == 2)
+        let body = try #require(
+            try JSONSerialization.jsonObject(with: outcome.posts[0].body) as? [String: Any])
+        #expect(body["review"] as? String == Self.reviewA)
     }
 
     @Test func aReviewThatCannotBeUsedIsRefusedBeforeAnythingIsAsked() async throws {
@@ -687,6 +736,10 @@ import Testing
              "--review takes the review"),
             (["--accept-mixed-environment", "--review", String(repeating: "AB", count: 32)],
              "--review takes the review"),
+            (["--accept-mixed-environment", "--review", Self.reviewA, "--review", Self.reviewB],
+             "--review is given once"),
+            (["--accept-mixed-environment", "--review", Self.reviewA, "--review", Self.reviewA],
+             "--review is given once"),
         ]
         for (flags, says) in cases {
             let outcome = try await run(
