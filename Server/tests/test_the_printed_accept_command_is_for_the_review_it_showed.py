@@ -43,6 +43,23 @@ def _record(**cards):
     return record
 
 
+@pytest.mark.parametrize("value, is_one", [
+    ("ab" * 32, True), ("0123456789abcdef" * 4, True),
+    ("ab" * 31, False), ("ab" * 33, False), ("abcd", False), ("", False),
+    ("AB" * 32, False), ("g" * 64, False), (" " + "ab" * 32, False),
+    (None, False), (7, False), (["ab" * 32], False),
+])
+def test_a_reviews_name_is_64_lowercase_hexadecimal_digits(value, is_one):
+    assert sharding.is_review(value) is is_one
+
+
+@pytest.mark.parametrize("record", [None, "held", 7, [], {}, {"review": 7},
+                                    {"review": "", "differences": "x"}])
+def test_no_shape_of_a_record_stops_its_review_being_named(record):
+    assert sharding.is_review(sharding.review_named(record))
+    assert "waits on" in sharding.review_changed_account("job-7", "ab" * 32, record)
+
+
 # --- the Python client ------------------------------------------------------------------
 
 def _client_command(record):
@@ -101,6 +118,7 @@ def test_the_python_clients_command_from_an_earlier_preview_accepts_nothing(
     (("--review", "ab" * 32), ACCEPT),
     ((ACCEPT, "--review", "not-a-review"), "--review"),
     ((ACCEPT, "--review", "AB" * 32), "--review"),
+    ((ACCEPT, "--review", "abcd"), "--review"),
 ])
 def test_the_python_client_refuses_a_review_it_cannot_use(
         monkeypatch, capsys, flags, says):
@@ -193,6 +211,7 @@ def test_the_engines_command_from_an_earlier_preview_accepts_nothing(
 @pytest.mark.parametrize("flags, says", [
     (("--review", "ab" * 32), ACCEPT),
     ((ACCEPT, "--review", "not-a-review"), "--review"),
+    ((ACCEPT, "--review", "abcd"), "--review"),
 ])
 def test_the_engine_refuses_a_review_it_cannot_use(
         tmp_path, monkeypatch, capsys, flags, says):
