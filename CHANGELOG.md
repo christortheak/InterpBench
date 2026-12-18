@@ -37,13 +37,17 @@ migration that rewrites frozen bytes.
   - A new managed method, authored with `science interview`, `draft`, and
     `publish` like the others. Each direction gets one greedy description
     and four sampled ones by default, and so do its negation and three
-    random directions, so a theme can be told from the verbalizer's habits.
+    random directions, so a theme can be compared across them before it is
+    read as specific to the direction. The report's guidance is written for
+    the controls a run actually has, and a run with none says it offers no
+    comparison.
     A description may run to 384 tokens by default.
   - The instrument is a JSON description in the workspace with closed key
     sets. Its tensor files stay on the engine that runs the job, under their
     SHA-256 in a subfolder of the lens library, and are placed by hand in
     this version. An engine refuses a plan whose files it does not hold, and
-    a job hashes each file before it reads anything from it.
+    a job reads each file once, hashes those bytes, and builds its tensors
+    from the same bytes.
   - Nothing from a checkpoint is run. Adapters are built from whitelisted
     numbers and safetensors files and applied by the engine's own
     arithmetic; a checkpoint's loader code, tokenizer, and chat template are
@@ -52,8 +56,43 @@ migration that rewrites frozen bytes.
   - Direct mode only: a vector is read at the layer the instrument was
     trained to read, and only its direction enters. The output is
     exploratory evidence and enters no frozen manifest.
-  - Tested on a tiny random model. A live run on a public checkpoint is not
-    recorded yet.
+  - The automated tests use a tiny random model. One live run on a public
+    checkpoint for a 27B model is recorded in `docs/NLA-IMPORT-PLAN.md`
+    ("Landing 1 as built"): for one direction on its own, the greedy
+    description matched that checkpoint's own code character for character.
+    That is one direction on one instrument, and it qualifies nothing.
+  - After an independent review, before any release (findings NLA-1 to
+    NLA-6):
+    - A report names the inputs the job used. An adapter file is read once
+      into host memory, hashed, and its tensors are built from those bytes,
+      so nothing done to the file or to a folder above it can come between
+      the hash and the read. Each vector and its sidecar are read once,
+      hashed, and
+      loaded from those bytes, and a queued job compares them, and the
+      instrument's description, with the plan that was reviewed. A job whose
+      inputs changed after the queue checked them publishes nothing.
+    - One model revision is held across the request, the instrument, each
+      adapter, and each vector. An import compares the revision an adapter's
+      configuration file names with the description's, refuses two that
+      differ, and takes the adapters' when the description is silent. A
+      request refuses a vector extracted at another commit, as a study run
+      does, and a vector that names no model. An absent revision or a branch
+      name is reported and recorded, never read as a match. The row at the
+      read layer must be one row of the model's width, checked where the
+      plan is made.
+    - The memory estimate counts an adapter's tensors at the run precision,
+      where the engine has read the file's header, and reports the files'
+      length on disk under its own name. What is not known is never part of
+      the sum that can refuse a GPU type. The shared reader of a model's
+      cached geometry now reads a checkpoint size written as a whole decimal
+      and a precision kept with the language model.
+    - The Mac shows the engine's review of a describe request: the counts,
+      the read layer, the model checks, which machine has which files, and
+      the next step. An operation the Mac has no words of its own for shows
+      its owner's review instead of nothing.
+    - Importing an instrument the workspace already holds still finds it,
+      and now says when the record of its import (the receipt, or a kept
+      source file) is missing or changed. Nothing is rewritten.
 
 ## [0.9.26] — 2026-12-10
 

@@ -739,3 +739,144 @@ def test_the_workbench_route_stages_plans_and_imports_a_description(tmp_path, mo
     # A refusal with no repair of its own still gets the general one.
     answer = client.post('/api/artifact-imports/plan', json={'descriptionFile': '/outside/description.json'})
     assert answer.json()['detail']['repairAction'] == ImportRefusal.repair_action
+
+
+# --- one base model revision across the description and each adapter (NLA-2) -----------
+
+def _configs(path, revisions, **spec_changes):
+    """Each adapter described by a configuration file naming its own base revision."""
+    spec = document(**spec_changes)
+    for index, numbers in enumerate((fx.FIRST, fx.SECOND)):
+        name = f'adapter_{index}/adapter_config.json'
+        (path.parent / name).parent.mkdir(parents=True, exist_ok=True)
+        (path.parent / name).write_text(json.dumps(library_config(numbers, revision=revisions[index])))
+        entry = spec['nla']['verbalizer']['adapters'][index]
+        spec['nla']['verbalizer']['adapters'][index] = {'fileSHA256': entry['fileSHA256'], 'configFile': name}
+    return write(path, spec)
+
+
+def test_adapters_that_name_the_descriptions_revision_import_as_before(source):
+    path, root = source
+    plain = imports.inspect_source(path, root)
+    _configs(path, [fx.REVISION, fx.REVISION.upper()])               # the same commit, in either case
+    plan = imports.inspect_source(path, root)
+    assert plan['details']['instrumentID'] == plain['details']['instrumentID']
+    assert plan['details']['baseRevision'] == {
+        'description': fx.REVISION, 'effective': fx.REVISION, 'effectiveFrom': 'description',
+        'adapterConfigurations': [{'adapter': 0, 'revision': fx.REVISION, 'kind': 'commit'},
+                                  {'adapter': 1, 'revision': fx.REVISION.upper(), 'kind': 'commit'}]}
+    assert not any('revision' in line for line in plan['warnings'])
+    assert plain['details']['baseRevision'] == {'description': fx.REVISION, 'effective': fx.REVISION,
+                                                'effectiveFrom': 'description', 'adapterConfigurations': []}
+
+
+def test_an_adapter_trained_on_another_revision_than_the_description_names_is_refused(source):
+    """The review's case: the description names one commit and the adapter
+    configuration files name another. That imported without a word."""
+    path, root = source
+    _configs(path, ['c' * 40, 'c' * 40])
+    with pytest.raises(ImportRefusal, match=f"names revision {fx.REVISION} of the base model, and adapter 1's "
+                                            'configuration file names ' + 'c' * 40) as refusal:
+        imports.inspect_source(path, root)
+    assert 'Set modelRevision' in refusal.value.repair_action
+    assert published(root) == []
+
+
+def test_two_adapters_trained_on_different_revisions_are_refused(source):
+    path, root = source
+    _configs(path, ['c' * 40, 'd' * 40], modelRevision=fx.DELETE)
+    with pytest.raises(ImportRefusal, match='name different revisions of the base model') as refusal:
+        imports.inspect_source(path, root)
+    assert 'adapter 1: ' + 'c' * 40 in str(refusal.value) and 'adapter 2: ' + 'd' * 40 in str(refusal.value)
+
+
+def test_a_silent_description_takes_the_revision_its_adapters_name(source):
+    path, root = source
+    _configs(path, [None, 'C' * 40], modelRevision=fx.DELETE)
+    plan = imports.inspect_source(path, root)
+    assert plan['modelRevision'] == 'c' * 40
+    assert plan['details']['baseRevision']['effectiveFrom'] == 'adapterConfiguration'
+    assert plan['details']['baseRevision']['description'] is None
+    assert any('records that revision' in line and 'must pin that revision' in line for line in plan['warnings'])
+    assert not any('it will remain unknown' in line for line in plan['warnings'])
+    result = imports.publish(path, root, plan['planSHA256'])
+    stored = json.loads((Path(result['outputDirectory']) / 'instrument.json').read_text())
+    assert stored['modelRevision'] == 'c' * 40
+    # It is the instrument a description that states the revision makes.
+    stated = imports.inspect_source(write(path, document(modelRevision='c' * 40)), root)
+    assert stated['details']['instrumentID'] == plan['details']['instrumentID']
+
+
+@pytest.mark.parametrize('declared', [fx.REVISION, None])
+def test_a_branch_name_is_reported_and_neither_compared_nor_recorded(source, declared):
+    path, root = source
+    changes = {} if declared else {'modelRevision': fx.DELETE}
+    _configs(path, ['main', None], **changes)
+    plan = imports.inspect_source(path, root)
+    assert plan['modelRevision'] == declared
+    assert plan['details']['baseRevision']['adapterConfigurations'] == [
+        {'adapter': 0, 'revision': 'main', 'kind': 'name'}]
+    assert any("Adapter 1's configuration file names the base model revision 'main'" in line
+               and 'a name that can move' in line for line in plan['warnings'])
+    assert any('it will remain unknown' in line for line in plan['warnings']) is (declared is None)
+
+
+def test_a_revision_that_is_not_text_is_refused(source):
+    path, root = source
+    _configs(path, [7, None])
+    with pytest.raises(ImportRefusal, match='`revision` is not text'):
+        imports.inspect_source(path, root)
+
+
+# --- an instrument already held, and the record of its import (NLA-6) ------------------
+
+def _import_twice(source, damage):
+    path, root = source
+    first = imports.publish(path, root, imports.inspect_source(path, root)['planSHA256'])
+    folder = Path(first['outputDirectory'])
+    damage(folder)
+    before = snapshot(root)
+    again = imports.publish(path, root, imports.inspect_source(path, root)['planSHA256'])
+    assert snapshot(root) == before                      # nothing is rewritten or restored
+    assert again['existing'] is True and again['changed'] is False
+    return first, again
+
+
+def test_a_fresh_import_and_an_intact_one_have_a_verified_history(source):
+    first, again = _import_twice(source, lambda folder: None)
+    assert first['importHistory'] == again['importHistory'] == {'status': 'verified', 'problems': []}
+    assert first['warnings'] == again['warnings']
+    assert 'incomplete' not in again['message']
+
+
+@pytest.mark.parametrize('damage, said', [
+    (lambda folder: (folder / 'import-receipt.json').unlink(), 'the import receipt (import-receipt.json) is missing'),
+    (lambda folder: (folder / 'import-receipt.json').write_text('{'), 'cannot be read'),
+    (lambda folder: (folder / 'import-receipt.json').write_text(json.dumps({'instrumentID': folder.name, 'files': {}})),
+     'does not list the source files'),
+    # A receipt copied from another instrument's folder is not this one's.
+    (lambda folder: (folder / 'import-receipt.json').write_text(json.dumps(
+        {**json.loads((folder / 'import-receipt.json').read_text()), 'instrumentID': 'nla-' + '0' * 32})),
+     "is not this instrument's"),
+    (lambda folder: (folder / 'import-receipt.json').write_text('{"files": {}}'), "is not this instrument's"),
+    (lambda folder: (folder / 'source' / 'description.json').unlink(), 'the kept source source/description.json is missing'),
+    (lambda folder: (folder / 'source' / 'description.json').write_text('{"kind": "nla"}'),
+     'the kept source source/description.json is not the file the receipt names'),
+])
+def test_an_instrument_whose_import_record_is_damaged_is_used_and_said_to_be_incomplete(source, damage, said):
+    """The review's case: the receipt and the kept description were removed,
+    and the repeated import answered `existing` with no warning."""
+    _first, again = _import_twice(source, damage)
+    assert again['importHistory']['status'] == 'incomplete'
+    assert any(said in problem for problem in again['importHistory']['problems'])
+    assert 'Its import record is incomplete' in again['message'] and said in again['message']
+    assert any('is intact and can be used' in line and 'Nothing was rewritten' in line for line in again['warnings'])
+
+
+def test_the_same_instrument_from_sources_laid_out_differently_is_not_a_damaged_history(source):
+    path, root = source
+    first = imports.publish(path, root, imports.inspect_source(path, root)['planSHA256'])
+    path.write_text(json.dumps(dict(reversed(list(document().items()))), indent=4))
+    again = imports.publish(path, root, imports.inspect_source(path, root)['planSHA256'])
+    assert again['existing'] is True and again['instrumentID'] == first['instrumentID']
+    assert again['importHistory']['status'] == 'verified'

@@ -90,12 +90,37 @@ def _config_references(spec):
 
 
 def effective(spec, config_for):
-    """The instrument a reviewed description describes. ``config_for(index,
-    name)`` gives the path of the configuration file adapter ``index`` names.
-    The description is not changed; a converted copy is parsed."""
+    """The instrument a reviewed description describes. See
+    :func:`reconciled`, which also says where its base model revision came
+    from."""
+    return reconciled(spec, config_for)[0]
+
+
+def reconciled(spec, config_for):
+    """The instrument a reviewed description describes, and how the base
+    model revisions its sources name were reconciled.
+
+    ``config_for(index, name)`` gives the path of the configuration file
+    adapter ``index`` names. The description is not changed; a converted
+    copy is parsed.
+
+    An adapter's configuration file can name the revision of the base model
+    the adapter was trained against. That is a second statement of what the
+    description's ``modelRevision`` states, so the two are compared, without
+    regard to case:
+
+    * two adapters that name different commits are refused, because the
+      adapters of one verbalizer are applied to one model;
+    * a commit that differs from the description's is refused;
+    * where the description is silent, the adapters' commit becomes the
+      instrument's revision, and a request must then pin it;
+    * a name that can move (a branch or a tag) identifies no version, so it
+      is reported, and neither compared nor recorded.
+    """
     if not isinstance(spec, dict):
         raise _refusal('The instrument description must be a JSON object.')
     converted = json.loads(json.dumps(spec))
+    named = []
     for index, entry in _config_references(converted):
         what = f'nla.verbalizer.adapters[{index}]'
         if set(entry) != {'fileSHA256', 'configFile'}:
@@ -107,12 +132,39 @@ def effective(spec, config_for):
         try:
             converted['nla']['verbalizer']['adapters'][index] = nla_instrument.adapter_from_peft_config(
                 document, model_id=converted['modelID'].strip(), file_sha256=entry['fileSHA256'], index=index)
+            revision = nla_instrument.peft_base_revision(document)
         except nla_instrument.InstrumentRefusal as exc:
             raise _refusal(f'{what}.configFile ({entry["configFile"]}): {exc}', exc.repair_action) from None
+        if revision is not None:
+            named.append({'adapter': index, 'revision': revision,
+                          'kind': 'commit' if nla_instrument.is_commit(revision) else 'name'})
+    declared = converted.get('modelRevision')
+    commits = [row for row in named if row['kind'] == 'commit']
+    source = 'description' if declared is not None else None
+    if len({row['revision'].lower() for row in commits}) > 1:
+        raise _refusal('The adapters\' configuration files name different revisions of the base model ('
+                       + '; '.join(f"adapter {row['adapter'] + 1}: {row['revision']}" for row in commits)
+                       + '). The adapters of one verbalizer are applied to one model.',
+                       'Check each adapter against its source. Use adapters trained on one revision of the base '
+                       'model, or correct the configuration file that is wrong.')
+    if commits:
+        first = commits[0]
+        if isinstance(declared, str) and declared.strip():
+            if declared.strip().lower() != first['revision'].lower():
+                raise _refusal(f"The description names revision {declared.strip()} of the base model, and adapter "
+                               f"{first['adapter'] + 1}'s configuration file names {first['revision']}.",
+                               'Set modelRevision to the revision the adapters were trained on, or use the '
+                               'adapter files trained on the revision the description names.')
+        elif declared is None:
+            converted['modelRevision'] = first['revision'].lower()
+            source = 'adapterConfiguration'
     try:
-        return nla_instrument.parse(converted)
+        instrument = nla_instrument.parse(converted)
     except nla_instrument.InstrumentRefusal as exc:
         raise _as_import_refusal(exc) from None
+    return instrument, {'description': declared.strip() if isinstance(declared, str) else None,
+                        'adapterConfigurations': named, 'effective': instrument.modelRevision,
+                        'effectiveFrom': source if instrument.modelRevision else None}
 
 
 def _source_files(path, spec):
@@ -175,7 +227,7 @@ def stored_bytes(instrument):
     return data
 
 
-def _details(instrument, spec):
+def _details(instrument, spec, revisions):
     converted = {index for index, _ in _config_references(spec)}
     name = nla_instrument.instrument_id(instrument)
     adapters = [{'fileSHA256': adapter.fileSHA256, 'rank': adapter.rank, 'alpha': adapter.alpha,
@@ -194,6 +246,7 @@ def _details(instrument, spec):
         'readSite': {'block': instrument.readBlock, 'site': nla_instrument.SITE_RESID_POST},
         'injectionSite': {'block': instrument.injectionBlock, 'site': nla_instrument.SITE_RESID_POST},
         'promptTokens': len(instrument.promptTokenIDs), 'injectionPosition': instrument.injectionPosition,
+        'baseRevision': revisions,
         'adapters': adapters,
         'reconstructor': 'recorded, not checked or run' if instrument.hasReconstructor else 'none described',
         'tensorFiles': [{**entry.to_dict(),
@@ -203,7 +256,7 @@ def _details(instrument, spec):
     }
 
 
-def _warnings(instrument):
+def _warnings(instrument, revisions):
     warnings = ['Import does not establish that this instrument\'s descriptions are accurate, and it does not '
                 'qualify the instrument.',
                 'No tensor file is read or moved by this import, and this machine does not need to hold any. '
@@ -214,6 +267,15 @@ def _warnings(instrument):
     if instrument.modelRevision is None:
         warnings.append('The description does not say which revision of the model the instrument was trained '
                         'on; it will remain unknown.')
+    elif revisions['effectiveFrom'] == 'adapterConfiguration':
+        warnings.append('The description does not say which revision of the model the instrument was trained '
+                        f"on. An adapter's configuration file names {instrument.modelRevision}, so the instrument "
+                        'records that revision, and a request that uses it must pin that revision.')
+    for row in revisions['adapterConfigurations']:
+        if row['kind'] == 'name':
+            warnings.append(f"Adapter {row['adapter'] + 1}'s configuration file names the base model revision "
+                            f"{row['revision']!r}, a name that can move, not a commit. It is not compared with "
+                            'the description and is not recorded.')
     if instrument.hasReconstructor:
         warnings.append('The description carries a reconstructor. This version records it and does not check '
                         'or run it.')
@@ -229,7 +291,7 @@ def inspect(path, root):
     path, spec = artifact_sources.read_description(path)
     files = _source_files(path, spec)
     before = {name: artifact_sources.digest(source) for name, source in files.items()}
-    instrument = effective(spec, lambda index, _name: files[f'adapterConfig{index}'])
+    instrument, revisions = reconciled(spec, lambda index, _name: files[f'adapterConfig{index}'])
     stored_bytes(instrument)
     entries = {name: {'path': str(source), 'sha256': artifact_sources.digest(source), 'bytes': source.stat().st_size}
                for name, source in files.items()}
@@ -239,8 +301,8 @@ def inspect(path, root):
         raise ImportRefusal('The description changed during inspection; review it again.')
     plan = {'schemaVersion': 1, 'kind': nla_instrument.KIND, 'workspaceRoot': str(root),
             'modelID': instrument.modelID, 'modelRevision': instrument.modelRevision,
-            'description': spec, 'files': entries, 'details': _details(instrument, spec),
-            'warnings': _warnings(instrument), 'changed': False}
+            'description': spec, 'files': entries, 'details': _details(instrument, spec, revisions),
+            'warnings': _warnings(instrument, revisions), 'changed': False}
     plan['planSHA256'] = archives.digest(plan)
     return plan
 
@@ -306,9 +368,74 @@ def held(plan, root):
     return True
 
 
-def _message(name, record, *, existing):
+HISTORY_VERIFIED = 'verified'
+HISTORY_INCOMPLETE = 'incomplete'
+
+
+def history(name, root):
+    """Whether an instrument this workspace already holds still has the
+    record of its own import: the receipt, and each source file the receipt
+    says was kept, with the bytes the receipt names.
+
+    The instrument is its effective description, so an instrument with a
+    damaged history is still that instrument and is still used. This only
+    says what the workspace can no longer show about where it came from.
+    Nothing is rewritten or restored: a receipt written now would not be the
+    record of the import that was made. The check is of the folder against
+    its own receipt, so importing the same instrument from sources that are
+    laid out differently is not a difference. ``verified`` therefore means
+    the folder agrees with the receipt it holds and the receipt names this
+    instrument; it does not mean the receipt was written by an import.
+    """
+    folder = f'{FOLDER}/{name}'
+    problems = []
+
+    def incomplete(problem):
+        return {'status': HISTORY_INCOMPLETE, 'problems': problems + [problem]}
+
+    try:
+        path = archives.ordinary(root, f'{folder}/{RECEIPT_NAME}', missing=True)
+        if not path.is_file():
+            return incomplete(f'the import receipt ({RECEIPT_NAME}) is missing')
+        if path.stat().st_size > 4 * nla_instrument.MAX_RECORD_BYTES:
+            return incomplete(f'the import receipt ({RECEIPT_NAME}) is not a receipt this version wrote')
+        receipt = json.loads(path.read_bytes())
+    except (archives.Refusal, ValueError, OSError, RecursionError):
+        return incomplete(f'the import receipt ({RECEIPT_NAME}) cannot be read')
+    if not isinstance(receipt, dict) or receipt.get('instrumentID') != name:
+        return incomplete(f'the import receipt ({RECEIPT_NAME}) is not this instrument\'s')
+    files = receipt.get('files') if isinstance(receipt, dict) else None
+    kept = receipt.get('retainedSources') if isinstance(receipt, dict) else None
+    if not isinstance(files, dict) or not isinstance(kept, dict) or not kept or set(kept) != set(files):
+        return incomplete(f'the import receipt ({RECEIPT_NAME}) does not list the source files it kept')
+    for role in sorted(kept):
+        relative, expected = kept[role], files[role].get('sha256') if isinstance(files[role], dict) else None
+        try:
+            archives.parts(relative)
+            source = archives.ordinary(root, f'{folder}/{relative}', missing=True)
+            if not source.is_file():
+                problems.append(f'the kept source {relative} is missing')
+            elif source.stat().st_size > MAX_CONFIG_BYTES or artifact_sources.digest(source) != expected:
+                problems.append(f'the kept source {relative} is not the file the receipt names')
+        except (archives.Refusal, OSError, TypeError):
+            problems.append(f'the kept source {relative} cannot be read')
+    if problems:
+        return {'status': HISTORY_INCOMPLETE, 'problems': problems}
+    return {'status': HISTORY_VERIFIED, 'problems': []}
+
+
+def _history_warning(name, found):
+    return (f'The instrument {name} is intact and can be used, but this workspace\'s record of its import is '
+            'incomplete: ' + '; '.join(found['problems']) + '. Nothing was rewritten. To keep a full record, '
+            f'move {FOLDER}/{name} aside and import the description again from its source.')
+
+
+def _message(name, record, *, existing, found=None):
     if existing:
-        return f'This workspace already holds this instrument as {name}, so nothing was imported.'
+        text = f'This workspace already holds this instrument as {name}, so nothing was imported.'
+        if found and found['status'] != HISTORY_VERIFIED:
+            text += ' Its import record is incomplete: ' + '; '.join(found['problems']) + '.'
+        return text
     return (f'Imported instrument {name}. Name {record} as instrumentRecord in an nla-describe request. '
             'Its tensor files are not in this workspace: place them on the engine that runs it.')
 
@@ -316,11 +443,15 @@ def _message(name, record, *, existing):
 def _result(plan, root, *, existing):
     details = plan['details']
     name = details['instrumentID']
+    found = history(name, root)
+    warnings = list(plan['warnings'])
+    if found['status'] != HISTORY_VERIFIED:
+        warnings.append(_history_warning(name, found))
     return {'kind': nla_instrument.KIND, 'instrumentID': name, 'instrumentRecord': details['instrumentRecord'],
             'modelID': plan['modelID'], 'tensorFiles': details['tensorFiles'],
-            'changed': not existing, 'existing': existing,
-            'outputDirectory': str(Path(root) / FOLDER / name), 'warnings': plan['warnings'],
-            'message': _message(name, details['instrumentRecord'], existing=existing)}
+            'changed': not existing, 'existing': existing, 'importHistory': found,
+            'outputDirectory': str(Path(root) / FOLDER / name), 'warnings': warnings,
+            'message': _message(name, details['instrumentRecord'], existing=existing, found=found)}
 
 
 def publish(plan):
@@ -348,14 +479,14 @@ def publish(plan):
         spec = json.loads(captured['description'].read_bytes())
         if spec != plan['description']:
             raise ImportRefusal('Captured description differs from its review.')
-        instrument = effective(spec, lambda index, _name: captured[f'adapterConfig{index}'])
-        if _details(instrument, spec) != details:
+        instrument, revisions = reconciled(spec, lambda index, _name: captured[f'adapterConfig{index}'])
+        if _details(instrument, spec, revisions) != details:
             raise ImportRefusal('The captured instrument differs from the review. Review these source files again.')
         (staged / DESCRIPTION_NAME).write_bytes(stored_bytes(instrument))
         receipt = {**plan, 'changed': True, 'instrumentID': details['instrumentID'],
                    'importedAt': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
                    'outputRelative': target.relative_to(root).as_posix(),
-                   'retainedSources': {name: str(copied.relative_to(staged)) for name, copied in captured.items()}}
+                   'retainedSources': {name: copied.relative_to(staged).as_posix() for name, copied in captured.items()}}
         (staged / RECEIPT_NAME).write_bytes(archives.encoded(receipt))
         try:
             archives.publish_directory(staged, target)

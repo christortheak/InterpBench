@@ -212,39 +212,79 @@ def test_a_held_file_with_other_bytes_is_named_as_that_not_as_a_bad_layout(ready
         assert refusal.value.code == 'nlaFileBytesDiffer' and 'Remove that file' in refusal.value.repair_action
 
 
-def test_the_job_hashes_a_file_before_it_reads_anything_from_it(ready, monkeypatch):
-    root, _library, model, _document, record, vector = ready
+def _descriptions(result):
+    return [json.loads(line) for line in
+            (Path(result['runDirectory']) / 'descriptions.jsonl').read_text().splitlines()]
+
+
+def test_the_job_reads_each_file_once_before_the_model_loads_and_opens_it_nowhere_else(ready, monkeypatch):
+    import safetensors
+    import safetensors.torch
+    root, _library, model, document, record, vector = ready
     order = []
-    real_verified, real_layout = instruments.verified, instruments.adapter_layout
-    monkeypatch.setattr(instruments, 'verified',
-                        lambda *a, **k: order.append('hash') or real_verified(*a, **k))
-    monkeypatch.setattr(instruments, 'adapter_layout',
-                        lambda *a, **k: order.append('read') or real_layout(*a, **k))
-    describing.describe(config_for(record, vector), root=root, model=model, log=lambda *_: None)
-    assert order == ['hash', 'hash', 'read', 'read']
+    real_read, real_load = instruments._read_file, instruments.load_adapter
+    monkeypatch.setattr(instruments, '_read_file', lambda *a, **k: order.append('read') or real_read(*a, **k))
+    monkeypatch.setattr(instruments, 'load_adapter', lambda *a, **k: order.append('place') or real_load(*a, **k))
+    # No path is opened by the tensor library: the tensors come from the bytes.
+    monkeypatch.setattr(safetensors, 'safe_open', lambda *a, **k: pytest.fail('a file was opened by path'))
+    monkeypatch.setattr(safetensors.torch, 'load_file', lambda *a, **k: pytest.fail('a file was opened by path'))
+    report = report_of(describing.describe(config_for(record, vector), root=root, model=model, log=lambda *_: None))
+    assert order == ['read', 'read', 'place', 'place']
+    assert report['instrument']['filesVerifiedBy'] == 'sha256OfTheBytesTheTensorsWereBuiltFrom'
+    assert [row['sha256'] for row in report['instrument']['filesVerified']] == [
+        entry['sha256'] for entry in document['nla']['files']]
 
 
-def test_a_file_replaced_while_the_job_reads_it_stops_the_run(ready, monkeypatch):
+def test_what_happens_to_a_file_after_it_is_read_cannot_change_what_is_described(ready, monkeypatch):
+    """The independent review's case: after the hash, the file's folder is
+    moved aside and another valid file is put in its place while the adapter
+    is placed on the model, then moved back. No fingerprint of the file sees
+    that. The tensors were built from the bytes that were hashed, so the
+    descriptions are those of the declared file, and the report is true."""
     import os
-    root, _library, model, _document, record, vector = ready
+    root, library, model, document, record, vector = ready
+    config = config_for(record, vector)
+    baseline = _descriptions(describing.describe(config, root=root, model=model, log=lambda *_: None))
+    for run in (root / 'runs').glob('nla-describe-*'):
+        __import__('shutil').rmtree(run)
+    import numpy as np
+    from safetensors.numpy import load_file, save_file
+    stored = instruments.stored_path(library, document['nla']['files'][0]['sha256'])
+    declared = load_file(str(stored))
     real = instruments.load_adapter
+    swapped = []
 
-    def replaced_meanwhile(path, *args, **kwargs):
-        loaded = real(path, *args, **kwargs)
-        os.utime(path, ns=(1, 1))
-        return loaded
+    def folder_swapped_meanwhile(source, *args, **kwargs):
+        if not swapped:
+            aside = stored.parent.with_name('aside')
+            os.rename(stored.parent, aside)
+            stored.parent.mkdir()
+            # Another valid adapter file: every tensor negated.
+            save_file({name: -value for name, value in declared.items()}, str(stored))
+            swapped.append(aside)
+            # What is placed on the model is the declared file's tensors.
+            assert sorted(source) == sorted(declared)
+            assert all(np.array_equal(source[name].numpy(), declared[name]) for name in declared)
+        return real(source, *args, **kwargs)
 
-    monkeypatch.setattr(instruments, 'load_adapter', replaced_meanwhile)
-    with pytest.raises(instruments.InstrumentRefusal, match='changed on the engine'):
-        describing.describe(config_for(record, vector), root=root, model=model, log=lambda *_: None)
-    assert not list((root / 'runs').glob('nla-describe-*'))
+    monkeypatch.setattr(instruments, 'load_adapter', folder_swapped_meanwhile)
+    result = describing.describe(config, root=root, model=model, log=lambda *_: None)
+    assert swapped
+    rows = _descriptions(result)
+    assert [row['raw'] for row in rows] == [row['raw'] for row in baseline]
+    assert report_of(result)['instrument']['filesVerified'][0]['sha256'] == document['nla']['files'][0]['sha256']
 
 
 def test_a_revision_differing_only_in_case_is_the_same_commit(ready):
-    root, _library, _model, document, _record, vector = ready
+    root, _library, _model, document, _record, _vector = ready
     record = fx.write_record(root, {**document, 'modelRevision': 'ab' * 20}, 'runs/nla-instruments/case/i.json')
+    # All three pins name one commit: the instrument's, the request's, and the vector's.
+    vector = fx.write_vector(root, 'cased', revision='aB' * 20)
     review = describing.preflight(config_for(record, vector, revision='AB' * 20), root)
     assert not any('unknown' in line for line in review['advisories'])
+    assert review['revisions']['instrumentCheck'] == 'matches'
+    assert review['revisions']['directions'] == [{'reference': vector, 'modelID': fx.MODEL,
+                                                  'extractionRevision': 'aB' * 20, 'check': 'matches'}]
 
 
 def test_a_bad_path_in_the_request_has_this_operations_repair():
@@ -272,8 +312,12 @@ def test_the_model_cache_geometry_must_agree_with_the_description(ready, monkeyp
     monkeypatch.setattr(jlens_probe_batch, 'cached_geometry', lambda *_: {
         'hiddenSize': fx.HIDDEN, 'layers': fx.LAYERS, 'checkpointBytes': 8 * 1024**3, 'storedDtype': 'bfloat16'})
     memory = describing.preflight(config, root)['memoryEstimate']
-    adapters = sum(entry['bytes'] for entry in _document['nla']['files'])
-    assert memory['certainBytes'] == 16 * 1024**3 + adapters     # bfloat16 weights read as float32
+    on_disk = sum(entry['bytes'] for entry in _document['nla']['files'])
+    # bfloat16 weights read as float32. The adapters count by their tensors'
+    # elements at the run precision, not by their files' length.
+    assert memory['weightBytes'] == 16 * 1024**3 and memory['adapterFileBytes'] == on_disk
+    assert memory['certainBytes'] == 16 * 1024**3 + memory['adapterDeviceBytes']
+    assert 0 < memory['adapterDeviceBytes'] < on_disk            # float32 tensors, and no header
     assert 'adapters' in memory['certainName']
     monkeypatch.setattr(jlens_probe_batch, 'cached_geometry', lambda *_: {'hiddenSize': 64, 'layers': fx.LAYERS})
     with pytest.raises(describing.DescribeError, match='hidden size 64'):
@@ -341,7 +385,8 @@ def test_a_run_writes_every_description_beside_its_controls(ready):
     assert report['reconstruction']['status'] == 'notComputed'
     assert report['counts'] == {'descriptions': 24, 'unparsed': sum(row['description'] is None for row in rows),
                                 'truncated': result['truncated']}
-    assert report['limitations'] == list(describing.LIMITATIONS)
+    assert report['limitations'] == describing.limitations(True, 2)
+    assert report['reviewedInputs']['status'] == 'notCompared'      # a direct call has no reviewed plan
 
 
 def test_the_same_request_writes_the_same_descriptions_and_a_new_seed_draws_new_samples(ready):
@@ -627,6 +672,10 @@ def test_interview_draft_and_publish(ready):
     assert config['randomDirections'] == 3 and config['sampledDescriptions'] == 4 and config['negation'] is True
     assert config['temperature'] == 0.7 and config['maxNewTokens'] == 384 and config['seed'] == 0
     assert draft['operationReview']['counts']['generations'] == 25
+    # The app and both command lines show these owner sentences as written.
+    shown = draft['operationReview']['summary']
+    assert any(line.startswith('Model checks:') for line in shown) and any(line.startswith('Files:') for line in shown)
+    assert draft['operationReview']['controlsGuidance'] == describing.limitations(True, 3)[1]
     published = method_authoring.publish(describing.OPERATION, answers, root, 'requests/describe-1',
                                          draft['planSHA256'])
     assert json.loads(Path(published['requestFile']).read_text()) == draft['request']
@@ -709,3 +758,540 @@ def test_the_queued_job_runs_the_real_owner(engine, monkeypatch):
     assert scientific_execution.execute_packet(packet, 'describe-job', result_file) == 0
     result = json.loads(result_file.read_text())['result']
     assert result['descriptions'] == 12 and Path(result['runDirectory']).is_dir()
+
+
+# --- the inputs a job used are the inputs its plan reviewed (review finding NLA-1) ----
+
+def _after_the_hash(monkeypatch, change):
+    """Run ``change(path)`` on an adapter file the moment its hash is done."""
+    import hashlib
+    real = hashlib.file_digest
+    seen = []
+
+    def hashed_then_changed(stream, name):
+        value = real(stream, name)
+        if not seen:
+            seen.append(stream.name)
+            change(Path(stream.name))
+        return value
+
+    monkeypatch.setattr(instruments.hashlib, 'file_digest', hashed_then_changed)
+    return seen
+
+
+def _replaced(path):
+    import os
+    data = bytearray(path.read_bytes())
+    data[-1] ^= 0x01
+    other = path.with_name('other')
+    other.write_bytes(bytes(data))
+    os.replace(other, path)
+
+
+def _rewritten(path):
+    with open(path, 'r+b') as stream:
+        stream.seek(-1, 2)
+        last = stream.read(1)
+        stream.seek(-1, 2)
+        stream.write(bytes([last[0] ^ 0x01]))
+
+
+@pytest.mark.parametrize('change', [_replaced, _rewritten])
+def test_the_plans_hash_of_a_file_is_of_the_file_it_fingerprinted(ready, monkeypatch, change):
+    """Where a plan hashes a held file, the fingerprint is taken before the
+    hash, so a file put in its place, or written in place, as the hash ends
+    is not checked against itself."""
+    _root, _library, _model, document, _record, _vector = ready
+    instrument = instruments.parse(document)
+    seen = _after_the_hash(monkeypatch, change)
+    with pytest.raises(instruments.InstrumentRefusal, match='changed on the engine') as refusal:
+        instruments.verified(instrument, document['nla']['files'][0]['sha256'])
+    assert seen and refusal.value.code == 'nlaFileBytesDiffer'
+
+
+def test_a_job_refuses_a_held_file_with_other_bytes_or_another_length(ready):
+    root, library, model, document, record, vector = ready
+    stored = instruments.stored_path(library, document['nla']['files'][0]['sha256'])
+    original = stored.read_bytes()
+    _rewritten(stored)
+    with pytest.raises(instruments.InstrumentRefusal, match='has SHA-256 .* not the declared') as refusal:
+        describing.describe(config_for(record, vector), root=root, model=model, log=lambda *_: None)
+    assert refusal.value.code == 'nlaFileBytesDiffer'
+    # A file that grew after the plan sized it is not read through.
+    stored.write_bytes(original)
+    instrument = instruments.parse(document)
+    real = instruments.holdings
+    instruments_holdings = lambda *a, **k: real(*a, **k)       # noqa: E731 - sized before the file grows
+    held = instruments_holdings(instrument, roles=instruments.ROLES)
+    stored.write_bytes(original + b'more')
+    import unittest.mock
+    with unittest.mock.patch.object(instruments, 'holdings', lambda *a, **k: held):
+        with pytest.raises(instruments.InstrumentRefusal, match='is not the declared .* bytes long') as refusal:
+            instruments.read_verified(instrument, document['nla']['files'][0]['sha256'])
+    assert refusal.value.code == 'nlaFileBytesDiffer'
+    assert not list((root / 'runs').glob('nla-describe-*'))
+    # One byte more than was asked for is the most that is read of it.
+    assert len(instruments._read_file(stored, 10)) == 11
+
+
+def test_a_file_the_engine_cannot_read_is_said_to_be_unreadable_not_changed(ready, monkeypatch):
+    """The independent review's case: a file another account placed, which
+    the engine can see and cannot open. Being told it changed, with a repair
+    of trying again, could never work."""
+    import os
+    root, library, model, document, record, vector = ready
+    stored = instruments.stored_path(library, document['nla']['files'][0]['sha256'])
+    instrument = instruments.parse(document)
+    real_open = os.open
+
+    def denied(path, *args, **kwargs):
+        if str(path) == str(stored):
+            raise PermissionError(13, 'Permission denied')
+        return real_open(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(instruments.os, 'open', denied)
+        with pytest.raises(instruments.InstrumentRefusal, match='cannot read it .Permission denied.') as refusal:
+            describing.describe(config_for(record, vector), root=root, model=model, log=lambda *_: None)
+    assert refusal.value.code == 'nlaFileUnreadable' and 'account can read' in refusal.value.repair_action
+    assert not list((root / 'runs').glob('nla-describe-*'))
+    # The same answer where a plan hashes the file.
+    real_builtin = open
+
+    def denied_too(path, *args, **kwargs):
+        if str(path) == str(stored):
+            raise PermissionError(13, 'Permission denied')
+        return real_builtin(path, *args, **kwargs)
+
+    monkeypatch.setattr('builtins.open', denied_too)
+    with pytest.raises(instruments.InstrumentRefusal, match='cannot read it') as refusal:
+        instruments.verified(instrument, document['nla']['files'][0]['sha256'])
+    assert refusal.value.code == 'nlaFileUnreadable'
+
+
+def test_the_read_follows_no_link_and_reads_only_an_ordinary_file(ready, monkeypatch):
+    _root, library, _model, document, _record, _vector = ready
+    sha = document['nla']['files'][0]['sha256']
+    instrument = instruments.parse(document)
+    stored = instruments.stored_path(library, sha)
+    kept = stored.with_name('kept')
+    stored.rename(kept)
+    stored.symlink_to(kept)
+    # The library's own path check refuses a link first. Past it, the read
+    # still follows none: the file is opened without following links.
+    monkeypatch.setattr(instruments, 'stored_path', lambda *_: stored)
+    monkeypatch.setattr(instruments, 'holdings', lambda *a, **k: {
+        'library': str(library), 'files': [{'sha256': sha, 'held': True, 'bytes': kept.stat().st_size,
+                                            'path': 'adapter_0/adapter_model.safetensors'}]})
+    with pytest.raises(instruments.InstrumentRefusal, match='cannot read it') as refusal:
+        instruments.read_verified(instrument, sha)
+    assert refusal.value.code == 'nlaFileUnreadable'
+    import os
+    open_before = len(os.listdir('/dev/fd'))
+    with pytest.raises(OSError, match='not an ordinary file'):
+        instruments._read_file(stored.parent, 10)                    # a folder is not read
+    pipe = stored.with_name('pipe')
+    os.mkfifo(pipe)
+    with pytest.raises(OSError, match='not an ordinary file'):
+        instruments._read_file(pipe, 10)                             # a pipe is not waited on
+    assert len(os.listdir('/dev/fd')) == open_before                 # and nothing is left open
+
+
+def test_the_tensors_a_job_places_are_the_files_own(ready):
+    import numpy as np
+    from safetensors.numpy import load_file
+    _root, library, _model, document, _record, _vector = ready
+    sha = document['nla']['files'][0]['sha256']
+    tensors = instruments.read_verified(instruments.parse(document), sha)
+    on_disk = load_file(str(instruments.stored_path(library, sha)))
+    assert sorted(tensors) == sorted(on_disk)
+    assert all(np.array_equal(tensors[name].numpy(), on_disk[name]) for name in on_disk)
+
+
+def test_each_workspace_input_is_read_once_and_its_reported_hash_is_of_those_bytes(ready, monkeypatch):
+    """Each vector file is removed the moment it has been read. The run
+    still completes, so nothing is read a second time, and the hashes it
+    reports are of the bytes that one read returned."""
+    import hashlib
+    root, _library, model, _document, record, vector = ready
+    expected = {suffix: hashlib.sha256((root / (vector + suffix)).read_bytes()).hexdigest()
+                for suffix in ('.json', '.safetensors')}
+    reads = []
+    real = describing._read_once
+
+    def read_then_removed(root_, relative, reference):
+        value = real(root_, relative, reference)
+        reads.append(relative)
+        (Path(root_) / relative).unlink()
+        return value
+
+    monkeypatch.setattr(describing, '_read_once', read_then_removed)
+    report = report_of(describing.describe(config_for(record, vector), root=root, model=model, log=lambda *_: None))
+    assert sorted(reads) == [vector + '.json', vector + '.safetensors']
+    facts = report['directions'][0]
+    assert facts['tensorSHA256'] == expected['.safetensors'] and facts['sidecarSHA256'] == expected['.json']
+
+
+def test_a_vector_loaded_from_its_bytes_is_the_vector_loaded_from_its_files(ready):
+    from steerlab_server.steering import vector_store
+    root, _library, _model, _document, _record, vector = ready
+    path = root / vector
+    from_files, sidecar_a = vector_store.load(str(path.parent), path.name)
+    from_bytes, sidecar_b = vector_store.load_bytes((root / (vector + '.safetensors')).read_bytes(),
+                                                    (root / (vector + '.json')).read_bytes(), artifact=vector)
+    assert from_bytes.per_layer == from_files.per_layer and sidecar_a == sidecar_b
+    with pytest.raises((ValueError, FileNotFoundError), match='missing layer_'):
+        vector_store.load_bytes((root / (vector + '.safetensors')).read_bytes(),
+                                json.dumps({**json.loads((root / (vector + '.json')).read_text()),
+                                            'layerCount': fx.LAYERS + 1}).encode(), artifact=vector)
+
+
+def _negate_read_row(root, vector):
+    from safetensors.numpy import load_file, save_file
+    path = root / (vector + '.safetensors')
+    tensors = load_file(str(path))
+    key = f'layer_{fx.READ_BLOCK}'
+    tensors[key] = -tensors[key]
+    save_file(tensors, str(path))
+
+
+def _rename_concept(root, vector):
+    path = root / (vector + '.json')
+    document = json.loads(path.read_text())
+    document['concept'] = 'another name'
+    path.write_text(json.dumps(document))
+
+
+def _respace_record(root, record):
+    path = root / record
+    path.write_text(json.dumps(json.loads(path.read_text()), indent=4))
+
+
+@pytest.mark.parametrize('change, named', [
+    (lambda root, record, vector: _negate_read_row(root, vector), '.safetensors'),
+    (lambda root, record, vector: _rename_concept(root, vector), '.json'),
+    (lambda root, record, vector: _respace_record(root, record), 'the instrument description file'),
+])
+def test_an_input_changed_after_the_queue_checked_it_is_refused_before_anything_is_described(
+        engine, monkeypatch, change, named):
+    """The second forced change of the review. The worker has compared the
+    queued inputs with the plan, and a file changes before the owner opens
+    it. The owner is handed the plan's own review, so it refuses: nothing is
+    described and no run is published under a plan that named other bytes."""
+    from steerlab_server.api import scientific_execution
+    from steerlab_server.steering import model_loader
+    (root, _library, _model, _document, record, vector), profile = engine
+    monkeypatch.setattr(model_loader, 'load', lambda *a, **k: pytest.fail('the model must not load'))
+    plan = scientific_execution.plan(_request(record, vector), profile)
+    packet = root / 'packet.json'
+    packet.write_text(json.dumps(plan))
+    real = managed_methods.execute
+
+    def changed_just_before(*args, **kwargs):
+        change(root, record, vector)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(managed_methods, 'execute', changed_just_before)
+    result_file = root / 'result.json'
+    assert scientific_execution.execute_packet(packet, 'describe-job', result_file) != 0
+    error = json.loads(result_file.read_text())['error']
+    assert 'not the ones the reviewed plan named' in error and named in error
+    assert 'Review a fresh plan' in error
+    assert not list((root / 'runs').glob('nla-describe-*'))
+
+
+def test_a_queued_job_reports_that_its_inputs_are_the_reviewed_ones(engine, monkeypatch):
+    from steerlab_server.api import scientific_execution
+    from steerlab_server.steering import model_loader
+    (root, _library, model, _document, record, vector), profile = engine
+    monkeypatch.setattr(model_loader, 'load', lambda *a, **k: model)
+    plan = scientific_execution.plan(_request(record, vector), profile)
+    planned = plan['operationReview']['directions'][0]
+    assert len(planned['tensorSHA256']) == 64 and len(planned['sidecarSHA256']) == 64
+    packet = root / 'packet.json'
+    packet.write_text(json.dumps(plan))
+    result_file = root / 'result.json'
+    assert scientific_execution.execute_packet(packet, 'describe-job', result_file) == 0
+    report = json.loads(Path(json.loads(result_file.read_text())['result']['reportPath']).read_text())
+    assert report['reviewedInputs']['status'] == 'matchReviewedPlan'
+    assert vector + '.safetensors' in report['reviewedInputs']['compared']
+    assert report['directions'][0]['tensorSHA256'] == planned['tensorSHA256']
+    assert report['directions'][0]['sidecarSHA256'] == planned['sidecarSHA256']
+
+
+def test_a_queued_job_with_no_review_to_compare_with_is_refused_not_left_uncompared(engine, monkeypatch):
+    """A packet whose plan carries no operation review, with a plan hash
+    that is consistent with that. The worker hands the owner an empty review
+    in its place, and the owner refuses: a queued job is never described
+    with its inputs uncompared."""
+    from steerlab_server.api import scientific_execution
+    from steerlab_server.steering import model_loader
+    (root, _library, model, _document, record, vector), profile = engine
+    monkeypatch.setattr(model_loader, 'load', lambda *a, **k: pytest.fail('the model must not load'))
+    plan = scientific_execution.plan(_request(record, vector), profile)
+    plan.pop('operationReview')
+    plan['planSHA256'] = scientific_execution.digest({key: value for key, value in plan.items()
+                                                      if key != 'planSHA256'})
+    packet = root / 'packet.json'
+    packet.write_text(json.dumps(plan))
+    result_file = root / 'result.json'
+    assert scientific_execution.execute_packet(packet, 'describe-job', result_file) != 0
+    error = json.loads(result_file.read_text())['error']
+    assert 'carries no review of its inputs' in error and 'Review a fresh plan' in error
+    assert not list((root / 'runs').glob('nla-describe-*'))
+    for empty in ({}, {'instrument': {}}, {'directions': []}):
+        with pytest.raises(describing.DescribeError, match='carries no review of its inputs') as refusal:
+            describing.describe(config_for(record, vector), root=root, model=model, log=lambda *_: None,
+                                reviewed=empty)
+        assert refusal.value.code == 'nlaInputsChanged'
+
+
+def test_an_engine_that_cannot_open_the_vectors_refuses_the_plan_not_the_job(engine, monkeypatch):
+    import builtins
+    from steerlab_server.api import scientific_execution
+    (root, _library, _model, _document, record, vector), profile = engine
+    real = builtins.__import__
+
+    def without_tensors(name, *args, **kwargs):
+        if name in ('numpy', 'safetensors'):
+            raise ImportError(name)
+        return real(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, '__import__', without_tensors)
+    with pytest.raises(describing.DescribeError, match='could not open the vector files') as refusal:
+        scientific_execution.plan(_request(record, vector), profile)
+    assert 'review a fresh plan' in refusal.value.repair_action
+
+
+def test_a_plan_that_never_opened_a_file_cannot_vouch_for_it(ready):
+    root, _library, model, _document, record, vector = ready
+    config = config_for(record, vector)
+    reviewed = describing.preflight(config, root)
+    describing.describe(config, root=root, model=model, log=lambda *_: None, reviewed=reviewed)
+    reviewed['directions'][0].pop('tensorSHA256')
+    with pytest.raises(describing.DescribeError, match='does not state its hash') as refusal:
+        describing.describe(config, root=root, model=model, log=lambda *_: None, reviewed=reviewed)
+    assert refusal.value.code == 'nlaInputsChanged'
+
+
+# --- one model revision across the request, the instrument, and each vector (NLA-2) ---
+
+@pytest.mark.parametrize('revision, check, said', [
+    (fx.REVISION, 'matches', None),
+    (fx.REVISION.upper(), 'matches', None),
+    (None, 'unknown', 'does not record which revision'),
+    ('', 'unknown', 'does not record which revision'),
+    ('main', 'notComparable', 'a name that can move'),
+])
+def test_a_vectors_extraction_revision_is_compared_and_reported(ready, revision, check, said):
+    root, _library, model, _document, record, _vector = ready
+    vector = fx.write_vector(root, 'pinned', revision=revision)
+    config = config_for(record, vector)
+    review = describing.preflight(config, root)
+    expected = {'reference': vector, 'modelID': fx.MODEL, 'extractionRevision': revision or None, 'check': check}
+    assert review['revisions'] == {'request': fx.REVISION, 'instrumentTrainedOn': fx.REVISION,
+                                   'instrumentCheck': 'matches', 'directions': [expected]}
+    assert review['directions'][0]['revisionCheck'] == check
+    told = [line for line in review['advisories'] if vector in line]
+    assert (said in told[0]) if said else not told
+    assert all(line in review['summary'] for line in review['advisories'])     # one statement, in one place
+    # The run reports the same facts the review stated.
+    report = report_of(describing.describe(config, root=root, model=model, log=lambda *_: None))
+    assert report['revisions'] == review['revisions']
+    assert report['directions'][0]['extractionRevision'] == (revision or None)
+    assert report['directions'][0]['revisionCheck'] == check
+
+
+@pytest.mark.parametrize('pinned, extracted', [('main', 'main'), ('main', 'Main'), (fx.REVISION, fx.REVISION[:7]),
+                                               ('v1.0', fx.REVISION)])
+def test_only_two_commits_can_match(pinned, extracted):
+    """A branch name equal to a branch name names no version twice over."""
+    from types import SimpleNamespace
+    check, advisory = describing._revision_check(SimpleNamespace(revision=pinned, modelID=fx.MODEL), 'v', extracted)
+    assert check == 'notComparable' and 'not a full 40-character commit' in advisory
+
+
+def test_a_vector_extracted_on_another_commit_is_refused_before_submission(ready):
+    root, _library, _model, _document, record, _vector = ready
+    vector = fx.write_vector(root, 'other', revision='c' * 40)
+    with pytest.raises(describing.DescribeError, match='was extracted at revision ' + 'c' * 40) as refusal:
+        describing.preflight(config_for(record, vector), root)
+    assert 'extracted on the pinned revision' in refusal.value.repair_action
+
+
+def test_the_authoring_client_checks_the_revision_from_the_sidecar_alone(ready, monkeypatch):
+    """Without the tensor libraries the sidecar is all a client reads, and it
+    still compares the revision and says that the tensor was not opened."""
+    import builtins
+    root, _library, _model, _document, record, _vector = ready
+    other = fx.write_vector(root, 'other', revision='c' * 40)
+    unknown = fx.write_vector(root, 'unknown', revision=None)
+    real = builtins.__import__
+
+    def without_tensors(name, *args, **kwargs):
+        if name in ('numpy', 'safetensors'):
+            raise ImportError(name)
+        return real(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, '__import__', without_tensors)
+    with pytest.raises(describing.DescribeError, match='was extracted at revision'):
+        describing.preflight(config_for(record, other), root)
+    review = describing.preflight(config_for(record, unknown), root)
+    assert review['directionTensorCheck'] == 'unavailable'
+    assert review['directions'][0]['revisionCheck'] == 'unknown' and 'tensorSHA256' not in review['directions'][0]
+    assert len(review['directions'][0]['sidecarSHA256']) == 64
+    assert any('were not opened on this machine' in line for line in review['advisories'])
+
+
+@pytest.mark.parametrize('model_id', ['', '   ', None, 7])
+def test_a_vector_that_names_no_model_is_refused(ready, model_id):
+    root, _library, _model, _document, record, vector = ready
+    path = root / (vector + '.json')
+    document = json.loads(path.read_text())
+    document['modelID'] = model_id
+    path.write_text(json.dumps(document))
+    with pytest.raises(describing.DescribeError, match='does not name the model it was extracted on'):
+        describing.preflight(config_for(record, vector), root)
+
+
+@pytest.mark.parametrize('shape, said', [((fx.HIDDEN - 1,), r'shape \[31\]'), ((1, fx.HIDDEN), r'shape \[1, 32\]')])
+def test_the_row_that_is_read_must_be_one_row_of_the_models_width(ready, shape, said):
+    """The first row can have the right width while the row at the read
+    block does not. That is refused where a plan is made, not on the node."""
+    import numpy as np
+    from safetensors.numpy import load_file, save_file
+    root, _library, _model, _document, record, vector = ready
+    path = root / (vector + '.safetensors')
+    tensors = load_file(str(path))
+    assert tensors['layer_0'].shape == (fx.HIDDEN,)
+    tensors[f'layer_{fx.READ_BLOCK}'] = np.ones(shape, dtype=np.float32)
+    save_file(tensors, str(path))
+    with pytest.raises(describing.DescribeError, match=said) as refusal:
+        describing.preflight(config_for(record, vector), root)
+    assert f'block {fx.READ_BLOCK}' in str(refusal.value)
+
+
+def test_a_file_too_large_to_be_a_vector_is_not_read(ready, monkeypatch):
+    root, _library, _model, _document, record, vector = ready
+    monkeypatch.setattr(describing, 'MAX_VECTOR_BYTES', 16)
+    with pytest.raises(describing.DescribeError, match='larger than 1 GiB'):
+        describing.preflight(config_for(record, vector), root)
+
+
+# --- memory that is certain, and memory that is only a file's length (NLA-3) -----------
+
+def _sites(elements):
+    return [[instruments.TensorSite(0, 'self_attn.q_proj', 'a', 'b', (elements // 2, 1), (elements // 2, 1))]]
+
+
+def _held(file_bytes):
+    return {'library': '/library', 'files': [{'bytes': file_bytes, 'held': True}]}
+
+
+def test_adapters_count_by_their_elements_at_the_run_precision_not_by_file_length(ready):
+    """The review's case: 78 GiB of bfloat16 weights and 3 GiB of adapter
+    files. Stored as float32, those adapters are 1.5 GiB on a bfloat16
+    model, so one 80 GB card is not shown to be too small."""
+    root, _library, _model, _document, record, vector = ready
+    geometry = {'checkpointBytes': 78 * 1024**3, 'storedDtype': 'bfloat16'}
+    elements = 3 * 1024**3 // 4                       # 3 GiB of float32 tensors
+    half = describing.memory_estimate(config_for(record, vector, dtype='bfloat16'), None, geometry,
+                                      _held(3 * 1024**3 + 4096), _sites(elements))
+    assert half['adapterDeviceBytes'] == elements * 2 and half['adapterFileBytes'] == 3 * 1024**3 + 4096
+    assert half['certainBytes'] == 78 * 1024**3 + elements * 2 < 80 * 1024**3
+    assert 'their files are 3.00 GiB on disk' in half['summary']
+    # The other way: float16 tensors loaded into a float32 model double.
+    doubled = describing.memory_estimate(config_for(record, vector, dtype='float32'), None,
+                                         {'checkpointBytes': 8 * 1024**3, 'storedDtype': 'float16'},
+                                         _held(1024), _sites(1000))
+    assert doubled['weightBytes'] == 16 * 1024**3 and doubled['adapterDeviceBytes'] == 4000
+    # `auto` runs at the stored precision; a qualified name is the same precision.
+    auto = describing.memory_estimate(config_for(record, vector, dtype='auto'), None,
+                                      {'checkpointBytes': 8 * 1024**3, 'storedDtype': 'torch.float32'},
+                                      _held(1024), _sites(1000))
+    assert auto['weightBytes'] == 8 * 1024**3 and auto['adapterDeviceBytes'] == 4000
+
+
+def test_what_is_not_known_is_reported_and_never_made_certain(ready):
+    root, _library, _model, _document, record, vector = ready
+    config = config_for(record, vector, dtype='bfloat16')
+    held = _held(3 * 1024**3)
+    # Headers not read (an authoring machine): only the weights are certain.
+    unread = describing.memory_estimate(config, None, {'checkpointBytes': 78 * 1024**3, 'storedDtype': 'bfloat16'},
+                                        held, None)
+    assert unread['certainBytes'] == 78 * 1024**3 and unread['certainName'] == 'the weights'
+    assert unread['adapterDeviceBytes'] is None and unread['adapterFileBytes'] == 3 * 1024**3
+    # Host memory is said, and is never part of what can refuse a GPU type.
+    two = {'library': '/library', 'files': [{'bytes': 2 * 1024**3, 'held': True}, {'bytes': 1024**3, 'held': True}]}
+    host = describing.memory_estimate(config, None, {'checkpointBytes': 78 * 1024**3, 'storedDtype': 'bfloat16'},
+                                      two, None)
+    assert host['hostBytesHeldWhileTheModelLoads'] == 3 * 1024**3 and host['hostBytesAtPeak'] == 5 * 1024**3
+    assert host['certainBytes'] == 78 * 1024**3
+    assert 'In host memory, the job holds the adapter files (3.00 GiB on disk)' in host['summary']
+    assert 'about 5.00 GiB' in host['summary']
+    assert 'depends on the precision they are stored in' in unread['summary']
+    # The stored precision unknown: nothing is certain, so nothing can refuse.
+    for geometry in ({'checkpointBytes': 78 * 1024**3}, {'checkpointBytes': 78 * 1024**3, 'storedDtype': 'int8'}):
+        unknown = describing.memory_estimate(config, None, geometry, held, _sites(1000))
+        assert unknown['status'] == 'partial' and 'certainBytes' not in unknown
+        assert unknown['missing'] == ['storedDtype'] and 'is not compared with a GPU' in unknown['summary']
+    missing = describing.memory_estimate(config, None, None, held, _sites(1000))
+    assert missing['status'] == 'partial' and 'certainBytes' not in missing
+
+
+def test_a_file_length_alone_does_not_refuse_a_gpu_type(engine, monkeypatch):
+    """With weights that fit, adapter files whose length would tip the sum
+    over the card are not a refusal: their tensors are counted instead."""
+    from steerlab_server.api import scientific_execution
+    from steerlab_server.experiment import jlens_probe_batch
+    (root, library, _model, document, record, vector), profile = engine
+    monkeypatch.setenv('STEERLAB_SERVER_ROLE', 'controller')
+    monkeypatch.setenv('STEERLAB_EXECUTOR', 'slurm')
+    monkeypatch.setenv('STEERLAB_SLURM_GRES', 'gpu:L4:1')
+    monkeypatch.setenv('STEERLAB_SLURM_GPU_TYPES', 'A100,L4')
+    monkeypatch.setenv('STEERLAB_SLURM_GPU_VRAM', 'A100:80,L4:24')
+    monkeypatch.setenv('STEERLAB_SLURM_WALLTIME', '24:00:00')
+    profile = replace(profile, executor='slurm')
+    monkeypatch.setattr(jlens_probe_batch, 'cached_geometry', lambda *_: {
+        'hiddenSize': fx.HIDDEN, 'layers': fx.LAYERS, 'checkpointBytes': 23 * 1024**3, 'storedDtype': 'bfloat16'})
+    real = instruments.holdings
+
+    def long_files(*args, **kwargs):
+        held = real(*args, **kwargs)
+        return {**held, 'files': [{**row, 'bytes': 2 * 1024**3} for row in held['files']]}
+
+    monkeypatch.setattr(instruments, 'holdings', long_files)
+    plan = scientific_execution.plan(_request(record, vector, dtype='bfloat16'), profile)
+    estimate = plan['operationReview']['memoryEstimate']
+    assert estimate['adapterFileBytes'] == 4 * 1024**3 and estimate['certainBytes'] < 24 * 1024**3
+    assert plan['memoryFit'] == 'certainPartFits'
+
+
+# --- what the controls of this run can show (NLA-5) ------------------------------------
+
+@pytest.mark.parametrize('negation, random_directions, said, not_said', [
+    (True, 3, 'may be less specific to your chosen vector', 'offers no comparison'),
+    (False, 2, 'does not describe the negation', 'offers no comparison'),
+    (True, 0, 'describes no random direction', 'small comparison'),
+    (False, 0, 'offers no comparison', 'small comparison'),
+])
+def test_the_guidance_is_written_for_the_controls_the_run_has(ready, negation, random_directions, said, not_said):
+    root, _library, model, _document, record, vector = ready
+    config = config_for(record, vector, negation=negation, randomDirections=random_directions)
+    review = describing.preflight(config, root)
+    text = ' '.join(review['limitations'])
+    assert said in text and not_said not in text and "verbalizer's habit" not in text
+    assert 'fluent text does not show' in text
+    report = report_of(describing.describe(config, root=root, model=model, log=lambda *_: None))
+    assert report['limitations'] == review['limitations']
+
+
+def test_the_review_says_which_machine_has_what_and_what_to_do_next(ready):
+    root, library, _model, document, record, vector = ready
+    held = describing.preflight(config_for(record, vector), root)['summary']
+    assert any(line.startswith('Model checks: the instrument was trained on the pinned revision; 1 of 1') for line in held)
+    assert any('this engine holds' in line and 'Next: submit this plan' in line for line in held)
+    instruments.stored_path(library, document['nla']['files'][0]['sha256']).unlink()
+    away = describing.preflight(config_for(record, vector), root)['summary']
+    assert any('this machine has the instrument\'s description and 1 of its 2' in line
+               and 'Next: review this request on the engine' in line for line in away)

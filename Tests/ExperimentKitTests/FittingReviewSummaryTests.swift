@@ -91,6 +91,57 @@ import Testing
         #expect(Set(workflow.fields.map(\.kind)).isSubset(of: ["text", "integer", "number", "boolean", "fileRef", "fileRefs", "texts"]))
     }
 
+    /// Review finding NLA-4: the Mac imported an instrument and then showed
+    /// nothing about the request that uses it. The owner's sentences are
+    /// shown once each, in its order, whatever they say.
+    @Test func aDescribeRequestShowsTheOwnersReviewOnce() throws {
+        let counts = "1 direction(s), each beside its negation and 3 random direction(s): 5 described directions, 5 descriptions each (1 greedy and 4 sampled at temperature 0.7), 25 generations of up to 384 tokens."
+        let layer = "Direct mode: each vector is read at block 42 (the instrument's read site) and added at block 1, at position 93 of the verbalizer's 110-token prompt. Only the direction enters."
+        let guidance = "Read a direction's descriptions beside those of its negation and of the random directions."
+        // Each state the review names: an authoring Mac without the weights,
+        // an engine that holds them, one file missing, an unknown revision,
+        // and a tokenizer that is not in the cache here.
+        let away = { (held: Int) in "Files: this machine has the instrument's description and \(held) of its 2 verbalizer file(s). They are kept where the instrument runs. Next: review this request on the engine that will run it, after the files are placed there; that engine refuses a plan whose files it does not hold." }
+        let states: [(checks: String, files: String?, advisories: [String])] = [
+            ("Model checks: the instrument was trained on the pinned revision; 1 of 1 direction(s) record the pinned revision; the verbalizer prompt is checked against the tokenizer when the model loads.",
+             nil,
+             ["The pinned tokenizer is not in the local cache. The prompt's token ids are checked against the base model's tokenizer when the model loads, before any description is written.",
+              away(0)]),
+            ("Model checks: the instrument was trained on the pinned revision; 1 of 1 direction(s) record the pinned revision; the verbalizer prompt matches the base model's tokenizer.",
+             "Files: this engine holds the instrument's description and all 2 verbalizer file(s). Next: submit this plan; each file is read once, and hashed before anything is made from it.", []),
+            ("Model checks: the instrument does not say which revision it was trained on; 0 of 1 direction(s) record the pinned revision; the verbalizer prompt matches the base model's tokenizer.",
+             nil,
+             ["The instrument's source does not say which revision of the model it was trained on. The run proceeds and records that the trained-on revision is unknown.",
+              "The direction runs/x/mercy does not record which revision of example/model it was extracted on. The run proceeds and records that as unknown.",
+              away(1)]),
+        ]
+        for state in states {
+            // Where files are missing, the owner states that once, as an advisory.
+            let summary = [counts, layer, state.checks] + (state.files.map { [$0] } ?? []) + state.advisories
+            let review: [String: JSONValue] = [
+                "summary": .array(summary.map { .string($0) }),
+                "advisories": .array(state.advisories.map { .string($0) }),
+                "controlsGuidance": .string(guidance),
+            ]
+            let lines = FittingReviewSummary.lines(operation: "nla-describe", draft: .object(["operationReview": .object(review)]))
+            #expect(lines == summary + [guidance])
+            #expect(lines.filter { $0.hasPrefix("Files:") }.count == 1)
+            for advisory in state.advisories { #expect(lines.filter { $0 == advisory }.count == 1) }
+        }
+        // A sentence the owner wrote twice is shown once, and a review this
+        // machine could not make says so instead of showing nothing.
+        let repeated = try draft(#"{"operationReview":{"summary":["One.","Two.","One."]}}"#)
+        #expect(FittingReviewSummary.lines(operation: "nla-describe", draft: repeated) == ["One.", "Two."])
+        let none = try draft(#"{"operationReview":{}}"#)
+        #expect(FittingReviewSummary.lines(operation: "nla-describe", draft: none) == [
+            "The review is unavailable here. Review the plan on the engine that will run it before submitting."
+        ])
+        // An operation with no case of its own still shows its owner's review.
+        let later = try draft(#"{"operationReview":{"summary":["What a later operation will do."]}}"#)
+        #expect(FittingReviewSummary.lines(operation: "an-operation-added-later", draft: later) == ["What a later operation will do."])
+        #expect(FittingReviewSummary.lines(operation: "an-operation-added-later", draft: none).isEmpty)
+    }
+
     @Test func queueCapacityExplainsOtherJobsUsingOwnerSummary() throws {
         let value = try draft(#"{"capacity":{"summary":"Two jobs occupy the controller capacity.","activeJobs":[{"jobID":"first","status":"running","belongsToThisRound":true},{"jobID":"second","status":"submitted","belongsToThisRound":false}]}}"#)
         #expect(FittingReviewSummary.capacityLines(value) == [

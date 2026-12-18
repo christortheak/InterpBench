@@ -7,6 +7,7 @@ with a pinned checkpoint; the job queue never resumes or retries it implicitly.
 """
 from ..experiment import input_hashes
 from dataclasses import asdict
+import contextlib
 import hashlib
 import json
 import os
@@ -123,6 +124,9 @@ def input_plan(request, root, *, verify_library=False, library_lenses=None):
             # Refused here, while the researcher is present, not on the node.
             from ..experiment import nla_describe
             nla_describe.require_files(result['operationReview'])
+            # The job compares each vector's bytes with this plan's, so a
+            # plan that did not open them is refused here, not on the node.
+            nla_describe.require_direction_hashes(result['operationReview'])
         return result
     if request['operation'] == 'battery':
         from ..experiment import battery_run
@@ -438,7 +442,18 @@ def execute_packet(packet, job_id, record, expected_plan_sha256=None):
             # by legacy numerical owners. No shared server root is retargeted.
             result.update(partial=True, outputRoot=str(Path(root) / 'runs'))
             write_json(Path(record), {'id': job_id, 'result': result, **executor_identity})
-            report = managed_methods.execute(current['request']['operation'], p['config'], root, log=print, on_run_created=created)
+            # The owner reads the workspace again. It is told which review the
+            # researcher's plan carries, so an input changed since the check
+            # above is refused by the owner, not described under that plan.
+            # A plan with no review counts as an empty one, which the owner
+            # refuses: a queued job is never left uncompared.
+            if current['request']['operation'] == 'nla-describe':
+                from ..experiment import nla_describe
+                submitted = nla_describe.submitted_under(reviewed.get('operationReview'))
+            else:
+                submitted = contextlib.nullcontext()
+            with submitted:
+                report = managed_methods.execute(current['request']['operation'], p['config'], root, log=print, on_run_created=created)
             result.pop('partial', None)
             result.update(report)
             if report.get('campaignDirectory'):

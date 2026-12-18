@@ -489,7 +489,10 @@ def cached_geometry(model_id, revision):
                 'attentionHeads': heads, 'keyValueHeads': read('num_key_value_heads') or heads,
                 'headDim': read('head_dim') or (hidden // heads if hidden and heads else None),
                 'intermediateSize': read('intermediate_size'), 'vocabSize': read('vocab_size'),
-                'storedDtype': text.get('torch_dtype') or document.get('torch_dtype') or document.get('dtype'),
+                # Newer configurations name the precision ``dtype``, and a
+                # model with several parts keeps it with the language model.
+                'storedDtype': (text.get('torch_dtype') or text.get('dtype') or document.get('torch_dtype')
+                                or document.get('dtype')),
                 'checkpointBytes': _checkpoint_bytes(model_id, revision)}
     return geometry
 
@@ -501,6 +504,10 @@ def _checkpoint_bytes(model_id, revision):
         if isinstance(index, str):
             with open(index, 'rb') as stream:
                 total = json.loads(stream.read(16 * 1024**2)).get('metadata', {}).get('total_size')
+            # Some indexes write the byte count as a decimal with no
+            # fraction (54000000000.0). That is the same whole number.
+            if type(total) is float and total.is_integer():
+                total = int(total)
             return total if type(total) is int and total > 0 else None
         single = try_to_load_from_cache(model_id, 'model.safetensors', revision=revision)
         return os.path.getsize(single) if isinstance(single, str) else None

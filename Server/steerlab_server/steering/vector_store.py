@@ -505,6 +505,30 @@ def load(directory: str, name: str) -> tuple[ConceptVectors, SteeringVectorSidec
         # without each caller opting in. stacklevel points at the caller.
         warnings.warn(advisory, UserWarning, stacklevel=2)
 
+    vectors_url = os.path.join(directory, f"{name}.safetensors")
+    _require_denominator_table(sidecar, os.path.join(directory, name))
+    return _per_layer(sidecar, load_file(vectors_url), vectors_url), sidecar
+
+
+def load_bytes(tensor_bytes: bytes, sidecar_bytes: bytes, *,
+               artifact: str) -> tuple[ConceptVectors, SteeringVectorSidecar]:
+    """:func:`load`, from bytes the caller has already read.
+
+    For a caller that reports the hash of what it used: it reads each file
+    once, hashes those bytes, and loads from the same bytes, so the hash it
+    reports cannot be of other bytes than it loaded. The gates are the ones
+    :func:`load` applies. ``artifact`` names the artifact in a refusal.
+    """
+    from safetensors.numpy import load as load_tensors
+    sidecar = SteeringVectorSidecar.from_dict(json.loads(sidecar_bytes))
+    advisory = gemmascope_pre_convention_warning(sidecar, artifact + ".json")
+    if advisory is not None:
+        warnings.warn(advisory, UserWarning, stacklevel=2)
+    _require_denominator_table(sidecar, artifact)
+    return _per_layer(sidecar, load_tensors(tensor_bytes), artifact + ".safetensors"), sidecar
+
+
+def _require_denominator_table(sidecar: SteeringVectorSidecar, artifact: str) -> None:
     # LOAD-TIME denominator-table gate (2026-08-28 audit, F7/F13). Every
     # experiment/validation path funnels through this loader, so tying the
     # table's length to the artifact's depth HERE closes the seam for the
@@ -515,12 +539,12 @@ def load(directory: str, name: str) -> tuple[ConceptVectors, SteeringVectorSidec
     # it. See ``residual_norm_convention.table_length_problem``.
     problem = residual_norm_convention.table_length_problem(
         sidecar.residualNormPerLayer, layer_count=sidecar.layerCount,
-        artifact=os.path.join(directory, name))
+        artifact=artifact)
     if problem is not None:
         raise ValueError(problem)
 
-    vectors_url = os.path.join(directory, f"{name}.safetensors")
-    tensors = load_file(vectors_url)
+
+def _per_layer(sidecar: SteeringVectorSidecar, tensors: dict, vectors_url: str) -> ConceptVectors:
     per_layer: list[list[float]] = []
     for i in range(sidecar.layerCount):
         key = f"layer_{i}"
@@ -536,7 +560,7 @@ def load(directory: str, name: str) -> tuple[ConceptVectors, SteeringVectorSidec
                 f"values — corrupt or pre-guard legacy artifact; re-extract the "
                 f"concept before using it")
         per_layer.append(values.tolist())
-    return ConceptVectors(per_layer=per_layer), sidecar
+    return ConceptVectors(per_layer=per_layer)
 
 
 def load_neutral_mean(directory: str, name: str) -> list[list[float]] | None:

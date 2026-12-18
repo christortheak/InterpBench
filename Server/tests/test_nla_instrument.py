@@ -459,6 +459,32 @@ def test_a_layout_is_read_from_the_header(tmp_path, model):
     assert sites[0].module == 'mlp.gate_proj' and sites[0].shapeA == (4, 32) and sites[0].shapeB == (64, 4)
 
 
+def test_a_plan_sees_a_tensor_that_is_not_floating_point(tmp_path, model):
+    """The header names each tensor's type, so this is refused where a plan
+    reads the header, not after a job has loaded the model."""
+    import numpy as np
+    tensors = fx.adapter_tensors(model, rank=4, targets=fx.FIRST['targets'])
+    name = sorted(tensors)[0]
+    whole = {**tensors, name: np.asarray(tensors[name]).astype(np.int64)}
+    with pytest.raises(instruments.InstrumentRefusal, match='1 tensor.s. that are not floating-point') as refusal:
+        instruments.adapter_layout(_file(tmp_path, whole), _adapter(), fx.LAYERS)
+    assert name in str(refusal.value)
+    half = {key: np.asarray(value).astype(np.float16) for key, value in tensors.items()}
+    assert len(instruments.adapter_layout(_file(tmp_path, half, 'half.safetensors'), _adapter(), fx.LAYERS)) == 12
+
+
+def test_a_refusals_examples_do_not_depend_on_the_order_names_were_read_in(tmp_path, model):
+    tensors = fx.adapter_tensors(model, rank=4, targets=fx.FIRST['targets'])
+    shapes = {name: tuple(value.shape) for name, value in tensors.items()}
+    shapes.update({'z.stranger': (1,), 'a.stranger': (1,), 'm.stranger': (1,)})
+    said = set()
+    for order in (list(shapes), list(reversed(list(shapes)))):
+        with pytest.raises(instruments.InstrumentRefusal) as refusal:
+            instruments.layout({name: shapes[name] for name in order}, _adapter(), fx.LAYERS)
+        said.add(str(refusal.value))
+    assert len(said) == 1 and 'a.stranger, m.stranger, z.stranger' in said.pop()
+
+
 @pytest.mark.parametrize('mutate, message', [
     (lambda t: t.update({'base_model.model.model.layers.0.self_attn.q_proj.lora_magnitude_vector': np.ones(4, np.float32)}),
      'not a plain low-rank pair'),

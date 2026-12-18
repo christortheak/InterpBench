@@ -19,7 +19,13 @@ direction. It is a lead, not a measurement.
   direction does not carry. Read the gist; do not trust the details.
 - Each direction is described several times, and so are its negation and
   some random directions. A theme that also appears for the random
-  directions is the verbalizer's habit, not the direction's content.
+  directions may be less specific to your chosen vector. Three random
+  directions is a small comparison: each is one direction described several
+  times, so a theme they lack is weak evidence that it is specific. A
+  promising difference suggests a hypothesis to test on fresh prompts.
+- A vector made to steer can lie far from the activations the verbalizer
+  was trained on, and fluent text does not show that it was read as
+  intended.
 - Only the direction enters. A vector's length, and the strength an agent
   applies to it, do not change the description.
 - Direct mode reads a vector at the layer the instrument was trained to read.
@@ -121,6 +127,17 @@ field this version does not know is refused too. The file must be an
 ordinary file of at most 1 MiB; a larger one is refused unread.
 The imported description holds the numbers and no file name.
 
+A configuration file can also name the revision of the base model the
+adapter was trained against (`revision`). That is a second statement of the
+description's `modelRevision`, so the import compares them, without regard
+to case. Two adapters that name different commits are refused, and so is a
+commit that differs from the description's. Where the description gives no
+revision and an adapter's file names a commit, the instrument records that
+commit, the plan says so, and a request that uses the instrument must pin
+it. A branch or tag name identifies no version: the plan reports it, and it
+is neither compared nor recorded. The plan's `details.baseRevision` lists
+what each source named and where the instrument's revision came from.
+
 ### What is never read
 
 A checkpoint's own loader code, tokenizer, and chat template are never
@@ -181,6 +198,14 @@ runs/nla-instruments/<instrument name>/
 - **A plan that passes can be imported.** A description whose record would
   be larger than 4 MiB, or could not be written as UTF-8, is refused at the
   plan.
+- **An instrument already held keeps the record it has.** Importing it again
+  writes nothing. The result's `importHistory` says whether the folder still
+  holds its receipt and each source file the receipt names, with the bytes
+  the receipt names. When it does not, the result says which is missing or
+  changed, and the instrument is still used: it is its own description, and
+  that is checked on every use. Nothing is restored, because a receipt
+  written now would not be the record of the import that was made. To keep a
+  full record, move the folder aside and import again from the source.
 - **What an import cannot check.** It holds no tensors, so it cannot check
   tensor names or shapes. The engine that runs the instrument does that.
 - **The record is unqualified.** Import establishes nothing about how
@@ -224,11 +249,12 @@ lens library holds no instrument files; give it one to use an instrument.
   says so and is not refused.
 - The engine that runs the job refuses a plan whose files it does not hold,
   and names each missing file and where to put it. To plan, it checks each
-  file's size and reads its header (tensor names and shapes) against the
-  description. It does not hash the files then.
-- The job hashes each file before it reads anything from it, and reads no
-  tensor from a file with other bytes. It also checks, once the tensors are
-  read, that the file was not replaced meanwhile.
+  file's size and reads its header (tensor names, shapes, and types)
+  against the description. It hashes a file then only when the header is
+  not the declared layout, to say whether the file is the wrong file.
+- The job reads each file whole, hashes those bytes, and builds the tensors
+  from the same bytes, before the model loads. A file with other bytes, or
+  of another length, is refused and no tensor is made from it.
 
 No verb deletes a library entry, and no workspace holds the bytes. If a site
 loses the files and the source repository is gone, the instrument is gone.
@@ -257,10 +283,47 @@ science publish nla-describe --answers answers.json --destination requests/<name
 | `dtype`, `device` | `bfloat16`, engine's choice | As for other model operations. |
 
 Refused before the queue, each with its repair: an instrument for another
-model or revision; a direction from another model, from the MLX engine, or
-zero at the read layer; a prompt the base tokenizer does not render to the
-declared ids; and, on the engine, files that are not held or weights that no
-declared GPU holds.
+model or revision; a direction from another model, from another commit of
+this model, from the MLX engine, that names no model, that is zero at the
+read layer, or whose row there is not one row of the model's width; a prompt
+the base tokenizer does not render to the declared ids; and, on the engine,
+files that are not held or weights that no declared GPU holds.
+
+**One model revision.** The request pins a commit. The instrument's
+`modelRevision` must be that commit, and so must each vector's recorded
+extraction revision, compared without regard to case. Two commits that
+differ are refused. A vector that records no revision, or records a branch
+or tag name, cannot be compared: the plan says so, the run proceeds, and the
+report records `unknown` or `notComparable` for that vector under
+`revisions`. Equal width is never read as compatibility.
+
+**The inputs a job used.** Each vector file and its sidecar are read once;
+the hash the plan and the report state is of those bytes, and the direction
+is loaded from them. A queued job reads the workspace again when it starts,
+so it compares the instrument's description and every vector with the plan
+that was reviewed, and refuses (`nlaInputsChanged`) before the model loads if
+any differs. The report's `reviewedInputs` says what was compared.
+
+The job reads each adapter file whole into the engine's host memory. Its
+SHA-256 is of those bytes, and its tensors are built from those same bytes,
+in one read, so the hash a report names is of what was used, whatever
+happens to the file or to a folder above it before, during, or after that
+read. (The worker checks the plan again before the job starts, and that
+check reads the files' headers; nothing it reads is used to describe.) A
+file with other bytes stops the job (`nlaFileBytesDiffer`), and a file the
+engine's account cannot open is said to be unreadable (`nlaFileUnreadable`).
+The cost is host memory, which the plan states: the job holds every file's
+tensors while the model loads, and for a moment the bytes of the file it is
+reading as well. For two files of 1.7 GiB each that is about 3.5 GiB held
+and about 5.2 GiB for a moment.
+
+**Memory.** The plan's estimate counts the base model's weights at the run
+precision and, where the engine has read the adapter files' headers, each
+adapter's tensors at that precision. A file's length on disk is reported as
+`adapterFileBytes` and is not part of the sum: a float32 adapter on a
+bfloat16 model takes about half its file's length. Only what is known can
+refuse a GPU type. Where the checkpoint's size or stored precision is not in
+the local cache, the estimate is partial and nothing is compared.
 
 The run directory holds `report.json`, `descriptions.jsonl`, and the usual
 `config.json` stamp (engine build, platform, and library versions). Each row
@@ -275,9 +338,11 @@ interrupted run publishes nothing and is run again.
   file).
 - Naming an agent instead of its vector, and propagated mode for an agent
   that steers at another layer.
-- A prompt given as a template to render, and review lines in the Mac app
-  (the review is complete in `--json`; the app shows the plan without the
-  advisories about held files, the tokenizer, or an unknown revision).
+- A prompt given as a template to render.
+- A view of a finished run in the Mac app's Results that groups each
+  direction with its controls and marks truncated or unparsed samples. The
+  run's `descriptions.jsonl` carries each row's role, `truncated`, and a
+  null `description` when the text did not parse.
 - The reconstructor and its consistency score.
 - Instruments published as whole fine-tuned models, or under the
   embedding-replacement convention.

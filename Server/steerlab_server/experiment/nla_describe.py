@@ -11,8 +11,14 @@ the direction enters; the vector's length does not.
 
 **A description is never shown alone.** Each direction is described several
 times (once greedily, then sampled with recorded seeds), and beside it the
-same is done for its negation and for random directions. What appears for a
-random direction is the verbalizer's habit, not the direction's content.
+same is done for its negation and for random directions. A theme that also
+appears for random directions may be less specific to the chosen vector. A
+few random directions cannot say where such a theme comes from, and a theme
+they lack is only weak evidence that it is specific.
+
+**The report names the inputs that were used.** Each workspace input is read
+once, hashed, and loaded from those same bytes, and a queued job compares
+them with the plan that was reviewed (:func:`_require_reviewed`).
 
 The result is exploratory evidence. It enters no frozen manifest and adds no
 freeze gate. An interrupted run publishes nothing: the run directory appears
@@ -26,6 +32,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
+import contextvars
 import hashlib
 import json
 import math
@@ -65,18 +72,55 @@ ROLE_DIRECTION = 'direction'
 ROLE_NEGATION = 'negation'
 ROLE_RANDOM = 'random'
 
-LIMITATIONS = (
+_ABOUT_TEXT = (
     'A description is text written by a separately trained verbalizer about a direction. It is not a measurement '
     'of the described model, and it can state specifics (names, places, cases, and numbers) that the direction '
-    'does not carry.',
-    'Read a direction\'s descriptions beside those of its negation and of the random directions. A theme that '
-    'also appears for random directions is the verbalizer\'s habit, not the direction\'s content.',
+    'does not carry.')
+_ABOUT_SOURCE = (
+    'The verbalizer was trained on activations the model produces. A vector made to steer can lie far from '
+    'those, and fluent text does not show that the vector was read as intended.')
+_AFTER_CONTROLS = (
     'Only the direction enters. The vector\'s length, and any strength an agent would apply to it, do not.',
     'Direct mode reads a vector at the layer the instrument was trained to read. It does not show what an agent '
     'that steers at another layer does to that layer.',
     'No reconstruction score is computed in this version, so no description carries a consistency score.',
     'Exploratory evidence: it enters no frozen manifest and supports no confirmatory claim on its own.',
 )
+_NEXT_TEST = ('A promising difference suggests a hypothesis to test on fresh prompts. It does not establish what '
+              'the direction does.')
+
+
+def limitations(negation, random_directions):
+    """What a reader must hold in mind, written for the controls this run
+    actually has: a run without a comparison is told so, with how to add one."""
+    if negation and random_directions:
+        controls = ('Read a direction\'s descriptions beside those of its negation and of the random directions. '
+                    'A theme that also appears for random directions may be less specific to your chosen vector. '
+                    + _NEXT_TEST)
+    elif random_directions:
+        controls = ('Read a direction\'s descriptions beside those of the random directions. A theme that also '
+                    'appears for random directions may be less specific to your chosen vector. This run does not '
+                    'describe the negation; set negation to true to add it. ' + _NEXT_TEST)
+    elif negation:
+        controls = ('Read a direction\'s descriptions beside those of its negation. This run describes no random '
+                    'direction, so nothing in it shows which themes the verbalizer writes for an unrelated '
+                    'direction; set randomDirections above 0 to add that comparison. ' + _NEXT_TEST)
+    else:
+        controls = ('This run offers no comparison: it describes neither the negation nor a random direction. '
+                    'Set negation to true, or randomDirections above 0, before reading any theme as specific to '
+                    'the vector.')
+    result = [_ABOUT_TEXT, controls]
+    if random_directions:
+        result.append(
+            f'{random_directions} random direction(s) is a small comparison. Each is one direction described '
+            'several times, so the repeated descriptions are not independent, and a theme the random directions '
+            'lack is weak evidence that the theme is specific. Unrelated vectors from the same layer are a '
+            'stronger comparison.')
+    return result + [_ABOUT_SOURCE, *_AFTER_CONTROLS]
+
+
+#: The default request's limitations (the negation and three random directions).
+LIMITATIONS = tuple(limitations(True, 3))
 
 
 class DescribeError(archives.Refusal):
@@ -228,25 +272,89 @@ def _require_prompt(instrument, tokenizer):
                       'description\'s prompt text and token ids are the source\'s.')
 
 
-def _sidecar(config, instrument, reference, root):
-    """A direction's sidecar facts, refusing what direct mode cannot read."""
+#: A commit: the only revision that names one version of a model forever.
+_COMMIT = re.compile(r'[0-9a-fA-F]{40}')
+#: A vector artifact is one row per layer. A file larger than this is not one.
+MAX_VECTOR_BYTES = 1024**3
+
+REVISION_MATCHES = 'matches'
+REVISION_UNKNOWN = 'unknown'
+REVISION_NOT_COMPARABLE = 'notComparable'
+
+
+def _read_once(root, relative, reference):
+    """An ordinary workspace file's bytes and their SHA-256, from one read.
+    Everything this operation says about the file comes from these bytes."""
     try:
-        path = archives.ordinary(root, reference + '.json', missing=True)
+        path = archives.ordinary(root, relative, missing=True)
     except archives.Refusal:
         raise _refuse('A direction must be an ordinary vector artifact in the workspace: ' + reference) from None
     if not path.is_file():
-        raise _refuse('The vector artifact is missing: ' + reference + '.json',
+        raise _refuse('The vector artifact is missing: ' + relative,
                       'Name vector artifacts by their workspace-relative path without the extension.')
     try:
-        document = json.loads(path.read_bytes())
-    except ValueError:
+        # One bounded read: a file that grows after a size check is still
+        # not read past the bound.
+        with path.open('rb') as stream:
+            data = stream.read(MAX_VECTOR_BYTES + 1)
+    except OSError:
+        raise _refuse('The vector artifact could not be read: ' + relative) from None
+    if len(data) > MAX_VECTOR_BYTES:
+        raise _refuse(f'{relative} is larger than 1 GiB, so it is not a vector artifact and was not used.',
+                      'Name a vector artifact: one row per layer, with its sidecar beside it.')
+    return data, hashlib.sha256(data).hexdigest()
+
+
+def _revision_check(config, reference, extracted):
+    """How a direction's recorded extraction revision compares with the
+    request's pinned revision, and what to tell the researcher about it.
+
+    Two commits that differ are refused: a direction is a direction of one
+    version of the weights. Equal width does not make two revisions
+    compatible, so nothing is inferred from it. An absent revision, or a
+    name that can move (a branch or a tag), cannot be compared, and is
+    reported and recorded as it is, never read as a match.
+    """
+    if extracted is None or (isinstance(extracted, str) and not extracted.strip()):
+        return REVISION_UNKNOWN, (
+            f'The direction {reference} does not record which revision of {config.modelID} it was extracted '
+            'on. The run proceeds and records that as unknown.')
+    if not isinstance(extracted, str):
+        raise _refuse(f'The direction {reference} records a revision that is not text.',
+                      'Extract the direction again, or choose an artifact with an ordinary sidecar.')
+    extracted = extracted.strip()
+    if _COMMIT.fullmatch(extracted) and _COMMIT.fullmatch(config.revision):
+        if extracted.lower() == config.revision.lower():
+            return REVISION_MATCHES, None
+        raise _refuse(f'The direction {reference} was extracted at revision {extracted} of {config.modelID}; the '
+                      f'request pins {config.revision}. A direction belongs to the weights it was extracted from.',
+                      'Describe directions extracted on the pinned revision. If the instrument was trained on '
+                      'the revision the direction came from, pin that revision instead.')
+    return REVISION_NOT_COMPARABLE, (
+        f'The direction {reference} records its extraction revision as {extracted!r}, and the request pins '
+        f'{config.revision}. One of these is not a full 40-character commit (it is a branch, a tag, or a '
+        'shortened commit), and a name that can move identifies no version, so they are not compared. The run '
+        'proceeds and records both as written.')
+
+
+def _sidecar(config, instrument, reference, data):
+    """A direction's sidecar facts from the sidecar's bytes, refusing what
+    direct mode cannot read. Returns the facts and an advisory, if any."""
+    try:
+        document = json.loads(data)
+    except (ValueError, RecursionError):
         raise _refuse('The vector sidecar is not JSON: ' + reference + '.json') from None
     if not isinstance(document, dict):
         raise _refuse('The vector sidecar is not a JSON object: ' + reference + '.json')
     model = document.get('modelID')
-    if model and model != config.modelID:
+    if not isinstance(model, str) or not model.strip():
+        raise _refuse(f'The direction {reference} does not name the model it was extracted on, so it cannot be '
+                      f'shown to be a direction of {config.modelID}.',
+                      'Extract the direction again, or choose an artifact whose sidecar names its model.')
+    if model != config.modelID:
         raise _refuse(f'The direction {reference} was extracted on {model}, not {config.modelID}; residual bases '
                       'are model-specific.', 'Choose directions extracted on this model.')
+    revision_check, advisory = _revision_check(config, reference, document.get('revision'))
     substrate = document.get('substrate')
     if substrate is not None and substrate != NATIVE_SUBSTRATE:
         raise _refuse(f'The direction {reference} was extracted on the {substrate!r} engine. The instrument runs '
@@ -266,8 +374,11 @@ def _sidecar(config, instrument, reference, root):
         norm = float(norms[instrument.readBlock])
         if norm == 0.0:
             raise _zero_norm(reference, instrument)
+    revision = document.get('revision')
     return {'reference': reference, 'concept': document.get('concept'), 'substrate': substrate,
-            'recordedNormAtReadLayer': norm}
+            'modelID': model, 'extractionRevision': revision.strip() if isinstance(revision, str) and revision.strip() else None,
+            'revisionCheck': revision_check, 'sidecarSHA256': hashlib.sha256(data).hexdigest(),
+            'recordedNormAtReadLayer': norm}, advisory
 
 
 def _zero_norm(reference, instrument):
@@ -278,28 +389,74 @@ def _zero_norm(reference, instrument):
                    'another layer does to this one is propagated mode, which is not built yet.')
 
 
-def memory_estimate(config, instrument, geometry, held):
-    """Device memory that is resident whatever is described: the base model's
-    weights at the run dtype, and the instrument's adapter files."""
-    adapters = sum(row['bytes'] for row in held['files'])
-    result = {'adapterBytes': adapters, 'tokenBasis': 'exact',
-              'certainName': 'the weights and the instrument\'s adapters',
+def memory_estimate(config, instrument, geometry, held, layouts=None):
+    """Device memory that is resident whatever is described.
+
+    Only what is known enters the certain part, because the certain part can
+    refuse a GPU type. The base model's weights are certain when both the
+    stored and the run precision are known. An adapter's tensors are moved
+    to the precision of the layers they adapt, so their resident size is
+    their element count times the run precision, which is known only where
+    the files' headers were read (``layouts``, one list of sites per
+    adapter). A file's length on disk is not resident memory: it holds the
+    stored precision and a header. It is reported under its own name and
+    never added to the certain part.
+    """
+    on_disk = sum(row['bytes'] for row in held['files'])
+    largest = max((row['bytes'] for row in held['files']), default=0)
+    # Host memory, not device memory, and never part of the certain sum: a
+    # job reads each file whole, so it holds every file's tensors while the
+    # model loads, and for a moment the bytes of the one it is reading too.
+    result = {'adapterFileBytes': on_disk, 'hostBytesHeldWhileTheModelLoads': on_disk,
+              'hostBytesAtPeak': on_disk + largest, 'tokenBasis': 'exact',
               'exceedsRepair': 'use a lower precision, or review a fresh plan with a GPU type that holds them.'}
+    disk_text = f'{on_disk / 1024**3:.2f} GiB on disk'
     geometry = geometry or {}
     if not geometry.get('checkpointBytes'):
         return {**result, 'status': 'partial', 'missing': ['checkpointBytes'],
-                'summary': f'Partial estimate: the instrument\'s adapters are {adapters / 1024**3:.2f} GiB on disk. '
-                           'The base model\'s checkpoint size is not in the local cache here, so memory is not '
-                           'compared with a GPU.'}
-    stored = _DTYPE_BYTES.get(str(geometry.get('storedDtype')), 2)
+                'summary': f'Partial estimate: the instrument\'s adapter files are {disk_text}. The base model\'s '
+                           'checkpoint size is not in the local cache here, so memory is not compared with a GPU.'}
+    stored = _DTYPE_BYTES.get(_dtype_name(geometry.get('storedDtype')))
     run = _DTYPE_BYTES.get(config.dtype, stored)
+    if stored is None or run is None:
+        return {**result, 'status': 'partial', 'missing': ['storedDtype'],
+                'summary': f"Partial estimate: the base model's checkpoint is "
+                           f"{geometry['checkpointBytes'] / 1024**3:.1f} GiB on disk and the instrument's adapter "
+                           f'files are {disk_text}. The precision the checkpoint is stored in is not in the '
+                           'local cache here, so their size in memory is not known and is not compared with a '
+                           'GPU.'}
     weights = int(geometry['checkpointBytes'] * run / stored)
-    return {**result, 'status': 'certainOnly', 'weightBytes': weights, 'certainBytes': weights + adapters,
+    limitation = 'From the cached configuration, file sizes, and tensor shapes, not a measurement.'
+    tail = ('Activations for a short prompt and its description are small beside these and are not estimated. '
+            f'In host memory, the job holds the adapter files ({disk_text}) while the model loads, and for a '
+            f'moment about {(on_disk + largest) / 1024**3:.2f} GiB.')
+    if layouts is None:
+        return {**result, 'status': 'certainOnly', 'weightBytes': weights, 'certainBytes': weights,
+                'certainName': 'the weights', 'adapterDeviceBytes': None,
+                'summary': f'At least {weights / 1024**3:.1f} GiB of device memory for the weights. The '
+                           f'instrument\'s adapter files are {disk_text}; their size in memory depends on the '
+                           'precision they are stored in, and is counted where the engine holds them. ' + tail,
+                'limitation': limitation}
+    elements = sum(_elements(site.shapeA) + _elements(site.shapeB) for sites in layouts for site in sites)
+    adapters = elements * run
+    return {**result, 'status': 'certainOnly', 'weightBytes': weights, 'adapterDeviceBytes': adapters,
+            'certainBytes': weights + adapters, 'certainName': 'the weights and the instrument\'s adapters',
             'summary': f'At least {(weights + adapters) / 1024**3:.1f} GiB of device memory: '
-                       f'{weights / 1024**3:.1f} GiB of weights and {adapters / 1024**3:.2f} GiB of adapters (their '
-                       'size on disk). Activations for a short prompt and its description are small beside these '
-                       'and are not estimated.',
-            'limitation': 'From the cached configuration and file sizes, not a measurement.'}
+                       f'{weights / 1024**3:.1f} GiB of weights and {adapters / 1024**3:.2f} GiB of adapters at the '
+                       f'run precision (their files are {disk_text}). ' + tail,
+            'limitation': limitation}
+
+
+def _dtype_name(value):
+    """``torch.bfloat16`` and ``bfloat16`` are one precision."""
+    return str(value).rsplit('.', 1)[-1] if value is not None else None
+
+
+def _elements(shape):
+    count = 1
+    for size in shape:
+        count *= int(size)
+    return count
 
 
 #: Where an import publishes an instrument's description
@@ -345,13 +502,16 @@ def preflight(config, root):
 
 
 def _review(config, root, *, read_headers):
-    """The review and the instrument it read.
+    """The review, and what it read: the instrument, the description's hash,
+    and each direction's row with its facts (empty where the tensor
+    libraries are absent). A job describes exactly those rows, so what it
+    reports about an input is about the bytes it used.
 
     ``read_headers`` is true wherever a plan is made. Each held file's
     header (tensor names and shapes; a safetensors header is data, and
     reading it runs nothing) is then checked against the description, on
-    bytes that have only been sized. The job passes false: it hashes each
-    file first and reads the header afterwards.
+    bytes that have only been sized. The job passes false: it reads each
+    file once, hashes those bytes, and takes the layout from the same bytes.
 
     A machine that only authors the request holds none of the instrument's
     tensor files, by design, so their absence is reported here and never
@@ -384,13 +544,17 @@ def _review(config, root, *, read_headers):
         tensors_read = True
     except ImportError:
         tensors_read = False
-    directions = []
+    directions, loaded_directions = [], []
     for reference in config.directions:
-        facts = _sidecar(config, instrument, reference, root)
         if tensors_read:
-            _row, loaded = _load_direction(config, instrument, reference, root)
-            facts = {**facts, 'normAtReadLayer': loaded['normAtReadLayer'], 'tensorSHA256': loaded['tensorSHA256']}
+            row, facts, advisory = _load_direction(config, instrument, reference, root)
+            loaded_directions.append((row, facts))
+        else:
+            data, _sha = _read_once(root, reference + '.json', reference)
+            facts, advisory = _sidecar(config, instrument, reference, data)
         directions.append(facts)
+        if advisory:
+            advisories.append(advisory)
     if not tensors_read:
         advisories.append('The vector files were not opened on this machine: each direction is checked from its '
                           'sidecar here, and from its tensor when the engine plans the job.')
@@ -404,16 +568,29 @@ def _review(config, root, *, read_headers):
                           'when the model loads, before any description is written.')
     held = instruments.holdings(instrument)
     missing = [row for row in held['files'] if not row['held']]
-    if missing:
-        advisories.append(f"This machine holds {len(held['files']) - len(missing)} of the instrument's "
-                          f"{len(held['files'])} verbalizer file(s). They are kept where the instrument runs: the "
-                          'engine that runs the job refuses a plan whose files it does not hold.')
-    elif read_headers:
+    layouts = None
+    if missing or held['library'] is None:
+        files_line = (f"Files: this machine has the instrument's description and "
+                      f"{len(held['files']) - len(missing)} of its {len(held['files'])} verbalizer file(s). They "
+                      'are kept where the instrument runs. Next: review this request on the engine that will run '
+                      'it, after the files are placed there; that engine refuses a plan whose files it does not '
+                      'hold.')
+    else:
+        files_line = (f"Files: this engine holds the instrument's description and all {len(held['files'])} "
+                      'verbalizer file(s). Next: submit this plan; each file is read once, and hashed before '
+                      'anything is made from it.')
+    files_absent = bool(missing) or held['library'] is None
+    if files_absent:
+        # One statement of it: the line is the advisory.
+        advisories.append(files_line)
+    elif read_headers and tensors_read:
         # Header only: names, pairing, rank, targets, and block numbers.
+        layouts = []
         for adapter in instrument.adapters:
             try:
-                instruments.adapter_layout(instruments.stored_path(Path(held['library']), adapter.fileSHA256),
-                                           adapter, instrument.layerCount)
+                layouts.append(instruments.adapter_layout(
+                    instruments.stored_path(Path(held['library']), adapter.fileSHA256), adapter,
+                    instrument.layerCount))
             except instruments.InstrumentRefusal:
                 # A file that is not the declared one is the likelier cause,
                 # and has another repair: hash it, and say that instead.
@@ -422,7 +599,14 @@ def _review(config, root, *, read_headers):
     if instrument.hasReconstructor:
         advisories.append('The description carries a reconstructor. This version does not check or run it, so no '
                           'description carries a consistency score.')
-    memory = memory_estimate(config, instrument, geometry, held)
+    memory = memory_estimate(config, instrument, geometry, held, layouts)
+    matching = sum(facts['revisionCheck'] == REVISION_MATCHES for facts in directions)
+    checks = ('Model checks: the instrument '
+              + ('was trained on the pinned revision' if instrument.modelRevision
+                 else 'does not say which revision it was trained on')
+              + f'; {matching} of {len(directions)} direction(s) record the pinned revision'
+              + ('; the verbalizer prompt matches the base model\'s tokenizer.' if prompt_check == 'matches'
+                 else '; the verbalizer prompt is checked against the tokenizer when the model loads.'))
     summary = [
         f'{len(config.directions)} direction(s), each beside '
         + ('its negation and ' if config.negation else '')
@@ -435,6 +619,8 @@ def _review(config, root, *, read_headers):
         f'{len(instrument.promptTokenIDs)}-token prompt. Only the direction enters.',
         'One description is generated at a time. The rate on this engine is unmeasured, so no walltime is '
         'estimated.',
+        checks,
+        *([] if files_absent else [files_line]),
         memory['summary'],
     ] + advisories
     return {'mode': MODE_DIRECT,
@@ -452,8 +638,27 @@ def _review(config, root, *, read_headers):
             'counts': {'directions': len(config.directions), 'rowsPerDirection': config.rows_per_direction,
                        'descriptionsPerRow': config.descriptions_per_row, 'generations': config.generations},
             'geometry': geometry or {'status': 'unavailable'}, 'memoryEstimate': memory,
-            'advisories': advisories, 'qualification': 'notPerformed', 'limitations': list(LIMITATIONS),
-            'summary': summary}, (instrument, description_sha)
+            'revisions': {'request': config.revision, 'instrumentTrainedOn': instrument.modelRevision,
+                          'instrumentCheck': REVISION_MATCHES if instrument.modelRevision else REVISION_UNKNOWN,
+                          'directions': [{'reference': facts['reference'], 'modelID': facts['modelID'],
+                                          'extractionRevision': facts['extractionRevision'],
+                                          'check': facts['revisionCheck']} for facts in directions]},
+            'advisories': advisories, 'qualification': 'notPerformed',
+            'limitations': limitations(config.negation, config.randomDirections),
+            # What this run's own controls can and cannot show, for a client
+            # that shows one sentence of guidance beside the summary.
+            'controlsGuidance': limitations(config.negation, config.randomDirections)[1],
+            'summary': summary}, (instrument, description_sha, loaded_directions)
+
+
+def require_direction_hashes(review):
+    """Refuse a plan that did not open the vector files. A job compares what
+    it reads with the hashes its plan states, so such a plan could only be
+    refused later, on the node."""
+    if review.get('directionTensorCheck') != 'read':
+        raise _refuse('This engine could not open the vector files, so the plan cannot state what a job must '
+                      'find in them.',
+                      'Install the engine\'s full requirements (numpy and safetensors), then review a fresh plan.')
 
 
 def require_files(review):
@@ -472,26 +677,22 @@ def _identity(config, description_sha):
                             'revision': config.revision, 'seed': config.seed})
 
 
-def _file_sha(path):
-    with open(path, 'rb') as stream:
-        return hashlib.file_digest(stream, 'sha256').hexdigest()
-
-
 def _load_direction(config, instrument, reference, root):
-    """The direction's row at the read site, and what identifies the files."""
+    """The direction's row at the read site, what identifies the files, and
+    an advisory, if any.
+
+    Each file is read once. Its SHA-256 is of those bytes, and the sidecar
+    facts and the row are parsed from those same bytes, so the hashes a plan
+    or a report states are of what was loaded.
+    """
     import numpy as np
     from ..steering import vector_store
-    _sidecar(config, instrument, reference, root)
+    sidecar_bytes, _sidecar_sha = _read_once(root, reference + '.json', reference)
+    facts, advisory = _sidecar(config, instrument, reference, sidecar_bytes)
+    tensor_bytes, tensor_sha = _read_once(root, reference + '.safetensors', reference)
     try:
-        tensor_path = archives.ordinary(root, reference + '.safetensors', missing=True)
-    except archives.Refusal:
-        raise _refuse('A direction must be an ordinary vector artifact in the workspace: ' + reference) from None
-    if not tensor_path.is_file():
-        raise _refuse('The vector artifact is missing: ' + reference + '.safetensors')
-    path = Path(root) / reference
-    try:
-        vectors, sidecar = vector_store.load(str(path.parent), path.name)
-    except (OSError, ValueError, KeyError, TypeError) as exc:
+        vectors, sidecar = vector_store.load_bytes(tensor_bytes, sidecar_bytes, artifact=reference)
+    except Exception as exc:  # noqa: BLE001 - any failure to read the artifact is the answer
         raise _refuse(f'The vector artifact {reference} could not be read: {exc}') from None
     try:
         vector_store.require_native_substrate(sidecar, reference)
@@ -501,17 +702,92 @@ def _load_direction(config, instrument, reference, root):
         raise _refuse(f'The direction {reference} has {vectors.layer_count} layer rows of width '
                       f'{vectors.hidden_size}; the instrument reads block {instrument.readBlock} at width '
                       f'{instrument.hiddenSize}.')
-    row = np.asarray(vectors.per_layer[instrument.readBlock], dtype=np.float32)
+    try:
+        row = np.asarray(vectors.per_layer[instrument.readBlock], dtype=np.float32)
+    except (ValueError, TypeError):
+        row = None
+    # The row that is read, not the first row: a file can hold rows of
+    # different shapes, and only this one enters the verbalizer.
+    if row is None or row.shape != (instrument.hiddenSize,):
+        shape = 'an irregular shape' if row is None else 'shape ' + str(list(row.shape))
+        raise _refuse(f'The direction {reference} has {shape} at block {instrument.readBlock}, the layer the '
+                      f'instrument reads. A direction there is one row of {instrument.hiddenSize} numbers.',
+                      'Extract the direction again, or choose an artifact that was not edited by hand.')
     norm = float(np.linalg.norm(row))
     if not np.isfinite(row).all() or not math.isfinite(norm):
         raise _refuse(f'The direction {reference} holds values that are not finite numbers at block '
                       f'{instrument.readBlock}.')
     if norm == 0.0:
         raise _zero_norm(reference, instrument)
-    return row, {'reference': reference, 'concept': sidecar.concept, 'substrate': sidecar.substrate,
-                 'tensorSHA256': _file_sha(tensor_path),
-                 'sidecarSHA256': _file_sha(archives.ordinary(root, reference + '.json')),
-                 'normAtReadLayer': norm}
+    return row, {**facts, 'tensorSHA256': tensor_sha, 'normAtReadLayer': norm}, advisory
+
+
+#: The operation review of the plan a queued job was submitted under, for
+#: the duration of that job. The worker sets it around the owner's call
+#: (:func:`submitted_under`); the common dispatch that reaches the owner is
+#: shared by every method and carries no such argument.
+_SUBMITTED_UNDER = contextvars.ContextVar('nla_describe_submitted_under', default=None)
+
+
+@contextmanager
+def submitted_under(operation_review):
+    """Run a queued job's owner under the review its plan carries. A plan
+    that carries none counts as an empty review, which :func:`describe`
+    refuses, so a queued job is never described with its inputs uncompared."""
+    token = _SUBMITTED_UNDER.set(operation_review if isinstance(operation_review, dict) else {})
+    try:
+        yield
+    finally:
+        _SUBMITTED_UNDER.reset(token)
+
+
+def _require_reviewed(reviewed, review):
+    """Refuse a job whose inputs are not the ones its plan reviewed.
+
+    ``reviewed`` is the operation review inside the plan the researcher
+    submitted. A queued job reads the workspace again when it starts, so a
+    file changed in between would otherwise be described, and reported with
+    its new hash, under a plan that named another. Compared: the
+    description file and what it makes, and each direction's tensor and
+    sidecar. Returns what was compared, for the report.
+    """
+    if reviewed is None:
+        return {'status': 'notCompared',
+                'reason': 'This run was not started from a reviewed plan, so there was nothing to compare with.'}
+    if not isinstance(reviewed, dict) or not reviewed.get('instrument') or not reviewed.get('directions'):
+        error = _refuse('The plan this job was submitted under carries no review of its inputs, so the inputs '
+                        'cannot be shown to be the ones that were reviewed. Nothing was described, and no run '
+                        'was published.',
+                        'Review a fresh plan on this engine, then submit its exact planSHA256.')
+        error.code = 'nlaInputsChanged'
+        raise error
+    changed, compared = [], []
+    planned = reviewed.get('instrument') if isinstance(reviewed.get('instrument'), dict) else {}
+    for key, what in (('recordSHA256', 'the instrument description file'),
+                      ('descriptionSHA256', 'the instrument the description makes')):
+        compared.append(what)
+        if planned.get(key) != review['instrument'][key]:
+            changed.append(what)
+    rows = reviewed.get('directions') if isinstance(reviewed.get('directions'), list) else []
+    by_reference = {row.get('reference'): row for row in rows if isinstance(row, dict)}
+    for facts in review['directions']:
+        reference = facts['reference']
+        planned_row = by_reference.get(reference)
+        for key, what in (('sidecarSHA256', f'{reference}.json'), ('tensorSHA256', f'{reference}.safetensors')):
+            if planned_row is None or not isinstance(planned_row.get(key), str):
+                # A plan that did not open the file cannot vouch for it.
+                changed.append(what + ' (the reviewed plan does not state its hash)')
+                continue
+            compared.append(what)
+            if planned_row[key] != facts.get(key):
+                changed.append(what)
+    if changed:
+        error = _refuse('These inputs are not the ones the reviewed plan named: ' + '; '.join(changed)
+                        + '. Nothing was described, and no run was published.',
+                        'Review a fresh plan of the files as they are now, then submit its exact planSHA256.')
+        error.code = 'nlaInputsChanged'
+        raise error
+    return {'status': 'matchReviewedPlan', 'compared': compared}
 
 
 #: A measured study's random-direction rule, by the same name
@@ -614,28 +890,38 @@ def _generate(model, instrument, vector, *, temperature, seed, max_new_tokens, s
     return [int(token) for token in output[0, len(prompt):].tolist()], injection.scope()
 
 
-def describe(config, *, root, log=print, model=None):
+def describe(config, *, root, log=print, model=None, reviewed=None):
     """Describe every direction with its controls; publish one run directory.
 
     ``model`` is a loaded model (tests pass a tiny one); otherwise the pinned
-    base model is loaded. Returns a small record for the job: the run, its
-    report, and the counts. The descriptions stay on disk.
+    base model is loaded. ``reviewed`` is the operation review of the plan
+    this job was submitted under; a queued job's worker supplies it through
+    :func:`submitted_under`. When there is one, the inputs read here must be
+    the ones it named (:func:`_require_reviewed`), before any model loads.
+    Returns a small record for the job: the run, its report, and the counts.
+    The descriptions stay on disk.
     """
     from . import generate as generation, sampling
     from .run_config import write_run_config
     started = time.monotonic()
     root = Path(root).resolve()
-    review, (instrument, description_sha) = _review(config, root, read_headers=False)
+    if reviewed is None:
+        reviewed = _SUBMITTED_UNDER.get()
+    review, (instrument, description_sha, loaded_directions) = _review(config, root, read_headers=False)
+    if len(loaded_directions) != len(config.directions):
+        raise _refuse('This engine cannot open vector files (numpy and safetensors are not installed).',
+                      'Run the job on an engine with its full requirements installed.')
+    reviewed_inputs = _require_reviewed(reviewed, review)
     require_files(review)
     identity = _identity(config, description_sha)
-    loaded_directions = [_load_direction(config, instrument, reference, root) for reference in config.directions]
     verify_started = time.monotonic()
     files = []
     for adapter in instrument.adapters:
         declared = instrument.file(adapter.fileSHA256)
-        log(f'[nla-describe] verifying {declared.path} ({declared.bytes / 1024**3:.2f} GiB) …')
-        path, fingerprint = instruments.verified(instrument, adapter.fileSHA256)
-        files.append((adapter, path, declared, fingerprint))
+        log(f'[nla-describe] reading and verifying {declared.path} ({declared.bytes / 1024**3:.2f} GiB) …')
+        # One read: the hash is of these bytes, and so are the tensors, so
+        # nothing done to the file before or after can come between them.
+        files.append((adapter, instruments.read_verified(instrument, adapter.fileSHA256), declared))
     verify_seconds = time.monotonic() - verify_started
 
     load_started = time.monotonic()
@@ -657,10 +943,10 @@ def describe(config, *, root, log=print, model=None):
                       'Lower maxNewTokens.') from None
     stops = _stop_ids(instrument, model)
     adapters = []
-    for adapter, path, _declared, fingerprint in files:
-        adapters.append(instruments.load_adapter(path, adapter, blocks, layer_count=instrument.layerCount))
-        # What was read is what was hashed: the file was not replaced meanwhile.
-        instruments.unchanged(path, fingerprint)
+    for adapter, tensors, _declared in files:
+        adapters.append(instruments.load_adapter(tensors, adapter, blocks, layer_count=instrument.layerCount))
+    verified_files = [declared for _adapter, _tensors, declared in files]
+    del files, tensors          # the host copies; the placed tensors are in ``adapters``
 
     rows, scope, unparsed, truncated = [], None, 0, 0
     generate_started = time.monotonic()
@@ -703,13 +989,15 @@ def describe(config, *, root, log=print, model=None):
                        'trainedOnRevision': 'matches' if instrument.modelRevision else 'unknown',
                        'filesVerified': [{'role': declared.role, 'path': declared.path, 'sha256': declared.sha256,
                                           'bytes': declared.bytes, 'repository': declared.repository,
-                                          'revision': declared.revision} for _a, _p, declared, _f in files],
+                                          'revision': declared.revision} for declared in verified_files],
+                       'filesVerifiedBy': 'sha256OfTheBytesTheTensorsWereBuiltFrom',
                        'adaptedLinearLayers': adapted_layers,
                        'description': instrument.to_dict()},
         'model': {'modelID': config.modelID, 'revision': config.revision,
                   'dtype': str(getattr(model, 'dtype', None)), 'device': str(model.device),
                   'attentionImplementation': getattr(model, 'attn_implementation', None)},
         'directions': [facts for _vector, facts in loaded_directions],
+        'reviewedInputs': reviewed_inputs, 'revisions': review['revisions'],
         'controls': {'negation': config.negation, 'randomDirections': config.randomDirections,
                      'randomAlgorithm': RANDOM_VECTOR_ALGORITHM if config.randomDirections else None,
                      'randomSeedRule': 'identity|direction|random|index, where identity binds the description, '
@@ -734,7 +1022,8 @@ def describe(config, *, root, log=print, model=None):
                     'generateSeconds': round(generate_seconds, 3),
                     'secondsPerDescription': round(generate_seconds / max(len(rows), 1), 3),
                     'totalSeconds': round(time.monotonic() - started, 3)},
-        'evidenceTier': 'exploratory', 'qualification': 'notPerformed', 'limitations': list(LIMITATIONS),
+        'evidenceTier': 'exploratory', 'qualification': 'notPerformed',
+        'limitations': limitations(config.negation, config.randomDirections),
     }
     runs = archives.ordinary(root, 'runs', missing=True)
     runs.mkdir(exist_ok=True)
