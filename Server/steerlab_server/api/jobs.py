@@ -476,6 +476,57 @@ class DurableJobStore:
             conn.execute("DELETE FROM merge_acceptance_requests WHERE job_id = ?",
                          (job_id,))
 
+    def change_if_still(self, job_id: str, decide) -> dict | None:
+        """Change a job's record only as the store holds it NOW, in one
+        transaction: ``decide(record)`` is given the durable ``status``,
+        ``error``, ``result``, and ``requestedResources``, and returns the
+        fields to write (any of ``status``, ``error``, ``finishedAt``,
+        ``result``, ``requestedResources``), or raises to leave the record
+        as it is. Returns the fields written, or None for an unknown job.
+
+        For a change asked for from outside the monitor's pass (external
+        review 2026-12-18, F2): what such a caller read from the
+        controller's memory a moment ago may no longer be the job's state,
+        and a whole record written back from that reading undoes whatever
+        the job has become since. The decision is made on the stored
+        record, and the write lands only on those same bytes."""
+        with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT status, error, finished_at, result_json, "
+                "requested_resources_json FROM jobs WHERE id = ?",
+                (job_id,)).fetchone()
+            if row is None:
+                return None
+            result = _loads(row["result_json"])
+            resources = _loads(row["requested_resources_json"])
+            changed = decide({
+                "status": row["status"], "error": row["error"],
+                "result": result if isinstance(result, dict) else {},
+                "requestedResources": (resources if isinstance(resources, dict)
+                                       else {})})
+            written = {
+                "status": changed.get("status", row["status"]),
+                "error": changed.get("error", row["error"]),
+                "finishedAt": changed.get("finishedAt", row["finished_at"]),
+                "result": changed.get("result", result),
+                "requestedResources": changed.get("requestedResources",
+                                                  resources)}
+            cur = conn.execute(
+                "UPDATE jobs SET status = ?, error = ?, finished_at = ?, "
+                "result_json = ?, requested_resources_json = ? WHERE id = ? "
+                "AND status IS ? AND result_json IS ? "
+                "AND requested_resources_json IS ?",
+                (written["status"], written["error"], written["finishedAt"],
+                 _dumps(written["result"]),
+                 _dumps(written["requestedResources"]), job_id,
+                 row["status"], row["result_json"],
+                 row["requested_resources_json"]))
+            if cur.rowcount != 1:
+                raise sqlite3.OperationalError(
+                    f"job {job_id} changed while it was being changed")
+            return written
+
     def insert(self, job: "Job") -> None:
         allocation = job_ownership.current_allocation()
         with self._lock, self._connect() as conn:
@@ -3633,41 +3684,86 @@ class JobManager:
         then. ``review`` is what the accepting client was shown, when it
         says; one that is not what the merge waits on now is refused.
 
+        The change is conditional (``DurableJobStore.change_if_still``): the
+        stored record is moved to ``merging`` only while it still waits on
+        that review, and it is the stored record that is changed, never one
+        read earlier and written back. Two acceptances at once are one
+        acceptance and one refusal, and an acceptance that arrives after the
+        monitor has merged the job changes nothing. This takes no lock of
+        the monitor's (the pass that applies a recorded acceptance already
+        holds ``_merge_lock``, which is not re-entrant), so an acceptance
+        over the route never waits for a pass.
+
         Raises ``KeyError`` for an unknown job and :class:`MergeAcceptRefused`
         for one that is not waiting for this."""
-        parent, held = self.held_merge(job_id)
-        rr = parent.requested_resources or {}
-        result = dict(parent.result or {})
-        merge_cfg = dict(rr.get("shardMerge") or {})
         from ..experiment import sharding
+        parent, held = self.held_merge(job_id)
+        shown = self._review_shown(held)
         needs = sharding.needs_named(held)
-        shown = held.get("review")
-        if not isinstance(shown, str) or not shown:
-            # A record written before the review was named.
-            shown = sharding.review_of(held.get("differences"), needs,
-                                       held.get("shardConditions"))
         if review is not None and review != shown:
             raise MergeAcceptRefused(
                 f"what the merge of job {job_id} waits on is not what was "
                 "reviewed: it has changed since. Nothing was accepted; read "
                 "what the merge is held on now, and accept that")
-        merge_cfg["acceptMixedEnvironment"] = True
-        del result["mergeHeld"]
-        result["mergeAccepted"] = {
+        accepted_at = time.strftime(
             # ``at`` is when another process recorded the acceptance.
-            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ",
-                                time.gmtime(at) if at is not None else time.gmtime()),
-            "differences": needs, "review": shown}
-        parent.requested_resources = {**rr, "shardMerge": merge_cfg}
-        parent.result = result
-        parent.status = "merging"
+            "%Y-%m-%dT%H:%M:%SZ",
+            time.gmtime(at) if at is not None else time.gmtime())
+
+        def accept(record: dict) -> dict:
+            # The record as the store holds it now. Another acceptance, or
+            # the monitor's pass, may have moved the job on since it was
+            # read above (external review 2026-12-18, F2): it is accepted
+            # only while it still waits, on the same review, and whatever
+            # else the record has gained is kept.
+            waiting = self._held_or_refuse(
+                job_id, record["status"], record["error"], record["result"],
+                record["requestedResources"])
+            if self._review_shown(waiting) != shown:
+                raise MergeAcceptRefused(
+                    f"what the merge of job {job_id} waits on is not what "
+                    "was reviewed: it has changed since. Nothing was "
+                    "accepted; read what the merge is held on now, and "
+                    "accept that")
+            resources = record["requestedResources"]
+            result = {key: value for key, value in record["result"].items()
+                      if key != "mergeHeld"}
+            result["mergeAccepted"] = {
+                "at": accepted_at, "differences": needs, "review": shown}
+            return {"status": "merging", "error": None, "finishedAt": None,
+                    "result": result,
+                    "requestedResources": {
+                        **resources,
+                        "shardMerge": {**(resources.get("shardMerge") or {}),
+                                       "acceptMixedEnvironment": True}}}
+
+        written = self.store.change_if_still(parent.id, accept)
+        if written is None:
+            raise KeyError(job_id)
+        # What the store now holds, in memory, the status last: the
+        # monitor's pass looks at a job only once it is no longer terminal,
+        # and then finds the whole acceptance.
+        parent.requested_resources = written["requestedResources"]
+        parent.result = written["result"]
         parent.error = None
         parent.finished_at = None
+        parent.status = "merging"
         parent.log("the researcher accepted that the shards ran under different "
                    f"environments ({', '.join(needs)}) — merging the kept shards")
-        self.store.update(parent)
         return {"ok": True, "jobId": parent.id, "status": "merging",
                 "accepted": needs}
+
+    @staticmethod
+    def _review_shown(held: dict) -> str:
+        """The review a held merge's record names; one written before the
+        review was named is named from what it shows."""
+        from ..experiment import sharding
+        shown = held.get("review")
+        if isinstance(shown, str) and shown:
+            return shown
+        return sharding.review_of(held.get("differences"),
+                                  sharding.needs_named(held),
+                                  held.get("shardConditions"))
 
     def _apply_merge_acceptance_requests(self) -> int:
         """Apply the acceptances another process recorded in the store
@@ -3717,8 +3813,17 @@ class JobManager:
         parent = self.get(job_id)
         if parent is None:
             raise KeyError(job_id)
-        rr = parent.requested_resources or {}
-        result = dict(parent.result or {})
+        return parent, self._held_or_refuse(
+            job_id, parent.status, parent.error, parent.result or {},
+            parent.requested_resources or {})
+
+    @staticmethod
+    def _held_or_refuse(job_id: str, status: str, error: str | None,
+                        result: dict, rr: dict) -> dict:
+        """What a job's record says its merge waits on, or the refusal for
+        one that is not waiting. One reading for the controller's memory
+        (``held_merge``) and for the stored record an acceptance is made to
+        (``accept_mixed_merge``)."""
         merge_cfg = dict(rr.get("shardMerge") or {})
         if not rr.get("shardChildren"):
             raise MergeAcceptRefused(
@@ -3733,12 +3838,12 @@ class JobManager:
             if merge_cfg.get("acceptMixedEnvironment") is True:
                 raise MergeAcceptRefused(
                     f"the mixed environment of job {job_id} has already been "
-                    f"accepted, and the job is {parent.status}")
+                    f"accepted, and the job is {status}")
             raise MergeAcceptRefused(
                 f"job {job_id} is not waiting for an acceptance (it is "
-                f"{parent.status}"
-                + (f": {parent.error}" if parent.error else "") + ")")
-        return parent, held
+                f"{status}"
+                + (f": {error}" if error else "") + ")")
+        return held
 
     def _adopt_or_finish_prior_merge(self, parent: "Job", children: list["Job"],
                                      run_dirs: list[str],
