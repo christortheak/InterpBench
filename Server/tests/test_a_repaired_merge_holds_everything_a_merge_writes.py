@@ -470,3 +470,269 @@ def test_a_merge_the_controller_stopped_under_with_altered_weights_is_set_aside(
     assert held[WEIGHTS] == whole[WEIGHTS]
     assert sorted(held) == sorted(whole)
     assert sorted(_archive(tmp_path, parent)) == sorted(whole)
+
+
+# --- a repair that was killed, and the scratch it left ------------------------------
+#
+# A repair rebuilds the run in a scratch folder beside it. It used to make
+# that folder under the run's own name, so the scratch of a repair that was
+# killed stood in the way of every repair after it: a run still merging was
+# failed by the next pass, and a run recorded succeeded stayed unfinished
+# until the scratch was an hour old (external review 2026-12-18, R4).
+
+KILLED = """
+import os, signal, sys
+from steerlab_server.experiment import run_reporting, sharding
+
+def killed(*args, **kwargs):
+    os.kill(os.getpid(), signal.SIGKILL)
+
+# Most of the run is rebuilt in the scratch folder when the report is written.
+run_reporting.write_report = killed
+name, merged, root, *shards = sys.argv[1:]
+sharding.complete_merged_run(name, merged, shards, root=root)
+"""
+
+
+def _killed_under_a_repair(root, shards, merged):
+    """A repair of ``merged`` in a process of its own, killed while it
+    rebuilds: no handler of its runs, and its scratch is left as a killed
+    process leaves it. Returns what it left."""
+    import signal
+    import subprocess
+    import sys
+    server = os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.abspath(sharding.__file__))))
+    ended = subprocess.run(
+        [sys.executable, "-c", KILLED, NAME, merged, root, *shards],
+        cwd=server, capture_output=True, text=True, timeout=300)
+    assert ended.returncode == -signal.SIGKILL, (ended.returncode, ended.stderr)
+    left = _tree(os.path.join(root, "runs", sharding.MERGE_STAGING_DIRNAME))
+    assert any(relative.endswith(os.sep + WEIGHTS) for relative in left), left
+    return left
+
+
+def _left_by_an_older_repair(root, merged):
+    """The scratch an older release's repair left when it was killed: a
+    folder under the run's own name, with the stamp it had begun."""
+    scratch = os.path.join(root, "runs", sharding.MERGE_STAGING_DIRNAME,
+                           os.path.basename(merged))
+    os.makedirs(scratch)
+    with open(os.path.join(scratch, "config.json"), "w") as handle:
+        handle.write('{"runType": "experiment-run"}')
+    return _tree(os.path.join(root, "runs", sharding.MERGE_STAGING_DIRNAME))
+
+
+def _recorded(tmp_path, monkeypatch, was):
+    """A split run and its merged run, the split run still ``merging`` (its
+    controller stopped before it recorded the merge) or recorded
+    ``succeeded``."""
+    root, shards, parent, merged, whole = _fanned_out(
+        tmp_path, monkeypatch,
+        status="succeeded" if was == "succeeded" else "running")
+    if was == "succeeded":
+        parent.result = {**parent.result, "runDirectory": merged}
+        parent.finished_at = 1.0
+        _controller(tmp_path).store.update(parent)
+    return root, shards, parent.id, merged, whole
+
+
+@pytest.mark.parametrize("was", ["merging", "succeeded"])
+@pytest.mark.parametrize("left_by", ["a repair that was killed",
+                                     "an older release's repair"])
+def test_the_scratch_of_a_repair_that_was_killed_is_not_in_the_way_of_the_next(
+        tmp_path, monkeypatch, was, left_by):
+    root, shards, parent_id, merged, whole = _recorded(tmp_path, monkeypatch, was)
+    _lose(merged, WEIGHTS)
+    if left_by == "a repair that was killed":
+        left = _killed_under_a_repair(root, shards, merged)
+    else:
+        left = _left_by_an_older_repair(root, merged)
+    assert not resume.is_complete(merged)
+    assert not os.path.exists(os.path.join(merged, WEIGHTS))
+
+    jobs = _controller(tmp_path)
+    assert jobs._reconcile_shard_parents() == 1
+    parent = jobs.get(parent_id)
+
+    assert parent.status == "succeeded", (parent.status, parent.error)
+    assert parent.result["runDirectory"] == merged
+    assert parent.result["mergeRepaired"]["added"] == [WEIGHTS, "report.json"]
+    assert _without_archives(_tree(merged)) == whole
+    assert fanout._visible_merged_dirs(root, NAME) == [os.path.basename(merged)]
+    assert _archive(tmp_path, parent) == whole
+    # The dead repair's scratch is not this repair's: it is left for the
+    # sweep, which takes it when it is old enough to be nobody's.
+    scratch = os.path.join(root, "runs", sharding.MERGE_STAGING_DIRNAME)
+    assert _tree(scratch) == left
+    assert sharding.sweep_stale_merge_staging(root, min_age_seconds=0.0)
+    assert os.listdir(scratch) == []
+    assert _without_archives(_tree(merged)) == whole
+
+
+def test_two_repairs_of_one_run_do_not_share_a_scratch_folder(
+        tmp_path, monkeypatch):
+    """A repair's scratch is its own: one that starts while another is at
+    work neither fails on the other's folder nor writes into it."""
+    root, shards, merged, whole = _merged_study(tmp_path, monkeypatch)
+    _lose(merged, WEIGHTS)
+    real = sharding._write_evidence
+    inner = []
+
+    def while_the_first_rebuilds(name, proven, into, **kwargs):
+        real(name, proven, into, **kwargs)
+        if not inner:
+            inner.append(into)
+            # A second repair, start to finish, while the first has rebuilt
+            # and not yet added anything.
+            inner.append(sharding.complete_merged_run(NAME, merged, shards,
+                                                      root=root))
+        else:
+            inner.append(into)
+    monkeypatch.setattr(sharding, "_write_evidence", while_the_first_rebuilds)
+
+    added = sharding.complete_merged_run(NAME, merged, shards, root=root)
+
+    first, second, by_the_second = inner[0], inner[1], inner[2]
+    assert os.path.dirname(first) != os.path.dirname(second)
+    assert os.path.basename(first) == os.path.basename(second) == os.path.basename(merged)
+    assert by_the_second == [WEIGHTS, "report.json"] and added == []
+    assert _tree(merged) == whole
+    assert fanout._staging_entries(root) == []
+
+
+# --- a file that arrives while the repair is adding it ------------------------------
+#
+# The repair checks the run, then adds what it lacks. A file another writer
+# puts there in between was met with "it is there" and nothing more: the
+# report went in over bytes nobody had compared. And where the filesystem
+# has no hard links, the file was put in place by a rename, which replaces.
+
+
+def _arrives_as_it_is_added(monkeypatch, merged, relative, payload, *,
+                            hard_links=True):
+    """Another writer's ``relative`` appears in ``merged`` at the moment the
+    repair publishes its own: after every check the repair makes first, and
+    before whichever call puts the file in place. Without ``hard_links`` the
+    filesystem refuses every link, as some do."""
+    import errno
+    target = os.path.join(merged, relative)
+    arrived = []
+    real_link, real_rename, real_open = os.link, os.rename, os.open
+
+    def arrive(destination):
+        if not arrived and os.path.abspath(destination) == os.path.abspath(target):
+            arrived.append(destination)
+            with open(target, "wb") as handle:
+                handle.write(payload)
+
+    def link(source, destination, **kwargs):
+        if not hard_links:
+            raise OSError(errno.EPERM, "this filesystem has no hard links")
+        arrive(destination)
+        return real_link(source, destination, **kwargs)
+
+    def rename(source, destination, **kwargs):
+        arrive(destination)
+        return real_rename(source, destination, **kwargs)
+
+    def open_(path, flags, *args, **kwargs):
+        if flags & os.O_EXCL:
+            arrive(path)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "link", link)
+    monkeypatch.setattr(os, "rename", rename)
+    monkeypatch.setattr(os, "open", open_)
+    return arrived
+
+
+@pytest.mark.parametrize("hard_links", [True, False])
+def test_a_file_that_arrives_with_the_same_bytes_is_left_and_the_run_is_finished(
+        tmp_path, monkeypatch, hard_links):
+    root, shards, merged, whole = _merged_study(tmp_path, monkeypatch)
+    _lose(merged, WEIGHTS, "substrate.json")
+    with monkeypatch.context() as patched:
+        arrived = _arrives_as_it_is_added(patched, merged, WEIGHTS, whole[WEIGHTS],
+                                          hard_links=hard_links)
+        added = sharding.complete_merged_run(NAME, merged, shards, root=root)
+
+    assert arrived
+    # The other writer's file is not this repair's to count.
+    assert added == ["substrate.json", "report.json"]
+    assert _tree(merged) == whole
+    assert fanout._staging_entries(root) == []
+
+
+@pytest.mark.parametrize("hard_links", [True, False])
+def test_a_file_that_arrives_with_other_bytes_is_left_and_the_report_is_withheld(
+        tmp_path, monkeypatch, hard_links):
+    root, shards, merged, whole = _merged_study(tmp_path, monkeypatch)
+    _lose(merged, WEIGHTS, "substrate.json")
+    other = whole[WEIGHTS] + b"\n"
+    with monkeypatch.context() as patched:
+        arrived = _arrives_as_it_is_added(patched, merged, WEIGHTS, other,
+                                          hard_links=hard_links)
+        with pytest.raises(sharding.ShardMergeError) as refused:
+            sharding.complete_merged_run(NAME, merged, shards, root=root)
+
+    assert arrived
+    assert f"'{WEIGHTS}'" in str(refused.value)
+    assert "differs from the one the shard partials rebuild" in str(refused.value)
+    # Never replaced, and never certified.
+    assert fanout._read(os.path.join(merged, WEIGHTS)) == other
+    assert not resume.is_complete(merged)
+    assert fanout._staging_entries(root) == []
+
+
+def test_a_filesystem_without_hard_links_is_given_every_file_and_none_twice(
+        tmp_path, monkeypatch):
+    root, shards, merged, whole = _merged_study(tmp_path, monkeypatch)
+    _lose(merged, WEIGHTS, "fear.json", "substrate.json")
+    before = _touched(merged)
+    with monkeypatch.context() as patched:
+        _arrives_as_it_is_added(patched, merged, "no-such-file", b"",
+                                hard_links=False)
+        added = sharding.complete_merged_run(NAME, merged, shards, root=root)
+
+    assert added == ["fear.json", WEIGHTS, "substrate.json", "report.json"]
+    assert _tree(merged) == whole
+    now = _touched(merged)
+    assert {relative: now[relative] for relative in before} == before
+
+
+@pytest.mark.parametrize("was", ["merging", "succeeded"])
+@pytest.mark.parametrize("arrives", ["the same bytes", "other bytes"])
+def test_a_controller_whose_repair_meets_a_late_file_marks_only_a_whole_run_finished(
+        tmp_path, monkeypatch, was, arrives):
+    root, shards, parent_id, merged, whole = _recorded(tmp_path, monkeypatch, was)
+    _lose(merged, WEIGHTS)
+    other = whole[WEIGHTS] + (b"" if arrives == "the same bytes" else b"\n")
+
+    jobs = _controller(tmp_path)
+    with monkeypatch.context() as patched:
+        arrived = _arrives_as_it_is_added(patched, merged, WEIGHTS, other)
+        assert jobs._reconcile_shard_parents() == 1
+    assert arrived
+    parent = jobs.get(parent_id)
+
+    if arrives == "the same bytes":
+        assert parent.status == "succeeded", (parent.status, parent.error)
+        assert parent.result["runDirectory"] == merged
+        assert parent.result["mergeRepaired"]["added"] == ["report.json"]
+        assert _archive(tmp_path, parent) == whole
+        return
+    # Other bytes: that directory is never marked finished, and nothing
+    # read from an archive holds the other writer's weights.
+    assert fanout._read(os.path.join(merged, WEIGHTS)) == other
+    assert not resume.is_complete(merged)
+    if was == "succeeded":
+        assert parent.status == "failed"
+        assert parent.error.startswith("merge_incomplete: ")
+        assert f"'{WEIGHTS}'" in parent.error
+        assert "evidenceBundle" not in parent.result
+    else:
+        # The parts are intact, so the run is merged afresh beside it.
+        assert parent.status == "succeeded", (parent.status, parent.error)
+        assert parent.result["runDirectory"] != merged
+        assert _archive(tmp_path, parent)[WEIGHTS] == whole[WEIGHTS]
