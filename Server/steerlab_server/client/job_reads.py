@@ -61,6 +61,35 @@ def tail_count(raw: str, common: dict) -> int:
     return value
 
 
+def reach(invocation, base_url, *, timeout_flag: str = "--timeout") -> str:
+    """How a command this client prints reaches the runner its own command
+    reached: ``--runner <url>``, then each connection option ``invocation``
+    was given (the token file, the CA bundle, and the request timeout), each
+    word quoted for a shell.
+
+    A printed command is one that can be run. Without these, a command
+    copied from an answer that needed ``--token-file`` was refused at the
+    runner's door, and one that needed ``--ca-bundle`` never got that far.
+    What is carried is WHERE the credential is, as it was typed, and never
+    the credential: this client takes a token by path or from the
+    environment, and a token from the environment is in no command (the
+    command that follows finds it where this one did).
+
+    ``timeout_flag`` is the caller's own spelling of the per-request budget:
+    ``steerlab run`` calls it ``--request-timeout``, because its
+    ``--timeout`` is how long it watches a job. Every runner verb, which is
+    what these commands are, calls it ``--timeout``."""
+    import shlex
+    words = ["--runner", str(base_url)]
+    for printed, given in (("--token-file", "--token-file"),
+                           ("--ca-bundle", "--ca-bundle"),
+                           ("--timeout", timeout_flag)):
+        value = invocation.one(given)
+        if value is not None:
+            words += [printed, str(value)]
+    return " ".join(shlex.quote(word) for word in words)
+
+
 def require(client, flag: str, verb: str, common: dict) -> None:
     """Refuse, with an update repair, when the runner predates the read: its
     route would answer 404, which reads like "no such job"."""
@@ -93,7 +122,8 @@ def status(client, invocation, common: dict) -> CLIResult:
         # Every part finished and the merge waits for the researcher. The
         # review is this client's own command, which changes nothing.
         from ..cli_envelope import next_action
-        review = f"steerlab runner merge {asked} --runner {client.base_url}"
+        review = (f"steerlab runner merge {asked} "
+                  f"{reach(invocation, client.base_url)}")
         print(f"  to see what would be accepted: {review}")
         return CLIResult(
             message=(f"job {asked}: every part finished, and the merge is held "
@@ -124,6 +154,8 @@ def merge(client, invocation, common: dict) -> CLIResult:
                        repair_action="steerlab runner merge <job-id> --runner <url>",
                        payload=dict(common))
     asked = job_id(args[0], "merge", common)
+    # Every command this answer prints reaches the runner as this one did.
+    runner = reach(invocation, client.base_url)
     accepting = invocation.has(sharding.ACCEPT_FLAG)
     reviewed = invocation.one(sharding.REVIEW_FLAG)
     if reviewed is not None:
@@ -139,13 +171,12 @@ def merge(client, invocation, common: dict) -> CLIResult:
         if unusable:
             raise _refusal(
                 code="usage", reason=unusable,
-                repair_action=(f"steerlab runner merge {asked} "
-                               f"--runner {client.base_url}"),
+                repair_action=f"steerlab runner merge {asked} {runner}",
                 payload=dict(common))
     record = client.job(asked)
     result = record.get("result") if isinstance(record, dict) else None
     held = result.get("mergeHeld") if isinstance(result, dict) else None
-    watch = f"steerlab runner status {asked} --runner {client.base_url}"
+    watch = f"steerlab runner status {asked} {runner}"
     if not isinstance(held, dict):
         status = record.get("status") if isinstance(record, dict) else None
         raise _refusal(
@@ -158,7 +189,7 @@ def merge(client, invocation, common: dict) -> CLIResult:
     # accepts that and nothing the merge has come to wait on since.
     named = sharding.review_named(held)
     accept = (f"steerlab runner merge {asked} {sharding.accept_flags(held)} "
-              f"--runner {client.base_url}")
+              f"{runner}")
     if reviewed is not None and reviewed != named:
         raise _refusal(
             code="mergeReviewChanged", state="needsApproval",

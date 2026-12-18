@@ -491,7 +491,7 @@ is authoritative.
 | 3 | `capabilities` | asks the runner whether it can execute **this verb on this executor** — *before* anything is uploaded | `runnerCannotExecute` (65), with `result.runnerOffers` |
 | 4 | `upload` | streams the archive; the digest must agree across the socket | `uploadDigestMismatch` (65) |
 | 5 | `submit` | submits with `--verb` / `--executor` and the submit endpoint's pass-throughs, and a submission key | `submitOutcomeUnknown` (`pending`, 12) |
-| 6 | `wait` | polls `GET /api/jobs/{id}` to a terminal status | `waitDeadlineExceeded` (70) · `remoteJobFailed` (70) |
+| 6 | `wait` | polls `GET /api/jobs/{id}` to a terminal status | `waitDeadlineExceeded` (70) · `remoteJobFailed` (70) · `mergeNeedsAcceptance` (`needsApproval`, 11) |
 | 7 | `evidence` | downloads the job's bundle and verifies its outer digest | `evidenceNotPackaged` (65) · `evidenceDigestMismatch` (65) |
 | 8 | `import` | verify-and-extract into your workspace with the out-of-band pin | `bundleRefused` (65) |
 | 9 | `provenance` | stamps `runs/<runID>/remote-execution.json` | — |
@@ -535,6 +535,32 @@ steerlab bundle import <file.tar.gz> --sha256 <digest>
 partial output still gets its bundle fetched, verified, imported and stamped —
 and the envelope is `remoteJobFailed` (70) carrying the runner's own error
 sentence, because a partial is evidence about a *failure*, never a result.
+
+**A held merge is a question, not a failure.** With `--parallel`, a split run
+whose parts did not all run under one environment finishes every part, keeps
+them, and holds the merge for your acceptance (§5.3). `run` then ends
+`mergeNeedsAcceptance` (`needsApproval`, exit `11`), not `remoteJobFailed`:
+nothing broke, and submitting the study again is not the repair. The answer
+says what differs and which conditions each part ran, and carries
+`result.mergeHeld`, `result.review`, `result.job`, and `result.runner`. Its
+`repairAction` is the accept command for the review it showed
+(`steerlab runner merge <id> --accept-mixed-environment --review <review>
+--runner <url>`), and its `nextAction` is the read-only preview
+(`steerlab runner merge <id> --runner <url>`), with
+`nextAction.missingPermissionFlags` naming `--accept-mixed-environment`.
+`run` never adds that flag and never submits again: an agent should put the
+question to the person it is working for. Stages 7–9 are `skipped` with the
+reason `merge held`; once the merge is accepted and the job has succeeded,
+`result.followUps` brings the evidence home.
+
+**A printed command reaches the runner the way yours did.** The commands
+these answers print (the preview, the acceptance, the watch, and the
+follow-ups above) carry the `--token-file`, the `--ca-bundle`, and the request
+timeout you gave, quoted for a shell, so a copied command runs where nothing
+is exported. They name where the token is and never what it is; a token from
+`$STEERLAB_RUNNER_TOKEN` is in no command. `run`'s own `--timeout` is how long
+it watches a job and is not carried; its `--request-timeout` is printed as the
+runner verbs' `--timeout`.
 
 **Provenance is additive.** `runs/<runID>/remote-execution.json` records the
 runner's URL and `engineVersion`, the bundle sha256, the job id, the submitted
@@ -6392,8 +6418,15 @@ applies the acceptance: a client is answered `mergeAcceptRefused`, and for
 this command the controller's log says the recorded acceptance was not
 applied and the job stays held. `--accept-mixed-environment` alone accepts
 what the record holds when the command runs. `--review` without it, given
-twice, or with something that is not a review's name, is a usage error
-(`64`). A job
+twice, with no value, or with something that is not a review's name, is a
+usage error (`64`). So is more than one job id: the command accepts for
+exactly the one job it names, never the first of several. Every usage error
+is said before the job is read and before anything is recorded, and under
+`--json` it is one envelope wherever `--json` stands on the line. `--json` and
+`--out` are never taken for a flag's value, on this verb or any other engine
+verb: a value flag with either of them where its value belongs is refused
+(`unknownFlag`, `64`, "needs a value"), and is not read as a flag that was
+left out. A job
 that is not waiting for an acceptance is refused (`mergeAcceptRefused`, `65`).
 
 The rest of this group is not on the agent path:

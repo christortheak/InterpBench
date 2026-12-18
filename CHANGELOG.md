@@ -134,6 +134,25 @@ migration that rewrites frozen bytes.
     earlier release that differs from what this release rebuilds is refused
     in the same way, and merging the parts afresh is the repair.
 
+- **A held merge no longer reads as a failed run** (Python client).
+  `steerlab run … --parallel` answered `remoteJobFailed` (exit `70`) when
+  every part of a split run had finished and the merge was held for an
+  acceptance. It now answers `mergeNeedsAcceptance` (`needsApproval`, exit
+  `11`) with what differs, the job, the review, and the runner. The accept
+  command is the repair, and the read-only preview is the next action. It
+  submits nothing again and accepts nothing itself.
+- **The commands a held merge prints can be run as printed** (Python client).
+  The preview, the acceptance, and the watch that `runner status`,
+  `runner merge`, and `run` print now carry the `--token-file`, the
+  `--ca-bundle`, and the request timeout their own command was given, quoted
+  for a shell. They name where the token is and never what it is.
+- **`steerlab-server jobs merge` reads its whole command before it writes.**
+  Given two job ids it recorded an acceptance for the first; more than one is
+  now a usage error (`64`) and nothing is recorded. On every engine verb, a
+  value flag with `--json` or `--out` where its value belongs is a usage error
+  (`64`) with an envelope. Before, `--review --json` switched the envelope
+  off.
+
 ## [0.9.26] — 2026-12-10
 
 - **`optvec-interpret` can sample several generations per prompt**

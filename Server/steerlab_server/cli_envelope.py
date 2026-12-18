@@ -891,9 +891,10 @@ class Invocation:
 def parse(family: str, args: list) -> Invocation:
     """Parse one invocation's arguments (everything AFTER the family name).
 
-    Raises :class:`UsageError` for an undeclared flag and nothing else — a
-    missing positional or a bad flag VALUE stays the verb's own refusal, so its
-    long-standing ``usage:`` prose is untouched.
+    Raises :class:`UsageError` for an undeclared flag, and for a value flag
+    with ``--json`` or ``--out`` standing where its value belongs. Nothing
+    else: a missing positional or a bad flag VALUE stays the verb's own
+    refusal, so its long-standing ``usage:`` prose is untouched.
     """
     verb = args[0] if args and not args[0].startswith("--") else None
     spec = spec_for(family, verb)
@@ -966,6 +967,16 @@ def parse(family: str, args: list) -> Invocation:
 
         if token in spec.value_flags:
             kept.append(token)
+            # `--json` and `--out` are never a flag's value. Taken as one,
+            # `--review --json` switched machine output off for the very
+            # refusal a machine caller needed to read. It is refused here
+            # and not handed on with the flag bare: most verbs take a
+            # default for a flag that is absent, so `--shard --json` would
+            # have run the whole study unsharded. Same wording as the Python
+            # client's parser, which has always refused it.
+            if nxt in (JSON_FLAG, OUT_FLAG):
+                raise UsageError(f"{token} (needs a value)", spec.label,
+                                 spec.declared_flags)
             # A value flag with nothing after it stays the verb's own problem
             # (it already answers with `usage:`), so the token is kept and the
             # loop ends naturally.

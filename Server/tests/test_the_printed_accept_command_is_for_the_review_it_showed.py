@@ -298,8 +298,9 @@ def test_the_engine_refuses_a_review_it_cannot_use(
                                    (ACCEPT, "--review", "--json")])
 def test_the_engines_refusal_is_said_without_json_too(
         tmp_path, monkeypatch, capsys, flags):
-    """``--review --json`` included: the flag takes ``--json`` as its value,
-    which is no review, so no envelope is printed and stderr says why."""
+    """``--review --json`` included: stderr says why there as well, beside
+    the envelope ``--json`` asks for (``--json`` is never the review; see
+    ``test_the_engines_merge_command_checks_its_words_before_it_writes``)."""
     from steerlab_server import cli
     jobs, parent = held._held_parent(tmp_path, monkeypatch)
     monkeypatch.setenv("STEERLAB_JOBS_DB", str(tmp_path / "jobs.sqlite"))
