@@ -66,9 +66,13 @@ migration that rewrites frozen bytes.
     it fills it, and the job's id and name before it asks the scheduler. A
     controller that comes back finishes that attempt: it links a stored
     record, adopts a job the scheduler knows by that name, and submits again
-    only when the scheduler says it has no such job. A submission the
-    scheduler never answered no longer fails the run. The continuation that
-    follows a judging step goes the same way.
+    only when the scheduler says it has no such job, and believes that
+    answer only ten minutes after the job was handed over, since a job the
+    scheduler takes late appears late. A submission the scheduler never
+    answered no longer fails the run. A cancel asked for while it is not
+    known whether the job was taken is carried out once that is settled: a
+    job that is found is stopped, and none is submitted. The continuation
+    that follows a judging step goes the same way.
   - **A late acceptance does not move a finished job back.** Two
     acceptances of one held merge could both read the waiting job. The
     first went through and the run was merged; the second then wrote back

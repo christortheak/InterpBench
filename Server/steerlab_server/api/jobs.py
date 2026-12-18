@@ -1668,6 +1668,23 @@ class JobManager:
             for worker in (rr.get("judgeFanout") or {}).get("workers") or []:
                 if isinstance(worker, dict) and worker.get("jobId"):
                     targets.append(str(worker["jobId"]))
+            attempt = (job.result or {}).get("continuationAttempt")
+            if (isinstance(attempt, dict) and not rr.get("continuationJob")
+                    and job.status not in TERMINAL):
+                # The pipeline's remaining stages may be in the scheduler
+                # under a job this record does not link yet: "nothing is
+                # running" cannot be said, and there is no id to stop. The
+                # request is recorded, and the pass that settles the attempt
+                # stops what it finds and submits nothing
+                # (``_resume_continuation_attempt``).
+                job._cancel.set()
+                self.store.mark_cancel_requested(job.id)
+                job.log("cancel requested while it is not yet known whether "
+                        "the pipeline's remaining stages were submitted — "
+                        "SteerLab asks the scheduler for that job first, "
+                        "stops it if it is there, and submits nothing more; "
+                        "the run is marked cancelled once that is settled")
+                return False
             if self._fanout_has_finished(job, targets):
                 # Nothing is running: every shard has already succeeded and no
                 # continuation or judge worker is in flight. What remains is
@@ -4055,6 +4072,15 @@ class JobManager:
                       "continuationOf": "shardedRun",
                       "recordsDirectory": records_dir})
 
+    #: How long after a continuation was last handed to the scheduler its
+    #: absence there is not yet believed. An sbatch that was abandoned, or
+    #: whose controller stopped under it, can still be taken afterwards, and
+    #: a scheduler too slow to answer it is too slow to list it: accounting
+    #: then answers "no such job" about one that is on its way. The same
+    #: length as a resubmission claim's (``RESUBMIT_CLAIM_STALE_SECONDS``):
+    #: no live sbatch call outlasts it.
+    CONTINUATION_SETTLE_SECONDS = DurableJobStore.RESUBMIT_CLAIM_STALE_SECONDS
+
     def _hand_over_continuation(self, parent: "Job", attempt: dict,
                                 bundle) -> "Job":
         """sbatch the attempt under its name, then store and link its
@@ -4147,7 +4173,16 @@ class JobManager:
         adopted, under the attempt's id, which the job's own script already
         writes its record under. A job it does not know was never taken, and
         is submitted, once. While the scheduler cannot say, nothing is
-        submitted and the parent waits (at most once, before liveness)."""
+        submitted and the parent waits (at most once, before liveness).
+
+        "It does not know" is believed only ``CONTINUATION_SETTLE_SECONDS``
+        after the last hand-over: until then a job the scheduler took late
+        may still appear, and the parent waits for it.
+
+        A cancel asked for meanwhile (``cancel`` records it and stops
+        nothing, having no id to stop) is carried out here: a job that is
+        found is linked and cancelled with the run, and when there is none
+        the run is marked cancelled and nothing is submitted."""
         child_id = str(attempt.get("childId") or "")
         name = attempt.get("submissionName")
         if not child_id or not name:
@@ -4166,6 +4201,7 @@ class JobManager:
             parent.log(parent.error)
             self.store.update(parent)
             return True
+        stopping = parent.cancelled
         stored = self.get(child_id)
         if stored is not None:
             self._link_continuation(parent, stored)
@@ -4173,6 +4209,8 @@ class JobManager:
                        f"{stored.executor_job_id}) was submitted before the "
                        "controller stopped; its record is linked here, and "
                        "nothing was submitted again")
+            if stopping:
+                self.cancel(parent.id)
             return True
         known, found, why = self._search_submission_name(
             str(name), self._first_time(attempt.get("at"), parent.created_at))
@@ -4191,9 +4229,47 @@ class JobManager:
             parent.log(f"pipeline continuation {continuation.id} found "
                        f"already submitted, by its submission name, as Slurm "
                        f"job {found}; nothing was submitted again")
+            if stopping:
+                # The cancel that was asked for while this was unsettled:
+                # the job is linked now, and is stopped with the run.
+                self.cancel(parent.id)
             return True
-        # The scheduler answered, and has no such job: it was never taken.
+        # The scheduler answered, and has no such job. That is believed only
+        # once the last hand-over is old enough to have shown up.
+        handed = self._first_time(attempt.get("lastSubmitAt"), attempt.get("at"))
+        settled_in = (0.0 if handed is None else
+                      self.CONTINUATION_SETTLE_SECONDS - (time.time() - handed))
+        if settled_in > 0:
+            self._continuation_note(
+                parent, "settling",
+                "waiting: the scheduler has no job named "
+                f"{name} yet, but the pipeline's remaining stages were handed "
+                "to it too recently for that to be final (a submission it "
+                "takes late appears late). SteerLab asks again, and "
+                + ("marks the run cancelled" if stopping else "submits")
+                + " only if the scheduler still has no such job "
+                f"{int(self.CONTINUATION_SETTLE_SECONDS // 60)} minutes after "
+                "the hand-over")
+            return False
+        if stopping:
+            # Never taken, and a cancel is asked for: nothing is submitted.
+            parent.result = {key: value for key, value
+                             in (parent.result or {}).items()
+                             if key != "continuationAttempt"}
+            parent.status = "cancelled"
+            parent.finished_at = time.time()
+            parent.log("cancelled: the scheduler has no job for the "
+                       "pipeline's remaining stages, and none is submitted. "
+                       "The merged run and the shard partials are kept")
+            self.store.update(parent)
+            self._continuation_notes.pop(parent.id, None)
+            return True
         merge_cfg = (parent.requested_resources or {}).get("shardMerge") or {}
+        # When this hand-over is made goes on the record first: if it too
+        # goes unanswered, the wait above is counted from it.
+        attempt = {**attempt, "lastSubmitAt": time.time()}
+        parent.result = {**(parent.result or {}), "continuationAttempt": attempt}
+        self.store.update(parent)
         try:
             bundle = self._prepare_continuation_bundle(parent, attempt, merge_cfg)
             continuation = self._hand_over_continuation(parent, attempt, bundle)

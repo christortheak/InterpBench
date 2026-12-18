@@ -2610,7 +2610,13 @@ def seed_pipeline_directory(name: str, root: str, merged_run_dir: str,
     # remaining stages, so the env fallback would stamp the controller's
     # own allocation id. A reserved directory with no ledger is not yet a
     # pipeline anyone reads: a stamp a stopped controller left in it is
-    # written again whole.
+    # written again whole. ``config.json`` is never rewritten where it
+    # exists, so one left there (possibly cut short) is removed first.
+    if into is not None:
+        try:
+            os.unlink(os.path.join(pipeline_dir, "config.json"))
+        except FileNotFoundError:
+            pass
     run_artifacts.write_config_snapshot(manifest, pipeline_dir, "pipeline",
                                  job_id=job_id)
     ledger = {

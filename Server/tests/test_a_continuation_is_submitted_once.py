@@ -16,6 +16,12 @@ is stored, asks the scheduler for the submission by name when none is, and
 submits again only when the scheduler says it has no such job. While the
 scheduler cannot say, nothing is submitted.
 
+"No such job" is believed only some minutes after the job was handed over:
+a scheduler too slow to answer a submission is too slow to list it, and a
+job it takes late appears late. A cancel asked for while this is unsettled
+is carried out when it settles: a job that is found is stopped, and none is
+submitted.
+
 The same holds for the continuation that follows a judging step.
 """
 import json
@@ -42,7 +48,9 @@ class _Scheduler:
     ``stop`` ends the controller around the next submission (``"before"`` the
     scheduler has it, or ``"after"``); ``silent`` makes the next submission
     one whose answer never arrives, taken (``"taken"``) or not (``"lost"``);
-    ``cannot_say`` makes every search by name fail."""
+    ``cannot_say`` makes every search by name fail; ``not_listed_yet``
+    makes every search answer that there is no such job, whatever was
+    taken."""
 
     def __init__(self):
         self._real = executors.SlurmExecutor()
@@ -50,7 +58,13 @@ class _Scheduler:
         self.stop = None
         self.silent = None
         self.cannot_say = False
+        self.not_listed_yet = False
         self.searches: list[str] = []
+        self.stopped: list[str] = []
+
+    def cancel(self, slurm_job_id):
+        self.stopped.append(str(slurm_job_id))
+        return True
 
     def create_bundle(self, *args, **kwargs):
         return self._real.create_bundle(*args, **kwargs)
@@ -79,10 +93,28 @@ class _Scheduler:
         if self.cannot_say:
             raise RuntimeError("sacct did not answer")
         assert since is not None, "a search by name needs a time to search from"
+        if self.not_listed_yet:
+            return None
         for index, (accepted_name, _script) in enumerate(self.accepted):
             if accepted_name is not None and accepted_name == name:
                 return self._id(index)
         return None
+
+
+@pytest.fixture(autouse=True)
+def settled(monkeypatch):
+    """The time in which a job handed to the scheduler may still appear has
+    passed, except in the tests that are about that time: ``wait`` puts it
+    back."""
+    from steerlab_server.api.jobs import JobManager
+    minutes = JobManager.CONTINUATION_SETTLE_SECONDS
+    assert minutes >= 600
+    monkeypatch.setattr(JobManager, "CONTINUATION_SETTLE_SECONDS", 0.0)
+
+    def wait(still=True):
+        monkeypatch.setattr(JobManager, "CONTINUATION_SETTLE_SECONDS",
+                            minutes if still else 0.0)
+    return wait
 
 
 def _controller(tmp_path, scheduler):
@@ -295,6 +327,175 @@ def test_a_submission_the_scheduler_refuses_fails_the_run_as_it_did(
     again = _controller(tmp_path, scheduler)
     assert again._reconcile_shard_parents() == 0
     assert again.get(parent_id).status == "failed"
+
+
+# --- a job the scheduler takes late ---------------------------------------------------
+
+
+@pytest.mark.parametrize("how", ["the scheduler did not answer",
+                                 "the controller stopped under it"])
+def test_a_job_the_scheduler_does_not_list_yet_is_not_submitted_beside(
+        tmp_path, monkeypatch, fake_slurm, settled, how):
+    """The scheduler took the job and does not list it yet. Its accounting
+    answers "no such job", and that used to be enough to submit another."""
+    settled(still=True)
+    scheduler = _Scheduler()
+    jobs, parent_id, records = _split_pipeline(tmp_path, monkeypatch, scheduler)
+    scheduler.not_listed_yet = True
+    if how == "the scheduler did not answer":
+        scheduler.silent = "taken"
+        jobs._reconcile_shard_parents()
+    else:
+        scheduler.stop = "after"
+        with pytest.raises(_Stopped):
+            jobs._reconcile_shard_parents()
+    assert len(scheduler.accepted) == 1
+
+    for _ in range(2):
+        jobs = _controller(tmp_path, scheduler)
+        jobs._reconcile_shard_parents()
+        jobs._reconcile_shard_parents()
+    assert len(scheduler.accepted) == 1
+    waiting = jobs.get(parent_id)
+    assert waiting.status == "merging"
+    assert _continuations(jobs) == []
+    said = [line for line in waiting.all_logs() if "too recently" in line]
+    assert said and "submits only if" in said[-1]
+
+    # It appears, and is the one.
+    scheduler.not_listed_yet = False
+    jobs, continuation = _one_chain(tmp_path, scheduler, parent_id, records)
+    assert "found already submitted" in "\n".join(jobs.get(parent_id).all_logs())
+    _finishes(jobs, parent_id, continuation)
+
+
+def test_a_job_the_scheduler_never_took_is_submitted_once_the_time_has_passed(
+        tmp_path, monkeypatch, fake_slurm, settled):
+    settled(still=True)
+    scheduler = _Scheduler()
+    jobs, parent_id, records = _split_pipeline(tmp_path, monkeypatch, scheduler)
+    scheduler.silent = "lost"
+    jobs._reconcile_shard_parents()
+    for _ in range(3):
+        jobs._reconcile_shard_parents()
+    assert scheduler.accepted == []
+    assert jobs.get(parent_id).status == "merging"
+
+    settled(still=False)
+    # The second hand-over is unanswered too, and taken: the wait is counted
+    # again from it, and nothing is submitted a third time.
+    scheduler.silent = "taken"
+    scheduler.not_listed_yet = True
+    jobs._reconcile_shard_parents()
+    assert len(scheduler.accepted) == 1
+    settled(still=True)
+    for _ in range(3):
+        jobs._reconcile_shard_parents()
+    assert len(scheduler.accepted) == 1
+
+    scheduler.not_listed_yet = False
+    jobs, continuation = _one_chain(tmp_path, scheduler, parent_id, records)
+    _finishes(jobs, parent_id, continuation)
+
+
+# --- a cancel while it is not known whether the job was taken -------------------------
+
+
+def _unsettled(tmp_path, monkeypatch, settled, *, taken):
+    settled(still=True)
+    scheduler = _Scheduler()
+    jobs, parent_id, _records = _split_pipeline(tmp_path, monkeypatch, scheduler)
+    scheduler.silent = "taken" if taken else "lost"
+    scheduler.not_listed_yet = True
+    jobs._reconcile_shard_parents()
+    assert jobs.get(parent_id).status == "merging"
+    return scheduler, jobs, parent_id
+
+
+def test_a_cancel_while_the_job_may_be_running_does_not_say_nothing_is(
+        tmp_path, monkeypatch, fake_slurm, settled):
+    """The cancel used to answer that nothing was running, with the job
+    perhaps in the scheduler. It is not achieved yet, and says why."""
+    scheduler, jobs, parent_id = _unsettled(tmp_path, monkeypatch, settled,
+                                            taken=True)
+
+    assert jobs.cancel(parent_id) is False
+    parent = jobs.get(parent_id)
+    assert parent.status == "merging"
+    logs = "\n".join(parent.all_logs())
+    assert "nothing is running" not in logs
+    assert "asks the scheduler for that job first" in logs
+    assert scheduler.stopped == []
+
+    # The job appears, to a controller that has started again: it is linked
+    # and stopped with the run, and nothing else is submitted.
+    scheduler.not_listed_yet = False
+    jobs = _controller(tmp_path, scheduler)
+    jobs._reconcile_shard_parents()
+    jobs._reconcile_shard_parents()
+    parent = jobs.get(parent_id)
+    [continuation] = _continuations(jobs)
+    assert scheduler.stopped == [continuation.executor_job_id] == [_Scheduler._id(0)]
+    assert parent.status == "cancelled"
+    assert parent.requested_resources["continuationJob"] == continuation.id
+    assert "continuationAttempt" not in parent.result
+    assert len(scheduler.accepted) == 1
+
+
+def test_a_cancel_when_the_job_was_never_taken_submits_nothing(
+        tmp_path, monkeypatch, fake_slurm, settled):
+    scheduler, jobs, parent_id = _unsettled(tmp_path, monkeypatch, settled,
+                                            taken=False)
+    assert jobs.cancel(parent_id) is False
+
+    # Not before the time has passed: the job could still appear.
+    jobs = _controller(tmp_path, scheduler)
+    jobs._reconcile_shard_parents()
+    waiting = jobs.get(parent_id)
+    assert waiting.status == "merging"
+    assert "marks the run cancelled only if" in "\n".join(waiting.all_logs())
+
+    settled(still=False)
+    jobs._reconcile_shard_parents()
+    parent = jobs.get(parent_id)
+    assert parent.status == "cancelled"
+    assert "continuationAttempt" not in parent.result
+    assert scheduler.accepted == [] and scheduler.stopped == []
+    assert _continuations(jobs) == []
+    merged = parent.result["mergedRunDirectory"]
+    assert resume.is_complete(merged)
+    again = _controller(tmp_path, scheduler)
+    assert again._reconcile_shard_parents() == 0
+    assert again.get(parent_id).status == "cancelled"
+    assert scheduler.accepted == []
+
+
+def test_a_pipeline_directory_left_with_a_cut_stamp_is_stamped_whole(
+        tmp_path, monkeypatch, fake_slurm):
+    """The controller stopped while it wrote the pipeline directory's stamp.
+    The directory is recorded and is used again, and its stamp is written
+    again: a stamp is never rewritten where one is, so the cut one is
+    removed first."""
+    from steerlab_server.experiment import pipeline_ledger
+    scheduler = _Scheduler()
+    jobs, parent_id, records = _split_pipeline(tmp_path, monkeypatch, scheduler)
+
+    def stopped(*args, **kwargs):
+        raise _Stopped()
+    with monkeypatch.context() as patched:
+        patched.setattr(pipeline_ledger, "write_pipeline_ledger", stopped)
+        with pytest.raises(_Stopped):
+            jobs._reconcile_shard_parents()
+    pipeline_dir = _controller(tmp_path, scheduler).get(
+        parent_id).result["pipelineDirectory"]
+    with open(os.path.join(pipeline_dir, "config.json"), "w") as handle:
+        handle.write('{"runType": "pipe')
+
+    jobs, continuation = _one_chain(tmp_path, scheduler, parent_id, records)
+    with open(os.path.join(pipeline_dir, "config.json"), encoding="utf-8") as handle:
+        stamp = json.load(handle)
+    assert stamp["runType"] == "pipeline" and stamp["jobId"] == parent_id
+    _finishes(jobs, parent_id, continuation)
 
 
 # --- the continuation after a judging step --------------------------------------------
