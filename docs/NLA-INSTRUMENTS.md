@@ -167,7 +167,7 @@ science publish nla-describe --answers answers.json --destination requests/<name
 | `randomDirections` | `3` | Random directions per vector, drawn by the stamped `gaussian-isotropic-v1` rule. |
 | `sampledDescriptions` | `4` | Sampled descriptions per direction, beside one greedy description. At least 1. |
 | `temperature` | `0.7` | For the sampled descriptions. No nucleus or top-k cut is applied. |
-| `maxNewTokens` | `256` | A description that reaches this is kept and marked truncated. |
+| `maxNewTokens` | `384` | A description that reaches this is kept and marked truncated. With a cap of 256, four of the 25 descriptions in the first live run were cut off before their closing mark. |
 | `seed` | `0` | Every sampling seed and random direction derives from this, the instrument, and the model revision. |
 | `dtype`, `device` | `bfloat16`, engine's choice | As for other model operations. |
 
@@ -195,5 +195,8 @@ interrupted run publishes nothing and is run again.
 - The reconstructor and its consistency score.
 - Instruments published as whole fine-tuned models, or under the
   embedding-replacement convention.
-- A live run on a public checkpoint that reproduces its reported score. Until
-  that is recorded, the operation is tested only on a tiny random model.
+- A check against a public checkpoint's reported score, which needs the
+  reconstructor. One live run on a public checkpoint for a 27B model wrote,
+  for a direction on its own, the same greedy description as that
+  checkpoint's own code, character for character. That is one direction on
+  one instrument; the automated tests use a tiny random model.

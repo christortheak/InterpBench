@@ -625,7 +625,7 @@ def test_interview_draft_and_publish(ready):
     draft = method_authoring.draft(describing.OPERATION, answers, root)
     config = draft['request']['parameters']['config']
     assert config['randomDirections'] == 3 and config['sampledDescriptions'] == 4 and config['negation'] is True
-    assert config['temperature'] == 0.7 and config['maxNewTokens'] == 256 and config['seed'] == 0
+    assert config['temperature'] == 0.7 and config['maxNewTokens'] == 384 and config['seed'] == 0
     assert draft['operationReview']['counts']['generations'] == 25
     published = method_authoring.publish(describing.OPERATION, answers, root, 'requests/describe-1',
                                          draft['planSHA256'])

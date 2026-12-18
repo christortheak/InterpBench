@@ -115,7 +115,9 @@ class DescribeConfig:
     randomDirections: int = 3
     sampledDescriptions: int = 4
     temperature: float = 0.7
-    maxNewTokens: int = 256
+    #: The first live run's descriptions ran 177 to 256 tokens (median 217)
+    #: and four of 25 stopped at a 256-token cap without their closing mark.
+    maxNewTokens: int = 384
     seed: int = 0
     dtype: str = 'bfloat16'
     device: str | None = None
@@ -153,7 +155,7 @@ class DescribeConfig:
         # At least one sampled description: a single description is never
         # the whole reading of a direction.
         _count(value.get('sampledDescriptions', 4), 'sampledDescriptions', minimum=1, maximum=MAX_SAMPLED)
-        _count(value.get('maxNewTokens', 256), 'maxNewTokens', minimum=1, maximum=MAX_NEW_TOKENS)
+        _count(value.get('maxNewTokens', 384), 'maxNewTokens', minimum=1, maximum=MAX_NEW_TOKENS)
         _count(value.get('seed', 0), 'seed', minimum=0, maximum=2**31 - 1)
         temperature = value.get('temperature', 0.7)
         if (isinstance(temperature, bool) or not isinstance(temperature, (int, float))

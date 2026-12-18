@@ -1,7 +1,8 @@
 # Importing a natural language autoencoder (draft design, revision 2)
 
 Status: design draft, 2026-12-18. **Landing 1 is built** (the engine core and
-direct-mode `nla-describe`, tested on a tiny random model); the rest is not.
+direct-mode `nla-describe`, tested on a tiny random model and run once on a
+public checkpoint); the rest is not.
 "Landing 1 as built" below says what it settled and where it departs from this
 draft. [NLA-INSTRUMENTS.md](NLA-INSTRUMENTS.md) is the guide to what exists.
 Base: `7934bf50` (0.9.26). Revision 2 follows three checks made the same day:
@@ -204,8 +205,9 @@ One owner module under `experiment/`, and one new intervention module under
   at load.
 - **One sequence at a time.** The engine generates one unpadded sequence per
   call, so the first version does too. The pilot's speed (about one
-  description per 1.3 seconds) was at batch 32 and does not apply. The rate at
-  batch one is unmeasured.
+  description per 1.3 seconds) was at batch 32 and does not apply. The first
+  live run measured about 32 seconds per description at batch one (see
+  "Landing 1 as built").
 - **Memory.** An estimate function for the base model plus adapters feeds the
   existing memory check. The pilot measured about 57 GB loaded for a 27B model
   in bfloat16.
@@ -363,8 +365,29 @@ and training.
   complete in `--json`.
 - **Seeds and random directions are bound to the whole description,**
   including its free-form notes, so editing a note draws new samples.
-- **Not done:** the live GPU run on the public checkpoint. The generation
-  rate at one sequence at a time is still unmeasured.
+- **One live GPU run on the public checkpoint,** on one 80 GB GPU, through
+  the engine's own plan and job code:
+  - The greedy description of the second pilot's direction is the same text,
+    character for character, as the one the checkpoint's own code wrote
+    there. The negation's greedy description keeps the pilot's theme and
+    departs from its text at one word; the pilot generated in batches of 32,
+    which is the likely cause and is not proven.
+  - Each of three random directions drew its own consistent topic across all
+    five of its descriptions, and one of the three read as legal writing.
+    Agreement among a direction's samples is therefore not evidence that the
+    direction means something. Only the contrast with the controls is.
+  - About 32 seconds per description of about 200 tokens, one at a time, so
+    about 13 minutes per direction at the defaults, after about 3.5 minutes
+    to stage and load a 27B model. Hashing two 1.7 GiB files took 13 seconds.
+    One run is not a basis for a walltime estimate, so the review still
+    states none.
+  - Four of the 25 descriptions reached the 256-token cap before their
+    closing mark. The default is now 384.
+  - The plan could not size the base model's weights, so memory was not
+    compared with the GPU. The shared geometry reader does not accept a
+    checkpoint index whose total size is written as a decimal, and it looks
+    for the stored precision under one key only. Lens plans for the same
+    model share the gap. Not changed here.
 
 ## Decisions so far
 

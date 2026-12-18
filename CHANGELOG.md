@@ -21,6 +21,7 @@ migration that rewrites frozen bytes.
     `publish` like the others. Each direction gets one greedy description
     and four sampled ones by default, and so do its negation and three
     random directions, so a theme can be told from the verbalizer's habits.
+    A description may run to 384 tokens by default.
   - The instrument is a JSON description in the workspace with closed key
     sets. Its tensor files stay on the engine that runs the job, under their
     SHA-256 in a subfolder of the lens library, and are placed by hand in

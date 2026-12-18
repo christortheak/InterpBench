@@ -1869,7 +1869,7 @@
           "kind": "integer",
           "required": false,
           "help": "A description that reaches this length is kept and marked truncated.",
-          "default": "256"
+          "default": "384"
         },
         {
           "id": "seed",
