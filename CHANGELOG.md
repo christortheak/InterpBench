@@ -94,6 +94,46 @@ migration that rewrites frozen bytes.
       and now says when the record of its import (the receipt, or a kept
       source file) is missing or changed. Nothing is rewritten.
 
+- **Split runs on a cluster hold together when the controller stops or an
+  acceptance arrives late** (Python engine; three defects from an external
+  review on 2026-12-18).
+  - **A split pipeline's continuation is submitted once.** After the parts
+    of a split run are merged, one job carries out the pipeline's remaining
+    stages. A controller that stopped around that submission came back,
+    made a second pipeline directory, and submitted a second job over the
+    same evidence. The controller now records the pipeline directory before
+    it fills it, and the job's id and name before it asks the scheduler. A
+    controller that comes back finishes that attempt: it links a stored
+    record, adopts a job the scheduler knows by that name, and submits again
+    only when the scheduler says it has no such job, and believes that
+    answer only ten minutes after the job was handed over, since a job the
+    scheduler takes late appears late. A submission the scheduler never
+    answered no longer fails the run. A cancel asked for while it is not
+    known whether the job was taken is carried out once that is settled: a
+    job that is found is stopped, and none is submitted. The continuation
+    that follows a judging step goes the same way.
+  - **A late acceptance does not move a finished job back.** Two
+    acceptances of one held merge could both read the waiting job. The
+    first went through and the run was merged; the second then wrote back
+    what it had read, so a succeeded run returned to merging, and a
+    pipeline lost the link to its continuation and submitted another. An
+    acceptance now changes the stored job only while it still waits on the
+    review that was shown, and a late one is refused with the words a late
+    one always got. An acceptance that carries an old review is refused as
+    before.
+  - **A repaired merge holds everything a merge writes.** A merged run that
+    lost its report is finished from its parts. The repair rebuilt only the
+    tables and the report, so a run that had also lost its vector weights,
+    its record of the hardware the parts ran on, its memory figures, or a
+    panel transcript was marked succeeded and packaged without them, and
+    altered weights were left under a new report. A merge and a repair now
+    write from one list. The repair holds every file the run already has to
+    what the parts rebuild, refuses before adding anything when one
+    differs, never replaces a file, adds what is missing with the report
+    last, and leaves the parts as they are. A merged directory made by an
+    earlier release that differs from what this release rebuilds is refused
+    in the same way, and merging the parts afresh is the repair.
+
 ## [0.9.26] — 2026-12-10
 
 - **`optvec-interpret` can sample several generations per prompt**
