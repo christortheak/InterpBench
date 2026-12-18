@@ -190,9 +190,19 @@ A description you wrote by hand and did not import still works: name its
 workspace-relative path in a request. The report says whether the
 description was imported, and gives the instrument's name either way.
 
-In the app, the import dialog covers lenses and SAE decoders only; import an
-instrument with either command line. The app treats the folder as one of
-the workspace's libraries, not as a run.
+**In the app:** open Research methods and guides, choose "Describe a
+direction in words", and click "Import an instrument's description…". The
+dialog reviews and imports the description in the workspace on this Mac,
+through the same owner as the command line, and shows the same plan: the
+instrument's name, the model, the read and injection sites, each adapter's
+numbers, and every tensor file with the place it goes on an engine. Nothing
+is uploaded, and no workbench connection is needed; the dialog uses the
+Python client on the Mac, which Workspace → Research Setup installs. This
+differs from the
+lens dialog, which uploads a tensor file to the connected workbench: a
+request is authored in this workspace and names the description by a
+workspace path, so the description is imported here. The app treats the
+folder as one of the workspace's libraries, not as a run.
 
 ## Where the tensor files live
 
@@ -263,8 +273,6 @@ interrupted run publishes nothing and is run again.
 - Verbs that place the files on an engine by fetch or by adoption, and an
   instrument named by its ID in a request (a request names the description
   file).
-- The app's import dialog for an instrument. It imports lenses and SAE
-  decoders; both command lines import an instrument.
 - Naming an agent instead of its vector, and propagated mode for an agent
   that steers at another layer.
 - A prompt given as a template to render, and review lines in the Mac app

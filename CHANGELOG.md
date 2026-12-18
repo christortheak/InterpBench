@@ -27,8 +27,10 @@ migration that rewrites frozen bytes.
     machine, and importing it again finds it. An adapter can name the
     adapter library's own `adapter_config.json` in place of hand-copied
     numbers. An adapter whose configuration names an initialization that
-    rewrites the base weights (PiSSA, OLoRA, and the like) is refused. The
-    app's import dialog does not offer this kind yet.
+    rewrites the base weights (PiSSA, OLoRA, and the like) is refused. In
+    the app, the method's page in Research methods and guides has
+    "Import an instrument's description…", which reviews and imports in the
+    workspace on the Mac without an upload.
   - The workbench's import plan route now answers a refused description with
     that refusal's own repair, for every kind, as both command lines already
     did. It had answered with one general repair.

@@ -35,6 +35,7 @@ struct ScienceGuidesView: View {
     @State private var authoringTarget: AuthoringTarget?
     @State private var workflows: [ScienceCatalog.Workflow] = []
     @State private var saeRoot: URL?
+    @State private var instrumentRoot: URL?
     @State private var custodyRoot: URL?
     @State private var didLoad = false
 
@@ -113,6 +114,12 @@ struct ScienceGuidesView: View {
                             if guide.method.id == "sae" {
                                 Button("Inspect or pin SAE roster…") { saeRoot = ExperimentStore.workspaceRoot }
                             }
+                            if guide.method.id == "nla" {
+                                Button("Import an instrument's description…") {
+                                    instrumentRoot = ExperimentStore.workspaceRoot
+                                }
+                                .help("review and import a description into this workspace — no tensor file is read")
+                            }
                             if guide.method.id == "multi-agent" {
                                 // The section is called Templates; "study
                                 // designs" was a name it never had in the
@@ -129,6 +136,9 @@ struct ScienceGuidesView: View {
                 }.frame(minWidth: 470)
             }
         }.padding().frame(minWidth: 780, minHeight: 580)
+        .sheet(isPresented: Binding(get: { instrumentRoot != nil }, set: { if !$0 { instrumentRoot = nil } })) {
+            if let root = instrumentRoot { InstrumentImportSheet(root: root) }
+        }
         .sheet(isPresented: Binding(get: { saeRoot != nil }, set: { if !$0 { saeRoot = nil } })) {
             if let root = saeRoot { SAERosterSheet(root: root) }
         }

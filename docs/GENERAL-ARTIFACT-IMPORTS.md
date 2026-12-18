@@ -27,7 +27,8 @@ the same two verbs and the same workbench routes, with one difference: it is
 imported as a description only. No tensor file is read, staged, or moved,
 and the result is a record under `runs/nla-instruments/`. Its description
 has its own fields and rules; see [NLA-INSTRUMENTS.md](NLA-INSTRUMENTS.md).
-The app's dialog does not offer this kind yet. The rest of this page is
+The app imports one from the method's page in Research methods and guides,
+in the workspace on the Mac and without an upload. The rest of this page is
 about lenses and SAE decoders.
 
 ## Formats and metadata

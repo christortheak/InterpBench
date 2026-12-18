@@ -3,7 +3,7 @@
 Status: design draft, 2026-12-18. **Landings 1 and 2 are built** (the engine
 core and direct-mode `nla-describe`, tested on a tiny random model and run
 once on a public checkpoint; and the record-only import on both command
-lines); the rest is not.
+lines and in the app); the rest is not.
 "Landing 1 as built" and "Landing 2 as built" below say what they settled and
 where they depart from this draft. [NLA-INSTRUMENTS.md](NLA-INSTRUMENTS.md) is the guide to what exists.
 Base: `7934bf50` (0.9.26). Revision 2 follows three checks made the same day:
@@ -433,9 +433,16 @@ and training.
 - **The file-placement advice is in the plan and the answer:** each declared
   tensor file with its library path. Placement is still by hand.
 - **The app:** `runs/nla-instruments` is one of the workspace's library
-  folders. The import dialog is not extended; it is written for exactly two
-  kinds and selects a tensor file, which an instrument does not have here.
-  This is the part of landing 2 that is not done.
+  folders, and the method's page in Research methods and guides has an
+  import dialog. It is its own sheet, not a third kind in the lens dialog.
+  The lens dialog uploads a tensor file to the connected workbench and
+  publishes there. An instrument's description is named by a workspace path
+  in a request that is authored in the workspace on the Mac, so the app
+  imports it there, through the local owner the Mac command line uses, with
+  no upload and no workbench; it needs the Python client that Research
+  Setup installs. A lens or SAE description chosen there is turned away
+  before anything is read. The workbench's routes still accept the kind for
+  a client that stages files.
 - **Run on the real checkpoint's own files** (its description and its two
   published adapter configurations): the import gives the same effective
   description the live run of landing 1 used.
