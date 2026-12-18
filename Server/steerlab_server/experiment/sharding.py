@@ -1059,7 +1059,7 @@ def merge_shard_runs(name: str, shard_dirs: list[str], *, root: str,
 
 def complete_merged_run(name: str, merged_dir: str, shard_dirs: list[str], *,
                         root: str, shard_job_ids: list[str] | None = None,
-                        log=None) -> list[str]:
+                        log=None, even_if_complete: bool = False) -> list[str]:
     """Finish a merged run directory that an interrupted merge left without
     ``report.json``, the completion marker, or that lost it afterwards.
 
@@ -1113,12 +1113,18 @@ def complete_merged_run(name: str, merged_dir: str, shard_dirs: list[str], *,
     (:func:`_hold_experiment_to_shards`); one that is missing is written
     from the experiment the shards are proved against.
 
+    A directory that has its report is complete, and is returned as it is,
+    unopened. ``even_if_complete`` opens it all the same and holds it to the
+    same account, report included: for a run that an earlier repair marked
+    finished, which may have been given its report without the rest
+    (external review 2026-12-18, R3).
+
     Returns the paths added, relative to the directory (empty when it was
     already complete). Raises :class:`ShardMergeError` when it cannot be
     completed in place; the shard partials are untouched either way.
     """
     _log = log or (lambda *_: None)
-    if resume_mod.is_complete(merged_dir):
+    if resume_mod.is_complete(merged_dir) and not even_if_complete:
         return []
     # A half-written merge of shards that ran under different environments is
     # finished only on the acceptance its own stamp records; with none there,
@@ -2298,6 +2304,11 @@ def _add_never_replace(source: str, target: str) -> bool:
                     pass
     os.unlink(source)
     return True
+
+
+#: The same step, for a caller outside this module that publishes a file
+#: beside a run's own (a corrected evidence archive; ``api.jobs``).
+add_never_replace = _add_never_replace
 
 
 def _describe_key(key: tuple) -> str:

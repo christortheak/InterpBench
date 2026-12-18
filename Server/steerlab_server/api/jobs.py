@@ -3423,7 +3423,20 @@ class JobManager:
         HAS its report is not opened: the report is the last file a merge or
         a repair puts in. Each terminal parent is examined once
         per process — a stat per tick per historical parent would be wasted
-        Lustre metadata traffic. Returns the number of parents changed."""
+        Lustre metadata traffic.
+
+        One kind of directory that has its report IS opened, once ever: the
+        run of a parent whose record carries a repair
+        (``result.mergeRepaired``) and no note that its archive was compared
+        with it since (``mergeRepaired.evidenceChecked``). A repair of an
+        earlier release could give a run its report without its weights and
+        leave the record naming an archive made before; and a controller
+        that stops after a repair's report and before its record is one of
+        these too, because the repair goes on record before the report is
+        added. The note is on the record, so no later start checks again,
+        and no run without a repair on record is ever opened for this
+        (external review 2026-12-18, R3). Returns the number of parents
+        changed."""
         from ..experiment import resume as resume_mod
         repaired = 0
         for parent in self.list():
@@ -3445,11 +3458,19 @@ class JobManager:
             if not isinstance(merged, str) or not merged or not os.path.isdir(merged):
                 self._merge_verified.add(parent.id)
                 continue
-            if resume_mod.is_complete(merged):
+            has_report = resume_mod.is_complete(merged)
+            if has_report:
+                stamp = result.get("mergeRepaired")
+                if not isinstance(stamp, dict) or isinstance(
+                        stamp.get("evidenceChecked"), dict):
+                    self._merge_verified.add(parent.id)
+                    continue
+                # Looked at once per process whatever happens below; once
+                # ever when the check can be finished and put on record.
                 self._merge_verified.add(parent.id)
-                continue
             try:
-                if self._complete_half_merged_parent(parent, merged, merge_cfg):
+                if self._complete_half_merged_parent(parent, merged, merge_cfg,
+                                                     has_report=has_report):
                     repaired += 1
             except Exception as exc:  # noqa: BLE001 - one parent must not kill the loop
                 parent.log(f"half-merged parent repair error: "
@@ -3457,43 +3478,118 @@ class JobManager:
         return repaired
 
     def _complete_half_merged_parent(self, parent: "Job", merged: str,
-                                     merge_cfg: dict) -> bool:
-        """One report-less merged run: rebuild everything a merge writes from
-        the shard partials (``sharding.complete_merged_run``), package the
-        evidence the merge would have packaged, and record what was added;
-        or fail the parent with the refusal's own words.
+                                     merge_cfg: dict, *,
+                                     has_report: bool = False) -> bool:
+        """One merged run to finish from its shard partials
+        (``sharding.complete_merged_run``): everything a merge writes is
+        rebuilt, what the run lacks is added, and what was added goes on
+        record; or the parent is failed with the refusal's own words.
 
-        The evidence is packaged only after the completion returns, and the
-        completion adds the report last and refuses a directory that holds
-        anything its shards contradict: a run that lost its weights with
-        its report is given both or is not marked finished, and what is
-        packaged is the whole run (external review 2026-12-18, F3)."""
+        The completion adds the report last and refuses a directory that
+        holds anything its shards contradict: a run that lost its weights
+        with its report is given both or is not marked finished (external
+        review 2026-12-18, F3).
+
+        The archive the record names is then held to the finished run
+        (``_settle_repaired_evidence``): kept when it holds the run,
+        superseded by a corrected one beside it when it does not, never
+        replaced. That this was done goes on the record
+        (``mergeRepaired.evidenceChecked``), and the repair itself goes on
+        record BEFORE the completion can add the report, so a controller
+        that stops in between leaves a run that is still checked (external
+        review 2026-12-18, R3).
+
+        ``has_report``: the one-time check of a run an earlier repair
+        marked finished. It is completed and compared like any other, but a
+        run that has been recorded succeeded since then is not failed by a
+        check that cannot confirm it: the record says the evidence is
+        incomplete, why, and what repairs it."""
         from ..experiment import sharding
         rr = parent.requested_resources or {}
         children = [self.get(str(cid)) for cid in rr.get("shardChildren") or []]
+        effective = [self._shard_effective(child) if child is not None
+                     else (None, None) for child in children]
+        cannot = None
         if any(child is None for child in children):
-            parent.log(f"merged run {merged} has no report.json, but shard "
-                       "job record(s) are missing — it cannot be rebuilt")
+            cannot = "shard job record(s) are missing"
+        elif not all(state == "succeeded" and run_dir
+                     for state, run_dir in effective):
+            cannot = ("not every shard child is succeeded with a run "
+                      "directory")
+        elif has_report and not all(os.path.isdir(str(run_dir))
+                                    for _, run_dir in effective):
+            cannot = "a shard partial is no longer on this server"
+        if cannot is not None:
             self._merge_verified.add(parent.id)
+            if has_report:
+                # Nothing to rebuild from, so nothing to compare with: the
+                # record says the check was not possible, once.
+                parent.log(f"merged run {merged} was repaired earlier; it "
+                           f"could not be checked against its parts ({cannot})")
+                result = dict(parent.result or {})
+                result["mergeRepaired"] = {
+                    **(result.get("mergeRepaired") or {}),
+                    "evidenceChecked": {"at": time.time(),
+                                        "outcome": "notChecked", "why": cannot}}
+                parent.result = result
+                self.store.update(parent)
+                return True
+            parent.log(f"merged run {merged} has no report.json, but "
+                       f"{cannot} — it cannot be rebuilt"
+                       + ("" if "missing" in cannot else " from the partials"))
             return False
-        effective = [self._shard_effective(child) for child in children]
-        if not all(state == "succeeded" and run_dir for state, run_dir in effective):
-            parent.log(f"merged run {merged} has no report.json, but not "
-                       "every shard child is succeeded with a run directory — "
-                       "it cannot be rebuilt from the partials")
-            self._merge_verified.add(parent.id)
-            return False
-        parent.log(f"merged run {merged} has its records but no report.json — "
-                   "an interrupted merge left it half-written; finishing it "
-                   "from the shard partials (adding only the missing files)")
+        if has_report:
+            parent.log(f"merged run {merged} was repaired earlier, and its "
+                       "archive has not been compared with it since: "
+                       "checking the run against the shard partials, and "
+                       "the archive against the run (once)")
+        else:
+            parent.log(f"merged run {merged} has its records but no "
+                       "report.json — an interrupted merge left it "
+                       "half-written; finishing it from the shard partials "
+                       "(adding only the missing files)")
+            # On record before the report can be added: the report marks
+            # the run finished, and a finished run is opened again only for
+            # a repair its record carries.
+            pending = dict(parent.result or {})
+            pending["mergeRepaired"] = {"runDirectory": merged,
+                                        "startedAt": time.time()}
+            parent.result = pending
+            self.store.update(parent)
         try:
             added = sharding.complete_merged_run(
                 str(merge_cfg.get("experiment") or ""), merged,
                 [str(run_dir) for _, run_dir in effective],
                 root=str(merge_cfg.get("targetRoot") or ""),
                 shard_job_ids=[child.id for child in children],
-                log=parent.log)
+                log=parent.log, even_if_complete=has_report)
         except sharding.ShardMergeError as exc:
+            self._merge_verified.add(parent.id)
+            if has_report:
+                result = dict(parent.result or {})
+                reference = result.get("evidenceBundle")
+                result["evidenceIncomplete"] = {
+                    "foundAt": time.time(), "runDirectory": merged,
+                    "bundlePath": (reference.get("bundlePath")
+                                   if isinstance(reference, dict) else None),
+                    "reasons": [str(exc)],
+                    "repair": (
+                        "compare the named file with the shard partials' "
+                        "own; if the run is not what its parts rebuild, "
+                        "resubmit the same study bundle to fan out and "
+                        "merge again, or merge the partials by hand")}
+                result["mergeRepaired"] = {
+                    **(result.get("mergeRepaired") or {}),
+                    "evidenceChecked": {"at": time.time(),
+                                        "outcome": "notConfirmed"}}
+                parent.result = result
+                parent.log(
+                    f"the evidence of merged run {merged} could not be "
+                    f"confirmed: {exc}. The run was recorded succeeded by an "
+                    "earlier repair and stays so; nothing in it was changed. "
+                    f"To repair: {result['evidenceIncomplete']['repair']}")
+                self.store.update(parent)
+                return True
             # The parent said succeeded over a run that never got its report
             # and cannot be given one. That is a failed contract, reported as
             # one (the evidence_missing precedent), with the recovery named.
@@ -3507,34 +3603,155 @@ class JobManager:
             parent.finished_at = time.time()
             parent.log(parent.error)
             self.store.update(parent)
-            self._merge_verified.add(parent.id)
             return True
         result = dict(parent.result or {})
-        result["mergeRepaired"] = {"runDirectory": merged, "added": added,
-                                   "repairedAt": time.time()}
-        if (merge_cfg.get("verb") != "pipeline"
-                and merge_cfg.get("packageEvidence", True)
-                and not result.get("evidenceBundle")):
-            # The merge packages the evidence bundle the app imports; the
-            # interrupted one never reached that step.
-            try:
-                from ..experiment import bundles as bundles_mod
-                evidence = bundles_mod.package_evidence(merged)
-                result["evidenceBundle"] = evidence
-                parent.log(f"evidence bundle packaged for the repaired merged "
-                           f"run → {evidence.get('bundlePath')}")
-            except Exception as exc:  # noqa: BLE001 - the repair stands without it
-                parent.log(f"evidence bundle could not be packaged for the "
-                           f"repaired merged run: {type(exc).__name__}: {exc} "
-                           f"— package it by hand: `steerlab-server bundle "
-                           f"evidence {merged}`")
+        stamp = dict(result.get("mergeRepaired") or {})
+        checked: dict = {"at": time.time()}
+        if has_report:
+            # The earlier repair's own note is kept as it was written.
+            checked["added"] = added
+        else:
+            stamp.update({"runDirectory": merged, "added": added,
+                          "repairedAt": time.time()})
+        checked["outcome"] = self._settle_repaired_evidence(
+            parent, merged, merge_cfg, result)
+        stamp["evidenceChecked"] = checked
+        result["mergeRepaired"] = stamp
         parent.result = result
-        parent.log(f"half-merged parent repaired: added "
-                   f"{', '.join(added) or 'nothing (already complete)'} to "
-                   f"{merged}")
+        parent.log(("checked the earlier repair of" if has_report
+                    else "half-merged parent repaired:") + " "
+                   + (f"{merged}: " if has_report else "")
+                   + f"added {', '.join(added) or 'nothing (already complete)'}"
+                   + ("" if has_report else f" to {merged}"))
         self.store.update(parent)
         self._merge_verified.add(parent.id)
         return True
+
+    def _settle_repaired_evidence(self, parent: "Job", merged: str,
+                                  merge_cfg: dict, result: dict) -> str:
+        """Hold the archive a split run's record names to its merged run,
+        which a repair has just finished, and write the outcome into
+        ``result``. Returns the outcome in a word.
+
+        ``kept``: the archive holds the run, member by member and hash by
+        hash, and has the digest the record names; nothing is written.
+        ``corrected``: it does not (it was made while files were missing).
+        It is left where it is, exactly as it is; a corrected archive is
+        published beside it under a name of its own; the record names the
+        corrected one, and lists the one it supersedes with the reasons.
+        ``packaged``: the record named none, and the merge would have made
+        one. ``incomplete``: an archive could not be made; the record says
+        the evidence is incomplete and names the repair. An archive is
+        never replaced, referenced or not.
+
+        A pipeline's archive is its continuation's, over the pipeline
+        directory, and holds the later stages too. Only its members that
+        are the merged run are compared; a corrected one is the whole
+        pipeline's again; and where the record names none, none is made
+        here (``noArchive``)."""
+        from ..experiment import bundles as bundles_mod
+        if not merge_cfg.get("packageEvidence", True):
+            return "notRequested"
+        pipeline = merge_cfg.get("verb") == "pipeline"
+        reference = result.get("evidenceBundle")
+        named = (reference.get("bundlePath")
+                 if isinstance(reference, dict) else None)
+        reasons: list[str] = []
+        if isinstance(named, str) and named:
+            try:
+                reasons = bundles_mod.evidence_archive_disagreements(
+                    named, merged,
+                    expected_sha256=reference.get("bundleSha256"))
+            except Exception as exc:  # noqa: BLE001 - not confirmed is not kept
+                reasons = [f"the archive {named} could not be compared with "
+                           f"the run ({type(exc).__name__}: {exc})"]
+            if not reasons:
+                parent.log(f"the archive this run's record names ({named}) "
+                           "holds the repaired run; it is kept")
+                return "kept"
+        elif pipeline:
+            return "noArchive"
+        packaged = ((result.get("pipelineDirectory") or result.get("runDirectory")
+                     or merged) if pipeline else merged)
+        shown = "; ".join(reasons[:5]) + (
+            f"; and {len(reasons) - 5} more" if len(reasons) > 5 else "")
+        try:
+            evidence = self._publish_archive_of_its_own(packaged)
+        except Exception as exc:  # noqa: BLE001 - said on the record
+            result["evidenceIncomplete"] = {
+                "foundAt": time.time(), "runDirectory": merged,
+                "bundlePath": named if isinstance(named, str) else None,
+                "reasons": reasons or ["the record names no archive"],
+                "repair": (f"package the run by hand: `steerlab-server "
+                           f"bundle evidence {packaged} --out <a new file "
+                           "name>`, then import that archive")}
+            parent.log(
+                "an archive of the repaired run could not be made: "
+                f"{type(exc).__name__}: {exc}. "
+                + (f"The archive the record names ({named}) does not hold "
+                   f"the run ({shown}), and is left as it is. " if reasons
+                   else "")
+                + "The record says the evidence is incomplete. To repair: "
+                + result["evidenceIncomplete"]["repair"])
+            return "incomplete"
+        result["evidenceBundle"] = evidence
+        result.pop("evidenceIncomplete", None)
+        if not reasons:
+            parent.log(f"evidence bundle packaged for the repaired merged "
+                       f"run → {evidence.get('bundlePath')}")
+            return "packaged"
+        result["supersededEvidenceBundles"] = [
+            *(result.get("supersededEvidenceBundles") or []),
+            {"bundlePath": named,
+             "bundleSha256": reference.get("bundleSha256"),
+             "supersededAt": time.time(), "reasons": reasons[:50]}]
+        parent.log(
+            f"the archive this run's record named ({named}) does not hold "
+            f"the repaired run: {shown}. It is superseded, and left where "
+            "it is, as it is. The corrected archive is "
+            f"{evidence.get('bundlePath')} (sha256 "
+            f"{evidence.get('bundleSha256')}), which the record now names: "
+            "import that one")
+        return "corrected"
+
+    @staticmethod
+    def _publish_archive_of_its_own(directory: str) -> dict:
+        """Package ``directory`` into a new archive beside the ones it has,
+        replacing none, and return the packager's receipt for it.
+
+        The packager writes over the name it is given, and an archive of a
+        run is made inside the run. So the archive is made in scratch
+        beside ``runs/`` and put in the directory by the step a repair
+        adds its files with, which fails where a file already is: under
+        the usual name where no archive is there, else the first free
+        ``<run>.repaired-<n>.evidence-bundle.tar.gz``. A process killed
+        while packaging leaves its scratch, which the staging sweep
+        removes, and nothing in the run."""
+        import shutil
+        import tempfile
+        from ..experiment import bundles as bundles_mod
+        from ..experiment import sharding
+        real = os.path.realpath(directory)
+        run_id = os.path.basename(real.rstrip(os.sep))
+        scratch_root = os.path.join(os.path.dirname(real),
+                                    sharding.MERGE_STAGING_DIRNAME)
+        os.makedirs(scratch_root, exist_ok=True)
+        own = tempfile.mkdtemp(prefix=f"archive-{run_id}.", dir=scratch_root)
+        try:
+            made = os.path.join(own, f"{run_id}.evidence-bundle.tar.gz")
+            evidence = bundles_mod.package_evidence(directory, output_path=made)
+            count = 0
+            while True:
+                infix = f".repaired-{count}" if count else ""
+                final = os.path.join(
+                    real, f"{run_id}{infix}.evidence-bundle.tar.gz")
+                if sharding.add_never_replace(made, final):
+                    break
+                count += 1
+            evidence["bundlePath"] = final
+            return evidence
+        finally:
+            shutil.rmtree(own, ignore_errors=True)
 
     def _reconcile_one_shard_parent(self, parent: "Job") -> bool:
         rr = parent.requested_resources or {}
@@ -4033,8 +4250,15 @@ class JobManager:
                            "(it is not a run) and a fresh merge is assembled")
                 continue
             result = dict(parent.result or {})
-            result["mergeRepaired"] = {"runDirectory": path, "added": added,
-                                       "repairedAt": time.time()}
+            # This parent has no archive yet: the merge that called this
+            # packages the finished run next (a pipeline's continuation
+            # packages its own), so there is none from before the repair to
+            # compare with it, and the record says so.
+            result["mergeRepaired"] = {
+                "runDirectory": path, "added": added,
+                "repairedAt": time.time(),
+                "evidenceChecked": {"at": time.time(),
+                                    "outcome": "packagedAfterRepair"}}
             parent.result = result
             return path
         return None
