@@ -236,6 +236,14 @@ class ContinuationUnconfirmed(Exception):
     (``JobManager._resume_continuation_attempt``)."""
 
 
+class ContinuationWithdrawn(Exception):
+    """A pipeline continuation was not handed to the scheduler, because a
+    cancel is on the split run's record. Raised once the run is marked
+    cancelled and its attempt is taken off the record: nothing was
+    submitted, and there is nothing in the scheduler to stop
+    (``JobManager._hand_over_continuation``)."""
+
+
 class ResubmitRefused(Exception):
     """A manual resume request refused with a plain-language reason.
 
@@ -682,6 +690,15 @@ class DurableJobStore:
             cur = conn.execute(
                 "UPDATE jobs SET cancellation_requested = 1 WHERE id = ?", (job_id,))
             return cur.rowcount > 0
+
+    def cancel_requested(self, job_id: str) -> bool:
+        """Whether a cancel is on record for the job, as the store holds it
+        now."""
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT cancellation_requested FROM jobs WHERE id = ?",
+                (job_id,)).fetchone()
+        return bool(row is not None and row["cancellation_requested"])
 
     #: A resubmission claim older than this is treated as abandoned (the
     #: claimant crashed between claiming and sbatch). Long enough that no
@@ -1794,6 +1811,95 @@ class JobManager:
             answer["message"] = "Cancel requested. " + str(
                 hint.get("explanation") or "")
         return answer
+
+    def cancel_waiting(self, job_id: str) -> dict | None:
+        """The answer for a cancel that is on record and cannot be carried
+        out yet, or None when that is not the job's state.
+
+        A split run whose remaining pipeline stages are on their way to the
+        scheduler has no scheduler job that could be stopped, and may be
+        about to have one (``continuationAttempt``). The cancel is carried
+        out by the pass that learns what the scheduler did
+        (``_resume_continuation_attempt``, ``_hand_over_continuation``):
+        until then the honest answer is neither "cancelled" nor "the stop
+        failed". It names the run and where to look, and no scheduler job:
+        none is known (external review 2026-12-18, R1)."""
+        job = self.get(job_id)
+        if job is None or job.status in TERMINAL or not self._cancel_asked(job):
+            return None
+        rr = job.requested_resources or {}
+        attempt = (job.result or {}).get("continuationAttempt")
+        if not (rr.get("shardChildren") and isinstance(attempt, dict)
+                and not rr.get("continuationJob")):
+            return None
+        return {
+            "ok": True, "pending": True, "jobId": job.id,
+            "message": (
+                f"Cancel recorded for run {job.id}; it is waiting. The "
+                "run's remaining pipeline stages were being handed to the "
+                "scheduler, and it is not yet known whether the scheduler "
+                "took them, so there is no scheduler job to stop yet. "
+                "SteerLab asks the scheduler for that job, stops it if it "
+                "is there, and submits nothing more. Check the run's status "
+                f"(GET /api/jobs/{job.id}) until it reads cancelled; the "
+                "run's log says what was found.")}
+
+    def cancel_unconfirmed(self, job_id: str) -> str:
+        """The sentence for a cancel whose stop the scheduler did not
+        confirm, naming the scheduler job(s) to chase. A job with its own
+        allocation names that one. A split run holds none: it names the
+        parts and continuations whose stop is outstanding
+        (``cleanupIncomplete``), and never an id it does not have."""
+        job = self.get(job_id)
+        own = job.executor_job_id if job is not None else None
+        if own:
+            return (f"scancel {own} did not confirm — the Slurm allocation "
+                    f"may still be running; retry the cancel, or run "
+                    f"`scancel {own}` on the cluster and check "
+                    f"`sacct -j {own}`")
+        outstanding: list[tuple[str, str]] = []
+        pending = (((job.result or {}).get("cleanupIncomplete") or {})
+                   .get("pendingCancel") if job is not None else None)
+        for cid in [str(c) for c in pending or []]:
+            seen: set[str] = set()
+            current = self.get(cid)
+            while current is not None and current.id not in seen:
+                seen.add(current.id)
+                if (current.status not in TERMINAL
+                        and current.executor_job_id):
+                    outstanding.append((current.id,
+                                        str(current.executor_job_id)))
+                following = (current.result or {}).get("resubmittedAs")
+                current = self.get(str(following)) if following else None
+        if not outstanding:
+            return (f"the cancel of run {job_id} is not confirmed, and "
+                    "SteerLab has no scheduler job id to name for it. Check "
+                    f"the run's status (GET /api/jobs/{job_id}) and its "
+                    "log, then retry the cancel")
+        named = ", ".join(f"{cid} (Slurm {slurm_id})"
+                          for cid, slurm_id in outstanding)
+        ids = ",".join(slurm_id for _, slurm_id in outstanding)
+        return (f"the cancel of run {job_id} is not confirmed: scancel did "
+                f"not confirm for its job(s) {named} — those Slurm "
+                "allocations may still be running. SteerLab keeps asking "
+                "until the scheduler confirms; retry the cancel, or run "
+                f"`scancel {ids}` on the cluster and check `sacct -j {ids}`")
+
+    def _cancel_asked(self, job: Job) -> bool:
+        """Whether a cancel is on record for ``job`` NOW: the store is read,
+        not only this controller's memory of it, and what the store says is
+        kept. Read again after every exchange with the scheduler that a
+        submission depends on: a cancel can arrive while the scheduler is
+        answering (external review 2026-12-18, R1)."""
+        if job.cancelled:
+            return True
+        try:
+            asked = self.store.cancel_requested(job.id)
+        except Exception:  # noqa: BLE001 - memory is then all there is
+            return False
+        if asked:
+            job._cancel.set()
+        return asked
 
     def _cancel_one(self, job: Job) -> bool:
         if self.is_held(job):
@@ -3194,6 +3300,10 @@ class JobManager:
         except ContinuationUnconfirmed:
             # Said on the record where it was raised; the job waits.
             return True
+        except ContinuationWithdrawn:
+            # A cancel was on record: nothing was submitted, and the run is
+            # cancelled, as its log says.
+            return True
         except Exception as exc:  # noqa: BLE001 - surfaced on the parent
             parent.status = "failed"
             parent.error = (f"judge fan-out merge refused: "
@@ -3496,6 +3606,8 @@ class JobManager:
         continuation = self.get(continuation_id)
         if continuation is None:
             return False
+        if self._stop_outstanding(parent, continuation):
+            return True
         state, run_dir = self._shard_effective(continuation)
         mapped = state if state in ("succeeded", "failed", "cancelled",
                                     "checkpointed") else "running"
@@ -3642,6 +3754,10 @@ class JobManager:
             # The merge is done and recorded; whether its continuation was
             # submitted is not known yet. Said on the record where it was
             # raised; the job waits, ``merging``, for the scheduler's answer.
+            return True
+        except ContinuationWithdrawn:
+            # A cancel was on record before the hand-over: nothing was
+            # submitted, and the run is cancelled, as its log says.
             return True
         except sharding.ShardEnvironmentHeld as exc:
             # Not a fault: the shards ran under different environments and
@@ -3981,6 +4097,46 @@ class JobManager:
                    f"(Slurm {continuation.executor_job_id})")
         return True
 
+    def _stop_outstanding(self, parent: "Job", continuation: "Job") -> bool:
+        """Carry out a cancel that is on the run's record while its linked
+        continuation is still live. Returns whether a stop was asked for.
+
+        The cancel arrived while the continuation was on its way to the
+        scheduler, when there was nothing to stop, and the controller that
+        linked the job may have stopped before it stopped the job. Whoever
+        finds the two together stops the job: the record is the request, so
+        it survives a restart (external review 2026-12-18, R1). A stop the
+        scheduler did not confirm is on record too (``cleanupIncomplete``),
+        and is asked again by ``_retry_incomplete_cleanups`` until it is:
+        nothing is asked twice in one pass."""
+        if parent.status in TERMINAL or not self._cancel_asked(parent):
+            return False
+        if not self._chain_is_live(continuation):
+            return False
+        pending = (((parent.result or {}).get("cleanupIncomplete") or {})
+                   .get("pendingCancel") or [])
+        if continuation.id in [str(cid) for cid in pending]:
+            return False
+        parent.log(f"a cancel is on record for this run, and its pipeline "
+                   f"continuation {continuation.id} (Slurm "
+                   f"{continuation.executor_job_id}) is still in the "
+                   "scheduler: stopping it")
+        self.cancel(parent.id)
+        return True
+
+    def _withdraw_continuation(self, parent: "Job", why: str) -> None:
+        """A cancel is on record and the scheduler has no job for the run's
+        remaining stages: none is submitted, and the run is cancelled."""
+        parent.result = {key: value for key, value
+                         in (parent.result or {}).items()
+                         if key != "continuationAttempt"}
+        parent.status = "cancelled"
+        parent.finished_at = time.time()
+        parent.log(f"cancelled: {why}, and none is submitted. The merged "
+                   "run and the shard partials are kept")
+        self.store.update(parent)
+        self._continuation_notes.pop(parent.id, None)
+
     # --- one continuation per pipeline step (external review 2026-12-18, F1) --
     #
     # A continuation was submitted, its record stored, and only then linked
@@ -4084,8 +4240,22 @@ class JobManager:
     def _hand_over_continuation(self, parent: "Job", attempt: dict,
                                 bundle) -> "Job":
         """sbatch the attempt under its name, then store and link its
-        record. The attempt is on the parent's record already."""
+        record. The attempt is on the parent's record already.
+
+        The cancel on the run's record is read on both sides of the
+        scheduler (external review 2026-12-18, R1). Before: a hand-over is
+        made only when the scheduler has no job for this attempt (the first
+        one, or one the scheduler said it never took), so a cancel that is
+        on record by then means nothing is submitted, and
+        :class:`ContinuationWithdrawn` is raised over a run marked
+        cancelled. After: a cancel that arrived while the scheduler was
+        taking the job is carried out on the job just linked."""
         import inspect
+        if self._cancel_asked(parent):
+            self._withdraw_continuation(
+                parent, "a cancel was asked for before the pipeline's "
+                        "remaining stages were handed to the scheduler")
+            raise ContinuationWithdrawn(parent.id)
         executor = self._slurm()
         try:
             parameters = inspect.signature(executor.submit).parameters
@@ -4121,6 +4291,7 @@ class JobManager:
             raise ContinuationUnconfirmed(message) from exc
         continuation = self._record_continuation(parent, attempt, str(slurm_id))
         self._link_continuation(parent, continuation)
+        self._stop_outstanding(parent, continuation)
         return continuation
 
     def _record_continuation(self, parent: "Job", attempt: dict,
@@ -4182,7 +4353,10 @@ class JobManager:
         A cancel asked for meanwhile (``cancel`` records it and stops
         nothing, having no id to stop) is carried out here: a job that is
         found is linked and cancelled with the run, and when there is none
-        the run is marked cancelled and nothing is submitted."""
+        the run is marked cancelled and nothing is submitted. The cancel is
+        read from the record AFTER the scheduler has answered, each time:
+        read before, a cancel that arrived while the scheduler was asked
+        was followed by a submission (external review 2026-12-18, R1)."""
         child_id = str(attempt.get("childId") or "")
         name = attempt.get("submissionName")
         if not child_id or not name:
@@ -4201,7 +4375,6 @@ class JobManager:
             parent.log(parent.error)
             self.store.update(parent)
             return True
-        stopping = parent.cancelled
         stored = self.get(child_id)
         if stored is not None:
             self._link_continuation(parent, stored)
@@ -4209,8 +4382,7 @@ class JobManager:
                        f"{stored.executor_job_id}) was submitted before the "
                        "controller stopped; its record is linked here, and "
                        "nothing was submitted again")
-            if stopping:
-                self.cancel(parent.id)
+            self._stop_outstanding(parent, stored)
             return True
         known, found, why = self._search_submission_name(
             str(name), self._first_time(attempt.get("at"), parent.created_at))
@@ -4229,13 +4401,14 @@ class JobManager:
             parent.log(f"pipeline continuation {continuation.id} found "
                        f"already submitted, by its submission name, as Slurm "
                        f"job {found}; nothing was submitted again")
-            if stopping:
-                # The cancel that was asked for while this was unsettled:
-                # the job is linked now, and is stopped with the run.
-                self.cancel(parent.id)
+            # A cancel that was asked for while this was unsettled: the job
+            # is linked now, and is stopped with the run.
+            self._stop_outstanding(parent, continuation)
             return True
         # The scheduler answered, and has no such job. That is believed only
-        # once the last hand-over is old enough to have shown up.
+        # once the last hand-over is old enough to have shown up. Whether a
+        # cancel is on record is read now, after that answer.
+        stopping = self._cancel_asked(parent)
         handed = self._first_time(attempt.get("lastSubmitAt"), attempt.get("at"))
         settled_in = (0.0 if handed is None else
                       self.CONTINUATION_SETTLE_SECONDS - (time.time() - handed))
@@ -4253,16 +4426,9 @@ class JobManager:
             return False
         if stopping:
             # Never taken, and a cancel is asked for: nothing is submitted.
-            parent.result = {key: value for key, value
-                             in (parent.result or {}).items()
-                             if key != "continuationAttempt"}
-            parent.status = "cancelled"
-            parent.finished_at = time.time()
-            parent.log("cancelled: the scheduler has no job for the "
-                       "pipeline's remaining stages, and none is submitted. "
-                       "The merged run and the shard partials are kept")
-            self.store.update(parent)
-            self._continuation_notes.pop(parent.id, None)
+            self._withdraw_continuation(
+                parent, "the scheduler has no job for the pipeline's "
+                        "remaining stages")
             return True
         merge_cfg = (parent.requested_resources or {}).get("shardMerge") or {}
         # When this hand-over is made goes on the record first: if it too
@@ -4275,6 +4441,10 @@ class JobManager:
             continuation = self._hand_over_continuation(parent, attempt, bundle)
         except ContinuationUnconfirmed:
             return False
+        except ContinuationWithdrawn:
+            # A cancel arrived after the scheduler's answer and before the
+            # hand-over: the run is cancelled, and nothing was submitted.
+            return True
         except Exception as exc:  # noqa: BLE001 - surfaced on the parent
             parent.status = "failed"
             parent.error = ("the pipeline's remaining stages could not be "

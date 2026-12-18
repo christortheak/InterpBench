@@ -3705,16 +3705,24 @@ def build_router(state: ServiceState) -> APIRouter:
         if job is None:
             raise HTTPException(status_code=404, detail="no such job")
         if not state.jobs.cancel(job_id):
+            # A cancel that is on record and has no scheduler job to stop
+            # yet (the run's remaining stages are on their way to the
+            # scheduler) is neither achieved nor failed: it is waiting, and
+            # the answer says so, for which run, and where to look.
+            waiting = state.jobs.cancel_waiting(job_id)
+            if waiting is not None:
+                return JSONResponse(status_code=202, content=waiting)
+            if job.status == "cancelled":
+                # Carried out between the request and this answer.
+                return state.jobs.cancel_answer(job_id)
             # cancel() returns achieved-or-honestly-accepted; False here means
             # a Slurm scancel failed — answering ok would hide a possibly
             # still-running billed allocation (live shakedown 2026-07-16).
+            # The sentence names the scheduler job(s) that did not confirm:
+            # a split run holds none of its own.
             raise HTTPException(
                 status_code=502,
-                detail=(f"scancel {job.executor_job_id} did not confirm — "
-                        "the Slurm allocation may still be running; retry "
-                        f"the cancel, or run `scancel {job.executor_job_id}` "
-                        f"on the cluster and check "
-                        f"`sacct -j {job.executor_job_id}`"))
+                detail=state.jobs.cancel_unconfirmed(job_id))
         # ``ok`` as before, plus (for a study run) the sentence that says
         # completed responses are kept and whether the run can be resumed.
         return state.jobs.cancel_answer(job_id)
