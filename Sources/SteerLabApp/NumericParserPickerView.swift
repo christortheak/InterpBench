@@ -51,6 +51,17 @@ struct NumericParserControls: View {
         }
     }
 
+    /// Declared as a `String` outside the view builder: written inline in the
+    /// modifier chain, these joined literals cost the type-checker a large
+    /// share of its default budget.
+    private var pickerHelp: String {
+        "how a numeric answer is read out of each response — a named "
+            + "entry from prompts/parsers/parser-registry.json, written "
+            + "into the manifest as `numericParser` and pinned by hash. "
+            + "'None' keeps the built-in behavior (case family "
+            + "'sentencing' → parsedMonths)"
+    }
+
     private var picker: some View {
         HStack(spacing: 6) {
             Picker(
@@ -77,12 +88,7 @@ struct NumericParserControls: View {
                 }
             }
             .disabled(!isDraft)
-            .help(
-                "how a numeric answer is read out of each response — a named "
-                    + "entry from prompts/parsers/parser-registry.json, written "
-                    + "into the manifest as `numericParser` and pinned by hash. "
-                    + "'None' keeps the built-in behavior (case family "
-                    + "'sentencing' → parsedMonths)")
+            .help(pickerHelp)
             InfoButton(text: StudyInfo.numericParser)
         }
     }

@@ -956,6 +956,17 @@ struct OptimizationRunsView: View {
         false negative would be worse than saying so.
         """
 
+    /// Declared as a `String` outside the view builder: written inline in the
+    /// modifier chain, these joined literals cost the type-checker a large
+    /// share of its default budget.
+    private var confirmAgentHelp: String {
+        "creates a NEW confirmation draft duplicated from this "
+            + "study (the screen study itself is untouched) and "
+            + "opens it in Studies — test the promoted agent "
+            + "under a declared perturbation policy (α ± δ, "
+            + "matched-norm control) on held-out prompts"
+    }
+
     private func lifecycleSection(_ optimization: OptimizationItem) -> some View {
         let states = lifecycleStates(optimization)
         return Section {
@@ -968,12 +979,7 @@ struct OptimizationRunsView: View {
                     openStudiesForConfirmation(optimization)
                 }
                 .controlSize(.small)
-                .help(
-                    "creates a NEW confirmation draft duplicated from this "
-                        + "study (the screen study itself is untouched) and "
-                        + "opens it in Studies — test the promoted agent "
-                        + "under a declared perturbation policy (α ± δ, "
-                        + "matched-norm control) on held-out prompts")
+                .help(confirmAgentHelp)
             }
         } header: {
             InfoSectionHeader(title: "Lifecycle", text: Self.lifecycleInfo)
@@ -2638,6 +2644,18 @@ private struct DeclareOptimizationSheet: View {
         }
     }
 
+    /// Declared as a `String` outside the view builder: written inline in the
+    /// button's modifier chain, this choice between two joined literals costs
+    /// the type-checker a large share of its default budget.
+    private var declareHelp: String {
+        objective == nil
+            ? "choose a selection objective first — there is no "
+                + "default, because the criterion is pre-declared data"
+            : "write the default layer×alpha grid and this objective "
+                + "into the chosen draft's manifest, then open the spec "
+                + "editor on it"
+    }
+
     @ViewBuilder
     private var sheetBody: some View {
         if drafts.isEmpty {
@@ -2669,12 +2687,7 @@ private struct DeclareOptimizationSheet: View {
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
                 .disabled(candidate == nil || objective == nil)
-                .help(objective == nil
-                    ? "choose a selection objective first — there is no "
-                        + "default, because the criterion is pre-declared data"
-                    : "write the default layer×alpha grid and this objective "
-                        + "into the chosen draft's manifest, then open the spec "
-                        + "editor on it")
+                .help(declareHelp)
                 Button("New draft in Studies…") {
                     dismiss()
                     openStudies()
@@ -2791,6 +2804,18 @@ struct OverridePromotionSheet: View {
         reason.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Declared as a `String` outside the view builder: written inline in the
+    /// button's modifier chain, this choice between two joined literals costs
+    /// the type-checker a large share of its default budget.
+    private var createAgentHelp: String {
+        trimmedReason.isEmpty
+            ? "write a reason first — an override without one is "
+                + "exactly the undocumented deviation this path exists "
+                + "to prevent"
+            : "create an agent from this non-winning cell, recorded as a "
+                + "manual override with the reason above"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Manual override required")
@@ -2827,12 +2852,7 @@ struct OverridePromotionSheet: View {
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
                 .disabled(trimmedReason.isEmpty)
-                .help(trimmedReason.isEmpty
-                    ? "write a reason first — an override without one is "
-                        + "exactly the undocumented deviation this path exists "
-                        + "to prevent"
-                    : "create an agent from this non-winning cell, recorded as a "
-                        + "manual override with the reason above")
+                .help(createAgentHelp)
             }
         }
         .padding(16)

@@ -27,6 +27,19 @@ struct ImportJSONLSheet: View {
         return false
     }
 
+    /// Declared as a `String` outside `body`: written inline in the button's
+    /// modifier chain, this choice between two joined literals costs the
+    /// type-checker more than its default budget.
+    private var importHelp: String {
+        importable
+            ? "writes these records as a new immutable input "
+                + "version, makes it the study's prompts file, and "
+                + "pins its hash — one action from paste to pinned"
+            : "the records above have to parse, and a draft study "
+                + "has to be selected, before anything can be "
+                + "pinned"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Import JSONL task prompts")
@@ -93,14 +106,7 @@ struct ImportJSONLSheet: View {
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
                 .disabled(!importable)
-                .help(
-                    importable
-                        ? "writes these records as a new immutable input "
-                            + "version, makes it the study's prompts file, and "
-                            + "pins its hash — one action from paste to pinned"
-                        : "the records above have to parse, and a draft study "
-                            + "has to be selected, before anything can be "
-                            + "pinned")
+                .help(importHelp)
             }
         }
         .padding(16)
