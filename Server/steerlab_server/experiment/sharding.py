@@ -1060,7 +1060,7 @@ def complete_merged_run(name: str, merged_dir: str, shard_dirs: list[str], *,
                         root: str, shard_job_ids: list[str] | None = None,
                         log=None) -> list[str]:
     """Finish a merged run directory that an interrupted merge left without
-    its derived files — above all ``report.json``, the completion marker.
+    ``report.json``, the completion marker, or that lost it afterwards.
 
     This is the repair for a directory the PRE-staging merge half-wrote
     (records in, report never written), and for any later loss of a merged
@@ -1069,17 +1069,36 @@ def complete_merged_run(name: str, merged_dir: str, shard_dirs: list[str], *,
     merge writes (``generations.jsonl`` == the shard concatenation, and
     ``battery.jsonl`` likewise when present): completing a torn or foreign
     record stream would certify records the shards never produced, so that
-    refuses. The derived files are rebuilt through the same writers the merge
-    uses, into a hidden staging twin, and ONLY the ones the directory lacks
-    are added — by ``link(2)``, which fails rather than replaces — with
-    ``report.json`` last, so a reader that sees the marker sees everything
-    else. Any already-present derived file must match the rebuilt bytes, or
-    the completion refuses before adding anything. Nothing in the run
-    directory is ever rewritten.
+    refuses.
 
-    Returns the basenames added (empty when the directory was already
-    complete). Raises :class:`ShardMergeError` when it cannot be completed in
-    place; the shard partials are untouched either way.
+    Everything else a merge writes is then rebuilt into a hidden staging
+    twin by the merge's own writer (:func:`_write_evidence`): the shared
+    vector weights and their sidecars, ``substrate.json``, the advisories,
+    the device-memory figures, a panel's transcript directories, and the
+    files derived from the records. Every file the directory already holds
+    must match the rebuilt bytes, or the completion refuses before adding
+    anything. ONLY what the directory lacks is added, by ``link(2)``, which
+    fails rather than replaces, with ``report.json`` last, so a reader that
+    sees the marker sees everything else. Nothing in the run directory is
+    ever rewritten, and nothing in a shard partial is touched.
+
+    (Before 2026-12-18 only the files derived from the records were rebuilt
+    and compared. A directory that had lost its report and its weights was
+    given the report and marked complete without the weights, and weights
+    that had been altered were left under a new report; external review
+    2026-12-18, F3.)
+
+    Two files are held to the shards by what they state and never byte for
+    byte. ``config.json`` records when and by which build the merge was
+    made (:func:`_hold_stamp_to_shards`); a directory without one is not
+    given another, since a repair cannot restate that. ``experiment.json``
+    carries the freeze stamps the experiment's hash leaves out
+    (:func:`_hold_experiment_to_shards`); one that is missing is written
+    from the experiment the shards are proved against.
+
+    Returns the paths added, relative to the directory (empty when it was
+    already complete). Raises :class:`ShardMergeError` when it cannot be
+    completed in place; the shard partials are untouched either way.
     """
     _log = log or (lambda *_: None)
     if resume_mod.is_complete(merged_dir):
@@ -1135,6 +1154,7 @@ def complete_merged_run(name: str, merged_dir: str, shard_dirs: list[str], *,
                 "— the directory is not the merge of these shards")
         _verify_trace(trace_path, proven.trace_paths, merged_dir=merged_dir)
     _hold_stamp_to_shards(merged_dir, proven, _log)
+    _hold_experiment_to_shards(merged_dir, proven)
 
     sweep_stale_merge_staging(root, log=_log)
     staging = _staging_path_for(merged_dir)
@@ -1142,33 +1162,34 @@ def complete_merged_run(name: str, merged_dir: str, shard_dirs: list[str], *,
     os.mkdir(staging)
     added: list[str] = []
     try:
-        if proven.battery_blobs and not os.path.exists(battery_path):
-            with open(os.path.join(staging, "battery.jsonl"), "wb") as handle:
-                for blob in proven.battery_blobs:
-                    handle.write(blob)
-        if proven.trace_paths and not os.path.exists(trace_path):
-            _write_trace(proven.trace_paths, staging)
-        _write_derived_artifacts(name, proven, staging, root=root,
-                                 sharded_block=proven.sharded_block(shard_job_ids))
+        # The whole run a merge of these shards writes, beside the directory.
+        # The record streams proved in place above are not written again:
+        # they can run to gigabytes, and what is there is already theirs.
+        in_place = {"generations.jsonl"}
+        in_place.update(entry for entry in ("battery.jsonl", _TRACE_FILENAME)
+                        if os.path.exists(os.path.join(merged_dir, entry)))
+        _write_stamp(proven, staging, job_id=None)
+        # The stamp is this repair's own and is not the merge's: it is never
+        # put in the directory.
+        os.unlink(os.path.join(staging, "config.json"))
+        _write_evidence(name, proven, staging, root=root,
+                        shard_job_ids=shard_job_ids, log=lambda *_: None,
+                        in_place=frozenset(in_place))
         staged = sorted(
-            os.listdir(staging),
+            (os.path.relpath(os.path.join(dirpath, filename), staging)
+             for dirpath, _dirs, filenames in os.walk(staging)
+             for filename in filenames),
             # The completion marker goes in LAST.
             key=lambda entry: (entry == resume_mod.COMPLETION_FILENAME, entry))
-        # Refuse BEFORE adding anything: every derived file already present
-        # must be byte-identical to what the shards rebuild.
+        # Refuse BEFORE adding anything: every file already present must be
+        # byte-identical to what the shards rebuild.
+        for entry in staged:
+            _refuse_unless_as_rebuilt(merged_dir, staging, entry)
         for entry in staged:
             target = os.path.join(merged_dir, entry)
-            if os.path.exists(target) and not _same_bytes(
-                    target, os.path.join(staging, entry)):
-                raise ShardMergeError(
-                    f"merge completion refused: {merged_dir} already holds a "
-                    f"'{entry}' that differs from the one the shard partials "
-                    "rebuild — the directory is torn or foreign and cannot be "
-                    "completed in place; the shard partials are intact")
-        for entry in staged:
-            target = os.path.join(merged_dir, entry)
-            if os.path.exists(target):
+            if os.path.lexists(target):
                 continue
+            os.makedirs(os.path.dirname(target), exist_ok=True)
             if _add_never_replace(os.path.join(staging, entry), target):
                 added.append(entry)
     finally:
@@ -1176,6 +1197,67 @@ def complete_merged_run(name: str, merged_dir: str, shard_dirs: list[str], *,
     _log(f"merge completion: added {', '.join(added) or 'nothing'} to "
          f"{merged_dir} (rebuilt from {proven.count} shard partial(s))")
     return added
+
+
+#: Held to the shards by what it states, never byte for byte
+#: (:func:`_hold_experiment_to_shards`).
+_EXPERIMENT_FILENAME = "experiment.json"
+
+
+def _hold_experiment_to_shards(merged_dir: str, proven: "_ProvenShards") -> None:
+    """A merged run's ``experiment.json`` must be the experiment its shards
+    ran, by the experiment's own hash.
+
+    The file is the manifest as it stood when the merge was made, freeze
+    stamps and all, and the hash leaves those stamps out: an experiment
+    frozen after its shards ran says so in a later copy, with nothing about
+    the study changed. So the bytes are not compared. A copy that cannot be
+    read as an experiment, or that hashes to another one, is refused. A
+    missing copy is the repair's to add."""
+    path = os.path.join(merged_dir, _EXPERIMENT_FILENAME)
+    if not os.path.lexists(path):
+        return
+    try:
+        from .manifest import Manifest
+        with open(path, encoding="utf-8") as handle:
+            stated = Manifest.from_dict(json.load(handle)).content_hash()
+    except Exception:  # noqa: BLE001 - whatever it is, it is not the experiment
+        stated = None
+    if stated != proven.experiment_hash:
+        raise ShardMergeError(
+            f"merge completion refused: {merged_dir} already holds an "
+            f"'{_EXPERIMENT_FILENAME}' that "
+            + ("cannot be read as an experiment" if stated is None else
+               f"is another experiment ({stated[:12]}…) than the one the "
+               f"shard partials ran ({proven.experiment_hash[:12]}…)")
+            + " — the directory is torn or foreign and cannot be completed "
+            "in place; the shard partials are intact")
+
+
+def _refuse_unless_as_rebuilt(merged_dir: str, staging: str, entry: str) -> None:
+    """``entry`` is a file a merge of the shards writes, rebuilt in
+    ``staging``. Where the directory already holds it, it must hold the same
+    bytes; where it does not, there must be room for it."""
+    above = os.path.dirname(entry)
+    while above:
+        holder = os.path.join(merged_dir, above)
+        if os.path.lexists(holder) and not os.path.isdir(holder):
+            raise ShardMergeError(
+                f"merge completion refused: {merged_dir} holds a file "
+                f"'{above}' where the shard partials rebuild a directory (for "
+                f"'{entry}') — the directory is torn or foreign and cannot be "
+                "completed in place; the shard partials are intact")
+        above = os.path.dirname(above)
+    target = os.path.join(merged_dir, entry)
+    if not os.path.lexists(target) or entry == _EXPERIMENT_FILENAME:
+        return
+    if not os.path.isfile(target) or not _same_bytes(
+            target, os.path.join(staging, entry)):
+        raise ShardMergeError(
+            f"merge completion refused: {merged_dir} already holds a "
+            f"'{entry}' that differs from the one the shard partials "
+            "rebuild — the directory is torn or foreign and cannot be "
+            "completed in place; the shard partials are intact")
 
 
 def sweep_stale_merge_staging(root: str, *, log=None,
@@ -1943,7 +2025,21 @@ def _assemble(name: str, proven: _ProvenShards, into: str, *, root: str,
               log) -> None:
     """Write a complete merged run into ``into`` (a staging directory that
     already carries the final basename). Order matters only in that the
-    derived files come last; nothing outside ``into`` is touched."""
+    derived files come last; nothing outside ``into`` is touched.
+
+    The run is its stamp (:func:`_write_stamp`) and everything else
+    (:func:`_write_evidence`), and the completion of a half-written merge
+    writes from the same two (:func:`complete_merged_run`): what a repair
+    holds a directory to is what a merge writes, and no second list of it
+    is kept."""
+    _write_stamp(proven, into, job_id=job_id)
+    _write_evidence(name, proven, into, root=root, shard_job_ids=shard_job_ids,
+                    log=log)
+
+
+def _write_stamp(proven: _ProvenShards, into: str, *, job_id: str | None) -> None:
+    """The merged run's own statement of what it is: ``experiment.json``,
+    ``experiment-hash.txt``, ``task.txt``, and ``config.json``."""
     from . import run_artifacts
 
     # Canonical per-run stamps, written ONCE by the merge (config.json is the
@@ -1972,6 +2068,15 @@ def _assemble(name: str, proven: _ProvenShards, into: str, *, root: str,
     run_artifacts.write_config_snapshot(proven.manifest, into, "run", job_id=job_id,
                                  notes=notes or None, carried=proven.statements)
 
+
+def _write_evidence(name: str, proven: _ProvenShards, into: str, *, root: str,
+                    shard_job_ids: list[str] | None, log,
+                    in_place: frozenset = frozenset()) -> None:
+    """Everything a merged run holds besides its stamp, built from the shard
+    partials alone: the one list a merge and a repair both write from.
+
+    ``in_place`` names record streams a repair has already proved, byte for
+    byte, in the directory it is finishing; they are not written again."""
     # Deterministic shared artifacts (vectors, …): identical across shards
     # by the determinism claim — verified byte-for-byte (`_prove_shards` has
     # refused a mismatch already, as a real cross-shard nondeterminism
@@ -1989,14 +2094,15 @@ def _assemble(name: str, proven: _ProvenShards, into: str, *, root: str,
         log(f"shard merge: carried {copied} transcript file(s) from the "
             "shard partials into the merged run")
 
-    with open(os.path.join(into, "generations.jsonl"), "wb") as handle:
-        for blob in proven.shard_blobs:
-            handle.write(blob)
-    if proven.trace_paths:
+    if "generations.jsonl" not in in_place:
+        with open(os.path.join(into, "generations.jsonl"), "wb") as handle:
+            for blob in proven.shard_blobs:
+                handle.write(blob)
+    if proven.trace_paths and _TRACE_FILENAME not in in_place:
         _write_trace(proven.trace_paths, into)
     from . import device_memory
     device_memory.merge_shards([stamp["_dir"] for stamp in proven.stamps], into)
-    if proven.battery_blobs:
+    if proven.battery_blobs and "battery.jsonl" not in in_place:
         with open(os.path.join(into, "battery.jsonl"), "wb") as handle:
             for blob in proven.battery_blobs:
                 handle.write(blob)
@@ -2019,9 +2125,9 @@ def _write_derived_artifacts(name: str, proven: _ProvenShards, into: str, *,
                              root: str, sharded_block: dict) -> None:
     """Everything a merged run derives from its records — metrics, summaries,
     the panel voice lint, and last of all ``report.json`` — through the SAME
-    writers the single-job path uses. Shared by the merge and by the in-place
-    completion of a half-written merge, so the two can never disagree about
-    what a complete merged run contains."""
+    writers the single-job path uses. The last part of
+    :func:`_write_evidence`, which the merge and the in-place completion of a
+    half-written merge both write from."""
     from . import reasoning_style, run_reporting
 
     style = reasoning_style.load_pinned(proven.manifest, root)
@@ -2086,8 +2192,17 @@ def _verify_stream(path: str, expected: bytes, *, what: str, merged_dir: str,
 
 
 def _same_bytes(left: str, right: str) -> bool:
+    """Whether two files hold the same bytes, read a piece at a time: a
+    panel's transcripts and a study's weights are not held whole."""
+    if os.path.getsize(left) != os.path.getsize(right):
+        return False
     with open(left, "rb") as a, open(right, "rb") as b:
-        return a.read() == b.read()
+        while True:
+            one, other = a.read(1024 * 1024), b.read(1024 * 1024)
+            if one != other:
+                return False
+            if not one:
+                return True
 
 
 def _add_never_replace(source: str, target: str) -> bool:

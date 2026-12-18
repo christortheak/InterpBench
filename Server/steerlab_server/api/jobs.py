@@ -3283,7 +3283,10 @@ class JobManager:
 
         The repair only ADDS the missing files (the run directory stays
         immutable) and refuses, failing the parent loudly, when the directory
-        cannot be completed in place. Each terminal parent is examined once
+        cannot be completed in place: its records, or any other file a merge
+        writes, are not what the shard partials rebuild. A directory that
+        HAS its report is not opened: the report is the last file a merge or
+        a repair puts in. Each terminal parent is examined once
         per process — a stat per tick per historical parent would be wasted
         Lustre metadata traffic. Returns the number of parents changed."""
         from ..experiment import resume as resume_mod
@@ -3320,10 +3323,16 @@ class JobManager:
 
     def _complete_half_merged_parent(self, parent: "Job", merged: str,
                                      merge_cfg: dict) -> bool:
-        """One report-less merged run: rebuild its derived files from the
-        shard partials (``sharding.complete_merged_run``), package the
+        """One report-less merged run: rebuild everything a merge writes from
+        the shard partials (``sharding.complete_merged_run``), package the
         evidence the merge would have packaged, and record what was added;
-        or fail the parent with the refusal's own words."""
+        or fail the parent with the refusal's own words.
+
+        The evidence is packaged only after the completion returns, and the
+        completion adds the report last and refuses a directory that holds
+        anything its shards contradict: a run that lost its weights with
+        its report is given both or is not marked finished, and what is
+        packaged is the whole run (external review 2026-12-18, F3)."""
         from ..experiment import sharding
         rr = parent.requested_resources or {}
         children = [self.get(str(cid)) for cid in rr.get("shardChildren") or []]
