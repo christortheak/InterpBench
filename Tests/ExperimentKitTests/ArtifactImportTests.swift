@@ -112,4 +112,72 @@ import Testing
             _ = try await DiagnosticWorkspace.perform("artifact-import", payload: payload.merging(["planSHA256": hash]) { _, new in new }, python: python, source: repository.appending(component: "Server"))
         }
     }
+
+    /// A natural language autoencoder is imported as a description: the same
+    /// two actions, the portable owner, and no tensor file anywhere.
+    @Test func anInstrumentDescriptionPlansAndImportsThroughThePortableOwner() async throws {
+        let repository = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let python = URL(filePath: try #require(ProcessInfo.processInfo.environment["STEERLAB_TEST_PYTHON"]))
+        let server = repository.appending(component: "Server")
+        let root = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString).resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sha = String(repeating: "a", count: 64)
+        let spec: [String: Any] = [
+            "schemaVersion": 1, "kind": "nla", "modelID": "example/model", "modelRevision": NSNull(),
+            "hiddenSize": 8, "layerCount": 4,
+            "nla": [
+                "weights": "adapters", "convention": "additive-norm-matched-v1",
+                "readSite": ["block": 2, "site": "resid_post"], "injectionSite": ["block": 1, "site": "resid_post"],
+                "verbalizer": [
+                    "adapters": [["fileSHA256": sha, "type": "lora", "rank": 4, "alpha": 16, "rankStabilized": true,
+                                  "targetModules": ["q_proj"], "layers": NSNull()]],
+                    "injectionTokenID": 7, "prompt": ["rendered": "Describe ? briefly.", "tokenIDs": [3, 7, 5]],
+                ],
+                "files": [["role": "verbalizerAdapter", "repository": "example/model-nla",
+                           "revision": String(repeating: "c", count: 40), "path": "adapter/adapter_model.safetensors",
+                           "bytes": 1024, "sha256": sha]],
+            ],
+        ]
+        let description = root.appending(component: "description.json")
+        try JSONSerialization.data(withJSONObject: spec).write(to: description)
+        let payload: [String: JSONValue] = ["workspaceRoot": .string(root.path), "descriptionFile": .string(description.path)]
+        let review = try await DiagnosticWorkspace.perform("artifact-plan", payload: payload, python: python, source: server)
+        guard case .object(let plan) = review, case .object(let details) = plan["details"],
+            case .string(let name) = details["instrumentID"]
+        else { Issue.record("Missing plan"); return }
+        #expect(plan["kind"] == .string("nla"))
+        #expect(name.hasPrefix("nla-") && name.count == 36)
+        #expect(details["tensorFilesRead"] == .bool(false))
+        // The app decodes the same plan it decodes for a lens.
+        let decoded = try JSONDecoder().decode(ArtifactImportPlan.self, from: JSONEncoder().encode(review))
+        #expect(decoded.kind == "nla" && decoded.modelRevision == nil)
+        let hash = try #require(plan["planSHA256"])
+        let reviewed = payload.merging(["planSHA256": hash]) { _, new in new }
+        let result = try await DiagnosticWorkspace.perform("artifact-import", payload: reviewed, python: python, source: server)
+        guard case .object(let output) = result, case .string(let record) = output["instrumentRecord"] else {
+            Issue.record("Missing output"); return
+        }
+        #expect(record == "runs/nla-instruments/\(name)/instrument.json")
+        #expect(FileManager.default.fileExists(atPath: root.appending(path: record).path))
+        #expect(output["changed"] == .bool(true))
+        let said = try #require(DiagnosticWorkspaceCLI.instrumentImportMessage(for: output))
+        #expect(said.hasPrefix("Imported instrument \(name). Name \(record) as instrumentRecord"))
+        // A lens the workspace already held has its own sentence; an
+        // instrument's answer is not mistaken for one, and the reverse.
+        #expect(LensLibrary.importMessage(for: output) == nil)
+        #expect(DiagnosticWorkspaceCLI.instrumentImportMessage(for: ["kind": .string("jlens"), "message": .string("x")]) == nil)
+        #expect(DiagnosticWorkspaceCLI.instrumentImportMessage(for: ["kind": .string("nla")]) == nil)
+        // Importing it again finds it.
+        let again = try await DiagnosticWorkspace.perform("artifact-import", payload: reviewed, python: python, source: server)
+        guard case .object(let repeated) = again else { Issue.record("Missing repeat"); return }
+        #expect(repeated["existing"] == .bool(true) && repeated["changed"] == .bool(false))
+        #expect(DiagnosticWorkspaceCLI.instrumentImportMessage(for: repeated)
+            == "This workspace already holds this instrument as \(name), so nothing was imported.")
+        // The folder is a library of the workspace, not a run: nothing
+        // offers to import it as one.
+        let classified = WorkspaceImportPolicy.classify(directoryName: "nla-instruments")
+        #expect(classified.kind == .notARunDirectory)
+        #expect(!WorkspaceImportPolicy.decision(for: classified).transfers)
+    }
 }

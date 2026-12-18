@@ -143,7 +143,7 @@ def instrument_files(library, model):
     return description(files, adapters)
 
 
-def write_record(root, document, name='runs/nla-instruments/tiny/instrument.json'):
+def write_record(root, document, name='instruments/tiny/instrument.json'):
     path = Path(root) / name
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(document, indent=2))

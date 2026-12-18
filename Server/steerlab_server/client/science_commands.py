@@ -25,7 +25,8 @@ LENS_REFERENCE_PURPOSE = ('With --lens-reference, a request that names a lens re
 #: Swift twin: ``ExperimentCLIParser.artifactImportPurpose``.
 ARTIFACT_IMPORT_PURPOSE = ('Import the reviewed instrument into the workspace. A lens is named from its reviewed '
                            'files, so importing the same files again finds the same lens, and puts its converted '
-                           'file back if it is missing.')
+                           'file back if it is missing. A natural language autoencoder is imported as a '
+                           'description only: its tensor files stay on the engine that runs it.')
 #: Swift twin: ``ExperimentCLIParser.lensPushPurpose``.
 LENS_PUSH_PURPOSE = ("Send a workspace lens to the site's lens library once, in parts that follow its layers, "
                      'each checked, and register its record there. Sends only what the site lacks, so it can be '
@@ -57,7 +58,7 @@ VERB_SPECS = (
     VerbSpec('science', 'probe-inspect', positional='<path>', purpose='Inspect exact probe bytes, score meaning, and provenance limitations.'),
     VerbSpec('science', 'corpus-preview', positional='<spec.json>', purpose='Read chosen data sources and capture a reproducible fitting corpus preview; public dataset files may download. ' + path_note('<spec.json>')),
     VerbSpec('science', 'corpus-publish', positional='<preview-id>', purpose='Save the reviewed fitting corpus and provenance in a new directory.', value_flags=frozenset({'--plan-sha256', '--destination'}), required_flags=frozenset({'--plan-sha256', '--destination'})),
-    VerbSpec('science', 'artifact-plan', positional='<description.json>', purpose='Inspect a custom lens or SAE decoder and hash its source files without publishing.'),
+    VerbSpec('science', 'artifact-plan', positional='<description.json>', purpose='Inspect a custom lens, an SAE decoder, or a natural language autoencoder description and hash its source files without publishing.'),
     VerbSpec('science', 'artifact-import', positional='<description.json>', purpose=ARTIFACT_IMPORT_PURPOSE, value_flags=frozenset({'--plan-sha256'}), required_flags=frozenset({'--plan-sha256'})),
     VerbSpec('science', 'sae-check', positional='<roster-path>', purpose='Inspect the SAE roster and surface qualification warnings without a model.'),
     VerbSpec('science', 'sae-show', positional='<qualification-path>', purpose='Inspect an existing qualification record without changing its scientific status.'),

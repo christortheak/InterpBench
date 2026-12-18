@@ -5048,8 +5048,8 @@ steerlab-cli science report <run-folder-or-report.json> [--out <file>]
 | `science probe-inspect` | Inspect exact probe bytes, score meaning, and provenance limitations. |
 | `science corpus-preview` | Read chosen data sources and capture a fitting corpus preview; public dataset files may download. <spec.json> is a path relative to the current directory, or absolute. |
 | `science corpus-publish` | Save the reviewed fitting corpus and provenance in a new directory. |
-| `science artifact-plan` | Inspect a custom lens or SAE decoder and hash its source files without publishing. |
-| `science artifact-import` | Import the reviewed instrument into the workspace. A lens is named from its reviewed files, so importing the same files again finds the same lens, and puts its converted file back if it is missing. |
+| `science artifact-plan` | Inspect a custom lens, an SAE decoder, or a natural language autoencoder description and hash its source files without publishing. |
+| `science artifact-import` | Import the reviewed instrument into the workspace. A lens is named from its reviewed files, so importing the same files again finds the same lens, and puts its converted file back if it is missing. A natural language autoencoder is imported as a description only: its tensor files stay on the engine that runs it. |
 | `science sae-check` | Inspect the SAE roster and qualification warnings without a model. |
 | `science sae-show` | Inspect an existing qualification record without changing its scientific status. |
 | `science sae-pin-plan` | Review roster and draft bytes before pinning. |

@@ -136,7 +136,7 @@ def test_a_file_that_is_held_but_is_not_the_declared_layout_is_refused_at_review
     document = json.loads(json.dumps(document))
     document['nla']['files'][0].update(sha256=sha, bytes=size)
     document['nla']['verbalizer']['adapters'][0]['fileSHA256'] = sha
-    record = fx.write_record(root, document, 'runs/nla-instruments/extra/instrument.json')
+    record = fx.write_record(root, document, 'instruments/extra/instrument.json')
     with pytest.raises(instruments.InstrumentRefusal, match='not a plain low-rank pair'):
         describing.preflight(config_for(record, vector), root)
 
@@ -147,14 +147,14 @@ def test_a_file_that_is_held_but_is_not_the_declared_layout_is_refused_at_review
 ])
 def test_an_instrument_for_another_model_or_revision_is_refused(ready, changes, message):
     root, _library, _model, document, _record, vector = ready
-    record = fx.write_record(root, {**document, **changes}, 'runs/nla-instruments/other/instrument.json')
+    record = fx.write_record(root, {**document, **changes}, 'instruments/other/instrument.json')
     with pytest.raises(describing.DescribeError, match=message):
         describing.preflight(config_for(record, vector), root)
 
 
 def test_an_unknown_trained_on_revision_proceeds_and_is_said(ready):
     root, _library, _model, document, _record, vector = ready
-    record = fx.write_record(root, {**document, 'modelRevision': None}, 'runs/nla-instruments/unknown/instrument.json')
+    record = fx.write_record(root, {**document, 'modelRevision': None}, 'instruments/unknown/instrument.json')
     review = describing.preflight(config_for(record, vector), root)
     assert any('trained-on revision is unknown' in line for line in review['advisories'])
 
@@ -460,7 +460,7 @@ def test_a_declared_stop_token_and_the_base_models_own_end_tokens_end_a_descript
     if source == 'instrument':
         document = json.loads(json.dumps(document))
         document['nla']['verbalizer']['stopTokenIDs'] = [stop]
-        record = fx.write_record(root, document, 'runs/nla-instruments/stops/instrument.json')
+        record = fx.write_record(root, document, 'instruments/stops/instrument.json')
     else:
         model.model.generation_config.eos_token_id = [fx.EOS, stop]
     result = describing.describe(config_for(record, vector), **quiet)
@@ -476,7 +476,7 @@ def test_a_description_between_the_declared_marks_is_parsed(ready):
     assert len(set(words[:3])) == 3
     document = json.loads(json.dumps(document))
     document['nla']['verbalizer']['explanation'] = {'open': words[0], 'close': words[2]}
-    record = fx.write_record(root, document, 'runs/nla-instruments/parsed/instrument.json')
+    record = fx.write_record(root, document, 'instruments/parsed/instrument.json')
     row = rows_of(describing.describe(config_for(record, vector), **quiet))[0]
     assert row['description'] == words[1] and row['raw'].split() == words
 
@@ -493,7 +493,7 @@ def test_outputs_without_the_declared_marks_are_kept_and_counted(ready):
     root, _library, model, document, _record, vector = ready
     document = json.loads(json.dumps(document))
     document['nla']['verbalizer']['explanation'] = {'open': '<explanation>', 'close': '</explanation>'}
-    record = fx.write_record(root, document, 'runs/nla-instruments/marked/instrument.json')
+    record = fx.write_record(root, document, 'instruments/marked/instrument.json')
     result = describing.describe(config_for(record, vector), root=root, model=model, log=lambda *_: None)
     rows = rows_of(result)
     assert result['unparsed'] == len(rows) == 12

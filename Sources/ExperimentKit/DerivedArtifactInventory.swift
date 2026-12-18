@@ -25,8 +25,8 @@ import SteeringKit
 ///   detail pane is a field the artifact itself carries. Where a sidecar has
 ///   no such field, the row says so rather than deriving one.
 /// - **Read-only, and not just by convention.** `runs/` is immutable and the
-///   three library subtrees (`model-variants/`, `neutral-pcs/`,
-///   `jlens-lenses/`) are the only mutable ones — this scope offers no
+///   library subtrees (`model-variants/`, `neutral-pcs/`, `jlens-lenses/`,
+///   and `nla-instruments/`) are the only mutable ones — this scope offers no
 ///   delete, no rename, and no edit even there. Reveal, copy the path, and
 ///   at most one route to the tool that owns the artifact.
 public enum DerivedArtifactInventory {

@@ -1,10 +1,11 @@
 # Importing a natural language autoencoder (draft design, revision 2)
 
-Status: design draft, 2026-12-18. **Landing 1 is built** (the engine core and
-direct-mode `nla-describe`, tested on a tiny random model and run once on a
-public checkpoint); the rest is not.
-"Landing 1 as built" below says what it settled and where it departs from this
-draft. [NLA-INSTRUMENTS.md](NLA-INSTRUMENTS.md) is the guide to what exists.
+Status: design draft, 2026-12-18. **Landings 1 and 2 are built** (the engine
+core and direct-mode `nla-describe`, tested on a tiny random model and run
+once on a public checkpoint; and the record-only import on both command
+lines); the rest is not.
+"Landing 1 as built" and "Landing 2 as built" below say what they settled and
+where they depart from this draft. [NLA-INSTRUMENTS.md](NLA-INSTRUMENTS.md) is the guide to what exists.
 Base: `7934bf50` (0.9.26). Revision 2 follows three checks made the same day:
 an independent review against the code, a comparison with a second public
 checkpoint, and a fetch through the engine's installer. "What the checks
@@ -388,6 +389,56 @@ and training.
     checkpoint index whose total size is written as a decimal, and it looks
     for the stored precision under one key only. Lens plans for the same
     model share the gap. Not changed here.
+
+## Landing 2 as built
+
+- **One owner, three callers.** `kind: "nla"` is a branch in the existing
+  import owner, so `science artifact-plan` and `science artifact-import` on
+  both command lines, and the workbench's staging, plan, and import routes,
+  all reach it. The Mac command line runs the Python owner, as it does for
+  lenses.
+- **What is published:** `runs/nla-instruments/<name>/` with `instrument.json`
+  (the effective description), `import-receipt.json`, and `source/`. No
+  separate record file is written yet; nothing reads one. A qualification
+  record arrives with whatever first writes a qualification.
+- **The name comes from the effective description,** not from the source
+  files' bytes as a lens's does. So key order, whitespace, and whether an
+  adapter's numbers were written out or read from a configuration file do
+  not change the instrument, and a description published by an import reads
+  back under the same name. Free-form notes are part of the description and
+  do change it, as they change a run's seeds.
+- **An adapter may name its configuration file** (`configFile`, beside the
+  description) in place of its numbers. The file is reduced through the
+  whitelist from landing 1 and retained under `source/`.
+- **A request still names the description file,** now the imported
+  `instrument.json`. The `instrument` input role and a request that names an
+  instrument ID stay with landing 3, with the audit allowances they need.
+  Until then a description at `runs/nla-instruments/<name>/instrument.json`
+  is refused when its contents make another name, so an imported description
+  cannot be edited in place unnoticed. The place is matched without regard
+  to case, and a description written there by hand is refused the same way.
+- **The name is a contract.** It is a digest of what `parse` keeps and how
+  `to_dict` writes it. Changing either renames every instrument, and each
+  imported one would then be refused as edited, so such a change needs a
+  migration. A test pins the name of a fixed description to catch it.
+- **A plan that passes can be imported.** The plan makes the bytes of
+  `instrument.json` and reads them back, so a record that would be too
+  large, too deeply nested, or not UTF-8 is refused before the review.
+- **After an independent review,** before this landing was committed: a
+  configuration file is refused by size before it is hashed; an adapter
+  whose `init_lora_weights` rewrites the base weights is refused (the
+  whitelist from landing 1 had passed it); the workbench's plan route
+  answers with a refusal's own repair; and an empty folder at an
+  instrument's name is reported as a possible import in progress.
+- **The file-placement advice is in the plan and the answer:** each declared
+  tensor file with its library path. Placement is still by hand.
+- **The app:** `runs/nla-instruments` is one of the workspace's library
+  folders. The import dialog is not extended; it is written for exactly two
+  kinds and selects a tensor file, which an instrument does not have here.
+  This is the part of landing 2 that is not done.
+- **Run on the real checkpoint's own files** (its description and its two
+  published adapter configurations): the import gives the same effective
+  description the live run of landing 1 used.
 
 ## Decisions so far
 

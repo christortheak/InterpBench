@@ -86,8 +86,10 @@ public enum WorkspaceImportPolicy {
     /// The mutable LIBRARY subtrees inside the otherwise immutable `runs/`
     /// area. Engine vocabulary (CLAUDE.md), not study vocabulary: these are
     /// artifact libraries every workspace has, whatever it studies.
+    /// `nla-instruments` holds imported natural language autoencoder
+    /// descriptions: entries are added and never edited in place.
     public static let librarySubtrees: Set<String> = [
-        "model-variants", "neutral-pcs", "jlens-lenses",
+        "model-variants", "neutral-pcs", "jlens-lenses", "nla-instruments",
     ]
 
     /// Stage verbs a run directory's name may end in, longest-match first so

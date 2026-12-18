@@ -302,6 +302,42 @@ def memory_estimate(config, instrument, geometry, held):
             'limitation': 'From the cached configuration and file sizes, not a measurement.'}
 
 
+#: Where an import publishes an instrument's description
+#: (``nla_instrument_import``), as path parts.
+_IMPORTED = ('runs', 'nla-instruments')
+_IMPORTED_NAME = 'instrument.json'
+
+
+def _imported_identity(reference, instrument):
+    """The instrument's name, and whether the request names the description
+    an import published under that name.
+
+    The name comes from the description, so the two must agree: a
+    description at ``runs/nla-instruments/<name>/instrument.json`` that makes
+    another name was changed after its import, copied from another
+    instrument's folder, or written there by hand, and is refused. A
+    description anywhere else in the workspace is used as written and
+    reported as not imported.
+
+    The place is matched without regard to case: on a disk that ignores
+    case, another spelling of the same path is the same file.
+    """
+    name = instruments.instrument_id(instrument)
+    parts = Path(reference).parts
+    if (len(parts) != 4 or tuple(part.casefold() for part in parts[:2]) != _IMPORTED
+            or parts[3].casefold() != _IMPORTED_NAME):
+        return name, False
+    if parts[2] != name:
+        raise _refuse(
+            f'{reference} does not describe instrument {parts[2]}: its contents make the name {name}. That '
+            'folder is where imports publish, each under the name its description makes, so a description '
+            'there is never edited in place or written by hand.',
+            'Import the description you mean to use (science artifact-plan, then science artifact-import), '
+            'and name the instrument.json that import publishes. To use a description without importing it, '
+            'keep it in another folder of the workspace.')
+    return name, True
+
+
 def preflight(config, root):
     """What the job will do, stated before submission; refuses what cannot
     run as asked. See :func:`_review`."""
@@ -324,6 +360,7 @@ def _review(config, root, *, read_headers):
     """
     root = Path(root).resolve()
     instrument, record_sha, description_sha = instruments.read_record(root, config.instrumentRecord)
+    instrument_id, imported = _imported_identity(config.instrumentRecord, instrument)
     advisories = []
     revision_note = _require_model(config, instrument)
     if revision_note:
@@ -403,7 +440,8 @@ def _review(config, root, *, read_headers):
     return {'mode': MODE_DIRECT,
             'directionTensorCheck': 'read' if tensors_read else 'unavailable',
             'instrument': {'record': config.instrumentRecord, 'recordSHA256': record_sha,
-                           'descriptionSHA256': description_sha, 'modelID': instrument.modelID,
+                           'descriptionSHA256': description_sha, 'instrumentID': instrument_id,
+                           'imported': imported, 'modelID': instrument.modelID,
                            'modelRevision': instrument.modelRevision, 'convention': instrument.convention,
                            'readBlock': instrument.readBlock, 'injectionBlock': instrument.injectionBlock,
                            'injectionPosition': instrument.injectionPosition,

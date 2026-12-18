@@ -68,7 +68,9 @@ def revision(value):
     return value
 
 
-def description(path):
+def read_description(path):
+    """The description file as an ordinary path and the JSON it holds, before
+    any kind's own rules. Every kind an import accepts starts here."""
     path = ordinary(path)
     if path.suffix.lower() != '.json':
         raise ImportRefusal('Choose a .json artifact description.')
@@ -78,14 +80,32 @@ def description(path):
         raise ImportRefusal('The artifact description must be smaller than 1 MiB; tensors belong in a separate file.')
     try:
         spec = json.loads(raw)
-    except (ValueError, UnicodeError) as exc:
+    except (ValueError, UnicodeError, RecursionError) as exc:
         raise ImportRefusal('The description is not valid UTF-8 JSON. Choose or repair the small import description.') from exc
+    return path, spec
+
+
+def relative_source(path, filename, field):
+    """A source file named beside the description: relative to its folder,
+    ordinary, and without parent traversal."""
+    filename = text(filename, field)
+    relative = Path(filename)
+    if relative.is_absolute() or '\\' in filename or '\0' in filename or any(p in ('', '.', '..') for p in filename.split('/')):
+        raise ImportRefusal(f'{field} must be relative to the description folder, without parent traversal.')
+    return ordinary(path.parent / relative, root=path.parent)
+
+
+def description(path):
+    """A lens or SAE decoder description and its files. A natural language
+    autoencoder's description has its own reader
+    (``nla_instrument_import``); ``artifact_imports`` chooses by kind."""
+    path, spec = read_description(path)
     common = {'schemaVersion', 'kind', 'modelID', 'modelRevision', 'tensorFile', 'configFile',
               'source', 'hiddenSize', 'layerCount', 'lens', 'sae', 'calibrationArtifact'}
     if not isinstance(spec, dict) or spec.keys() - common or type(spec.get('schemaVersion')) is not int or spec['schemaVersion'] != 1:
         raise ImportRefusal('Use an artifact import description with schemaVersion 1 and the documented fields.')
     if spec.get('kind') not in ('jlens', 'sae-decoder'):
-        raise ImportRefusal('Choose jlens or sae-decoder; a complete latent SAE is a different artifact.')
+        raise ImportRefusal('Choose jlens, sae-decoder, or nla; a complete latent SAE is a different artifact.')
     text(spec.get('modelID'), 'the model identity')
     revision(spec.get('modelRevision'))
     integer(spec.get('hiddenSize'), 'hiddenSize', 1)
@@ -94,11 +114,7 @@ def description(path):
     for field in ('tensorFile', 'configFile'):
         if field == 'configFile' and field not in spec:
             continue
-        filename = text(spec.get(field), field)
-        relative = Path(filename)
-        if relative.is_absolute() or '\\' in filename or '\0' in filename or any(p in ('', '.', '..') for p in filename.split('/')):
-            raise ImportRefusal(f'{field} must be relative to the description folder, without parent traversal.')
-        files[field] = ordinary(path.parent / relative, root=path.parent)
+        files[field] = relative_source(path, spec.get(field), field)
     source = spec.get('source', {})
     if not isinstance(source, dict) or source.keys() - {'repository', 'revision', 'url'}:
         raise ImportRefusal('Source provenance accepts repository, revision, and url; omit unknown values.')

@@ -103,7 +103,7 @@
         "method": "POST",
         "path": "/api/artifact-imports/import",
         "serviceRole": "workbench",
-        "authorityReason": "Publish a custom lens or SAE decoder vector into the workbench library from reviewed bytes."
+        "authorityReason": "Publish a custom lens, an SAE decoder vector, or a natural language autoencoder description into the workbench library from reviewed bytes."
       }
     ],
     "access": {

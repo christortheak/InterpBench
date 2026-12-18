@@ -22,6 +22,14 @@ slice does not add automatic remote cleanup or a runner-managed evidence return.
 Use the existing workspace transfer workflow to bring remote library artifacts
 home, and retain original files until you have verified their local copies.
 
+A third kind, a natural language autoencoder (`kind: "nla"`), goes through
+the same two verbs and the same workbench routes, with one difference: it is
+imported as a description only. No tensor file is read, staged, or moved,
+and the result is a record under `runs/nla-instruments/`. Its description
+has its own fields and rules; see [NLA-INSTRUMENTS.md](NLA-INSTRUMENTS.md).
+The app's dialog does not offer this kind yet. The rest of this page is
+about lenses and SAE decoders.
+
 ## Formats and metadata
 
 The small description is JSON with `schemaVersion: 1`, `kind` (`jlens` or

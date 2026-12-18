@@ -5,10 +5,10 @@ model at one layer. Its **verbalizer** turns a residual activation into a
 short description. SteerLab can use an NLA that someone else trained to
 describe a steering direction. It does not train one.
 
-This page covers what is built now: the `nla-describe` operation in direct
-mode, on the Python engine. The design for the rest (an import verb,
-placement verbs, propagated mode, and the reconstruction score) is in
-[NLA-IMPORT-PLAN.md](NLA-IMPORT-PLAN.md).
+This page covers what is built now: importing an instrument's description
+into a workspace, and the `nla-describe` operation in direct mode on the
+Python engine. The design for the rest (placement verbs, propagated mode, and
+the reconstruction score) is in [NLA-IMPORT-PLAN.md](NLA-IMPORT-PLAN.md).
 
 ## What a description is, and is not
 
@@ -32,7 +32,9 @@ direction. It is a lead, not a measurement.
 
 ## The description file
 
-An instrument is described by one JSON file in the workspace. Every key set
+An instrument is described by one JSON file. You write it (or a coding
+assistant does, from the source's own files), and then import it; see
+"Importing a description" below. Every key set
 that the engine acts on is closed: an unknown key is refused, never ignored.
 The four objects that only record the source's own statements (`source`,
 `nla.reconstructor`, `nla.trainingCorpus`, and `nla.reportedScores`) may hold
@@ -96,16 +98,28 @@ every module the adapter file adapts, and `tokenIDs` must be the whole prompt.
 
 ### From a published adapter configuration
 
-A published adapter usually comes with an `adapter_config.json`. Reduce it to
-an `adapters` entry by its plain fields: `r` is `rank`, `lora_alpha` is
+A published adapter usually comes with an `adapter_config.json`. Keep that
+file beside the description and name it, and the import reads the adapter's
+numbers from it:
+
+```json
+{"fileSHA256": "<sha256 of the adapter file>", "configFile": "av_sft_lora/adapter_config.json"}
+```
+
+An entry that names a `configFile` carries exactly those two keys. The path
+is relative to the description's folder, without parent traversal or
+symbolic links, and the file is read as data: `r` is `rank`, `lora_alpha` is
 `alpha`, `use_rslora` is `rankStabilized`, `target_modules` is
 `targetModules`, and `layers_to_transform` is `layers`. An adapter that asks
 for anything else is not plain low-rank adaptation and is refused: saved
 extra modules, layer replication, automatic class mapping, weight-decomposed
-and other variants, per-module ranks, target patterns, bias terms, and a base
-model name that differs. The engine's own reduction is
-`nla_instrument.adapter_from_peft_config`, which also refuses any field it
-does not know.
+and other variants, per-module ranks, target patterns, bias terms, an
+initialization that rewrites the base weights (`init_lora_weights` of
+`pissa`, `olora`, `corda`, `eva`, `loftq`, or anything other than `true`,
+`false`, `gaussian`, or `orthogonal`), and a base model name that differs. A
+field this version does not know is refused too. The file must be an
+ordinary file of at most 1 MiB; a larger one is refused unread.
+The imported description holds the numbers and no file name.
 
 ### What is never read
 
@@ -118,6 +132,67 @@ file whose tensors are named for another stack, such as a vision encoder, is
 refused. The base model's own generation settings (a repetition penalty, for
 example) are set aside while a description is written, as the source
 instruments decode without them; the report records what was set aside.
+
+## Importing a description
+
+The import is the same two verbs that import a lens or an SAE decoder, on
+either command line. It reads the description and any adapter configuration
+files it names. It reads and moves **no tensor file**, so the machine that
+imports does not need to hold them.
+
+```text
+science artifact-plan <description.json> --json
+science artifact-import <description.json> --plan-sha256 <hash from the plan> --json
+```
+
+The plan shows the instrument's name, each adapter's numbers and where they
+came from, the read and injection sites, and every declared tensor file with
+the place it goes on an engine. Its hash covers the description, each
+configuration file, and every tensor file's repository, commit, path, size,
+and SHA-256. A source that changes after the review publishes nothing.
+
+The import publishes one folder:
+
+```text
+runs/nla-instruments/<instrument name>/
+  instrument.json        the effective description: what a run reads
+  import-receipt.json    the reviewed plan
+  source/                the reviewed description and configuration files,
+                         each named for its role (the receipt maps them)
+```
+
+- **One description, one name.** The name is `nla-` and 32 hexadecimal
+  characters taken from the effective description. The same description
+  gives the same name on any machine, whatever its key order or spacing, and
+  whether an adapter's numbers were written out or read from its
+  configuration file. Importing it again finds the instrument and writes
+  nothing. The name follows the text, not the weights: listing the files in
+  another order, or spelling an optional key another way, makes another name
+  for the same tensor files.
+- **A changed description is another instrument.** That includes its
+  free-form notes, because a run's seeds are bound to the whole description.
+- **An imported description is never edited in place.** A request that names
+  `runs/nla-instruments/<name>/instrument.json` is refused when the file's
+  contents no longer make that name. Import the description you mean to use.
+- **Something else at the name is refused and left alone:** a link, a file,
+  or a folder that does not hold this description. The repair is to move it
+  aside. An empty folder there may be another import that is publishing; the
+  repair is to import again in a moment.
+- **A plan that passes can be imported.** A description whose record would
+  be larger than 4 MiB, or could not be written as UTF-8, is refused at the
+  plan.
+- **What an import cannot check.** It holds no tensors, so it cannot check
+  tensor names or shapes. The engine that runs the instrument does that.
+- **The record is unqualified.** Import establishes nothing about how
+  accurate the instrument's descriptions are.
+
+A description you wrote by hand and did not import still works: name its
+workspace-relative path in a request. The report says whether the
+description was imported, and gives the instrument's name either way.
+
+In the app, the import dialog covers lenses and SAE decoders only; import an
+instrument with either command line. The app treats the folder as one of
+the workspace's libraries, not as a run.
 
 ## Where the tensor files live
 
@@ -161,7 +236,7 @@ science publish nla-describe --answers answers.json --destination requests/<name
 | Field | Default | Meaning |
 |---|---|---|
 | `modelID`, `revision` | required | The base model and its exact commit. |
-| `instrumentRecord` | required | The description file, workspace-relative. It travels with the request. |
+| `instrumentRecord` | required | The description file, workspace-relative: for an imported instrument, `runs/nla-instruments/<name>/instrument.json`. It travels with the request; the receipt and the retained sources do not. |
 | `directions` | required | Vector artifacts extracted on this model by the Python engine, each nonzero at the instrument's read layer. To describe an agent's direction, name the vector it injects. |
 | `negation` | `true` | Also describe each negated direction. |
 | `randomDirections` | `3` | Random directions per vector, drawn by the stamped `gaussian-isotropic-v1` rule. |
@@ -185,8 +260,11 @@ interrupted run publishes nothing and is run again.
 
 ## What is not built yet
 
-- `science artifact-import` for an instrument, and verbs that place the files
-  on an engine by fetch or by adoption.
+- Verbs that place the files on an engine by fetch or by adoption, and an
+  instrument named by its ID in a request (a request names the description
+  file).
+- The app's import dialog for an instrument. It imports lenses and SAE
+  decoders; both command lines import an instrument.
 - Naming an agent instead of its vector, and propagated mode for an agent
   that steers at another layer.
 - A prompt given as a template to render, and review lines in the Mac app

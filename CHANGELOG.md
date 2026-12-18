@@ -17,6 +17,21 @@ migration that rewrites frozen bytes.
   a base model writes short descriptions of a direction. This is the first
   part of the feature; [docs/NLA-INSTRUMENTS.md](docs/NLA-INSTRUMENTS.md) is
   the guide and says what is not built yet.
+  - **Import a description** with the verbs that import a lens:
+    `science artifact-plan` and `science artifact-import` accept
+    `kind: "nla"` on both command lines and on the workbench's import routes.
+    The import reads the description and any adapter configuration files it
+    names, reads no tensor file, and publishes
+    `runs/nla-instruments/<name>/instrument.json`. The name follows the
+    description, so the same description is the same instrument on any
+    machine, and importing it again finds it. An adapter can name the
+    adapter library's own `adapter_config.json` in place of hand-copied
+    numbers. An adapter whose configuration names an initialization that
+    rewrites the base weights (PiSSA, OLoRA, and the like) is refused. The
+    app's import dialog does not offer this kind yet.
+  - The workbench's import plan route now answers a refused description with
+    that refusal's own repair, for every kind, as both command lines already
+    did. It had answered with one general repair.
   - A new managed method, authored with `science interview`, `draft`, and
     `publish` like the others. Each direction gets one greedy description
     and four sampled ones by default, and so do its negation and three

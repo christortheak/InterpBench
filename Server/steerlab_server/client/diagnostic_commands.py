@@ -443,6 +443,11 @@ def local(invocation):
             found = lens_transfer.import_message(result)
             if found:
                 return CLIResult(message=found, changed=result['changed'], payload=result)
+            # A natural language autoencoder's import says what it did, and
+            # where its tensor files go, in the answer itself: one sentence
+            # for both command lines.
+            if result.get('kind') == 'nla' and isinstance(result.get('message'), str):
+                return CLIResult(message=result['message'], changed=result['changed'], payload=result)
         return CLIResult(message='Diagnostic workspace operation completed; custody is byte verification, not scientific qualification.',
                          changed=result.get('changed', verb in ('package', 'import')), payload=result)
     except CorpusError as exc:

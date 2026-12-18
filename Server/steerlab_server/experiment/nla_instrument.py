@@ -71,6 +71,8 @@ MAX_PROMPT_TOKENS = 4096
 MAX_ADAPTERS = 8
 MAX_FILES = 64
 MAX_TARGET_MODULES = 64
+#: Far above any published adapter's alpha (tens to a few hundred).
+MAX_ALPHA = 1_000_000
 
 _SHA = re.compile(r'[0-9a-f]{64}')
 _REVISION = re.compile(r'[0-9a-f]{40}')
@@ -258,8 +260,11 @@ def _adapter(value, index):
         raise _refuse(f"{what}.fileSHA256 must be the SHA-256 of one entry in nla.files.")
     rank = _integer(value['rank'], f'{what}.rank', minimum=1, maximum=4096)
     alpha = value['alpha']
-    if isinstance(alpha, bool) or not isinstance(alpha, (int, float)) or not math.isfinite(alpha) or alpha <= 0:
-        raise _refuse(f'{what}.alpha must be a positive number.')
+    # The bound comes first: a whole number too large for a float cannot be
+    # asked whether it is finite.
+    if (isinstance(alpha, bool) or not isinstance(alpha, (int, float)) or not 0 < alpha <= MAX_ALPHA
+            or not math.isfinite(alpha)):
+        raise _refuse(f'{what}.alpha must be a positive number, at most {MAX_ALPHA}.')
     if not isinstance(value['rankStabilized'], bool):
         raise _refuse(f'{what}.rankStabilized must be true or false. It selects the scaling rule '
                       '(alpha / sqrt(rank) when true, alpha / rank when false), so it is never guessed.')
@@ -441,6 +446,15 @@ def parse(document):
                       effective)
 
 
+def instrument_id(instrument):
+    """An instrument's name: ``nla-`` and 32 hexadecimal characters taken
+    from its effective description. The same description gives the same name
+    on any machine, however its source files were laid out, and a changed
+    description is another instrument."""
+    identity = {'kind': KIND, 'effectiveDescriptionSHA256': archives.digest(instrument.to_dict())}
+    return 'nla-' + archives.digest(identity)[:32]
+
+
 def read_record(root, relative):
     """The instrument a workspace-relative description file describes, the
     SHA-256 of that file's bytes, and the SHA-256 of the effective
@@ -468,8 +482,14 @@ def read_record(root, relative):
 # --- an adapter library's own configuration, reduced to the whitelist -----------
 
 #: Keys whose value cannot change what a loaded adapter computes at inference.
-_PEFT_INERT = {'inference_mode', 'init_lora_weights', 'lora_dropout', 'peft_version', 'revision', 'task_type',
+_PEFT_INERT = {'inference_mode', 'lora_dropout', 'peft_version', 'revision', 'task_type',
                'megatron_core', 'qalora_group_size'}
+#: How the adapter's own matrices were first filled, where that says nothing
+#: about the base model. Every other initialization (PiSSA, OLoRA, CorDA,
+#: EVA, LoftQ, and any this version has not reviewed) also rewrites the base
+#: weights when the adapter is loaded, so an adapter that still names one
+#: cannot be applied to the unmodified base.
+_PEFT_PLAIN_INITIALIZATION = (True, False, 'gaussian', 'orthogonal')
 #: Keys that must be empty, false, or null. Each names a feature that changes
 #: the arithmetic, or lets a file choose code or extra weights to load.
 _PEFT_MUST_BE_EMPTY = {
@@ -503,7 +523,7 @@ _PEFT_READ = {'peft_type', 'r', 'lora_alpha', 'use_rslora', 'target_modules', 'l
               'base_model_name_or_path'}
 
 
-def adapter_from_peft_config(document, *, model_id, file_sha256):
+def adapter_from_peft_config(document, *, model_id, file_sha256, index=0):
     """One ``nla.verbalizer.adapters`` entry from an adapter library's
     ``adapter_config.json``, or a refusal naming what it asks for.
 
@@ -515,7 +535,7 @@ def adapter_from_peft_config(document, *, model_id, file_sha256):
     """
     if not isinstance(document, dict):
         raise _refuse('The adapter configuration must be a JSON object.')
-    unknown = sorted(set(document) - _PEFT_READ - _PEFT_INERT - set(_PEFT_MUST_BE_EMPTY))
+    unknown = sorted(set(document) - _PEFT_READ - _PEFT_INERT - set(_PEFT_MUST_BE_EMPTY) - {'init_lora_weights'})
     if unknown:
         raise _refuse('The adapter configuration has field(s) this version does not know: ' + ', '.join(unknown)
                       + '. An unknown field is refused, because it may change what the adapter computes.',
@@ -531,6 +551,13 @@ def adapter_from_peft_config(document, *, model_id, file_sha256):
                       'Use an adapter that is plain low-rank adaptation on named modules.')
     if document.get('bias', 'none') != 'none':
         raise _refuse('The adapter configuration trains bias terms (`bias`), which this engine does not apply.')
+    initialization = document.get('init_lora_weights', True)
+    if not any(initialization is plain or (isinstance(plain, str) and initialization == plain)
+               for plain in _PEFT_PLAIN_INITIALIZATION):
+        raise _refuse(f'The adapter configuration names the initialization {initialization!r} (`init_lora_weights`). '
+                      'An adapter saved that way expects base weights that were rewritten when it was made, and '
+                      'this engine applies an adapter to the unmodified base model.',
+                      'Use an adapter that was converted to plain low-rank adaptation before it was published.')
     declared = document.get('base_model_name_or_path')
     # Null and the empty string both mean the configuration names no model.
     if declared and declared != model_id:
@@ -548,7 +575,7 @@ def adapter_from_peft_config(document, *, model_id, file_sha256):
                       'It selects the scaling rule, so it is never guessed.')
     entry = {'fileSHA256': file_sha256, 'type': 'lora', 'rank': document.get('r'), 'alpha': document.get('lora_alpha'),
              'rankStabilized': document['use_rslora'], 'targetModules': targets, 'layers': layers}
-    return _adapter(entry, 0).to_dict()
+    return _adapter(entry, index).to_dict()
 
 
 # --- where the tensor files are kept --------------------------------------------

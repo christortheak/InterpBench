@@ -373,6 +373,15 @@ enum DiagnosticWorkspaceCLI {
             : try payload(arguments, root: root, directory: directory)
     }
 
+    /// The sentence a natural language autoencoder's import answers with, or
+    /// nil for any other instrument. The import owner writes it (what was
+    /// imported, the file a request names, and that the tensor files are not
+    /// in the workspace), so both command lines say the same thing.
+    static func instrumentImportMessage(for result: [String: JSONValue]) -> String? {
+        guard result["kind"] == .string("nla"), case .string(let said)? = result["message"] else { return nil }
+        return said
+    }
+
     static func run(_ invocation: ExperimentCLIInvocation, sink: ExperimentCLISink) async throws -> ExperimentCLIResult {
         if invocation.verb == "lens-copy" { try checkLensCopyArguments(invocation.args) }
         let arguments = try DiagnosticArguments(invocation.args, namespace: "science", takesValue: !["custody", "probe-list", "policy-list"].contains(invocation.verb ?? ""))
@@ -399,6 +408,9 @@ enum DiagnosticWorkspaceCLI {
             // converted file was put back.
             if arguments.verb == "artifact-import", let found = LensLibrary.importMessage(for: object) {
                 message = found
+            }
+            if arguments.verb == "artifact-import", let said = instrumentImportMessage(for: object) {
+                message = said
             }
         }
         return .init(message: message, changed: changed, payload: ["response": result])

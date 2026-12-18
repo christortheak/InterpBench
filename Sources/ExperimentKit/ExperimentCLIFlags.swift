@@ -295,7 +295,8 @@ public enum ExperimentCLIParser {
     static let artifactImportPurpose =
         "Import the reviewed instrument into the workspace. A lens is named from its reviewed files, "
         + "so importing the same files again finds the same lens, and puts its converted file back if "
-        + "it is missing."
+        + "it is missing. A natural language autoencoder is imported as a description only: its tensor "
+        + "files stay on the engine that runs it."
 
     /// The table. Data on purpose: step 11 generates `--help` and the
     /// reference document's flag rows from it, and a switch statement cannot
@@ -314,7 +315,7 @@ public enum ExperimentCLIParser {
         .init(namespace: "science", verb: "probe-inspect", positional: "<path>", purpose: "Inspect exact probe bytes, score meaning, and provenance limitations."),
         .init(namespace: "science", verb: "corpus-preview", positional: "<spec.json>", purpose: "Read chosen data sources and capture a fitting corpus preview; public dataset files may download. " + ScienceFiles.pathNote("<spec.json>")),
         .init(namespace: "science", verb: "corpus-publish", positional: "<preview-id>", purpose: "Save the reviewed fitting corpus and provenance in a new directory.", valueFlags: ["--plan-sha256", "--destination"], requiredFlags: ["--plan-sha256", "--destination"]),
-        .init(namespace: "science", verb: "artifact-plan", positional: "<description.json>", purpose: "Inspect a custom lens or SAE decoder and hash its source files without publishing."),
+        .init(namespace: "science", verb: "artifact-plan", positional: "<description.json>", purpose: "Inspect a custom lens, an SAE decoder, or a natural language autoencoder description and hash its source files without publishing."),
         .init(namespace: "science", verb: "artifact-import", positional: "<description.json>", purpose: artifactImportPurpose, valueFlags: ["--plan-sha256"], requiredFlags: ["--plan-sha256"]),
         .init(namespace: "science", verb: "sae-check", positional: "<roster-path>", purpose: "Inspect the SAE roster and qualification warnings without a model."),
         .init(namespace: "science", verb: "sae-show", positional: "<qualification-path>", purpose: "Inspect an existing qualification record without changing its scientific status."),
