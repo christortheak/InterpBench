@@ -44,6 +44,12 @@
       "guide": "sae.md"
     },
     {
+      "id": "nla",
+      "title": "Describe a direction in words",
+      "purpose": "Read a direction as text with an imported natural language autoencoder, beside controls, without treating the text as a measurement.",
+      "guide": "nla.md"
+    },
+    {
       "id": "stability",
       "title": "Diagnose extraction stability",
       "purpose": "Check sensitivity to resampling without mistaking it for behavioral validation.",
@@ -1979,6 +1985,59 @@
         "One run directory: a probe-batch.json manifest (prompt ids, labels, input hashes, per-prompt projection counts, and timings) and, for each prompt, the jlens probe's probe.json, probe-topk.csv, probe-trajectory.csv, and config.json under prompts/<id>/."
       ],
       "restriction": "One condition (the base model or one agent) per request. The plan states projection counts, a memory estimate, output size, and a walltime allowance before submission, and refuses a prompt over the probe's projection ceiling or weights and Jacobians that alone do not fit the selected GPU; a fuller estimate over capacity is an advisory. Readouts only: no causal claim and no lens qualification.",
+      "actions": [
+        {
+          "id": "post-science-plan",
+          "method": "POST",
+          "path": "/api/science/plan",
+          "serviceRole": "both",
+          "authorityReason": "Inspect staged scientific inputs and execution resources without execution or authorship."
+        },
+        {
+          "id": "post-science-submit",
+          "method": "POST",
+          "path": "/api/science/submit",
+          "serviceRole": "both",
+          "authorityReason": "Execute a reviewed scientific operation and retain its scientific output type."
+        }
+      ],
+      "access": {
+        "status": "http",
+        "client": "runner science-call <operation> --action <action-id> --request <request.json> --runner <url> --json",
+        "macCLI": "remote science-call <operation> --action <action-id> --request <request.json> --site <id> --json",
+        "restriction": "Calls the existing route with its existing service role and scientific gates. Request path parameters, query and body remain explicit; this adapter does not change execution topology or retry mutations."
+      },
+      "executionProfile": {
+        "profile": "python-model",
+        "runs": "Python engine only",
+        "backends": {
+          "cuda": {
+            "status": "implementedUnqualified",
+            "label": "implemented; comparison unqualified"
+          },
+          "mps": {
+            "status": "implementedUnqualified",
+            "label": "implemented; comparison unqualified"
+          },
+          "mlx": {
+            "status": "unsupported",
+            "label": "no native implementation"
+          }
+        }
+      }
+    },
+    {
+      "id": "nla-describe",
+      "method": "nla",
+      "title": "Describe directions in words with an imported instrument",
+      "engineCLI": null,
+      "mac": "Research methods: Author request, review inputs, then open execution and evidence. Both CLIs use science interview/draft/publish and the same managed engine.",
+      "http": "POST /api/science/plan; POST /api/science/submit",
+      "compute": "gpu",
+      "outputs": [
+        "One run directory: report.json (the effective settings, the instrument and its verified files, each direction's file hashes, the controls and seeds rule, the intervention scope, counts, and fixed limitation text) and descriptions.jsonl (one row per description: direction, role, sample, seed, raw text, and parsed description)."
+      ],
+      "restriction": "Direct mode only: a vector is read at the layer the instrument was trained to read, and only its direction enters. The instrument's tensor files are kept on the engine that runs the job and never travel with a request; a plan is refused where they are not held. Descriptions are a verbalizer's text, shown beside a negation and random directions. Exploratory evidence: no reconstruction score, no causal claim, and no instrument qualification.",
       "actions": [
         {
           "id": "post-science-plan",

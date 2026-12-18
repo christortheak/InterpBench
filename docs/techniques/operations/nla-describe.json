@@ -1,0 +1,156 @@
+{
+  "schemaVersion": 1,
+  "order": 35,
+  "catalog": {
+    "id": "nla-describe",
+    "method": "nla",
+    "title": "Describe directions in words with an imported instrument",
+    "engineCLI": null,
+    "mac": "Research methods: Author request, review inputs, then open execution and evidence. Both CLIs use science interview/draft/publish and the same managed engine.",
+    "http": "POST /api/science/plan; POST /api/science/submit",
+    "compute": "gpu",
+    "outputs": [
+      "One run directory: report.json (the effective settings, the instrument and its verified files, each direction's file hashes, the controls and seeds rule, the intervention scope, counts, and fixed limitation text) and descriptions.jsonl (one row per description: direction, role, sample, seed, raw text, and parsed description)."
+    ],
+    "restriction": "Direct mode only: a vector is read at the layer the instrument was trained to read, and only its direction enters. The instrument's tensor files are kept on the engine that runs the job and never travel with a request; a plan is refused where they are not held. Descriptions are a verbalizer's text, shown beside a negation and random directions. Exploratory evidence: no reconstruction score, no causal claim, and no instrument qualification.",
+    "actions": [
+      {
+        "id": "post-science-plan",
+        "method": "POST",
+        "path": "/api/science/plan",
+        "serviceRole": "both",
+        "authorityReason": "Inspect staged scientific inputs and execution resources without execution or authorship."
+      },
+      {
+        "id": "post-science-submit",
+        "method": "POST",
+        "path": "/api/science/submit",
+        "serviceRole": "both",
+        "authorityReason": "Execute a reviewed scientific operation and retain its scientific output type."
+      }
+    ],
+    "access": {
+      "status": "http",
+      "client": "runner science-call <operation> --action <action-id> --request <request.json> --runner <url> --json",
+      "macCLI": "remote science-call <operation> --action <action-id> --request <request.json> --site <id> --json",
+      "restriction": "Calls the existing route with its existing service role and scientific gates. Request path parameters, query and body remain explicit; this adapter does not change execution topology or retry mutations."
+    }
+  },
+  "interview": {
+    "id": "nla-describe",
+    "title": "Describe directions in words with an imported instrument",
+    "method": "nla",
+    "purpose": "Read a steering direction as text. A natural language autoencoder trained elsewhere writes several descriptions of each direction, and of its negation and of random directions, so that what belongs to the direction can be told from the verbalizer's habits.",
+    "fields": [
+      {
+        "id": "modelID",
+        "label": "Base model",
+        "kind": "text",
+        "required": true,
+        "help": "The prepared model the instrument was trained on. This does not download weights."
+      },
+      {
+        "id": "revision",
+        "label": "Exact model version",
+        "kind": "text",
+        "required": true,
+        "help": "Inspect the model to pin its 40-character commit. Never type a guessed pin. An instrument that declares its trained-on revision runs only on that revision."
+      },
+      {
+        "id": "instrumentRecord",
+        "label": "Instrument description",
+        "kind": "file",
+        "required": true,
+        "help": "Workspace-relative JSON describing the instrument (see docs/NLA-INSTRUMENTS.md). It travels with the request. The tensor files it names do not: they are kept on the engine that runs the job."
+      },
+      {
+        "id": "directions",
+        "label": "Vectors to describe, one per line",
+        "kind": "artifacts",
+        "required": true,
+        "help": "Vector artifacts extracted on this model by the Python engine, each nonzero at the layer the instrument reads. To describe an agent's direction, name the vector it injects."
+      },
+      {
+        "id": "negation",
+        "label": "Also describe each negated direction",
+        "kind": "boolean",
+        "required": false,
+        "help": "true describes the opposite direction as a control.",
+        "default": "true"
+      },
+      {
+        "id": "randomDirections",
+        "label": "Random directions per vector",
+        "kind": "integer",
+        "required": false,
+        "help": "Seeded random directions described as controls, from 0 to 16.",
+        "default": "3"
+      },
+      {
+        "id": "sampledDescriptions",
+        "label": "Sampled descriptions per direction",
+        "kind": "integer",
+        "required": false,
+        "help": "Each direction gets one greedy description and this many sampled ones, from 1 to 32. A single description is never the whole reading.",
+        "default": "4"
+      },
+      {
+        "id": "temperature",
+        "label": "Sampling temperature",
+        "kind": "number",
+        "required": false,
+        "help": "For the sampled descriptions, above 0 and at most 2. No nucleus or top-k cut is applied.",
+        "default": "0.7"
+      },
+      {
+        "id": "maxNewTokens",
+        "label": "Maximum tokens per description",
+        "kind": "integer",
+        "required": false,
+        "help": "A description that reaches this length is kept and marked truncated.",
+        "default": "256"
+      },
+      {
+        "id": "seed",
+        "label": "Request seed",
+        "kind": "integer",
+        "required": false,
+        "help": "Every sampling seed and random direction is derived from this, the instrument, and the model revision. Change it to draw fresh samples.",
+        "default": "0"
+      },
+      {
+        "id": "dtype",
+        "label": "Model precision",
+        "kind": "text",
+        "required": false,
+        "help": "bfloat16, float16, float32, or auto.",
+        "default": "bfloat16"
+      },
+      {
+        "id": "device",
+        "label": "Execution device",
+        "kind": "text",
+        "required": false,
+        "help": "cuda, mps, or cpu. Leave blank for the engine's choice."
+      }
+    ],
+    "claimBoundary": "Text written by a separately trained verbalizer about a direction, beside the same for a negation and random directions. It can state specifics the direction does not carry. It is not a measurement of the model, not evidence that a concept caused behavior, and it does not qualify the instrument.",
+    "questions": [
+      "Which directions, chosen before reading the descriptions, and what would count as a description that differs from the controls?",
+      "Was the instrument trained on this model, this revision, and this layer, and what does its source report about its accuracy?",
+      "What separate intervention study would test any target the descriptions suggest?"
+    ]
+  },
+  "interviewOrder": 39,
+  "inputRoleProfile": "managed-v1",
+  "inputRoles": {
+    "instrumentRecord": "file",
+    "directions": "artifacts"
+  },
+  "binding": {
+    "module": "nla_describe",
+    "config_class": "DescribeConfig",
+    "function": "describe",
+    "compute": "gpu"
+  }
+}

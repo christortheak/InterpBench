@@ -1,6 +1,9 @@
 # Importing a natural language autoencoder (draft design, revision 2)
 
-Status: draft for discussion, 2026-12-18. Nothing here is implemented.
+Status: design draft, 2026-12-18. **Landing 1 is built** (the engine core and
+direct-mode `nla-describe`, tested on a tiny random model); the rest is not.
+"Landing 1 as built" below says what it settled and where it departs from this
+draft. [NLA-INSTRUMENTS.md](NLA-INSTRUMENTS.md) is the guide to what exists.
 Base: `7934bf50` (0.9.26). Revision 2 follows three checks made the same day:
 an independent review against the code, a comparison with a second public
 checkpoint, and a fetch through the engine's installer. "What the checks
@@ -312,6 +315,57 @@ Later, each separate: a check operation that reproduces a source's reported
 reconstruction score; reading positions in a stored run; the full-model form;
 and training.
 
+## Landing 1 as built
+
+- **Adapters are applied by this engine's own arithmetic,** not by an adapter
+  library: each targeted linear layer computes `W x + Σ s·B(A x)` over the
+  adapters in their declared order, through hooks that are removed
+  afterwards. A test reproduces the adapter library's own forward pass over
+  two active adapters to within 1e-6 in float32. This settles open question
+  2. Both real adapter files' headers pass the layout check: 496 adapted
+  layers each, which are exactly the plain linear layers the model's
+  architecture has under the adapters' target names.
+- **The request names the description file,** by a `file` input role
+  (`instrumentRecord`), so no new input role was needed yet. The `instrument`
+  role and an instrument ID arrive with the import and placement landings.
+- **The files are found at** `<lens library>/nla/<sha256>/tensors.safetensors`
+  and are placed there by hand. The stored name may change when placement is
+  built.
+- **Vectors only.** A request names vector artifacts. Naming an agent arrives
+  with propagated mode, where its layer and strength matter; in direct mode
+  an agent contributes only the vector it injects.
+- **Refusal on the engine, facts on the author's machine.** The operation's
+  review reports which files are held and never refuses for it; the engine's
+  plan refuses.
+- **An adapter is described by SHA-256,** not by path, because two
+  repositories can use one path.
+- **The reconstructor is recorded and not run.** Its part of the description
+  is an unchecked object until it is built.
+- **Memory:** the plan compares the weights plus the adapters' size on disk
+  with the selected GPU, and refuses only when that certain part does not
+  fit. Activations are not estimated.
+- **The prompt is rendered text plus token ids, both required.** The
+  template form this draft allows is refused as not built.
+- **Two keys this draft did not have:** `verbalizer.stopTokenIDs` and
+  `verbalizer.explanation` (the marks around a description).
+- **Generation uses the library's defaults,** not the base model's own
+  generation settings, because the source instruments decode from a model
+  built without them. A description still ends at the base model's own end
+  tokens.
+- **A tensor's path to the blocks** must be one the engine's block finder
+  knows, so a file for another stack of blocks is refused. The path is not
+  required to equal the loaded model's, because a text-only loader and a
+  multimodal wrapper name one decoder stack differently.
+- **MPS is listed as implemented and unqualified** (open item 5), on the
+  strength of a tiny-model run whose greedy output equals the CPU's. No real
+  instrument has run there.
+- **The Mac app shows no review lines** for this operation yet; the review is
+  complete in `--json`.
+- **Seeds and random directions are bound to the whole description,**
+  including its free-form notes, so editing a note draws new samples.
+- **Not done:** the live GPU run on the public checkpoint. The generation
+  rate at one sequence at a time is still unmeasured.
+
 ## Decisions so far
 
 - Import first; training is a separate feature.
@@ -324,9 +378,8 @@ and training.
 ## Still open
 
 1. The replay corpus and start point for propagated mode.
-2. Whether two simultaneously active adapters work through the adapter
-   library's ordinary interface at the locked versions, or need merging by
-   hand. The pilot stacked them with its own code.
+2. Settled by landing 1: the adapters are summed by this engine's own
+   arithmetic, which a test holds equal to the adapter library's.
 3. The generation rate at one sequence at a time.
 4. A gated or private repository's credential on the engine.
 5. `mps`.

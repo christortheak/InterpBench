@@ -46,6 +46,12 @@
         "guide": "sae.md"
       },
       {
+        "id": "nla",
+        "title": "Describe a direction in words",
+        "purpose": "Read a direction as text with an imported natural language autoencoder, beside controls, without treating the text as a measurement.",
+        "guide": "nla.md"
+      },
+      {
         "id": "stability",
         "title": "Diagnose extraction stability",
         "purpose": "Check sensitivity to resampling without mistaking it for behavioral validation.",

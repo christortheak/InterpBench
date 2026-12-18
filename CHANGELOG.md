@@ -12,6 +12,31 @@ migration that rewrites frozen bytes.
 
 ## [Unreleased]
 
+- **Describe a steering direction in words with an imported natural language
+  autoencoder** (`nla-describe`, Python engine). An NLA trained elsewhere on
+  a base model writes short descriptions of a direction. This is the first
+  part of the feature; [docs/NLA-INSTRUMENTS.md](docs/NLA-INSTRUMENTS.md) is
+  the guide and says what is not built yet.
+  - A new managed method, authored with `science interview`, `draft`, and
+    `publish` like the others. Each direction gets one greedy description
+    and four sampled ones by default, and so do its negation and three
+    random directions, so a theme can be told from the verbalizer's habits.
+  - The instrument is a JSON description in the workspace with closed key
+    sets. Its tensor files stay on the engine that runs the job, under their
+    SHA-256 in a subfolder of the lens library, and are placed by hand in
+    this version. An engine refuses a plan whose files it does not hold, and
+    a job hashes each file before it reads anything from it.
+  - Nothing from a checkpoint is run. Adapters are built from whitelisted
+    numbers and safetensors files and applied by the engine's own
+    arithmetic; a checkpoint's loader code, tokenizer, and chat template are
+    never read. The base model's own generation settings are set aside while
+    a description is written.
+  - Direct mode only: a vector is read at the layer the instrument was
+    trained to read, and only its direction enters. The output is
+    exploratory evidence and enters no frozen manifest.
+  - Tested on a tiny random model. A live run on a public checkpoint is not
+    recorded yet.
+
 ## [0.9.26] — 2026-12-10
 
 - **`optvec-interpret` can sample several generations per prompt**

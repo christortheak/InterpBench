@@ -44,4 +44,11 @@ public enum InterventionScopeVocabulary {
     public static let DOSE_UNITS_SPAN_FIXED_TOTAL = "fixedTotal: the strength is a total, spread evenly, so each of the span's n tokens gets strength / n in the action's units; the summed dose is the strength whatever the span's length"
     public static let CONTROL_POLICY_SPAN = "none synthesized at run time: a matched control is its own policy and agent arm, derived by science policy-review from the span policy it controls (controlOf) — a seeded random direction with the same span, strength, dose mode, and R, or the same direction over a different declared span of the same token length that shares none of its tokens, which the run checks on every prompt"
     public static let CLAIM_LIMITS_POLICY_SPAN = "Changes how these prompt tokens are represented while the prompt is read. A behavioural change shows that reading this span differently moved the output, not that the concept lives there."
+    public static let NORM_MATCHED_TOKEN_ADDITION = "normMatchedTokenAddition"
+    public static let POSITIONS_ONE_PROMPT_TOKEN = "one prompt token: the single occurrence of the instrument's injection token in its own fixed prompt; no other position"
+    public static let PREFILL_ONE_PROMPT_TOKEN = "applies once, in whichever prefill pass holds that token, located by the pass's cache offset"
+    public static let DECODE_ONE_PROMPT_TOKEN = "does not apply: every decode pass begins after the prompt, so none holds the token"
+    public static let DOSE_UNITS_NORM_MATCHED = "none chosen by the request: the added vector is the direction rescaled to the L2 norm the residual already has at that token, so only the direction enters and a vector's own length or an agent's strength does not"
+    public static let CONTROL_DESCRIBED_DIRECTIONS = "built by the describing operation, never here: the negated direction and seeded isotropic-Gaussian directions (algorithm stamp 'gaussian-isotropic-v1'), each described under the same prompt, samples, and seeds rule"
+    public static let CLAIM_LIMITS_TOKEN_ADDITION = "Changes what a separately trained verbalizer reads at one token of its own prompt. The text it then writes is that verbalizer's description of a direction, not a measurement of the described model, and it can state specifics the direction does not carry."
 }

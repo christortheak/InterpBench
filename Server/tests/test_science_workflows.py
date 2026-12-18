@@ -97,7 +97,10 @@ def test_brief_list_is_a_short_index_of_the_same_catalog(tmp_path, monkeypatch, 
     assert by_id['battery'] == next(m['purpose'] for m in full['methods'] if m['id'] == 'batteries')
 
     # The size bound: the whole document an assistant reads, not just the payload.
-    assert len(captured.out.encode()) < 12_000, len(captured.out.encode())
+    # About 330 bytes an operation. The bound was 12,000 at 35 operations, which
+    # left no room for a 36th; it is a sixth of the full catalog, not a budget
+    # per entry.
+    assert len(captured.out.encode()) < 14_000, len(captured.out.encode())
     assert len(json.dumps(brief).encode()) * 5 < len(json.dumps(full).encode())
     # It says where to read next, and it does not execute or write anything.
     assert document['nextAction']['verb'] == 'science guide <method>'
