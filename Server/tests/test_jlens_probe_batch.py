@@ -989,3 +989,25 @@ def test_other_operations_keep_their_plans(managed):
     root, profile = managed
     plan = scientific_execution.plan(geometry_request(root), profile)
     assert plan["memoryFit"] == "notChecked" and "memoryReview" not in plan
+
+
+# --- the cached geometry reader (review finding NLA-3) ---------------------------------
+
+@pytest.mark.parametrize('total, expected', [(54_000_000_000, 54_000_000_000), (54_000_000_000.0, 54_000_000_000),
+                                             (5.4e10, 54_000_000_000), (1.5, None), (0.0, None), (True, None),
+                                             ('54000000000', None)])
+def test_a_checkpoint_index_may_write_its_size_as_a_whole_decimal(tmp_path, monkeypatch, total, expected):
+    import sys
+    from types import SimpleNamespace
+    index = tmp_path / 'model.safetensors.index.json'
+    index.write_text(json.dumps({'metadata': {'total_size': total}}))
+    config = tmp_path / 'config.json'
+    config.write_text(json.dumps({'text_config': {'hidden_size': 8, 'num_hidden_layers': 2, 'num_attention_heads': 2,
+                                                  'dtype': 'bfloat16'}}))
+    found = {'model.safetensors.index.json': str(index), 'config.json': str(config)}
+    monkeypatch.setitem(sys.modules, 'huggingface_hub', SimpleNamespace(
+        try_to_load_from_cache=lambda _model, name, revision=None: found.get(name)))
+    geometry = batch.cached_geometry('example/model', 'a' * 40)
+    assert geometry['checkpointBytes'] == expected
+    # A model with several parts keeps its precision with the language model.
+    assert geometry['storedDtype'] == 'bfloat16' and geometry['hiddenSize'] == 8

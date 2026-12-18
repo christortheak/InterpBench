@@ -31,6 +31,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass
+import errno
 import hashlib
 import json
 import math
@@ -482,6 +483,9 @@ def read_record(root, relative):
 # --- an adapter library's own configuration, reduced to the whitelist -----------
 
 #: Keys whose value cannot change what a loaded adapter computes at inference.
+#: ``revision`` is among them for the arithmetic only: it names the version
+#: of the base model the adapter was trained against, and an import compares
+#: it with the description's (:func:`peft_base_revision`).
 _PEFT_INERT = {'inference_mode', 'lora_dropout', 'peft_version', 'revision', 'task_type',
                'megatron_core', 'qalora_group_size'}
 #: How the adapter's own matrices were first filled, where that says nothing
@@ -578,6 +582,25 @@ def adapter_from_peft_config(document, *, model_id, file_sha256, index=0):
     return _adapter(entry, index).to_dict()
 
 
+def peft_base_revision(document):
+    """The base model revision an adapter library's configuration names, or
+    ``None`` when it names none. It may be a commit or a name that can move
+    (a branch or a tag); :func:`is_commit` tells them apart."""
+    value = document.get('revision') if isinstance(document, dict) else None
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise _refuse('The adapter configuration\'s `revision` is not text. It names the version of the base model '
+                      'the adapter was trained against.')
+    return value.strip() or None
+
+
+def is_commit(revision):
+    """True for a 40-character commit in either case: the only revision that
+    names one version of a model forever."""
+    return isinstance(revision, str) and re.fullmatch(r'[0-9a-fA-F]{40}', revision) is not None
+
+
 # --- where the tensor files are kept --------------------------------------------
 
 def library():
@@ -600,7 +623,7 @@ def stored_path(base, sha):
 
 def holdings(instrument, *, roles=(ROLE_VERBALIZER_ADAPTER,)):
     """What this engine holds of the instrument's files: an existence and
-    size check, never a hash (``verified`` hashes, once, on the job).
+    size check, never a hash (a job hashes the bytes it reads: ``read_verified``).
 
     Returns ``{'library': path or None, 'files': [...]}``. Nothing is refused
     here: an authoring machine holds none of the files by design, and says so.
@@ -655,28 +678,132 @@ def require_held(held):
 
 
 def verified(instrument, sha):
-    """The held file for a declared SHA-256, after hashing it, with its
-    fingerprint at that moment (:func:`unchanged` checks it again once the
-    tensors are read). A job calls this before it reads anything else from
-    the file, so no tensor is read from a file with other bytes."""
+    """The held file for a declared SHA-256, after hashing it, with the
+    fingerprint that file had BEFORE it was hashed.
+
+    This is the check a plan makes when a held file's header is not the
+    declared layout, to say whether the file is the wrong file. A job does
+    not use it: a job builds its tensors from the bytes it hashed
+    (:func:`read_verified`), which needs no fingerprint.
+
+    The fingerprint is taken first, the hash is of the file that fingerprint
+    names (the opened file is checked against it), and the fingerprint is
+    checked again when the hash is done, so a file put in its place or
+    written in place while it was hashed is refused. One pass over the file.
+    The fingerprint is the file system's record of the file, and says
+    nothing about a folder above it."""
     base = library()
     held = holdings(instrument, roles=ROLES)
     row = next(item for item in held['files'] if item['sha256'] == sha)
     if base is None or not row['held']:
         require_held({'library': held['library'], 'files': [row]})
     path = stored_path(base, sha)
-    actual = archives.file_hash(path)
+    try:
+        fingerprint = _fingerprint(path)
+        with open(path, 'rb') as stream:
+            opened = os.fstat(stream.fileno())
+            if (opened.st_dev, opened.st_ino) != fingerprint[:2]:
+                raise _changed(path)
+            actual = hashlib.file_digest(stream, 'sha256').hexdigest()
+    except FileNotFoundError:
+        raise _changed(path) from None
+    except OSError as exc:
+        raise _unreadable(row, exc) from None
     if actual != sha:
         raise _refuse(f"The file held for {row['path']} has SHA-256 {actual}, not the declared {sha}. No tensor "
                       'was read from it.',
                       'Remove that file from the engine, place the exact file the description declares, then '
                       'review a fresh plan.', code='nlaFileBytesDiffer')
-    return path, _fingerprint(path)
+    unchanged(path, fingerprint)
+    return path, fingerprint
 
 
 def _fingerprint(path):
+    """What names one unchanged file: where it is stored, its size, and when
+    its bytes and its record last changed. A file put in its place has
+    another identity, and a write in place moves the times."""
     value = os.stat(path, follow_symlinks=False)
-    return (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns)
+    if not stat.S_ISREG(value.st_mode):
+        raise OSError(errno.EINVAL, 'not an ordinary file')
+    return (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns, value.st_mode)
+
+
+def _unreadable(row, exc):
+    return _refuse(f"The engine holds a file for {row['path']} and cannot read it "
+                   f"({exc.strerror or type(exc).__name__}).",
+                   'Make the file an ordinary file that the engine\'s account can read, then review a fresh '
+                   'plan.', code='nlaFileUnreadable')
+
+
+def read_verified(instrument, sha):
+    """The tensors of the held file for a declared SHA-256, built from the
+    bytes that were hashed: ``{name: tensor}`` on the CPU.
+
+    The file is opened once and read once. The SHA-256 is of those bytes,
+    and the tensors are built from those same bytes, so a report that names
+    this SHA-256 names what was used, whatever happens to the file, or to a
+    folder above it, before, during, or after the read. Nothing here rests
+    on the file system's record of the file.
+
+    The cost is host memory: the file's length while it is hashed, and about
+    that again for the tensors, which are held until they are placed on the
+    model. A safetensors file is data; nothing in it is run.
+    """
+    base = library()
+    held = holdings(instrument, roles=ROLES)
+    row = next(item for item in held['files'] if item['sha256'] == sha)
+    if base is None or not row['held']:
+        require_held({'library': held['library'], 'files': [row]})
+    path = stored_path(base, sha)
+    try:
+        data = _read_file(path, row['bytes'])
+    except FileNotFoundError:
+        raise _changed(path) from None
+    except OSError as exc:
+        raise _unreadable(row, exc) from None
+    if len(data) != row['bytes']:
+        raise _refuse(f"The file held for {row['path']} is not the declared {row['bytes']} bytes long, so it is "
+                      'not the declared file. No tensor was read from it.',
+                      'Remove that file from the engine, place the exact file the description declares, then '
+                      'review a fresh plan.', code='nlaFileBytesDiffer')
+    actual = hashlib.sha256(data).hexdigest()
+    if actual != sha:
+        raise _refuse(f"The file held for {row['path']} has SHA-256 {actual}, not the declared {sha}. No tensor "
+                      'was read from it.',
+                      'Remove that file from the engine, place the exact file the description declares, then '
+                      'review a fresh plan.', code='nlaFileBytesDiffer')
+    from safetensors.torch import load
+    try:
+        return load(data)
+    except Exception as exc:  # noqa: BLE001 - any failure to parse is the answer
+        raise _refuse(f'The adapter file does not open as safetensors ({type(exc).__name__}).',
+                      'Place the exact file the description declares.') from None
+
+
+def _read_file(path, expected):
+    """An ordinary file's bytes from one open: at most one byte more than
+    ``expected``, so a file of another length is seen and not read through.
+    A symbolic link is not followed."""
+    # Non-blocking, so that a pipe put at the path cannot hold the open.
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0))
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise OSError(errno.EINVAL, 'not an ordinary file')
+        stream = os.fdopen(descriptor, 'rb')
+    except BaseException:
+        os.close(descriptor)
+        raise
+    with stream:
+        # A buffered reader reads until it has every byte asked for; one raw
+        # read of a file of more than 2 GiB can return fewer.
+        return stream.read(expected + 1)
+
+
+def _changed(path):
+    return _refuse('An instrument file changed on the engine while the job was reading it, so what was read is '
+                   'not known to be what was verified: ' + str(Path(path).parent.name),
+                   'Leave the library as it is while a job runs, then submit the job again.',
+                   code='nlaFileBytesDiffer')
 
 
 def unchanged(path, fingerprint):
@@ -687,10 +814,7 @@ def unchanged(path, fingerprint):
     except OSError:
         now = None
     if now != fingerprint:
-        raise _refuse('An instrument file changed on the engine while the job was reading it, so what was read is '
-                      'not known to be what was verified: ' + str(Path(path).parent.name),
-                      'Leave the library as it is while a job runs, then submit the job again.',
-                      code='nlaFileBytesDiffer')
+        raise _changed(path)
 
 
 # --- an adapter file's layout, from its header -----------------------------------
@@ -722,10 +846,33 @@ def adapter_layout(path, adapter, layer_count):
     try:
         with safe_open(str(path), framework='np') as handle:
             names = list(handle.keys())
-            shapes = {name: tuple(handle.get_slice(name).get_shape()) for name in names}
+            slices = {name: handle.get_slice(name) for name in names}
+            shapes = {name: tuple(slices[name].get_shape()) for name in names}
+            kinds = {name: str(slices[name].get_dtype()) for name in names}
     except Exception as exc:  # noqa: BLE001 - any failure to open is the answer
         raise _refuse(f'The adapter file does not open as safetensors ({type(exc).__name__}).',
                       'Place the exact file the description declares.') from None
+    sites = layout(shapes, adapter, layer_count)
+    # The header names each tensor's type, so a plan can say what the job
+    # would otherwise find only after the model has loaded.
+    whole = sorted(name for name in names if kinds[name] not in _FLOAT_KINDS)
+    if whole:
+        raise _refuse(f'The adapter file holds {len(whole)} tensor(s) that are not floating-point numbers, for '
+                      'example ' + ', '.join(whole[:3]) + '.',
+                      'Place the exact file the description declares; if it is that file, the instrument is '
+                      'damaged at its source.')
+    return sites
+
+
+#: The safetensors names of the floating-point types.
+_FLOAT_KINDS = {'F16', 'BF16', 'F32', 'F64'}
+
+
+def layout(shapes, adapter, layer_count):
+    """:func:`adapter_layout`, from tensor names and shapes already read
+    (``{name: shape}``). Names are taken in sorted order, so a refusal's
+    examples do not depend on how the names were read."""
+    names = sorted(shapes)
     halves, prefixes, strangers = {}, set(), []
     for name in names:
         match = _TENSOR_NAME.fullmatch(name)
@@ -819,25 +966,38 @@ def bind(sites, adapter, blocks):
     return modules
 
 
-def load_adapter(path, adapter, blocks, *, layer_count):
+def load_adapter(source, adapter, blocks, *, layer_count):
     """An adapter's tensors, bound to this model's layers and placed with
-    them: ``[(module, A, B, scale), ...]``. Values must be finite."""
+    them: ``[(module, A, B, scale), ...]``. Values must be finite.
+
+    ``source`` is what :func:`read_verified` returned, the tensors built
+    from the bytes that were hashed; a job passes that and opens no file
+    here. A path is read as it is, with no check of its bytes, for a caller
+    that has no declared hash to hold it to.
+    """
     import torch
-    from safetensors import safe_open
-    sites = adapter_layout(path, adapter, layer_count)
+    if isinstance(source, dict):
+        tensors = source
+    else:
+        from safetensors.torch import load_file
+        try:
+            tensors = load_file(str(source), device='cpu')
+        except Exception as exc:  # noqa: BLE001 - any failure to open is the answer
+            raise _refuse(f'The adapter file does not open as safetensors ({type(exc).__name__}).',
+                          'Place the exact file the description declares.') from None
+    sites = layout({name: tuple(tensor.shape) for name, tensor in tensors.items()}, adapter, layer_count)
     modules = bind(sites, adapter, blocks)
     loaded = []
-    with safe_open(str(path), framework='pt', device='cpu') as handle:
-        for site, module in zip(sites, modules):
-            pair = []
-            for name in (site.nameA, site.nameB):
-                tensor = handle.get_tensor(name)
-                if not tensor.is_floating_point() or not torch.isfinite(tensor).all():
-                    raise _refuse(f'The adapter tensor {name} holds values that are not finite numbers.',
-                                  'Place the exact file the description declares; if it is that file, the '
-                                  'instrument is damaged at its source.')
-                pair.append(tensor.to(device=module.weight.device, dtype=module.weight.dtype))
-            loaded.append((module, pair[0], pair[1], adapter.scale))
+    for site, module in zip(sites, modules):
+        pair = []
+        for name in (site.nameA, site.nameB):
+            tensor = tensors[name]
+            if not tensor.is_floating_point() or not torch.isfinite(tensor).all():
+                raise _refuse(f'The adapter tensor {name} holds values that are not finite numbers.',
+                              'Place the exact file the description declares; if it is that file, the '
+                              'instrument is damaged at its source.')
+            pair.append(tensor.to(device=module.weight.device, dtype=module.weight.dtype))
+        loaded.append((module, pair[0], pair[1], adapter.scale))
     return loaded
 
 

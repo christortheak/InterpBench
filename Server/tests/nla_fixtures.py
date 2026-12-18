@@ -150,7 +150,8 @@ def write_record(root, document, name='instruments/tiny/instrument.json'):
     return name
 
 
-def write_vector(root, name='mercy', seed=5, *, model=MODEL, zero_layers=(), substrate=None, layers=LAYERS):
+def write_vector(root, name='mercy', seed=5, *, model=MODEL, zero_layers=(), substrate=None, layers=LAYERS,
+                 revision=REVISION):
     generator = torch.Generator().manual_seed(seed)
     per_layer = [[0.0] * HIDDEN if index in zero_layers else [float(x) for x in torch.randn(HIDDEN, generator=generator)]
                  for index in range(layers)]
@@ -158,7 +159,7 @@ def write_vector(root, name='mercy', seed=5, *, model=MODEL, zero_layers=(), sub
     sidecar = vector_store.SteeringVectorSidecar(
         modelID=model, concept=name, stimulusSetHash=f'test:{name}', layerCount=layers, hiddenSize=HIDDEN,
         normsPerLayer=[vectors.norm(index) for index in range(layers)],
-        extractionDate='2026-12-01T00:00:00Z', revision=REVISION)
+        extractionDate='2026-12-01T00:00:00Z', revision=revision)
     directory = Path(root) / 'runs' / '20261201T000000000-extract'
     vector_store.save(vectors, sidecar, str(directory), name)
     if substrate is not None:

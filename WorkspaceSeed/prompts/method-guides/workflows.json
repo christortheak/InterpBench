@@ -1801,7 +1801,7 @@
       "id": "nla-describe",
       "title": "Describe directions in words with an imported instrument",
       "method": "nla",
-      "purpose": "Read a steering direction as text. A natural language autoencoder trained elsewhere writes several descriptions of each direction, and of its negation and of random directions, so that what belongs to the direction can be told from the verbalizer's habits.",
+      "purpose": "Read a steering direction as text. A natural language autoencoder trained elsewhere writes several descriptions of each direction, and of its negation and of random directions, so that a theme can be compared across them before it is read as specific to the direction.",
       "fields": [
         {
           "id": "modelID",

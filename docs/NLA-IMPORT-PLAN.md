@@ -447,6 +447,47 @@ and training.
   published adapter configurations): the import gives the same effective
   description the live run of landing 1 used.
 
+## After an independent review (2026-12-18)
+
+A review of landings 1 and 2 on one commit found six defects. They are
+repaired in the code that had them, before any release. The live run of
+landing 1 predates these repairs.
+
+- **A report names the inputs the job used.** An adapter file was hashed,
+  then fingerprinted, so a file put in its place between the two was checked
+  against itself, and a report could name the first file for the second's
+  bytes. A job now reads each adapter file once, hashes those bytes, and
+  builds the tensors from the same bytes, so nothing done to the file or to
+  a folder above it can come between the hash and the read. (A second
+  review of the first repair, which checked the file's fingerprint around
+  the hash and the read, showed that a folder moved aside and back was not
+  seen; that repair was replaced by this one.) A queued job read the vector and the description again
+  after the queue's own comparison and used whatever it found. The plan now
+  states each vector's and sidecar's hash, each is read once and loaded from
+  the bytes that were hashed, and the job compares them and the description
+  with the reviewed plan before the model loads.
+- **One model revision.** A vector's extraction revision was not compared,
+  and an adapter configuration's `revision` was ignored. Both are now
+  compared with the pinned revision; a conflict is refused, and an absent
+  revision or a branch name is reported and recorded, never read as a match.
+  A vector that names no model is refused, and the row at the read layer
+  must be one row of the model's width.
+- **Memory.** Adapter files' length on disk was added to the memory that can
+  refuse a GPU type. It is now reported under its own name, and the
+  adapters count by their tensors at the run precision where their headers
+  were read. The cached-geometry reader the plan shares with probe batches
+  missed a checkpoint size written as a whole decimal and a precision kept
+  with the language model.
+- **The Mac's request review** shows the engine's sentences for a describe
+  request, and for any operation it has no words of its own for.
+- **Guidance** follows the controls a run has, and no longer calls a theme
+  shared with random directions the verbalizer's habit.
+- **A repeated import** says when the record of the first import is missing
+  or changed, and rewrites nothing.
+
+Not built by these repairs: a Results view in the app that groups each
+direction with its controls.
+
 ## Decisions so far
 
 - Import first; training is a separate feature.

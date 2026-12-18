@@ -73,8 +73,22 @@ public enum FittingReviewSummary {
                 for case .string(let advisory) in advisories { result.append(advisory) }
             }
             result.append("This reports cost on this model and hardware. It sets no target.")
+        case "nla-describe":
+            // The engine writes these sentences on the machine that made the
+            // review: the counts, the read layer, the model checks, which
+            // machine has which files, and the next step. Its advisories are
+            // already among them, so they are not listed a second time.
+            let sentences = ownerSummary(review)
+            if sentences.isEmpty {
+                result.append("The review is unavailable here. Review the plan on the engine that will run it before submitting.")
+            } else {
+                result.append(contentsOf: sentences)
+            }
+            if case .string(let guidance) = review["controlsGuidance"] { result.append(guidance) }
         default:
-            break
+            // An operation this client has no words of its own for still
+            // shows what its owner wrote, instead of an empty review.
+            result.append(contentsOf: ownerSummary(review))
         }
         return result
     }
@@ -93,6 +107,16 @@ public enum FittingReviewSummary {
             }
         }
         return result
+    }
+
+    /// The owner's own review sentences, in its order, each once.
+    private static func ownerSummary(_ review: [String: JSONValue]) -> [String] {
+        guard case .array(let sentences) = review["summary"] else { return [] }
+        var seen = Set<String>()
+        return sentences.compactMap { sentence -> String? in
+            guard case .string(let text) = sentence, seen.insert(text).inserted else { return nil }
+            return text
+        }
     }
 
     private static func number(_ value: JSONValue?, decimals: Int = 0) -> String {
