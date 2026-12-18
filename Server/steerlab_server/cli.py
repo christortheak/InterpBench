@@ -1553,33 +1553,59 @@ def _jobs(args: list[str]):
         from .api.jobs import MergeAcceptRefused
         from .cli_envelope import CLIResult
         from .experiment import sharding
-        mgr = JobManager(sweep_orphans=False)
+        # The whole command is read before the job is, and before anything
+        # is written: an acceptance is recorded for exactly the one job the
+        # command names, with every flag's value in hand.
+        def unusable_command(message: str, repair: str) -> "CLIResult":
+            # Said on stderr too: without --json the envelope is not
+            # printed, and a refusal nobody can read is no refusal.
+            sys.stderr.write(message + "\n" if message.startswith("jobs merge")
+                             else f"jobs merge: {message}\n")
+            return CLIResult(state="blocked", exit_code=64, code="usage",
+                             message=message, repair_action=repair)
+
         job_id = args[1] if len(args) > 1 and not args[1].startswith("--") else None
         if job_id is None:
-            return CLIResult(state="blocked", exit_code=64, code="usage",
-                             message="jobs merge needs the split run's job id",
-                             repair_action="steerlab-server jobs merge <job-id>")
+            return unusable_command("jobs merge needs the split run's job id",
+                                    "steerlab-server jobs merge <job-id>")
+
+        named, reviews, valueless = [job_id], [], False
+        at = 2
+        while at < len(args):
+            word = args[at]
+            if word == sharding.REVIEW_FLAG:
+                value = args[at + 1] if at + 1 < len(args) else None
+                if value is None or value.startswith("--"):
+                    valueless = True
+                else:
+                    reviews.append(value)
+                    at += 1
+            elif not word.startswith("--"):
+                named.append(word)
+            at += 1
+        if len(named) != 1:
+            # Never the first of several: the caller named more than one
+            # job, and which one it meant is not this command's to guess.
+            return unusable_command(
+                f"jobs merge takes one job id, and was given {len(named)} "
+                f"({', '.join(named)}). Nothing was read and nothing was "
+                "accepted: an acceptance is for one split run",
+                "steerlab-server jobs merge <job-id>")
         accepting = sharding.ACCEPT_FLAG in args
-        asked = None
-        if sharding.REVIEW_FLAG in args:
-            at = args.index(sharding.REVIEW_FLAG)
-            asked = args[at + 1] if at + 1 < len(args) else None
+        asked = reviews[0] if reviews else None
+        if valueless or reviews:
             unusable = (
                 sharding.REVIEW_GIVEN_TWICE
                 if args.count(sharding.REVIEW_FLAG) > 1 else
                 sharding.REVIEW_UNUSABLE
-                if not sharding.is_review(asked) else
+                if valueless or not sharding.is_review(asked) else
                 "--review names the review an acceptance is for; it goes "
                 f"with {sharding.ACCEPT_FLAG}. Without either, jobs merge "
                 "shows what would be accepted" if not accepting else None)
             if unusable:
-                # Said on stderr too: without --json the envelope is not
-                # printed, and a refusal nobody can read is no refusal.
-                sys.stderr.write(f"jobs merge: {unusable}\n")
-                return CLIResult(
-                    state="blocked", exit_code=64, code="usage",
-                    message=unusable,
-                    repair_action=f"steerlab-server jobs merge {job_id}")
+                return unusable_command(
+                    unusable, f"steerlab-server jobs merge {job_id}")
+        mgr = JobManager(sweep_orphans=False)
         try:
             _parent, held = mgr.held_merge(job_id)
             # The command a preview prints names the review it showed, so

@@ -5053,10 +5053,22 @@ def _run_wire(client, invocation: Invocation, *, stages: dict, common: dict,
     if notice:
         sys.stderr.write(f"warning: {notice}\n")
 
+    # Each follow-up reaches the runner as this command did: the token file,
+    # the CA bundle, and the request budget it was given travel with it
+    # (`job_reads.reach`), so a command copied from here runs where nothing
+    # is exported. This verb's `--timeout` is how long it WATCHES, and is not
+    # one of them; its per-request budget is `--request-timeout`.
+    import shlex
+    from .client.job_reads import reach
+    runner_words = reach(invocation, client.base_url,
+                         timeout_flag="--request-timeout")
+    # The id is the runner's to give, and these commands are printed to be
+    # run: it is one shell word in them, whatever it is.
+    job_word = shlex.quote(str(job_id))
     follow_ups = [
-        f"{PROGRAM} runner jobs {job_id} --runner {client.base_url}",
-        f"{PROGRAM} runner evidence {job_id} --out <file.tar.gz> --runner "
-        f"{client.base_url}",
+        f"{PROGRAM} runner jobs {job_word} {runner_words}",
+        f"{PROGRAM} runner evidence {job_word} --out <file.tar.gz> "
+        f"{runner_words}",
         f"{PROGRAM} bundle import <file.tar.gz> --sha256 <digest>",
     ]
 
@@ -5126,6 +5138,71 @@ def _run_wire(client, invocation: Invocation, *, stages: dict, common: dict,
                          "deadlineSeconds": wait_deadline})
 
     succeeded = status in JOB_SUCCESS_STATUSES
+
+    # ---- a held merge is a question, never a failed job --------------------
+    #
+    # A split run whose parts did not all run under one environment stops
+    # with every part finished and KEPT, and what its merge waits on written
+    # on the record (`result.mergeHeld`, `api/jobs`). The job's status reads
+    # `failed`, and answering 70 for it told an agent the run broke: the
+    # natural next move is to submit the study again, which is the one thing
+    # nobody wants. What is wanted is a person's decision, so this ends the
+    # way `runner merge <job-id>` does without its flag: `needsApproval`,
+    # exit 11, with what differs in the answer and the accept command as the
+    # repair. Nothing is submitted again and nothing is accepted here: the
+    # acceptance is `runner merge … --accept-mixed-environment`, typed by
+    # whoever decides, for the review this answer names.
+    job_result = record.get("result")
+    waits = job_result.get("mergeHeld") if isinstance(job_result, dict) else None
+    if isinstance(waits, dict) and not succeeded:
+        from .experiment import sharding
+        review = sharding.review_named(waits)
+        needs = sharding.needs_named(waits)
+        preview = f"{PROGRAM} runner merge {job_word} {runner_words}"
+        accept = (f"{PROGRAM} runner merge {job_word} "
+                  f"{sharding.accept_flags(waits)} {runner_words}")
+        held_follow_ups = [
+            f"{PROGRAM} runner status {job_word} {runner_words}",
+            *follow_ups[1:]]
+        for stage in ("evidence", "import", "provenance"):
+            _record(stages, stage, STAGE_SKIPPED, reason="merge held")
+        _note("wait", f"job {job_id}: every part finished, and the merge is "
+                      "held for your acceptance — nothing was accepted, and "
+                      "nothing was submitted again")
+        raise _die(
+            stages, "wait", code="mergeNeedsAcceptance", state="needsApproval",
+            reason=(f"every part of job {job_id} finished, and its merge is "
+                    "held for your acceptance: its shards did not all run "
+                    "under one environment — "
+                    + sharding.held_account(waits.get("differences"), needs,
+                                            waits.get("shardConditions"))
+                    + " Nothing was accepted, and nothing was submitted "
+                      "again: the parts are kept on the runner, and this is "
+                      "yours to decide. With --accept-mixed-environment the "
+                      "runner merges the kept shards and records what "
+                      "differed and your acceptance in the run and its "
+                      "methods."),
+            repair=accept, common=common,
+            facts={"outcome": "mergeHeld", "jobId": job_id,
+                   "job": {**job_facts, "status": status,
+                           "error": record.get("error")},
+                   "runner": runner_facts, "runBundle": bundle_facts,
+                   "mergeHeld": waits, "review": review,
+                   "accepted": False, "cancelled": False,
+                   "followUps": held_follow_ups},
+            stage_facts={"jobId": job_id, "status": status, "mergeHeld": True},
+            next_action=envelope.next_action(
+                preview,
+                # The flag a person adds to that command to accept: named
+                # here so a caller surfaces it rather than supplying it.
+                missing_permission_flags=[sharding.ACCEPT_FLAG],
+                detail=("shows what differs and which conditions each part "
+                        "ran; nothing changes without "
+                        "--accept-mixed-environment. Once accepted, watch "
+                        f"the merge with {held_follow_ups[0]}, then bring "
+                        "the evidence home: "
+                        + " ; ".join(held_follow_ups[1:]))))
+
     job_facts = {**job_facts, "status": status,
                  "error": record.get("error"),
                  "runDirectory": (record.get("result") or {}).get(
