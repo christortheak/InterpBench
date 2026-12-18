@@ -96,7 +96,7 @@ migration that rewrites frozen bytes.
 
 - **Split runs on a cluster hold together when the controller stops or an
   acceptance arrives late** (Python engine; three defects from an external
-  review on 2026-12-18).
+  review on 2026-12-18, and four more from a second review of the repairs).
   - **A split pipeline's continuation is submitted once.** After the parts
     of a split run are merged, one job carries out the pipeline's remaining
     stages. A controller that stopped around that submission came back,
@@ -133,6 +133,70 @@ migration that rewrites frozen bytes.
     last, and leaves the parts as they are. A merged directory made by an
     earlier release that differs from what this release rebuilds is refused
     in the same way, and merging the parts afresh is the repair.
+  - **A cancel given while a continuation is being submitted is carried
+    out.** While a split pipeline's remaining stages are on their way to the
+    scheduler there is no scheduler job to stop, so a cancel given then is
+    put on the run's record. It was then forgotten: the pass that was
+    submitting linked the job and went on, the run stayed running, and
+    nobody stopped the job; and a pass that was asking the scheduler about
+    an earlier submission submitted again after the cancel. The cancel on
+    record is now read after every answer from the scheduler: nothing is
+    submitted once it is there, and a job that is linked is stopped, by a
+    controller that starts later if the first one stopped. A stop the
+    scheduler does not confirm is asked again. The cancel route answered
+    `502` and told the researcher to run `scancel None`; while the job is on
+    its way it answers `202`, says the cancel is waiting, names the run, and
+    says where to look, and a split run whose part did not stop names that
+    part's scheduler job.
+  - **A continuation an older controller submitted is adopted.** See
+    "Before upgrading a cluster's engine" below. Before anything is
+    submitted for a split run that has neither an attempt nor a link, the
+    job store is searched for a continuation that names the run and belongs
+    to the step being taken. One is linked, and nothing is submitted.
+    Several stop the run for a person, with the jobs named, the scheduler
+    command that shows them, and what to do; none is linked, submitted, or
+    stopped. A run with a judging step has two generations of continuation,
+    and the earlier one is never taken for the later.
+  - **A repaired run's archive is the repaired run.** A repair that put
+    files back into a run left the record naming the archive made while
+    they were missing, so the import of that archive, with the digest the
+    record gave, had no weights. A repair now compares the archive the
+    record names with the finished run, member by member and hash by hash.
+    One that holds the run is kept. One that does not is never replaced: it
+    stays where it is, a corrected archive is published beside it as
+    `<run>.repaired-<n>.evidence-bundle.tar.gz`, and the record names the
+    corrected one and lists the one it supersedes
+    (`supersededEvidenceBundles`). If a corrected archive cannot be made,
+    the record says so (`evidenceIncomplete`) and names the repair. A run
+    that an earlier release repaired is checked once, whether or not it has
+    its report, and the check is noted on its record
+    (`mergeRepaired.evidenceChecked`); a run that has been recorded
+    succeeded since then is not failed by that check. A run with its report
+    and no repair on record is not opened, as before. A pipeline's archive
+    is compared for the merged run's members only, and a corrected one is
+    the whole pipeline's.
+  - **A repair has its own scratch folder, and takes no late file on
+    trust.** A repair that was killed left its scratch folder under the
+    run's own name, and every repair after it failed on that folder: a run
+    still merging was marked failed and stayed failed, and a run recorded
+    succeeded stayed unfinished for an hour. Each repair now makes a folder
+    of its own. A file that another writer puts in the run while the repair
+    is adding its own is still never replaced, and is now compared with the
+    rebuilt bytes; one that differs ends the repair before the report is
+    added. On a filesystem without hard links a file is created with
+    `O_EXCL` and copied, where a rename could replace one that arrived in
+    between.
+  - **Before upgrading a cluster's engine, look at the scheduler for split
+    pipelines in flight.** A controller of release 0.9.26 or earlier that
+    stopped after the scheduler took a continuation and before it stored
+    that job's record left nothing in the job store to find. The upgraded
+    controller cannot know of that job, and submits the continuation as a
+    first one. Before you replace the controller while a split pipeline is
+    between its merge and its remaining stages (or between its judging step
+    and the stages after it), compare the scheduler's jobs for that
+    submission (`squeue -u <account>`, or `sacct` from the submission's
+    start) with the run's record, and cancel a continuation the record does
+    not name, or wait for the pipeline to finish.
 
 - **A held merge no longer reads as a failed run** (Python client).
   `steerlab run … --parallel` answered `remoteJobFailed` (exit `70`) when
