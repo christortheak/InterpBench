@@ -191,7 +191,8 @@
     "probe-capture": "python-model",
     "probe-train": "python-cpu",
     "probe-evaluate": "python-cpu",
-    "instrumentation-cost": "python-model"
+    "instrumentation-cost": "python-model",
+    "nla-describe": "python-model"
   },
   "core": {
     "steering": {

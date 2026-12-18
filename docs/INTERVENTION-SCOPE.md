@@ -31,6 +31,7 @@ human half. The two are meant to be edited together.
 | `trainableAdditive` | `steering/trainable_injector.py` `TrainableVectorInjector` / `AdditiveDeltaProbe` | each item's answer position, or every non-pad position, in one teacher-forced pass | α as an absolute L2 norm at the layer | S0 shuffled-target null + `randomMatchedNorm` (declared by the confirm study) |
 | `saeLatent` | `steering/sae_latent.py` `SAELatentIntervention` | same as `additive` — it reuses that gate | β in **latent** units | none synthesized; the baseline arm is the contrast |
 | `policySpanAddition` / `policySpanAblation` | `experiment/policy_execution.py` `Execution`, a span policy (§10) | the prompt tokens a declared span resolves to, prefill only | the action's units (residual-norm units by default), `perPosition` or `fixedTotal`; λ for a removal | none synthesized; matched control policies are their own arms |
+| `normMatchedTokenAddition` | `steering/token_addition.py` `NormMatchedTokenAddition`, an instrument's own injection (§11) | one token of the instrument's own prompt, prefill only | none: the direction is rescaled to the residual norm at that token | the described negation and random directions |
 
 Every path's site is the same tensor: **the residual stream at the block output
 of the named layer(s)** — what a forward hook receives from decoder block *L*,
@@ -316,3 +317,36 @@ each response's `interventionDecisions.spans` entry names its own.
 **Claim limit.** *Changes how these prompt tokens are represented while the
 prompt is read. A behavioural change shows that reading this span differently
 moved the output, not that the concept lives there.*
+
+---
+
+## 11. `normMatchedTokenAddition` — an instrument's injection
+
+This is not a study condition, and no condition chain can arm it, so it is
+not one of the four paths. It is how a natural language autoencoder's
+verbalizer is given the activation it describes
+([NLA-INSTRUMENTS.md](NLA-INSTRUMENTS.md)): `h + ‖h‖ · v/‖v‖` at the one
+marked token of the verbalizer's own fixed prompt. It is listed here so that
+its description is data like every other edit's, and the describing
+operation stamps it into its report as `interventionScope`.
+
+| | |
+|---|---|
+| **Hook / site** | residual stream at the block output of the instrument's injection block (0-based) |
+| **Layers** | that one block |
+| **Positions** | one prompt token: the single occurrence of the instrument's injection token in its own prompt; no other position |
+| **Prefill** | applies once, in whichever prefill pass holds that token, located by the pass's cache offset |
+| **Decode** | does not apply: every decode pass begins after the prompt |
+| **Centering** | not applicable |
+| **Dose units** | none chosen by the request. The added vector is the direction rescaled to the L2 norm the residual already has at that token, so a vector's own length and an agent's strength do not enter |
+| **Control** | built by the describing operation: the negated direction and seeded isotropic-Gaussian directions (`gaussian-isotropic-v1`), each described under the same prompt, samples, and seeds rule |
+| **Pinned by** | `tests/test_nla_token_addition.py::test_the_arithmetic_matches_numbers_worked_by_hand`, `::test_a_chunked_read_is_edited_in_the_chunk_that_holds_the_token`, `::test_decode_passes_are_never_edited_and_an_uncached_reread_is_an_error`, `::test_block_one_output_at_the_token_is_the_base_output_plus_the_matched_direction` |
+
+The describing operation checks, after every generation, that the edit was
+applied in exactly one pass. Any other count means the hook did not see the
+prompt the operation built, and the description is not reported.
+
+**Claim limit.** *Changes what a separately trained verbalizer reads at one
+token of its own prompt. The text it then writes is that verbalizer's
+description of a direction, not a measurement of the described model, and it
+can state specifics the direction does not carry.*

@@ -147,7 +147,10 @@ between.
   `science artifact-import <description.json> --plan-sha256 <digest>` imports
   the reviewed instrument into the workspace. A lens is named from its reviewed
   files, so importing the same files again finds the same lens, and puts its
-  converted file back if it is missing.
+  converted file back if it is missing. The same two verbs import a natural
+  language autoencoder's description (`kind: "nla"`) as
+  `runs/nla-instruments/<name>/instrument.json`. That import reads no tensor
+  file: the files stay on the engine that runs the instrument.
 - **A lens on other hardware, or in a second workspace:** send a lens to a
   site once with `{{remote}} lens-push <lensID>` (`{{remote}} lens-status
   <lensID>` says what the site holds), then add `--lens-reference` to `science

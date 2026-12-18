@@ -59,7 +59,9 @@ def memory_fit(resources, estimate):
     result = {'certainBytes': certain, 'estimatedBytes': full, 'gpuType': selected, 'declaredVRAMGB': vram,
               'fittingGPUTypes': fitting, 'certainFittingGPUTypes': holding(certain),
               'tokenBasis': estimate.get('tokenBasis', 'exact')}
-    certain_text = f'{certain / 1024**3:.1f} GiB for the weights and Jacobians'
+    # An operation without Jacobians names its own certain part.
+    named = estimate.get('certainName') or 'the weights and Jacobians'
+    certain_text = f'{certain / 1024**3:.1f} GiB for {named}'
     full_text = f'about {full / 1024**3:.1f} GiB in all' if full is not None else 'activations not estimated'
     needed = f'{certain_text} ({full_text})'
     if vram is None:
@@ -70,12 +72,12 @@ def memory_fit(resources, estimate):
     capacity = f'one {selected} declares {vram} GB'
     if certain > vram * 1024**3:
         return {**result, 'memoryFit': 'exceeds',
-                'summary': f'The job needs {needed} on one GPU; {capacity}, less than the weights and Jacobians alone.'}
+                'summary': f'The job needs {needed} on one GPU; {capacity}, less than {named} alone.'}
     if full is not None and full > vram * 1024**3:
         levers = (('choose gpuType ' + ' or '.join(fitting) + ' at plan and submit, ') if fitting else '') \
             + 'set maxTokens to shorten the longest prompt, or arm fewer layers'
         return {**result, 'memoryFit': 'mayNotFit',
-                'summary': f'The job needs {needed} on one GPU; {capacity}. The weights and Jacobians fit; the '
+                'summary': f'The job needs {needed} on one GPU; {capacity}. {named[0].upper() + named[1:]} fit; the '
                            'rest of the estimate is a worst case (eager attention, activations for the longest '
                            'prompt, headroom), so the job may run, or may run out of memory on the node.',
                 'advisory': 'The full memory estimate exceeds the selected GPU. To be safe, ' + levers + '.'}

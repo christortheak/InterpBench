@@ -11,7 +11,7 @@ OPERATIONS = (
     'optvec-campaign', 'jlens-fit',
     'probe-capture', 'probe-train', 'probe-evaluate',
     'jlens-fit-benchmark', 'jlens-fit-round', 'jlens-fit-merge', 'jlens-fit-assess',
-    'instrumentation-cost', 'jlens-probe-batch',
+    'instrumentation-cost', 'jlens-probe-batch', 'nla-describe',
 )
 
 
@@ -63,6 +63,16 @@ def interview_answers(operation, root):
         items.write_text('{"id":"case-1","text":"Read this prompt","labels":{"condition":"baseline"}}\n')
         fields.update(modelID='example/model', revision='a' * 40, lensID=LENS_ID, prompts='items.jsonl',
                       layers='0, 2', pin='ruling', promptMode='rawCompletion')
+    if operation == 'nla-describe':
+        import nla_fixtures as nla
+        # An authoring machine: the description and the vector are here, and
+        # the instrument's tensor files are not.
+        document = nla.description(
+            [nla.declared('d' * 64, 4096, 'adapter/adapter_model.safetensors')],
+            [nla.adapter_entry('d' * 64, **nla.FIRST)], modelID='example/model')
+        fields.update(modelID='example/model', revision='a' * 40,
+                      instrumentRecord=nla.write_record(root, document),
+                      directions=nla.write_vector(root, model='example/model'))
     if operation == 'rescore-style':
         from test_reasoning_style import _analyze_fixture
         _analyze_fixture(root)

@@ -871,6 +871,19 @@ struct HFTokenInstallSheet: View {
         return root.isEmpty ? nil : root + "/token"
     }
 
+    /// Declared as a `String` outside `body`: written inline in the button's
+    /// modifier chain, this choice between two joined literals costs the
+    /// type-checker more than its default budget.
+    private var installHelp: String {
+        tokenPath == nil
+            ? "this site has no HF cache root, so there is "
+                + "nowhere to write the token — set one in "
+                + "Edit Site… first"
+            : "keeps the token in this Mac's Keychain and "
+                + "writes it to the cluster's model cache, "
+                + "replacing any token already there"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Install Hugging Face Token")
@@ -926,14 +939,7 @@ struct HFTokenInstallSheet: View {
                     .disabled(
                         isInstalling || tokenPath == nil
                             || token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .help(
-                        tokenPath == nil
-                            ? "this site has no HF cache root, so there is "
-                                + "nowhere to write the token — set one in "
-                                + "Edit Site… first"
-                            : "keeps the token in this Mac's Keychain and "
-                                + "writes it to the cluster's model cache, "
-                                + "replacing any token already there")
+                    .help(installHelp)
             }
         }
         .padding(16)

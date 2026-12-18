@@ -137,14 +137,7 @@ struct AddConditionEditor: View {
         HStack(spacing: 8) {
             Button("Add Condition") { panel.addVectorCondition() }
                 .buttonStyle(.borderedProminent)
-                .help(
-                    panel.draft.conditionMode == .ablate
-                        ? "adds a single-slot ablation condition from the "
-                            + "fields above. For a dose-response, add further "
-                            + "conditions at other λ (0.5 partial, 1 full, "
-                            + "2 reflection)"
-                        : "adds a single-slot vector condition from the fields "
-                            + "above — a negative α is legal (direction control)")
+                .help(addConditionHelp)
             Button("Clear") { clearInputs() }
                 .help(
                     "empty the name, layer and strength fields above — "
@@ -209,6 +202,19 @@ struct AddConditionEditor: View {
                 + "the usual starting dose); negative pushes the opposite way"
             : "α as the literal coefficient on the vector, NOT a fraction of "
                 + "the residual norm; negative pushes the opposite way"
+    }
+
+    /// Declared as a `String` outside `body`: written inline in the button's
+    /// modifier chain, this choice between two joined literals costs the
+    /// type-checker more than its default budget.
+    private var addConditionHelp: String {
+        panel.draft.conditionMode == .ablate
+            ? "adds a single-slot ablation condition from the "
+                + "fields above. For a dose-response, add further "
+                + "conditions at other λ (0.5 partial, 1 full, "
+                + "2 reflection)"
+            : "adds a single-slot vector condition from the fields "
+                + "above — a negative α is legal (direction control)"
     }
 
     /// Empty the typed inputs without touching the conditions already added,

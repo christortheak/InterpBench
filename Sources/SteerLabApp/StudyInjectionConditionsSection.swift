@@ -103,12 +103,7 @@ struct StudyInjectionConditionsSection: View {
                         panel.addMatchedNormRandomControl(for: condition.name)
                     }
                     .controlSize(.small)
-                    .help(
-                        "adds '\(condition.name)-random' — a random-direction "
-                            + "control at the same strength ('matched-norm "
-                            + "random', controlType randomMatchedNorm): same "
-                            + "layers/α, deterministic random direction of "
-                            + "matched norm")
+                    .help(randomControlHelp(condition))
                 }
                 Button {
                     panel.removeCondition(condition.name)
@@ -120,6 +115,17 @@ struct StudyInjectionConditionsSection: View {
                 .accessibilityLabel("Remove condition \(condition.name)")
             }
         }
+    }
+
+    /// Declared as a `String` outside the view builder: written inline in the
+    /// modifier chain, these joined literals cost the type-checker a large
+    /// share of its default budget.
+    private func randomControlHelp(_ condition: ExperimentManifest.Condition) -> String {
+        "adds '\(condition.name)-random' — a random-direction "
+            + "control at the same strength ('matched-norm "
+            + "random', controlType randomMatchedNorm): same "
+            + "layers/α, deterministic random direction of "
+            + "matched norm"
     }
 
     private func conditionSummary(_ condition: ExperimentManifest.Condition) -> String {

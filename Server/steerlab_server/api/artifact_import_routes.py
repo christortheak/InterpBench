@@ -31,8 +31,12 @@ def description_path(reference, root):
 
 
 def refusal(exc):
-    return HTTPException(400, detail={'code': 'artifactImportRefused', 'reason': str(exc),
-                                     'repairAction': artifact_sources.ImportRefusal.repair_action})
+    # A refusal that carries its own repair says it; any other error here
+    # gets the general one.
+    repair = getattr(exc, 'repair_action', None)
+    if not isinstance(repair, str) or not repair:
+        repair = artifact_sources.ImportRefusal.repair_action
+    return HTTPException(400, detail={'code': 'artifactImportRefused', 'reason': str(exc), 'repairAction': repair})
 
 
 def build_router(state):

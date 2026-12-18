@@ -240,6 +240,41 @@ CLAIM_LIMITS_POLICY_SPAN = (
     "moved the output, not that the concept lives there.")
 
 
+# --- instrument token addition (steering.token_addition) --------------------
+#
+# Not a study condition: a natural language autoencoder's verbalizer reads an
+# activation that is added at one marked prompt token. It is listed here so
+# its description is data like every other edit's, and it is not in ``PATHS``
+# because no condition chain can arm it.
+
+#: ``h + ‖h‖·v/‖v‖`` at one prompt token — :class:`NormMatchedTokenAddition`.
+NORM_MATCHED_TOKEN_ADDITION = "normMatchedTokenAddition"
+POSITIONS_ONE_PROMPT_TOKEN = (
+    "one prompt token: the single occurrence of the instrument's injection "
+    "token in its own fixed prompt; no other position")
+PREFILL_ONE_PROMPT_TOKEN = (
+    "applies once, in whichever prefill pass holds that token, located by the "
+    "pass's cache offset")
+DECODE_ONE_PROMPT_TOKEN = (
+    "does not apply: every decode pass begins after the prompt, so none holds "
+    "the token")
+DOSE_UNITS_NORM_MATCHED = (
+    "none chosen by the request: the added vector is the direction rescaled "
+    "to the L2 norm the residual already has at that token, so only the "
+    "direction enters and a vector's own length or an agent's strength does "
+    "not")
+CONTROL_DESCRIBED_DIRECTIONS = (
+    "built by the describing operation, never here: the negated direction and "
+    "seeded isotropic-Gaussian directions (algorithm stamp "
+    "'gaussian-isotropic-v1'), each described under the same prompt, samples, "
+    "and seeds rule")
+CLAIM_LIMITS_TOKEN_ADDITION = (
+    "Changes what a separately trained verbalizer reads at one token of its "
+    "own prompt. The text it then writes is that verbalizer's description of "
+    "a direction, not a measurement of the described model, and it can state "
+    "specifics the direction does not carry.")
+
+
 def centering_summary(declarations) -> str:
     """One printable centering string for a set of per-edit declarations.
 

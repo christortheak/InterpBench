@@ -114,9 +114,15 @@ def input_plan(request, root, *, verify_library=False, library_lenses=None):
         if request['operation'] == 'jlens-fit':
             from ..experiment.jlens_fit_review import review
             result['fittingReview'] = review(validated['effectiveConfig'], root)
-        if request['operation'] in ('jlens-fit-benchmark','jlens-fit-round','jlens-fit-merge','jlens-fit-assess','jlens-probe-batch'):
+        if request['operation'] in ('jlens-fit-benchmark','jlens-fit-round','jlens-fit-merge','jlens-fit-assess','jlens-probe-batch','nla-describe'):
             from ..experiment.jlens_fit_review import operation_review
             result['operationReview'] = operation_review(request['operation'], validated['effectiveConfig'], root)
+        if request['operation'] == 'nla-describe':
+            # An instrument's tensor files are kept where it runs and never
+            # travel with a request, so this engine must already hold them.
+            # Refused here, while the researcher is present, not on the node.
+            from ..experiment import nla_describe
+            nla_describe.require_files(result['operationReview'])
         return result
     if request['operation'] == 'battery':
         from ..experiment import battery_run
@@ -229,11 +235,13 @@ def plan(request, profile, *, execution_capsule=None, round_submission=None, gpu
             result['memoryFit'], result['memoryReview'] = fit['memoryFit'], fit
             if fit['memoryFit'] == 'exceeds':
                 holds = fit['certainFittingGPUTypes']
+                named = estimate.get('certainName') or 'the weights and Jacobians'
                 error = ScientificRefusal(fit['summary'] + ' It would fail on the node after the queue wait; nothing was submitted.')
                 error.repair_action = (('Plan and submit with gpuType ' + (fit['fittingGPUTypes'] or holds)[0]
-                                        + ' (declared types that hold the weights and Jacobians: ' + ', '.join(holds) + '), or ')
-                                       if holds else 'No declared GPU type holds the weights and Jacobians on one card: ') \
-                    + 'arm fewer layers, use a lower precision, or choose a smaller model, then review a fresh plan.'
+                                        + ' (declared types that hold ' + named + ': ' + ', '.join(holds) + '), or ')
+                                       if holds else 'No declared GPU type holds ' + named + ' on one card: ') \
+                    + (estimate.get('exceedsRepair')
+                       or 'arm fewer layers, use a lower precision, or choose a smaller model, then review a fresh plan.')
                 raise error
         # A walltime is execution shape like the GPU type: reviewed here, bound
         # into planSHA256 through the resources block, never in the request.
@@ -452,9 +460,12 @@ def execute_packet(packet, job_id, record, expected_plan_sha256=None):
     except Exception as exc:
         error = str(exc)
         from ..jlens.lens_library import LensLibraryRefusal
-        if isinstance(exc, LensLibraryRefusal):
+        from ..experiment.nla_describe import DescribeError
+        from ..experiment.nla_instrument import InstrumentRefusal
+        if isinstance(exc, (LensLibraryRefusal, InstrumentRefusal, DescribeError)):
             # The job record keeps one sentence; a lens the library lost while
-            # the job waited needs its repair there too.
+            # the job waited needs its repair there too. So does an instrument
+            # file whose bytes can only be checked on the job.
             error += ' ' + exc.repair_action
         if getattr(exc, 'scheduler_interrupted', False):
             # A scheduler signal stopped the owner (a cancel, or the walltime).

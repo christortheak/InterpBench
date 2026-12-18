@@ -18,6 +18,11 @@ def inspect_source(description_file, root):
     root = artifact_sources.workspace_root(root)
     description_file = Path(description_file)
     if not description_file.is_absolute(): description_file = root / description_file
+    _, raw = artifact_sources.read_description(description_file)
+    if isinstance(raw, dict) and raw.get('kind') == 'nla':
+        # A natural language autoencoder: a record, and no tensor file here.
+        from . import nla_instrument_import
+        return nla_instrument_import.inspect(description_file, root)
     spec, files = artifact_sources.description(description_file)
     if spec['kind'] == 'sae-decoder':
         reference = artifact_sources.text(spec.get('calibrationArtifact'), 'calibrationArtifact')
@@ -456,6 +461,9 @@ def publish(description_file, root, expected):
         raise ImportRefusal('The reviewed description, source files, or calibration changed. Review a fresh plan before importing.')
     root = Path(plan['workspaceRoot'])
     kind = plan['kind']
+    if kind == 'nla':
+        from . import nla_instrument_import
+        return nla_instrument_import.publish(plan)
     held = None
     if kind == 'jlens':
         held = existing_lens(plan, root)
