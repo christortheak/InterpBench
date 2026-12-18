@@ -3287,9 +3287,17 @@ class JobManager:
             # folded once. The submission is at most once by its attempt,
             # stored with ``merged`` in one write.
             parent.log(f"judge merge complete → {completion_dir}")
+            # A last continuation an older controller submitted and never
+            # linked: linked with ``merged`` in one write, or the run is
+            # stopped for a person. Never the earlier continuation, which
+            # stopped at the judging step.
+            if self._adopt_earlier_continuation(
+                    parent, self.CONTINUATION_AFTER_JUDGING,
+                    pipeline_dir=pipeline_dir):
+                return True
             continuation = self._submit_pipeline_continuation(
                 parent, pipeline_dir, name, merge_cfg,
-                bundle_subdir="slurm-continuation-postjudge",
+                bundle_subdir=self.CONTINUATION_AFTER_JUDGING,
                 log_line=(f"post-judging continuation of {parent.id}: "
                           "remaining pipeline stage(s) after the judge "
                           "merge"))
@@ -4051,6 +4059,11 @@ class JobManager:
         from ..experiment import sharding
         name = str(merge_cfg.get("experiment") or "")
         target = str(merge_cfg.get("targetRoot") or "")
+        # A continuation an older controller submitted and never linked is
+        # looked for before a pipeline directory is made: it has its own.
+        if self._adopt_earlier_continuation(
+                parent, self.CONTINUATION_AFTER_MERGE, merged=merged):
+            return True
         result = dict(parent.result or {})
         recorded = result.get("pipelineDirectory")
         if (isinstance(recorded, str) and recorded and os.path.isdir(recorded)
@@ -4088,13 +4101,176 @@ class JobManager:
         parent.log(f"merge complete → {merged}")
         continuation = self._submit_pipeline_continuation(
             parent, pipeline_dir, name, merge_cfg,
-            bundle_subdir="slurm-continuation",
+            bundle_subdir=self.CONTINUATION_AFTER_MERGE,
             log_line=(f"pipeline continuation of sharded run {parent.id}: "
                       f"remaining stage(s) {', '.join(remaining)} over the "
                       "merged run"))
         parent.log(f"remaining pipeline stage(s) {', '.join(remaining)} "
                    f"submitted as {continuation.id} "
                    f"(Slurm {continuation.executor_job_id})")
+        return True
+
+    # --- a continuation an older controller left (review 2026-12-18, R2) ------
+    #
+    # Up to release 0.9.26 a continuation was submitted, its record stored,
+    # and the link written on the split run's record last, with no attempt
+    # on record. A controller of that release that stopped between the
+    # record and the link left a job in the scheduler whose record names its
+    # split run (``parentJob``), and a split run that names nothing. The
+    # attempt machinery below finds no attempt there, so before anything is
+    # submitted for a split run with neither attempt nor link the store is
+    # searched for such a record.
+
+    #: The submission subdirectory of each step's continuation: where its
+    #: sbatch script is written, and so what a stored record's
+    #: ``scriptPath`` says about which step it belongs to.
+    CONTINUATION_AFTER_MERGE = "slurm-continuation"
+    CONTINUATION_AFTER_JUDGING = "slurm-continuation-postjudge"
+
+    def _earlier_continuations(self, parent: "Job", step: str) -> list["Job"]:
+        """The continuation records in the store that name ``parent``, that
+        it does not link, and that belong to ``step``, oldest first.
+
+        A split run has at most two generations of continuation: the one
+        after the merge and, when that one stopped at a judging step, the
+        one after the judge merge. A record belongs to the step its script
+        was written for; one whose script is not on record could belong to
+        either, and counts. The earlier generation a judging run already
+        names (``judgeFanout.generationContinuation``) is never a
+        candidate, and neither is a resubmission, which is a link in the
+        chain of the record it continues."""
+        rr = parent.requested_resources or {}
+        fanout = rr.get("judgeFanout")
+        known = {str(value) for value in (
+            (fanout.get("generationContinuation")
+             if isinstance(fanout, dict) else None),
+            rr.get("continuationJob"),
+            (parent.result or {}).get("continuationJob")) if value}
+        steps = {self.CONTINUATION_AFTER_MERGE, self.CONTINUATION_AFTER_JUDGING}
+        found: list[Job] = []
+        for job in self.list():
+            if (job.kind != "study-submit-bundle-continuation"
+                    or job.id in known or job.id == parent.id):
+                continue
+            resources = job.requested_resources or {}
+            if parent.id not in (resources.get("parentJob"),
+                                 (job.result or {}).get("parentJob")):
+                continue
+            if resources.get("resubmitOf"):
+                continue
+            script = resources.get("scriptPath")
+            written_for = (os.path.basename(os.path.dirname(script))
+                           if isinstance(script, str) and script else None)
+            if written_for in steps and written_for != step:
+                continue
+            found.append(job)
+        return sorted(found, key=lambda job: (job.created_at, job.id))
+
+    def _continuation_works_in(self, parent: "Job",
+                               continuation: "Job") -> str | None:
+        """The pipeline directory a stored continuation works in, where its
+        records say: its own result once it has reported, else the resume
+        pointer written for it before it was submitted."""
+        from ..experiment import resume as resume_mod
+        for source in (continuation.result or {},
+                       (continuation.result or {}).get("result") or {}):
+            value = source.get("runDirectory") if isinstance(source, dict) else None
+            if isinstance(value, str) and value:
+                return value
+        records_dir = str((continuation.requested_resources or {}).get(
+            "recordsDirectory") or (parent.requested_resources or {}).get(
+            "recordsDirectory") or "")
+        if not records_dir:
+            return None
+        try:
+            pointer = resume_mod.read_pointer(resume_mod.pointer_path_for_record(
+                os.path.join(records_dir, f"{continuation.id}.json")))
+        except Exception:  # noqa: BLE001 - unreadable is "not on record"
+            return None
+        value = (pointer or {}).get("runDirectory")
+        return value if isinstance(value, str) and value else None
+
+    def _adopt_earlier_continuation(self, parent: "Job", step: str, *,
+                                    merged: str | None = None,
+                                    pipeline_dir: str | None = None) -> bool:
+        """Before a continuation is submitted for a split run that has
+        neither an attempt nor a link: link the one the store already holds
+        for this step, or stop the run for a person when it holds several.
+        Returns False when it holds none, and the step goes on as a first
+        one.
+
+        One record that fits is the run's continuation: it is linked, and
+        nothing is submitted. Several, or one that works in another
+        pipeline directory than the run's own, cannot be told apart here:
+        which of them holds the run's evidence is a person's to say, so
+        nothing is linked, submitted, or stopped, and the run fails with
+        the jobs named and what to do about them."""
+        earlier = self._earlier_continuations(parent, step)
+        if not earlier:
+            return False
+        works_in = {job.id: self._continuation_works_in(parent, job)
+                    for job in earlier}
+        [only] = earlier if len(earlier) == 1 else [None]
+        elsewhere = (
+            only is not None and pipeline_dir and works_in[only.id]
+            and os.path.realpath(works_in[only.id])
+            != os.path.realpath(pipeline_dir))
+        if only is not None and not elsewhere:
+            result = dict(parent.result or {})
+            if merged and not result.get("mergedRunDirectory"):
+                result["mergedRunDirectory"] = merged
+            if works_in[only.id] and not result.get("pipelineDirectory"):
+                result["pipelineDirectory"] = works_in[only.id]
+            parent.result = result
+            self._link_continuation(parent, only)
+            parent.log(
+                f"pipeline continuation {only.id} (Slurm "
+                f"{only.executor_job_id}) is in the job store, submitted for "
+                "this run by an earlier controller that stopped before it "
+                "linked it; its record is linked here, and nothing was "
+                "submitted")
+            self._stop_outstanding(parent, only)
+            return True
+        jobs = [{"jobId": job.id,
+                 "schedulerJobId": (str(job.executor_job_id)
+                                    if job.executor_job_id else None),
+                 "status": job.status,
+                 "pipelineDirectory": works_in[job.id]}
+                for job in earlier]
+        named = ", ".join(
+            f"{entry['jobId']} (Slurm {entry['schedulerJobId'] or 'id not on record'}"
+            + (f", working in {entry['pipelineDirectory']}"
+               if entry["pipelineDirectory"] else "") + ")"
+            for entry in jobs)
+        ids = ",".join(entry["schedulerJobId"] for entry in jobs
+                       if entry["schedulerJobId"])
+        look = (f"look at them in the scheduler (`sacct -j {ids}`)" if ids
+                else "look for them in the scheduler")
+        why = ("more than one job in the job store was submitted for this "
+               "run's remaining pipeline stages"
+               if len(jobs) > 1 else
+               "the job in the job store that was submitted for this run's "
+               "remaining pipeline stages works in another pipeline "
+               f"directory than the run's own ({pipeline_dir})")
+        parent.status = "failed"
+        parent.error = (
+            f"continuation_review: {why}: {named}. SteerLab cannot tell "
+            "which of them holds this run's results, so it linked none of "
+            "them and stopped none of them. Nothing was submitted. To "
+            f"repair: {look}, cancel each one that should not run (cancel "
+            "that job by its id), and let the one you keep finish; its "
+            "results are in the pipeline directory named above, which "
+            "`steerlab-server bundle evidence <that directory>` packages "
+            "for import. Or cancel them all and submit the study again. "
+            "The merged run and the shard partials are kept")
+        parent.finished_at = time.time()
+        result = dict(parent.result or {})
+        if merged and not result.get("mergedRunDirectory"):
+            result["mergedRunDirectory"] = merged
+        result["continuationReview"] = {"step": step, "jobs": jobs}
+        parent.result = result
+        parent.log(parent.error)
+        self.store.update(parent)
         return True
 
     def _stop_outstanding(self, parent: "Job", continuation: "Job") -> bool:
