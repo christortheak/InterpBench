@@ -2427,20 +2427,36 @@ def _battery_summary(records: list[dict]) -> dict:
 
 # --- pipeline continuation seeding ---------------------------------------------
 
+def reserve_pipeline_directory(name: str, root: str) -> str:
+    """Reserve the name of a pipeline run directory (an empty directory, by
+    the same ``mkdir(2)`` exclusivity every run relies on) for
+    :func:`seed_pipeline_directory` to fill. The controller records the name
+    on the split run's job between the two, so one that stops in between
+    comes back to this directory and makes no second one."""
+    from . import paths
+    return paths.make_unique_run_directory(f"exp-{name}-pipeline", root)
+
+
 def seed_pipeline_directory(name: str, root: str, merged_run_dir: str,
                             *, job_id: str | None = None,
-                            log=None) -> tuple[str, list[str]]:
+                            log=None, into: str | None = None,
+                            ) -> tuple[str, list[str]]:
     """Create a pipeline run directory whose ledger records the ``run`` stage
     as completed at the MERGED run, so the existing pipeline resume machinery
     (`tasks.pipeline` with a resume pointer) executes only the remaining
     stages (evaluate/analyze) — the merged run flows into the normal
     continuation exactly as a single-job pipeline's own run stage would.
 
+    ``into`` is a directory reserved earlier
+    (:func:`reserve_pipeline_directory`): it is filled when it has no ledger
+    yet, and adopted as it is when it has one whose run stage is this merged
+    run. One that was seeded for something else refuses.
+
     Returns ``(pipeline_dir, remaining_stages)``. When no stages remain the
     ledger is stamped ``disposition: "completed"`` and the caller needs no
     continuation job."""
     _log = log or (lambda *_: None)
-    from . import paths, pipeline_spec, run_artifacts, pipeline_ledger
+    from . import pipeline_spec, run_artifacts, pipeline_ledger
     from .manifest import Manifest
     manifest = Manifest.load(name, root)
     raw_block = manifest.raw.get("pipeline")
@@ -2453,15 +2469,35 @@ def seed_pipeline_directory(name: str, root: str, merged_run_dir: str,
         raise ShardMergeError(
             "pipeline continuation requires a chain whose FIRST stage is "
             f"'run' (declared: {', '.join(spec.stages)})")
-    pipeline_dir = paths.make_unique_run_directory(
-        f"exp-{name}-pipeline", root)
+    remaining = list(spec.stages[1:])
+    pipeline_dir = into or reserve_pipeline_directory(name, root)
+    ledger_path = pipeline_ledger.pipeline_ledger_path(pipeline_dir)
+    if os.path.exists(ledger_path):
+        # Seeded already, by a controller that stopped before it went on.
+        seeded = _read_json_object(ledger_path) or {}
+        run_stage = (seeded.get("stageResults") or {}).get("run")
+        run_stage = run_stage if isinstance(run_stage, dict) else {}
+        stored = pipeline_ledger.resolve_reference(
+            run_stage.get("runDirectory"), pipeline_dir)
+        if (seeded.get("experiment") != name
+                or run_stage.get("status") != "completed"
+                or not isinstance(stored, str)
+                or os.path.realpath(stored) != os.path.realpath(merged_run_dir)):
+            raise ShardMergeError(
+                f"pipeline directory {pipeline_dir} was seeded for another "
+                f"run than {merged_run_dir}; it is left as it is, and no "
+                "continuation is submitted over it")
+        _log(f"pipeline continuation already seeded → {pipeline_dir} "
+             f"(run stage adopted from {merged_run_dir})")
+        return pipeline_dir, remaining
     # Explicit job id for the same reason as the shard merge: this directory
     # is created on the controller, not inside the job that will run the
     # remaining stages, so the env fallback would stamp the controller's
-    # own allocation id.
+    # own allocation id. A reserved directory with no ledger is not yet a
+    # pipeline anyone reads: a stamp a stopped controller left in it is
+    # written again whole.
     run_artifacts.write_config_snapshot(manifest, pipeline_dir, "pipeline",
                                  job_id=job_id)
-    remaining = list(spec.stages[1:])
     ledger = {
         "schema": pipeline_ledger.PIPELINE_LEDGER_SCHEMA,
         "experiment": name,

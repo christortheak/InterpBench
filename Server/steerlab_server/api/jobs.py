@@ -227,6 +227,15 @@ class MergeAcceptRefused(Exception):
     ``JobManager.accept_mixed_merge``; the API maps it to HTTP 409."""
 
 
+class ContinuationUnconfirmed(Exception):
+    """A pipeline continuation's submission may have reached the scheduler,
+    which has not yet said whether it did. Nothing is submitted on that
+    answer, and the split run's job is not failed on it: its record keeps
+    the attempt (``result.continuationAttempt``), and the next pass asks the
+    scheduler for the submission by name before anything else
+    (``JobManager._resume_continuation_attempt``)."""
+
+
 class ResubmitRefused(Exception):
     """A manual resume request refused with a plain-language reason.
 
@@ -1092,6 +1101,10 @@ class JobManager:
         #: Per-part note dedup, as ``_resubmit_notes``: a part that waits for
         #: days logs each distinct situation once, not once a minute.
         self._held_notes: dict[str, tuple[str, str]] = {}
+        #: Per-run note dedup for a continuation whose submission is not yet
+        #: confirmed (``_resume_continuation_attempt``): said once, not once
+        #: a pass.
+        self._continuation_notes: dict[str, tuple[str, str]] = {}
         # This manager's identity on durable resubmission claims (finding 1):
         # distinguishes claims across restarts/processes so a claim is only
         # ever released by the actor that took it.
@@ -3095,18 +3108,23 @@ class JobManager:
             new_rr["judgeFanout"] = {**fanout, "merged": True,
                                      "completionRun": completion_dir}
             parent.requested_resources = new_rr
+            # The merge above is its own record: asked again after a stop, it
+            # returns the judged run it already wrote, and the ledger is
+            # folded once. The submission is at most once by its attempt,
+            # stored with ``merged`` in one write.
+            parent.log(f"judge merge complete → {completion_dir}")
             continuation = self._submit_pipeline_continuation(
                 parent, pipeline_dir, name, merge_cfg,
                 bundle_subdir="slurm-continuation-postjudge",
                 log_line=(f"post-judging continuation of {parent.id}: "
                           "remaining pipeline stage(s) after the judge "
                           "merge"))
-            parent.status = "running"
-            parent.log(f"judge merge complete → {completion_dir}; final "
-                       f"pipeline continuation submitted as "
+            parent.log(f"final pipeline continuation submitted as "
                        f"{continuation.id} (Slurm "
                        f"{continuation.executor_job_id})")
-            self.store.update(parent)
+            return True
+        except ContinuationUnconfirmed:
+            # Said on the record where it was raised; the job waits.
             return True
         except Exception as exc:  # noqa: BLE001 - surfaced on the parent
             parent.status = "failed"
@@ -3325,6 +3343,14 @@ class JobManager:
 
     def _reconcile_one_shard_parent(self, parent: "Job") -> bool:
         rr = parent.requested_resources or {}
+        attempt = (parent.result or {}).get("continuationAttempt")
+        if isinstance(attempt, dict) and not rr.get("continuationJob"):
+            # A continuation was about to be submitted, or was, and its
+            # record is not linked here: the controller stopped in between,
+            # or the scheduler did not answer. That attempt is finished
+            # before anything else is derived, and nothing is merged, seeded,
+            # or submitted beside it.
+            return self._resume_continuation_attempt(parent, attempt)
         fanout = rr.get("judgeFanout")
         if isinstance(fanout, dict) and not fanout.get("merged"):
             # Judge fan-out phase (2026-07-23): worker jobs are judging;
@@ -3534,6 +3560,11 @@ class JobManager:
             parent.result = result
             parent.log(f"sharded run complete → {merged}")
             self.store.update(parent)
+            return True
+        except ContinuationUnconfirmed:
+            # The merge is done and recorded; whether its continuation was
+            # submitted is not known yet. Said on the record where it was
+            # raised; the job waits, ``merging``, for the scheduler's answer.
             return True
         except sharding.ShardEnvironmentHeld as exc:
             # Not a fault: the shards ran under different environments and
@@ -3763,21 +3794,36 @@ class JobManager:
         packaged here and the parent succeeds. With remaining stages the
         evidence is packaged by the continuation over the finished pipeline
         directory and folded onto this parent when it completes
-        (``_follow_continuation``) — never the merged run's partial story."""
-        from ..experiment import resume as resume_mod
+        (``_follow_continuation``) — never the merged run's partial story.
+
+        One pipeline directory per run, whenever the controller stops
+        (external review 2026-12-18, F1): the directory is reserved and
+        recorded on the parent BEFORE it is filled, so a controller that
+        comes back fills or adopts that one. Before, each return seeded
+        another, and a run was left with two."""
         from ..experiment import sharding
-        from .executors import SlurmResources
-        from .submissions import _bundle_execute_command
         name = str(merge_cfg.get("experiment") or "")
         target = str(merge_cfg.get("targetRoot") or "")
-        pipeline_dir, remaining = sharding.seed_pipeline_directory(
-            name, target, merged, job_id=parent.id, log=parent.log)
         result = dict(parent.result or {})
-        result["mergedRunDirectory"] = merged
-        # The pipeline directory is stamped up front (finding 4, 2026-07-23)
-        # so an evidence_missing failure can name the exact path an operator
-        # packages by hand.
-        result["pipelineDirectory"] = pipeline_dir
+        recorded = result.get("pipelineDirectory")
+        if (isinstance(recorded, str) and recorded and os.path.isdir(recorded)
+                and result.get("mergedRunDirectory") == merged):
+            pipeline_dir = recorded
+            parent.log(f"continuing with the pipeline directory {pipeline_dir}, "
+                       "recorded for this run before the controller stopped: "
+                       "no second one is made")
+        else:
+            pipeline_dir = sharding.reserve_pipeline_directory(name, target)
+            result["mergedRunDirectory"] = merged
+            # The pipeline directory is stamped up front (finding 4,
+            # 2026-07-23) so an evidence_missing failure can name the exact
+            # path an operator packages by hand.
+            result["pipelineDirectory"] = pipeline_dir
+            parent.result = result
+            self.store.update(parent)
+        _dir, remaining = sharding.seed_pipeline_directory(
+            name, target, merged, job_id=parent.id, log=parent.log,
+            into=pipeline_dir)
         if not remaining:
             if merge_cfg.get("packageEvidence", True):
                 from ..experiment import bundles as bundles_mod
@@ -3792,19 +3838,32 @@ class JobManager:
             parent.log(f"sharded pipeline complete (run only) → {pipeline_dir}")
             self.store.update(parent)
             return True
+        parent.log(f"merge complete → {merged}")
         continuation = self._submit_pipeline_continuation(
             parent, pipeline_dir, name, merge_cfg,
             bundle_subdir="slurm-continuation",
             log_line=(f"pipeline continuation of sharded run {parent.id}: "
                       f"remaining stage(s) {', '.join(remaining)} over the "
                       "merged run"))
-        parent.status = "running"
-        parent.result = result
-        parent.log(f"merge complete → {merged}; remaining pipeline stage(s) "
-                   f"{', '.join(remaining)} submitted as {continuation.id} "
+        parent.log(f"remaining pipeline stage(s) {', '.join(remaining)} "
+                   f"submitted as {continuation.id} "
                    f"(Slurm {continuation.executor_job_id})")
-        self.store.update(parent)
         return True
+
+    # --- one continuation per pipeline step (external review 2026-12-18, F1) --
+    #
+    # A continuation was submitted, its record stored, and only then linked
+    # on the split run's record, in three steps with nothing on record
+    # between them. A controller that stopped after the scheduler took the
+    # job, or after the record was stored, came back and submitted another.
+    #
+    # The attempt is now on the split run's record BEFORE the scheduler is
+    # asked (``result.continuationAttempt``): the continuation's id, and the
+    # job name it is submitted under, which the scheduler can be searched
+    # for. Whoever finds an attempt with no link finishes it
+    # (``_resume_continuation_attempt``), as a held part's attempt is
+    # (``_submit_held_part``) and a resubmission's claim is
+    # (``_resolve_stale_claim``).
 
     def _submit_pipeline_continuation(self, parent: "Job", pipeline_dir: str,
                                       name: str, merge_cfg: dict, *,
@@ -3812,13 +3871,45 @@ class JobManager:
                                       log_line: str) -> "Job":
         """Submit ONE ordinary `bundle execute --verb pipeline` continuation
         for ``pipeline_dir``'s remaining stages, attach it as the parent's
-        ``continuationJob``, and return its record. Shared by the
-        post-merge continuation and the post-judge-merge continuation."""
+        ``continuationJob``, store the parent, and return the continuation's
+        record. Shared by the post-merge continuation and the
+        post-judge-merge continuation.
+
+        Raises :class:`ContinuationUnconfirmed` when the scheduler did not
+        answer: the attempt stays on the parent's record, and nothing more is
+        submitted until the scheduler says whether that one landed. Any other
+        failure to submit is the scheduler's answer, and is raised as it
+        was."""
+        child_id = uuid.uuid4().hex[:12]
+        attempt = {
+            "childId": child_id,
+            # Findable in the scheduler's own records (``--job-name``).
+            "submissionName": f"slct-{child_id}",
+            "at": time.time(),
+            "pipelineDirectory": pipeline_dir,
+            "experiment": name,
+            "bundleSubdirectory": bundle_subdir,
+            "logLine": log_line,
+        }
+        bundle = self._prepare_continuation_bundle(parent, attempt, merge_cfg)
+        attempt["scriptPath"] = bundle.script_path
+        # On record BEFORE sbatch runs, with everything the caller changed
+        # (a judge merge's ``merged`` mark) in the same write.
+        parent.result = {**(parent.result or {}), "continuationAttempt": attempt}
+        self.store.update(parent)
+        return self._hand_over_continuation(parent, attempt, bundle)
+
+    def _prepare_continuation_bundle(self, parent: "Job", attempt: dict,
+                                     merge_cfg: dict):
+        """The attempt's resume pointer and sbatch script, written again as
+        they were when asked again: nothing here reaches the scheduler."""
         from ..experiment import resume as resume_mod
         from .executors import SlurmResources
         from .submissions import _bundle_execute_command
+        name = str(attempt.get("experiment") or "")
+        pipeline_dir = str(attempt.get("pipelineDirectory") or "")
+        child_id = str(attempt.get("childId") or "")
         target = str(merge_cfg.get("targetRoot") or "")
-        child_id = uuid.uuid4().hex[:12]
         rr = parent.requested_resources or {}
         records_dir = str(rr.get("recordsDirectory") or "")
         record_path = os.path.join(records_dir, f"{child_id}.json")
@@ -3840,33 +3931,173 @@ class JobManager:
                            SlurmResources.__dataclass_fields__.values()}
         resources = SlurmResources(**{k: v for k, v in rr.items()
                                       if k in resource_fields})
-        bundle = self._slurm().create_bundle(
+        return self._slurm().create_bundle(
             os.path.join(str(merge_cfg.get("submissionDirectory")
                              or os.path.dirname(records_dir)),
-                         bundle_subdir),
+                         str(attempt.get("bundleSubdirectory") or "")),
             command, env={"STEERLAB_JOB_ID": child_id}, resources=resources,
             metadata={"kind": "studyBundleSubmission", "experiment": name,
                       "verb": "pipeline", "parentJob": parent.id,
                       "continuationOf": "shardedRun",
                       "recordsDirectory": records_dir})
-        slurm_id = self._slurm().submit(bundle)
+
+    def _hand_over_continuation(self, parent: "Job", attempt: dict,
+                                bundle) -> "Job":
+        """sbatch the attempt under its name, then store and link its
+        record. The attempt is on the parent's record already."""
+        import inspect
+        executor = self._slurm()
+        try:
+            parameters = inspect.signature(executor.submit).parameters
+        except (TypeError, ValueError):
+            parameters = {}
+        submit_kwargs: dict = {}
+        if "job_name" in parameters or any(
+                parameter.kind is inspect.Parameter.VAR_KEYWORD
+                for parameter in parameters.values()):
+            submit_kwargs["job_name"] = str(attempt.get("submissionName") or "")
+        try:
+            slurm_id = executor.submit(bundle, **submit_kwargs)
+        except Exception as exc:  # noqa: BLE001 - classified below
+            if getattr(exc, "answered", True):
+                # A refusal is an answer: nothing landed, and the attempt is
+                # over. The caller fails the run with the scheduler's words,
+                # as it did.
+                parent.result = {key: value for key, value
+                                 in (parent.result or {}).items()
+                                 if key != "continuationAttempt"}
+                self.store.update(parent)
+                raise
+            # Unanswered is not "not taken": sbatch may have accepted it
+            # before the wait ran out. The attempt stays on record.
+            message = str(exc).strip() or type(exc).__name__
+            self._continuation_note(
+                parent, "unanswered",
+                "the scheduler did not answer when the pipeline's remaining "
+                f"stages were submitted ({message[:200]}); the job may have "
+                "been taken. SteerLab asks the scheduler for it by name "
+                "before it submits anything, and submits again only if the "
+                "scheduler has no such job")
+            raise ContinuationUnconfirmed(message) from exc
+        continuation = self._record_continuation(parent, attempt, str(slurm_id))
+        self._link_continuation(parent, continuation)
+        return continuation
+
+    def _record_continuation(self, parent: "Job", attempt: dict,
+                             slurm_id: str, *, adopted: bool = False) -> "Job":
+        """Store the continuation's record, under the attempt's id."""
+        rr = parent.requested_resources or {}
+        records_dir = str(rr.get("recordsDirectory") or "")
         stamped = dict(rr)
-        stamped.pop("shardChildren", None)
-        stamped.pop("shardMerge", None)
-        stamped.pop("parallelJobs", None)
-        stamped.pop("judgeFanout", None)
-        stamped.update({"scriptPath": bundle.script_path,
+        for drop in ("shardChildren", "shardMerge", "parallelJobs",
+                     "judgeFanout", "continuationJob"):
+            stamped.pop(drop, None)
+        stamped.update({"scriptPath": attempt.get("scriptPath"),
                         "recordsDirectory": records_dir,
-                        "parentJob": parent.id})
-        continuation = self.record_external(
+                        "parentJob": parent.id,
+                        "submissionToken": attempt.get("submissionName")})
+        how = ("found already submitted, by its submission name, as"
+               if adopted else "as")
+        return self.record_external(
             "study-submit-bundle-continuation", status="submitted",
             executor="slurm", executor_job_id=str(slurm_id),
-            job_id=child_id, requested_resources=stamped,
+            job_id=str(attempt.get("childId")), requested_resources=stamped,
             result={"recordsDirectory": records_dir, "parentJob": parent.id},
-            log=f"{log_line}, as Slurm job {slurm_id}")
+            log=f"{attempt.get('logLine') or 'pipeline continuation'}, {how} "
+                f"Slurm job {slurm_id}")
+
+    def _link_continuation(self, parent: "Job", continuation: "Job") -> None:
+        """The last step, in one write: the parent names its continuation,
+        and the attempt is over."""
+        parent.result = {key: value for key, value
+                         in (parent.result or {}).items()
+                         if key != "continuationAttempt"}
         parent.requested_resources = {**(parent.requested_resources or {}),
                                       "continuationJob": continuation.id}
-        return continuation
+        parent.status = "running"
+        self.store.update(parent)
+        self._continuation_notes.pop(parent.id, None)
+
+    def _continuation_note(self, parent: "Job", key: str, message: str) -> None:
+        if self._continuation_notes.get(parent.id) == (key, message):
+            return
+        self._continuation_notes[parent.id] = (key, message)
+        parent.log(message)
+
+    def _resume_continuation_attempt(self, parent: "Job", attempt: dict) -> bool:
+        """Finish a continuation attempt its parent does not yet link.
+
+        The record first: a continuation stored under the attempt's id is
+        the one, and only the link was missing. With no record, the
+        scheduler is asked for the submission by its name. A job it knows is
+        adopted, under the attempt's id, which the job's own script already
+        writes its record under. A job it does not know was never taken, and
+        is submitted, once. While the scheduler cannot say, nothing is
+        submitted and the parent waits (at most once, before liveness)."""
+        child_id = str(attempt.get("childId") or "")
+        name = attempt.get("submissionName")
+        if not child_id or not name:
+            # Not an attempt this controller can finish or search for. The
+            # run is failed with what is known, never submitted on a guess.
+            parent.status = "failed"
+            parent.error = (
+                "the record of this run's pipeline continuation is "
+                "incomplete, so it cannot be said whether one was submitted; "
+                "nothing was submitted again. The merged run is intact"
+                + (f" at {(parent.result or {}).get('mergedRunDirectory')}"
+                   if (parent.result or {}).get("mergedRunDirectory") else "")
+                + ": check the scheduler for a job of this run, then submit "
+                "the study again")
+            parent.finished_at = time.time()
+            parent.log(parent.error)
+            self.store.update(parent)
+            return True
+        stored = self.get(child_id)
+        if stored is not None:
+            self._link_continuation(parent, stored)
+            parent.log(f"pipeline continuation {stored.id} (Slurm "
+                       f"{stored.executor_job_id}) was submitted before the "
+                       "controller stopped; its record is linked here, and "
+                       "nothing was submitted again")
+            return True
+        known, found, why = self._search_submission_name(
+            str(name), self._first_time(attempt.get("at"), parent.created_at))
+        if not known:
+            self._continuation_note(
+                parent, "unconfirmed",
+                "waiting: the pipeline's remaining stages may already have "
+                f"been submitted (as {name}), and the scheduler has not yet "
+                f"said whether they were ({why}); SteerLab checks again "
+                "before it submits anything")
+            return False
+        if found:
+            continuation = self._record_continuation(parent, attempt, found,
+                                                     adopted=True)
+            self._link_continuation(parent, continuation)
+            parent.log(f"pipeline continuation {continuation.id} found "
+                       f"already submitted, by its submission name, as Slurm "
+                       f"job {found}; nothing was submitted again")
+            return True
+        # The scheduler answered, and has no such job: it was never taken.
+        merge_cfg = (parent.requested_resources or {}).get("shardMerge") or {}
+        try:
+            bundle = self._prepare_continuation_bundle(parent, attempt, merge_cfg)
+            continuation = self._hand_over_continuation(parent, attempt, bundle)
+        except ContinuationUnconfirmed:
+            return False
+        except Exception as exc:  # noqa: BLE001 - surfaced on the parent
+            parent.status = "failed"
+            parent.error = ("the pipeline's remaining stages could not be "
+                            f"submitted: {type(exc).__name__}: {exc}")
+            parent.finished_at = time.time()
+            parent.log(parent.error)
+            self.store.update(parent)
+            return True
+        parent.log(f"the scheduler had no job named {name}: the pipeline's "
+                   "remaining stages were not submitted before the "
+                   f"controller stopped, and are now, as {continuation.id} "
+                   f"(Slurm {continuation.executor_job_id})")
+        return True
 
     # --- auto-resubmit on checkpoint (WS2) -----------------------------------
 
