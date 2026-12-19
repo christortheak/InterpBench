@@ -74,6 +74,63 @@ def named(result) -> list[tuple[dict, str, str | None]]:
     return found
 
 
+def place_of(result) -> tuple[dict | None, str | None]:
+    """Where a record's result keeps its archive reference, and the run
+    directory that archive is of: the first of its three places that
+    states a readiness or names an archive kept in the run it is of."""
+    from . import evidence_archives
+    for place in places(result):
+        said = place.get(KEY)
+        if isinstance(said, dict) and said.get("runDirectory"):
+            return place, str(said["runDirectory"])
+        reference = last_named(place)
+        if reference is None:
+            continue
+        path = str(reference["bundlePath"])
+        directory = os.path.dirname(path)
+        name = evidence_archives.evidence_archive_name(os.path.basename(path))
+        if (name and not name["partial"] and name["runId"] == os.path.basename(
+                os.path.normpath(directory))):
+            return place, directory
+    return None, None
+
+
+def named_for_runs(records) -> dict[str, str | None]:
+    """For each run a succeeded job's record names an archive of, by the
+    run directory's real path: the file name of that archive, where it is
+    kept in the run; None where the record's archive is kept elsewhere.
+    This is what a listing offers as the run's evidence, in place of the
+    name rule (``evidence_archives``), which knows nothing of a record: a
+    record does not always end on the highest generation (an archive a
+    person asked for that was altered before it was adopted; a directory
+    that lost what was verified keeps the earlier archive). Where two
+    records name different archives of one run, the later generation is
+    taken. A record that says its evidence is not ready names none, and
+    is the listing's to withhold."""
+    from . import evidence_archives
+    found: dict[str, str | None] = {}
+    for job in records:
+        if getattr(job, "status", None) != "succeeded":
+            continue
+        place, directory = place_of(getattr(job, "result", None) or {})
+        reference = (place or {}).get(REFERENCE)
+        if (not directory or not isinstance(reference, dict)
+                or not reference.get("bundlePath")):
+            continue
+        real = os.path.realpath(directory)
+        path = os.path.realpath(str(reference["bundlePath"]))
+        name = os.path.basename(path) if os.path.dirname(path) == real else None
+        if real in found and found[real] is not None and name is not None:
+            ours = evidence_archives.evidence_archive_name(found[real]) or {}
+            theirs = evidence_archives.evidence_archive_name(name) or {}
+            if ours.get("generation", 0) >= theirs.get("generation", 0):
+                continue
+        elif real in found and name is None:
+            continue
+        found[real] = name
+    return found
+
+
 def names_only(result, evidence: dict) -> bool:
     """Whether a record names ``evidence`` and nothing else: every place
     that names an archive, and every ready account, gives this path AND

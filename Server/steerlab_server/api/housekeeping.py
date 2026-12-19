@@ -598,8 +598,15 @@ def _scan_evidence_archives(profile: ServerProfile | None = None,
     # A run whose record says its evidence is not ready: nothing in its
     # directory is offered, whatever its archives are called.
     not_ready: dict[str, tuple[str, dict]] = {}
+    # The archive a succeeded job's record names for a run is that run's
+    # evidence here, in place of the name rule
+    # (``evidence_archives.chosen``). Read off the records this scan
+    # already goes through: no file is opened for it.
+    by_record: dict[str, str | None] = {}
     if jobs is not None:
-        for job in jobs.list():
+        records = list(jobs.list())
+        by_record = evidence_readiness.named_for_runs(records)
+        for job in records:
             result = job.result or {}
             evidence = result.get("evidenceBundle")
             if isinstance(evidence, dict) and evidence.get("bundlePath"):
@@ -630,9 +637,11 @@ def _scan_evidence_archives(profile: ServerProfile | None = None,
             # An archive in the making is nobody's evidence and is not
             # listed: its bytes are not all there.
             making = evidence_archives.in_the_making(filenames)
-            evidence = evidence_archives.run_evidence_archive(filenames)
-            superseded = set(
-                evidence_archives.superseded_evidence_archives(filenames))
+            named = by_record.get(os.path.realpath(dirpath))
+            evidence, apart_here = evidence_archives.chosen(filenames, named)
+            superseded = set(apart_here)
+            named_run = (evidence_archives.evidence_archive_name(named) or {}
+                         ).get("runId") if named else None
             unready = not_ready.get(os.path.realpath(dirpath))
             for name in filenames:
                 scanned += 1
@@ -668,9 +677,24 @@ def _scan_evidence_archives(profile: ServerProfile | None = None,
                 elif name in superseded:
                     # By the archive of the SAME run that supersedes it:
                     # a folder may hold the archives of more than one.
+                    if named_run and said.get("runId") == named_run:
+                        # The record's own run. Where the archive it names
+                        # is not here, nothing that is there supersedes
+                        # this one: the entry says which archive the
+                        # record names, and names no file that is absent
+                        # (an independent review, 2026-12-19).
+                        apart.append({**entry, **(
+                            {"supersededBy": named} if evidence == named
+                            else {"supersededBy": None, "recordNames": named})})
+                        continue
+                    # Among the archives that are whole: one in the making
+                    # supersedes nothing (it used to be named here, its
+                    # marker having been filtered away with the names that
+                    # are no archive's).
                     apart.append({**entry, "supersededBy": (
                         evidence_archives.run_evidence_archive(
-                            [other for other in filenames if (
+                            [other for other
+                             in evidence_archives.settled(filenames) if (
                                 evidence_archives.evidence_archive_name(other)
                                 or {}).get("runId") == said.get("runId")])
                         or evidence)})

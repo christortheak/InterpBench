@@ -550,9 +550,23 @@ def package_evidence(run_directory: str, *, output_path: str | None = None,
         raise BundleError(f"run directory not found: {run_directory}")
     run_id = os.path.basename(run_dir.rstrip(os.sep))
     exclusive = False
+    scratch = None
     if output_path is None and failure:
         output_path = os.path.join(
             run_dir, f"{run_id}.partial.evidence-bundle.tar.gz")
+        # A failure's archive is the one archive that is written again
+        # under its name, when the run fails again. It is written under a
+        # scratch name beside it and given its name in one step, so the
+        # name never holds part of an archive: while it is written, and
+        # after a kill in the middle of it, the earlier one (or none) is
+        # what is there. Written in place, a part-written partial archive
+        # was the run's evidence by its name, and one cut short stayed so
+        # (a second independent review, 2026-12-19).
+        # The scratch name is this call's own: two failures of one run
+        # packaged at once each write their own file, and the name is given
+        # the whole archive of whichever finishes last.
+        scratch = evidence_archives.scratch_for(output_path)
+        evidence_archives.sweep(run_dir)
     elif output_path is None:
         # The run's own name where it has no complete archive yet, else the
         # next one (`evidence_archives`): a complete archive that is there
@@ -740,10 +754,13 @@ def package_evidence(run_directory: str, *, output_path: str | None = None,
         output_path = os.path.join(run_dir, evidence_archives.next_archive_name(
             run_id, [*os.listdir(run_dir), os.path.basename(output_path)]))
     whole = False
+    digest = None
     try:
         with contextlib.ExitStack() as opened:
             if landing is not None:
                 opened.enter_context(landing)
+            elif scratch is not None:
+                landing = opened.enter_context(open(scratch, "wb"))
             tar = opened.enter_context(
                 tarfile.open(output_path, "w:gz", fileobj=landing))
             entries = _add_files(tar, files)
@@ -755,9 +772,31 @@ def package_evidence(run_directory: str, *, output_path: str | None = None,
             if landing is not None:
                 landing.flush()
                 os.fsync(landing.fileno())
+        if scratch is not None:
+            os.replace(scratch, output_path)
+            evidence_archives._sync_directory(os.path.dirname(output_path))
+        elif landing is not None:
+            # Said before the marker goes: a writer stopped between its
+            # last byte and that leaves an archive that is known to be
+            # whole, by this digest, and is kept.
+            digest = sha256_file(output_path)
+            try:
+                evidence_archives.whole_by_publisher(output_path, making, digest)
+            except OSError:
+                # The archive is whole whether or not its marker could take
+                # the line (a full disk): the marker goes below, and the
+                # archive stands. A writer stopped before that leaves an
+                # archive the next settlement reads start to end.
+                pass
         whole = True
     finally:
-        if landing is not None:
+        if scratch is not None:
+            if not whole:
+                try:
+                    os.remove(scratch)
+                except OSError:
+                    pass
+        elif landing is not None:
             # The file is this call's own (it was created here, not
             # replaced): a part-written archive is not left under a name a
             # reader takes for the run's evidence.
@@ -774,8 +813,19 @@ def package_evidence(run_directory: str, *, output_path: str | None = None,
     if "missingEvidence" in meta:
         meta["missingEvidence"] = missing_evidence
     meta["bundlePath"] = output_path
-    meta["bundleSha256"] = sha256_file(output_path)
+    meta["bundleSha256"] = digest or sha256_file(output_path)
     return meta
+
+
+def reads_whole(bundle_path: str) -> bool:
+    """Whether the file reads as a whole evidence archive: every member
+    to the end of the stream, and the archive's own document, which the
+    packager writes last. For a file its writer was stopped over."""
+    try:
+        meta, _carried = read_evidence_archive(bundle_path)
+    except Exception:  # noqa: BLE001 - whatever a cut-short archive raises
+        return False
+    return isinstance(meta, dict)
 
 
 def read_evidence_archive(bundle_path: str) -> tuple[dict | None, dict[str, str]]:

@@ -19,9 +19,11 @@ study, and nothing is submitted again. A record that arrives is read on the
 next pass, by whichever controller is running: one that matches merges the
 run, once, and one that does not match refuses the merge.
 
-A worker that release 0.9.26 or earlier submitted never recorded a digest.
-Its judgments are merged as that release merged them, and the run's record
-says they were taken without one.
+A worker that release 0.9.26 or earlier submitted is waited for in the same
+way (``test_a_judge_an_earlier_release_submitted_is_held_to_its_own_record``).
+Where its record arrives and names no digest, its judgments are merged as
+that release merged them, and the run's record says they were taken without
+one.
 """
 import json
 import os
@@ -347,9 +349,12 @@ def test_the_record_that_counts_is_the_one_of_the_link_that_succeeded(
 def test_judges_an_earlier_release_submitted_are_merged_and_said_to_have_no_digest(
         tmp_path, monkeypatch, fake_slurm, record):
     """Release 0.9.26 named a worker by its job, its model, and its output
-    alone, and its workers recorded no digest. A run it left judging is
-    merged as it would have merged it. The run's record names the workers
-    whose judgments were taken without a digest, and its log says so."""
+    alone. Where the record of such a worker arrives and names no digest,
+    the run it left judging is merged as that release would have merged
+    it. The run's record names the workers whose judgments were taken
+    without a digest, and its log says so. A record that has not arrived
+    is waited for first, like any other (changed 2026-12-19: it used to be
+    merged on the scheduler's word)."""
     scheduler, jobs, parent_id, workers, results = _done_at_the_scheduler(
         tmp_path, monkeypatch)
     parent = jobs.get(parent_id)
@@ -361,12 +366,17 @@ def test_judges_an_earlier_release_submitted_are_merged_and_said_to_have_no_dige
     rr["judgeFanout"] = fanout
     parent.requested_resources = rr
     jobs.store.update(parent)
-    if record == "shown without a digest":
+    def shown():
         for worker, result in zip(workers, results):
             _shows(worker, {key: value for key, value in result.items()
                             if key != "artifactSha256"})
-
+    if record == "shown without a digest":
+        shown()
     jobs = _pass(tmp_path, scheduler)
+    if record == "not shown":
+        _not_merged_and_waiting(jobs, scheduler, parent_id, workers)
+        shown()
+        jobs = _pass(tmp_path, scheduler)
     parent = jobs.get(parent_id)
     assert _fanout(jobs, parent_id)["merged"] is True, parent.error
     assert sorted(_fanout(jobs, parent_id)["mergedWithoutWorkerDigest"]) == sorted(

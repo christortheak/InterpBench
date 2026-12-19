@@ -239,6 +239,71 @@ def test_a_store_that_cannot_take_the_account_does_not_fail_a_run_that_merged(
     assert WEIGHTS in _holds(record["evidenceBundle"], os.path.basename(merged))
 
 
+@pytest.mark.parametrize("nth", [1, 2])
+def test_a_store_that_cannot_take_the_account_leaves_no_earlier_one_the_last_word(
+        tmp_path, monkeypatch, nth):
+    """The same store, with an account of an EARLIER archive in it (an
+    independent review, 2026-12-19: the test above starts with none, and
+    asserted nothing of what the final archive holds). The run gains a
+    file and its evidence is decided again while the store cannot take
+    the account: the record comes to name the new archive, and the store
+    still holds the account of the one before. The gained file is then
+    lost. The earlier account is not the last word against the archive
+    the record names: that archive stays the run's evidence, the loss is
+    said, and no archive without the file takes its place."""
+    jobs, root, parent_id, merged, whole, named, _earlier = identity._a_recorded_run(
+        tmp_path, monkeypatch, identity.RUNS[0])
+    run_id = os.path.basename(merged)
+    from steerlab_server.api.jobs import package_evidence_on_demand
+    answered, _bring = package_evidence_on_demand(
+        merged, jobs.list(), store=jobs.store)
+    assert lost._pair(answered) == lost._pair(named)
+    before = jobs.store.evidence_baseline(merged)
+    assert before is not None and before.bundle_sha256 == named["bundleSha256"]
+    with open(os.path.join(merged, "late.txt"), "w", encoding="utf-8") as handle:
+        handle.write("late")
+
+    write, calls = jobs.store.set_evidence_baseline, []
+
+    def locked(*args, **kwargs):
+        calls.append(1)
+        if len(calls) >= nth:
+            raise sqlite3.OperationalError("database is locked")
+        return write(*args, **kwargs)
+    monkeypatch.setattr(jobs.store, "set_evidence_baseline", locked)
+    jobs.store.request_evidence_check(merged)
+    jobs.run_merge_pass()
+    monkeypatch.undo()
+    record = jobs.get(parent_id).result
+    # The archive is verified and named whether or not the store took its
+    # account: the pass ends ready, on the new archive.
+    assert record["evidenceReadiness"]["state"] == "ready", record[
+        "evidenceReadiness"]
+    later = record["evidenceBundle"]
+    assert later["bundlePath"] != named["bundlePath"]
+    assert "late.txt" in _holds(later, run_id)
+
+    os.unlink(os.path.join(merged, "late.txt"))
+    for _ in range(3):
+        again = _controller(tmp_path)
+        again.store.request_evidence_check(merged)
+        again.run_merge_pass()
+        record = again.get(parent_id).result
+        assert record["evidenceReadiness"]["state"] == "ready", record[
+            "evidenceReadiness"]
+        assert lost._pair(record["evidenceBundle"]) == lost._pair(later)
+        assert record["evidenceReadiness"]["discrepancy"]["affectedFiles"] == [
+            "late.txt"]
+        # What the final archive holds: the whole run as it was verified.
+        held = _holds(record["evidenceBundle"], run_id)
+        assert "late.txt" in held and WEIGHTS in held
+        assert sorted(set(held) - {"late.txt"}) == sorted(whole)
+        assert archives._archives(merged) == sorted(
+            os.path.basename(one["bundlePath"]) for one in (named, later))
+        stored = again.store.evidence_baseline(merged)
+        assert stored.bundle_sha256 == later["bundleSha256"]
+
+
 @pytest.mark.parametrize("change", [lost._path_dropped, lost._directory_removed],
                          ids=["path_dropped", "directory_removed"])
 def test_a_discrepancy_does_not_advise_a_command_that_is_refused(
