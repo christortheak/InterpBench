@@ -844,7 +844,8 @@ def _import_twice(source, damage):
 
 def test_a_fresh_import_and_an_intact_one_have_a_verified_history(source):
     first, again = _import_twice(source, lambda folder: None)
-    assert first['importHistory'] == again['importHistory'] == {'status': 'verified', 'problems': []}
+    assert first['importHistory'] == again['importHistory'] == {
+        'status': 'verified', 'problems': [], 'covers': list(importing.HISTORY_COVERS)}
     assert first['warnings'] == again['warnings']
     assert 'incomplete' not in again['message']
 
@@ -871,6 +872,74 @@ def test_an_instrument_whose_import_record_is_damaged_is_used_and_said_to_be_inc
     assert any(said in problem for problem in again['importHistory']['problems'])
     assert 'Its import record is incomplete' in again['message'] and said in again['message']
     assert any('is intact and can be used' in line and 'Nothing was rewritten' in line for line in again['warnings'])
+
+
+def _edit_receipt(change, *, rehash=False):
+    def damage(folder):
+        path = folder / 'import-receipt.json'
+        receipt = json.loads(path.read_text())
+        change(receipt)
+        if rehash:
+            receipt['planSHA256'] = importing._reviewed_plan_digest(receipt)
+        path.write_text(json.dumps(receipt, indent=2, sort_keys=True))
+    return damage
+
+
+@pytest.mark.parametrize('change', [
+    # The review's case (R8): only the revision, the kept sources untouched.
+    lambda receipt: receipt.update(modelRevision='f' * 40),
+    lambda receipt: receipt.update(modelID='another/model'),
+    lambda receipt: receipt['details'].update(tensorFiles=[]),
+    lambda receipt: receipt.update(warnings=['added afterwards']),
+    lambda receipt: receipt.update(planSHA256='0' * 64),
+    lambda receipt: receipt.pop('planSHA256'),
+])
+def test_a_receipt_changed_after_the_import_is_not_a_verified_history(source, change):
+    """`verified` said only that the kept files matched the receipt, so a
+    receipt with its model revision edited still read as verified. The plan
+    hash a receipt carries is now computed again from the receipt's own
+    fields."""
+    _first, again = _import_twice(source, _edit_receipt(change))
+    assert again['importHistory']['status'] == 'incomplete'
+    assert any('is not the plan it records' in problem for problem in again['importHistory']['problems'])
+    assert again['importHistory']['covers'] == list(importing.HISTORY_COVERS)
+    assert 'is intact and can be used' in ' '.join(again['warnings'])
+
+
+def test_a_receipt_with_no_hash_and_a_plan_that_cannot_be_hashed_is_not_verified(source):
+    """Python reads `NaN` in JSON, and the plan's hash refuses one. With the
+    hash removed too, "no hash" equalled "no hash" and the receipt passed."""
+    def damage(folder):
+        path = folder / 'import-receipt.json'
+        receipt = json.loads(path.read_text())
+        del receipt['planSHA256']
+        receipt['warnings'] = ['added afterwards']
+        text = json.dumps(receipt, indent=2, sort_keys=True)
+        path.write_text(text[:text.rindex('}')] + ', "junk": NaN}')
+
+    _first, again = _import_twice(source, damage)
+    assert again['importHistory']['status'] == 'incomplete'
+    assert any('is not the plan it records' in problem for problem in again['importHistory']['problems'])
+
+
+@pytest.mark.parametrize('key, value, called', [
+    ('modelRevision', 'f' * 40, 'model revision'), ('modelID', 'another/model', 'model')])
+def test_a_receipt_rewritten_with_its_hash_still_has_to_name_the_instruments_model(source, key, value, called):
+    """A receipt edited and hashed again is a consistent record of some other
+    import. It is held to the instrument, whose own record is its name."""
+    _first, again = _import_twice(source, _edit_receipt(lambda receipt: receipt.update({key: value}), rehash=True))
+    assert again['importHistory']['status'] == 'incomplete'
+    assert any(f'names another {called} than the instrument does' in problem
+               for problem in again['importHistory']['problems'])
+
+
+def test_the_plan_hash_of_a_receipt_is_the_hash_the_review_showed(source):
+    path, root = source
+    reviewed = imports.inspect_source(path, root)['planSHA256']
+    first = imports.publish(path, root, reviewed)
+    receipt = json.loads((Path(first['outputDirectory']) / 'import-receipt.json').read_text())
+    assert receipt['planSHA256'] == reviewed == importing._reviewed_plan_digest(receipt)
+    assert receipt['changed'] is True and set(importing._RECEIPT_ADDS) <= set(receipt)
 
 
 def test_the_same_instrument_from_sources_laid_out_differently_is_not_a_damaged_history(source):

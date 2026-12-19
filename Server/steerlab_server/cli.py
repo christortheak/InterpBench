@@ -1519,22 +1519,76 @@ def _jobs(args: list[str]):
                      "jobs": jobs})
     if args[0] in {"recovery", "recover"}:
         from .cli_envelope import CLIResult
+        # The whole command is read before the job store is opened, and
+        # before anything is written (external review 2026-12-18, R6): a
+        # recovery is an operator's attestation about exactly one job, in the
+        # operator's own words. Before, a second job id was dropped and the
+        # first recovered, and `--reason --confirm-owner-exited` recorded
+        # the flag's name as the reason.
+        verb = args[0]
+        attesting = verb == "recover"
+        shape = (f"steerlab-server jobs {verb} <job-id>"
+                 + (" --review-token <sha256> --reason <text> "
+                    "--confirm-owner-exited" if attesting else ""))
+
+        def unusable_command(message: str) -> "CLIResult":
+            # Said on stderr too: without --json the envelope is not
+            # printed, and a refusal nobody can read is no refusal.
+            sys.stderr.write(f"jobs {verb}: {message}\n")
+            return CLIResult(state="blocked", exit_code=64, code="usage",
+                             message=f"jobs {verb}: {message}",
+                             repair_action=shape)
+
+        value_flags = ("--review-token", "--reason") if attesting else ()
+        named, given, confirmations, at = [], {}, 0, 1
+        while at < len(args):
+            word = args[at]
+            if word in value_flags:
+                following = args[at + 1] if at + 1 < len(args) else None
+                if following is None or following.startswith("--"):
+                    return unusable_command(
+                        f"{word} needs a value, and "
+                        + ("nothing follows it" if following is None else
+                           f"'{following}' is a flag, which is never taken "
+                           "as one")
+                        + ". Nothing was read and nothing was recorded")
+                if word in given:
+                    return unusable_command(
+                        f"{word} was given twice. Nothing was read and "
+                        "nothing was recorded")
+                given[word] = following
+                at += 1
+            elif attesting and word == "--confirm-owner-exited":
+                confirmations += 1
+            elif not word.startswith("--"):
+                named.append(word)
+            at += 1
+        if len(named) > 1:
+            # Never the first of several: which job was meant is not this
+            # command's to guess.
+            return unusable_command(
+                f"takes one job id, and was given {len(named)} "
+                f"({', '.join(named)}). Nothing was read and nothing was "
+                "recorded" + (": a recovery attests to one job"
+                              if attesting else ""))
+        if attesting and "--reason" in given and not given["--reason"].strip():
+            return unusable_command(
+                "--reason is blank. A recovery records why the operator "
+                "knows the owner exited; nothing was recorded")
         mgr = JobManager(sweep_orphans=False)
-        def value(flag):
-            return args[args.index(flag) + 1] if flag in args and args.index(flag) + 1 < len(args) else None
         try:
-            if len(args) < 2 or args[1].startswith("--"):
+            if not named:
                 raise ValueError("a job ID is required")
-            if args[0] == "recovery":
-                report = mgr.store.recovery_report(args[1])
+            if verb == "recovery":
+                report = mgr.store.recovery_report(named[0])
                 print(json.dumps(report, indent=2, sort_keys=True))
                 return CLIResult(message="Controller recovery review; no job changed", payload=report)
-            token, reason = value("--review-token"), value("--reason")
-            if not token or not reason or "--confirm-owner-exited" not in args:
+            token, reason = given.get("--review-token"), given.get("--reason")
+            if not token or not reason or not confirmations:
                 raise ValueError("recovery requires --review-token, --reason and --confirm-owner-exited")
-            if not mgr.recover_orphan(args[1], token, reason):
+            if not mgr.recover_orphan(named[0], token, reason):
                 raise ValueError("job is not eligible for controller recovery")
-            payload = {"jobID": args[1], "recovered": True}
+            payload = {"jobID": named[0], "recovered": True}
             print(json.dumps(payload, sort_keys=True))
             return CLIResult(message="Recovered orphan; operator attestation recorded",
                              changed=True, payload=payload)

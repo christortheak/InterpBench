@@ -209,7 +209,11 @@ steerlab run <experiment> --runner <url> --no-wait       # submit and detach
 A frozen study in this workspace becomes verified evidence in this workspace.
 `result.stages` always carries nine rows — `load`, `package`, `capabilities`,
 `upload`, `submit`, `wait`, `evidence`, `import`, `provenance` — each with a
-state, and a failure names `result.failedStage`. `--verb` takes `analyze`,
+state, and a failure names `result.failedStage`. Every answer, a refusal
+included, says what became of the job in `result.submission.state`
+(`submitted`, `alreadySubmitted`, `notSubmitted`, `refused`, or `unknown`).
+Only `notSubmitted` says a repeat creates the first job: decide whether to
+repeat a command from that, never from `changed` alone. `--verb` takes `analyze`,
 `evaluate`, `extract`, `pipeline`, `run`, `sweep`, `validate`, or `verify`
 (default `run`). A **draft** is accepted for `--verb validate` and `--verb
 extract`, the steps that come before freeze (`workspace guide lifecycle`,

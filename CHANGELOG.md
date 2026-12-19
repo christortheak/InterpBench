@@ -93,6 +93,28 @@ migration that rewrites frozen bytes.
     - Importing an instrument the workspace already holds still finds it,
       and now says when the record of its import (the receipt, or a kept
       source file) is missing or changed. Nothing is rewritten.
+  - After a second review (findings R5 and R8):
+    - **Automatic precision is counted as the device loads it.** A request
+      with `dtype: "auto"` was sized at the precision its checkpoint is
+      stored in, so a float32 checkpoint was refused a GPU that holds it at
+      bfloat16, which is what the loader picks on CUDA. The plan now reads
+      the loader's own rule: bfloat16 on CUDA, float32 on a CPU, and float16
+      on an Apple GPU (Gemma 3 takes bfloat16 there). A request that names no device has no
+      certain figure of its own; a job placed on one of a site's GPU types
+      is compared at the CUDA precision, and the plan says so. The lens
+      readout's estimate (`jlens-probe-batch`) follows the same rule. A
+      named precision is counted as before.
+    - **The adapter files a job holds on the host are compared with the
+      job's memory request.** The plan's `memoryReview.host` says whether
+      they fit, may not, or exceed the request, and the advice is to raise
+      the request. It is an advisory and refuses nothing.
+    - **An import record is `verified` only when the receipt is the plan it
+      records.** The check compared the kept source files with the receipt
+      and nothing else, so a receipt with its model revision edited still
+      read as verified. The plan's hash is now computed again from the
+      receipt, and the receipt's model and revision are held to the
+      instrument's. `importHistory.covers` lists what was checked. It is a
+      check of a record against itself, not a seal.
 
 - **Split runs on a cluster hold together when the controller stops or an
   acceptance arrives late** (Python engine; three defects from an external
@@ -141,6 +163,18 @@ migration that rewrites frozen bytes.
   `11`) with what differs, the job, the review, and the runner. The accept
   command is the repair, and the read-only preview is the next action. It
   submits nothing again and accepts nothing itself.
+- **Every answer `steerlab run` gives says what became of the job** (Python
+  client). A refusal answered `changed: false` whatever the command had
+  already done, so a held merge, met after the study was uploaded and its
+  job created, read as a command that did nothing. `changed` is now true
+  once any stage that writes has finished, in the workspace or on the
+  runner, and when a submission's answer was lost. `result.wrote` names
+  those stages. `result.submission.state` is `submitted`,
+  `alreadySubmitted`, `notSubmitted`, `refused`, or `unknown`, with the
+  job's id when there is one. Only `notSubmitted` says a repeat creates the
+  first job. Decide whether a repeat is safe from `result.submission`, never
+  from `changed` alone. An interrupt while the submission is unanswered now
+  answers `submitOutcomeUnknown` (`pending`) where it left no document.
 - **The commands a held merge prints can be run as printed** (Python client).
   The preview, the acceptance, and the watch that `runner status`,
   `runner merge`, and `run` print now carry the `--token-file`, the
@@ -152,6 +186,14 @@ migration that rewrites frozen bytes.
   value flag with `--json` or `--out` where its value belongs is a usage error
   (`64`) with an envelope. Before, `--review --json` switched the envelope
   off.
+- **`steerlab-server jobs recover` reads its whole command before it
+  writes.** With a valid review token, a second job id was dropped and the
+  first job recovered, and `--reason --confirm-owner-exited` recorded the
+  flag's name as the reason. More than one job id, a flag where a value
+  belongs, `--review-token` or `--reason` given twice, and a blank reason
+  are now usage errors (`64`), said in the envelope and on stderr, and
+  nothing is recorded.
+  `jobs recovery` (the review) takes one job id too.
 
 ## [0.9.26] — 2026-12-10
 

@@ -972,6 +972,44 @@ def test_host_capture_is_compared_with_the_memory_request_as_an_advisory(
         assert "advisory" not in host
 
 
+def test_automatic_precision_is_counted_as_the_device_loads_it(managed, tokenizer_cached, monkeypatch):
+    """A float32 checkpoint with dtype auto loads at bfloat16 on CUDA, at
+    half its stored size. Counted as stored, it was refused a GPU that holds
+    it (external review 2026-12-18, R5)."""
+    from steerlab_server.api import scientific_execution
+    root, profile = managed
+    profile = slurm(profile, monkeypatch)
+    stored = geometry(checkpointBytes=40 * 1024**3, storedDtype="float32")
+    monkeypatch.setattr(batch, "cached_geometry", lambda *a: stored)
+    named = scientific_execution.plan(_request(root, dtype="bfloat16"), profile)["operationReview"]["memoryEstimate"]
+    on_cuda = scientific_execution.plan(_request(root, dtype="auto", device="cuda"), profile)
+    assert on_cuda["operationReview"]["memoryEstimate"]["weightBytes"] == named["weightBytes"] == 20 * 1024**3
+    assert on_cuda["memoryFit"] != "exceeds"
+    # No device named: the estimate has no certain part of its own, and a
+    # job placed on a GPU type is compared at the precision CUDA loads.
+    open_device = scientific_execution.plan(_request(root, dtype="auto"), profile)
+    estimate = open_device["operationReview"]["memoryEstimate"]
+    assert estimate["status"] == "partial" and estimate["missing"] == ["runDtype"]
+    assert "certainBytes" not in estimate
+    assert estimate["onCUDA"]["certainBytes"] == named["certainBytes"]
+    assert open_device["memoryFit"] == on_cuda["memoryFit"]
+    assert "counted at bfloat16" in open_device["memoryReview"]["summary"]
+    # The control: float32 by name is 40 GiB of weights, more than an L4.
+    with pytest.raises(scientific_execution.ScientificRefusal):
+        scientific_execution.plan(_request(root, dtype="float32"), profile)
+    # The capture is host memory in float32 whatever the run precision: it is
+    # in the open request's estimate too, and is compared where there is no
+    # GPU type to assume a device from.
+    assert estimate["hostCaptureBytes"] == estimate["onCUDA"]["hostCaptureBytes"] == named["hostCaptureBytes"]
+    monkeypatch.delenv("STEERLAB_SLURM_GRES")
+    monkeypatch.setenv("STEERLAB_SLURM_MEMORY", "1K")
+    without_gpu = scientific_execution.plan(_request(root, dtype="auto"), profile)
+    assert without_gpu["memoryReview"]["host"]["hostFit"] == "exceeds"
+    # The walltime counts the same precision the memory review does.
+    assert (open_device["operationReview"]["walltimeEstimate"]["outputHeadBytes"]
+            == on_cuda["operationReview"]["walltimeEstimate"]["outputHeadBytes"])
+
+
 def test_slurm_memory_values_are_read_in_its_own_units():
     from steerlab_server.api.science_placement import slurm_memory_bytes
     assert slurm_memory_bytes("64G") == 64 * 1024**3

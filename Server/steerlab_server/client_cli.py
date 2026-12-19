@@ -4080,8 +4080,12 @@ def _die(stages: dict, stage: str, *, code: str, reason: str, repair: str,
          state: str = "refused", common: dict | None = None,
          gate: str | None = None, facts: dict | None = None,
          stage_facts: dict | None = None,
-         next_action: dict | None = None) -> "ClientRefusal":
+         next_action: dict | None = None,
+         submission: dict | None = None) -> "ClientRefusal":
     """Build the typed refusal for a stage that declined or broke.
+
+    ``submission`` is what the thrower knows about the job when the stage
+    table cannot say it (:func:`_submission_after`).
 
     Returned rather than raised so the call site reads ``raise _die(…)`` and
     the control flow is visible at the point it happens.
@@ -4095,7 +4099,98 @@ def _die(stages: dict, stage: str, *, code: str, reason: str, repair: str,
                  "failedStage": stage, "stages": _stage_table(stages)})
     if next_action is not None:
         refusal.payload["nextAction"] = next_action
+    _say_what_was_done(refusal, stages,
+                       unknown=code == SUBMIT_OUTCOME_UNKNOWN_CODE,
+                       submission=submission)
     return refusal
+
+
+#: The stages of ``run`` that leave something behind once they finish: a
+#: bundle in the workspace, a copy of it on the runner, a job, evidence
+#: fetched, a run imported, and a provenance record.
+RUN_STAGES_THAT_WRITE: tuple[str, ...] = ("package", "upload", "submit",
+                                          "evidence", "import", "provenance")
+
+
+def _submission(stages: dict, *, unknown: bool = False) -> dict:
+    """What ``run`` did about a job, said in every answer it gives: its
+    result, a detachment, and every refusal (external review 2026-12-18, R7).
+
+    ``state`` is one of five. ``submitted``: this command created the job
+    ``jobId``. ``alreadySubmitted``: the runner answered with the job an
+    earlier, identical command created, and created none. ``notSubmitted``:
+    no request to create a job was sent. ``refused``: the request was sent
+    and the runner answered it with a refusal or an error that names no job
+    (the answer is the envelope's ``error``). ``unknown``: the request was
+    sent and its answer was lost, so a job may exist. A caller decides
+    whether a repeat is safe from this, never from ``changed`` alone: only
+    ``notSubmitted`` says a repeat creates the first job."""
+    submit = stages.get("submit") or {}
+    job_id = submit.get("jobId")
+    if submit.get("state") == STAGE_OK and job_id:
+        return {"state": ("alreadySubmitted" if submit.get("alreadySubmitted")
+                          else "submitted"),
+                "jobId": job_id,
+                **({"dryRun": True} if submit.get("dryRun") else {})}
+    return {"state": "unknown" if unknown else "notSubmitted"}
+
+
+def _submission_after(exc: BaseException, failed_stage: str | None,
+                      runner_api) -> dict | None:
+    """What a runner error says about the job when it stopped the submit
+    stage, or None when the stage table says it all.
+
+    The submit stage is not recorded ``ok`` on any throw, and "not ok" is
+    not "no job". The adapter refuses a submission whose command lacks a
+    re-read AFTER the runner created the job, and names it
+    (``confirm_reread``): that job exists. An answer from the runner that is
+    not a success is a refusal that names no job. Everything else that
+    reaches here was raised before the request was sent (a lost answer is
+    ``SubmitOutcomeUnknown``, which has its own refusal)."""
+    if failed_stage != "submit":
+        return None
+    detail = getattr(exc, "detail", None)
+    job_id = detail.get("jobId") if isinstance(detail, dict) else None
+    if job_id:
+        return {"state": "submitted", "jobId": job_id}
+    if isinstance(exc, runner_api.RunnerHTTPError):
+        return {"state": "refused", "status": exc.status}
+    return None
+
+
+def _wrote(stages: dict, submission: dict) -> list:
+    """The stages that finished and left something behind. ``submit`` is one
+    of them only when this command created the job: a repeat the runner
+    answered with an earlier job created none."""
+    wrote = [stage for stage in RUN_STAGES_THAT_WRITE
+             if (stages.get(stage) or {}).get("state") == STAGE_OK]
+    created = submission.get("state") == "submitted"
+    if created and "submit" not in wrote:
+        wrote.insert(sum(stage in wrote for stage in ("package", "upload")), "submit")
+    if not created and "submit" in wrote:
+        wrote.remove("submit")
+    return wrote
+
+
+def _say_what_was_done(exc: BaseException, stages: dict, *,
+                       unknown: bool = False,
+                       submission: dict | None = None) -> None:
+    """Put on a throw from ``run`` what the command had already done.
+
+    A refusal used to answer ``changed: false`` whatever had happened before
+    it: a held merge, met after the study was uploaded and its job created,
+    read as a command that did nothing. ``changed`` is true once any stage
+    that writes has finished (``RUN_STAGES_THAT_WRITE``), here or on the
+    runner, and when a submission's answer was lost. ``result.wrote`` names
+    those stages and ``result.submission`` says what became of the job."""
+    said = submission or _submission(stages, unknown=unknown)
+    wrote = _wrote(stages, said)
+    exc.run_changed = bool(wrote) or said["state"] == "unknown"   # type: ignore[attr-defined]
+    exc.run_wrote = wrote                                         # type: ignore[attr-defined]
+    exc.run_submission = said                                     # type: ignore[attr-defined]
+    if isinstance(exc, ClientRefusal):
+        exc.payload.setdefault("submission", said)
+        exc.payload.setdefault("wrote", wrote)
 
 
 def _same_command(invocation: Invocation) -> str:
@@ -4526,6 +4621,20 @@ def _draft_step_report(name: str, study_verb: str, *,
 
 
 def _run(invocation: Invocation) -> CLIResult:
+    """``steerlab run``, with one promise kept on every way out: a throw
+    says what became of the job (:func:`_say_what_was_done`). A refusal
+    raised before the first stage (a missing ``--runner``, a mistyped study)
+    carries no stage table; nothing was written and nothing was sent, and it
+    says so in the same words as the rest."""
+    try:
+        return _run_whole(invocation)
+    except Exception as exc:   # noqa: BLE001 — re-raised as it was
+        if getattr(exc, "run_submission", None) is None:
+            _say_what_was_done(exc, {})
+        raise
+
+
+def _run_whole(invocation: Invocation) -> CLIResult:
     """``steerlab run <experiment> --runner <url>`` — the whole machine.
 
     The stages, their order, and what each one is allowed to do are
@@ -4760,7 +4869,7 @@ def _run(invocation: Invocation) -> CLIResult:
     panel_rule_changes = _multi_agent.submission_panel_rule_changes(
         manifest, study_verb, workspace_root)
     try:
-        return _run_machine(
+        outcome = _run_machine(
             invocation, stages=stages, common=common, name=name,
             manifest_facts=manifest_facts, base_url=base_url,
             study_verb=study_verb, executor=executor, dry_run=dry_run,
@@ -4772,8 +4881,34 @@ def _run(invocation: Invocation) -> CLIResult:
             greedy_rules_refusal=greedy_rules_refusal,
             reading_declared=reading_declared,
             panel_rule_changes=panel_rule_changes)
-    except ClientRefusal:
+    except ClientRefusal as exc:
+        if "submission" not in exc.payload:
+            # Raised by a helper and not through `_die`: it says the same.
+            _say_what_was_done(exc, stages,
+                               unknown=exc.code == SUBMIT_OUTCOME_UNKNOWN_CODE)
         raise
+    except KeyboardInterrupt:
+        if _first_unfinished(stages) != "submit":
+            raise
+        # Interrupted between the upload and the runner's answer to the
+        # submission, which on a cluster can take as long as the runner
+        # measures the study. Whether the job exists is exactly what is not
+        # known, and leaving with no document said nothing about it. Answered
+        # as a lost answer is: `pending`, with the repair to look first.
+        again = _same_command(invocation)
+        raise _die(
+            stages, "submit", code=SUBMIT_OUTCOME_UNKNOWN_CODE, state="pending",
+            reason=(f"interrupted while the submit request to {base_url} was "
+                    "unanswered — a job MAY have been created, and the "
+                    "runner may still be preparing it. Nothing was cancelled "
+                    "and nothing was retried"),
+            repair=(f"{PROGRAM} runner jobs --runner {base_url}  (look first; "
+                    "the job usually appears within a few minutes). Only if "
+                    "none appears, run the same command again, "
+                    f"`{again}`."),
+            common=common,
+            facts={"retried": False, "interrupted": True,
+                   "sameCommand": again}) from None
     except Exception as exc:   # noqa: BLE001 — every throw keeps its TYPE and
         # gains the stage table. The translation stays in
         # `_envelope_for_exception` (a BundleError is still `bundleRefused`, a
@@ -4782,7 +4917,18 @@ def _run(invocation: Invocation) -> CLIResult:
         # not.
         exc.run_stages = _stage_table(stages)                # type: ignore[attr-defined]
         exc.run_failed_stage = _first_unfinished(stages)     # type: ignore[attr-defined]
+        # A throw while the job was being created, on a request that was
+        # sent, is not "no job": its answer is what was lost.
+        _say_what_was_done(
+            exc, stages,
+            unknown=(exc.run_failed_stage == "submit"
+                     and bool(getattr(exc, "request_sent", True))))
         raise
+    # Every answer names what became of the job, and the stages that wrote.
+    outcome.payload.setdefault("submission", _submission(stages))
+    outcome.payload.setdefault(
+        "wrote", _wrote(stages, outcome.payload["submission"]))
+    return outcome
 
 
 def _first_unfinished(stages: dict) -> str | None:
@@ -4849,10 +4995,12 @@ def _run_machine(invocation: Invocation, *, stages: dict, common: dict,
     except runner_api.RunnerError as exc:
         # Same translation `_runner` makes, plus the stage table: the authoring
         # paths still never import this module to build a refusal document.
+        stopped_at = _first_unfinished(stages)
         raise _die(
-            stages, _first_unfinished(stages) or "wait", code=exc.code,
+            stages, stopped_at or "wait", code=exc.code,
             reason=exc.reason, repair=exc.repair_action, state=exc.state,
-            common=common, facts=dict(exc.detail)) from exc
+            common=common, facts=dict(exc.detail),
+            submission=_submission_after(exc, stopped_at, runner_api)) from exc
     finally:
         client.close()
 
@@ -5536,6 +5684,16 @@ def _envelope_for_exception(label: str, exc: BaseException):
         if failed is not None:
             result.setdefault("failedStage", failed)
         document.result = result
+    submission = getattr(exc, "run_submission", None)
+    if submission is not None:
+        result = dict(document.result or {})
+        result.setdefault("submission", submission)
+        result.setdefault("wrote", list(getattr(exc, "run_wrote", ())))
+        document.result = result
+    if getattr(exc, "run_changed", False):
+        # What `run` had done before it stopped (`_say_what_was_done`): a
+        # refusal after a submission is not a command that changed nothing.
+        document.changed = True
     return document
 
 

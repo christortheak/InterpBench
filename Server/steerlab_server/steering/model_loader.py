@@ -28,6 +28,7 @@ import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
 from transformers import __version__ as _TRANSFORMERS_VERSION
 
+from . import run_precision
 from .hooks import HookedModel
 
 
@@ -126,11 +127,7 @@ def available_devices() -> list[str]:
     return devices
 
 
-def _is_gemma3_repo(model_id: str | None) -> bool:
-    if not model_id:
-        return False
-    lid = model_id.lower()
-    return "gemma-3" in lid or "gemma3" in lid
+_is_gemma3_repo = run_precision.is_gemma3_repo
 
 
 def hf_dtype_kwargs(dtype: torch.dtype) -> dict:
@@ -174,13 +171,10 @@ def default_dtype(device: str, model_id: str | None = None) -> str:
     bf16 (fp32 is correct for extraction but far too slow for interactive
     chat on a 4B).
     """
-    if device.startswith("cuda"):
-        return "bfloat16"
-    if device == "mps":
-        if _is_gemma3_repo(model_id):
-            return "bfloat16" if _mps_supports_bfloat16() else "float32"
-        return "float16"
-    return "float32"
+    # The policy itself is ``run_precision``'s, which a plan reads too: what a
+    # plan sizes is what this loads (external review 2026-12-18, R5).
+    return run_precision.default_dtype(
+        device, model_id, mps_bfloat16=lambda: _mps_supports_bfloat16())
 
 
 def attention_implementation(device: str) -> str | None:
