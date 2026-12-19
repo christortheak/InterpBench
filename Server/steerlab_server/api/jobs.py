@@ -8,8 +8,10 @@ reconnect by job id after a server restart.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
+import math
 import os
 import sqlite3
 import sys
@@ -662,6 +664,28 @@ def package_evidence_on_demand(run_directory: str, records, *,
             members=evidence_decision.run_members(archive.carried),
             basis=evidence_decision.ACCEPTED, bundle_path=archive.path,
             bundle_sha256=archive.sha256)
+    def looked_for(reference: dict) -> dict:
+        # No file can be at a path with a NUL in it, or one that is no
+        # text the filesystem takes (a lone surrogate), and nothing can
+        # even look for one: the record names an archive that is not
+        # there. It is spelled so that it is looked for, and not found,
+        # like any other (this raised ``ValueError`` or
+        # ``UnicodeEncodeError`` out of the request; two independent
+        # reviews, 2026-12-19). The spelling is this request's alone: it
+        # is written to no record and to no account.
+        path = reference.get("bundlePath")
+        if not isinstance(path, str):
+            return reference
+        spelled = path
+        try:
+            os.fsencode(spelled)
+        except (UnicodeError, ValueError):
+            spelled = spelled.encode("utf-8", "backslashreplace").decode("utf-8")
+        spelled = spelled.replace("\0", "\\x00")
+        return reference if spelled == path else {**reference, "bundlePath": spelled}
+    if named is not None:
+        named = looked_for(named)
+    withheld = [looked_for(one) for one in withheld]
     found = evidence_decision.survey(
         real, baseline=baseline, named=named, named_is_current=named_is_current,
         withheld=withheld, as_it_stands=as_it_stands, first_word=not naming,
@@ -745,24 +769,6 @@ def package_evidence_on_demand(run_directory: str, records, *,
     if decision.state != evidence_readiness.READY:
         raise refused(decision)
     evidence = decision.evidence
-    if (store is not None and decision.members is not None and naming
-            and not as_it_stands and word is None):
-        # What this archive holds is what the run's evidence holds, where
-        # a record says the run is finished: a run no record speaks for
-        # may still be being written. A person's word is the controller's
-        # to adopt, with the record.
-        try:
-            store.set_evidence_baseline(
-                real, decision.members,
-                basis=(evidence_decision.ACCEPTED
-                       if decision.basis == evidence_decision.ACCEPTED
-                       and decision.members == decision.established
-                       else evidence_decision.ARCHIVE),
-                bundle_path=evidence.get("bundlePath"),
-                bundle_sha256=evidence.get("bundleSha256"),
-                over=decision.over)
-        except Exception:  # noqa: BLE001 - the answer does not depend on it
-            pass
 
     def in_line(job) -> bool:
         place, _directory = JobManager._evidence_place(job.result or {})
@@ -782,12 +788,105 @@ def package_evidence_on_demand(run_directory: str, records, *,
     answer = {**evidence, "reused": decision.reused}
     if decision.discrepancy:
         answer["discrepancy"] = _evidence_discrepancy(decision, real)
-    if decision.over:
+    over = decision.over
+    if over:
         # Nothing is refused for it: the later archive is the answer, and
-        # the answer says what it does not hold of the earlier one.
+        # the answer says what it does not hold of the earlier one. With
+        # ONE time, kept with the account: the time it was first said,
+        # by a request or by the controller, and not a new one at every
+        # request (an independent review, 2026-12-19). Where the account
+        # has none yet, a record that already says it of this archive
+        # gives it.
+        since = _a_time(over.get("since"))
+        for job in naming if since is None else ():
+            try:
+                place, _directory = JobManager._evidence_place(job.result or {})
+                said = ((place or {}).get(evidence_readiness.KEY) or {}).get(
+                    "departsFromVerified")
+                if (in_line(job) and isinstance(said, dict)
+                        and said.get("earlier") == over.get("earlier")
+                        and _a_time(said.get("since")) is not None):
+                    since = said["since"]
+                    break
+            except Exception:  # noqa: BLE001 - then it is said as of now
+                continue
+        over = {**over, "since": time.time() if since is None else since}
         answer["departsFromVerified"] = evidence_readiness.departure(
-            decision.over, since=time.time())
+            over, since=over["since"])
+    if (store is not None and decision.members is not None and naming
+            and not as_it_stands and word is None):
+        # What this archive holds is what the run's evidence holds, where
+        # a record says the run is finished: a run no record speaks for
+        # may still be being written. A person's word is the controller's
+        # to adopt, with the record.
+        try:
+            store.set_evidence_baseline(
+                real, decision.members,
+                basis=(evidence_decision.ACCEPTED
+                       if decision.basis == evidence_decision.ACCEPTED
+                       and decision.members == decision.established
+                       else evidence_decision.ARCHIVE),
+                bundle_path=evidence.get("bundlePath"),
+                bundle_sha256=evidence.get("bundleSha256"),
+                over=over)
+        except Exception:  # noqa: BLE001 - the answer does not depend on it
+            pass
     return answer, any(not in_line(job) for job in naming)
+
+
+def _is_a_possible_path(path: str) -> bool:
+    """Whether a file can be at ``path`` and a record can say so: no NUL
+    in it, and text (a lone surrogate is not, and no JSON answer holds
+    one)."""
+    try:
+        path.encode("utf-8")
+    except UnicodeError:
+        return False
+    return "\0" not in path
+
+
+def _a_word_ends_the_note(store, packaged: str, baseline, reference):
+    """The account of the run at ``packaged``, for a record that is on a
+    person's word for the archive ``reference``: without the note of what
+    that archive departs from, which the word ends, and with the store
+    told so. The write at the adoption alone could fail, and the note
+    then came back on the job's next archive (a third independent
+    review, 2026-12-19). Only where the account is of that very archive:
+    a word for one archive says nothing of a later one, whose note
+    another record of the run may be carrying (a fourth review, the same
+    day: it was cleared)."""
+    if baseline is None or not baseline.over or not baseline.bundle_path:
+        return baseline
+    try:
+        same = os.path.realpath(str(baseline.bundle_path)) == os.path.realpath(
+            str((reference or {}).get("bundlePath")))
+    except (ValueError, OSError):
+        same = False
+    if not same or (baseline.bundle_sha256 and (reference or {}).get(
+            "bundleSha256") not in (None, baseline.bundle_sha256)):
+        return baseline
+    try:
+        store.set_evidence_baseline(
+            packaged, baseline.members, basis=baseline.basis,
+            bundle_path=baseline.bundle_path,
+            bundle_sha256=baseline.bundle_sha256, over=False)
+    except Exception:  # noqa: BLE001 - it is tried at the next decision
+        pass
+    return dataclasses.replace(baseline, over=None)
+
+
+def _a_time(value) -> float | None:
+    """``value`` where it is a time a record or an account can give: a
+    number a clock gives. One that is not finite raised out of the
+    request, which no JSON holds, and went to the record (a second
+    independent review, 2026-12-19)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        value = float(value)
+    except OverflowError:
+        return None
+    return value if math.isfinite(value) and value > 0 else None
 
 
 def jobs_named_against_the_disk(run_directory: str, records) -> list["Job"]:
@@ -1029,13 +1128,40 @@ class DurableJobStore:
             return None
         try:
             over = json.loads(row["over_json"]) if row["over_json"] else None
-        except ValueError:
+        except (ValueError, RecursionError):
             over = None
         return Baseline(members=members, basis=row["basis"],
                         bundle_path=row["bundle_path"],
                         bundle_sha256=row["bundle_sha256"],
                         updated_at=float(row["updated_at"]),
-                        over=over if isinstance(over, dict) else None)
+                        over=over if self._is_a_departure(over) else None)
+
+    @staticmethod
+    def _is_a_departure(over) -> bool:
+        """Whether a stored value has the shape of what is kept of a
+        departure (``evidence_decision.Baseline.over``): anything else is
+        no note, and says nothing (a value of another shape raised
+        ``TypeError`` out of a request; an independent review,
+        2026-12-19)."""
+        if not isinstance(over, dict):
+            return False
+        earlier = over.get("earlier")
+        return (isinstance(earlier, dict)
+                and isinstance(earlier.get("bundlePath"), str)
+                and _is_a_possible_path(earlier["bundlePath"])
+                and isinstance(earlier.get("bundleSha256"), (str, type(None)))
+                and all(isinstance(over.get(key), list)
+                        and all(isinstance(one, str) for one in over[key])
+                        for key in ("missing", "changed"))
+                and bool(over["missing"] or over["changed"])
+                # What each listed file was verified as, where it is
+                # kept: every listed file, and nothing else.
+                and ("held" not in over or (
+                    isinstance(over["held"], dict)
+                    and all(isinstance(name, str) and isinstance(digest, str)
+                            for name, digest in over["held"].items())
+                    and set(over["held"]) == {*over["missing"],
+                                              *over["changed"]})))
 
     def forget_evidence_baseline(self, run_directory: str) -> None:
         """Drop what is kept as established for ``run_directory``: for a
@@ -1050,11 +1176,13 @@ class DurableJobStore:
     def set_evidence_baseline(self, run_directory: str, members: dict, *,
                               basis: str, bundle_path: str | None = None,
                               bundle_sha256: str | None = None,
-                              over: dict | None = None) -> None:
+                              over: dict | bool | None = None) -> None:
         """``over``: what this account's archive departs from
         (``evidence_decision.Baseline.over``). Where none is given, what
         is on record of it stays for as long as the account is of the
-        same archive, and goes when the account moves to another."""
+        same archive, and goes when the account moves to another.
+        ``False``: it goes now, whatever the archive (a person took the
+        archive as it stands, which is said in its own place)."""
         with self._lock, self._connect() as conn:
             conn.execute(
                 "INSERT INTO evidence_baselines (run_directory, updated_at, "
@@ -1062,7 +1190,7 @@ class DurableJobStore:
                 "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(run_directory) DO "
                 "UPDATE SET updated_at = excluded.updated_at, "
                 "basis = excluded.basis, members_json = excluded.members_json, "
-                "over_json = CASE "
+                "over_json = CASE WHEN ? THEN NULL "
                 "WHEN excluded.over_json IS NOT NULL THEN excluded.over_json "
                 "WHEN evidence_baselines.bundle_path IS excluded.bundle_path "
                 "AND (evidence_baselines.bundle_sha256 IS NULL OR "
@@ -1073,7 +1201,8 @@ class DurableJobStore:
                 (os.path.realpath(run_directory), time.time(), basis,
                  bundle_path, bundle_sha256,
                  json.dumps(members, sort_keys=True, separators=(",", ":")),
-                 json.dumps(over, sort_keys=True) if over else None))
+                 json.dumps(over, sort_keys=True) if over else None,
+                 int(over is False)))
 
     def change_if_still(self, job_id: str, decide) -> dict | None:
         """Change a job's record only as the store holds it NOW, in one
@@ -5583,10 +5712,14 @@ class JobManager:
                 "its evidence is next decided")
 
     def _survey(self, place: dict, packaged: str, *, first_word: bool = False,
-                hashed: dict | None = None):
+                hashed: dict | None = None, settling: bool = False):
         """The run at ``packaged`` and what speaks for its evidence, for
         the record object ``place``: the stored account, and the archive
-        the record names. Returns the survey and the stored account."""
+        the record names. Returns the survey and the stored account.
+        ``settling``: this is the decision of the record's evidence, the
+        one place where a person's word for the record's archive ends a
+        note the account still keeps (:func:`_a_word_ends_the_note`);
+        every other survey only reads."""
         from ..experiment import evidence_decision, evidence_readiness
         reference = evidence_readiness.last_named(place)
         earlier = place.get(evidence_readiness.KEY)
@@ -5600,13 +5733,16 @@ class JobManager:
             # what the finished run is held to; what its parts proved of
             # the merged run is.
             baseline = None
+        on_a_word = referenced and _is_on_a_word(earlier, reference)
+        if on_a_word and settling:
+            baseline = _a_word_ends_the_note(
+                self.store, packaged, baseline, reference)
         return evidence_decision.survey(
             packaged, baseline=baseline, named=reference,
             named_is_current=referenced,
             withheld=earlier.get("withheld") or [], first_word=first_word,
             unsettled=_last_word_still_speaks(earlier),
-            on_a_word=referenced and _is_on_a_word(earlier, reference),
-            hashed=hashed), baseline
+            on_a_word=on_a_word, hashed=hashed), baseline
 
     def _settle_place(self, job: "Job", place: dict, packaged: str, *,
                       must_hold: list[str], first_word: bool = False,
@@ -5697,7 +5833,8 @@ class JobManager:
 
         try:
             found, baseline = self._survey(
-                place, packaged, first_word=first_word, hashed=hashed)
+                place, packaged, first_word=first_word, hashed=hashed,
+                settling=True)
             if found.established and (
                     baseline is None or baseline.members != found.established
                     or baseline.bundle_path != found.of_path
@@ -5984,9 +6121,16 @@ class JobManager:
             still = (isinstance(before, dict) and evidence_readiness.is_ready(earlier)
                      and same(earlier, evidence)
                      and before.get("earlier") == over.get("earlier")
-                     and isinstance(before.get("since"), (int, float)))
+                     and _a_time(before.get("since")) is not None)
+            # One time for the note, kept with the account: the record's
+            # own where it already says this of this archive, else the
+            # time it was first said (by a request, or of the archive
+            # this one followed), else now.
+            kept = _a_time(over.get("since"))
             departs = said["departsFromVerified"] = evidence_readiness.departure(
-                over, since=before["since"] if still else now)
+                over, since=(before["since"] if still
+                             else now if kept is None else kept))
+            over = {**over, "since": departs["since"]}
         if accepted is not None:
             said["acceptedAsItStands"] = {
                 "at": now, "bundlePath": evidence.get("bundlePath"),
@@ -5996,10 +6140,16 @@ class JobManager:
         evidence_readiness.set_ready(place, packaged, evidence, now=now, **said)
         place.pop("evidenceIncomplete", None)
         try:
+            # A person's word for the archive is the whole of what is
+            # said of it: a note the account still kept came back on the
+            # archive that followed, or not, by whether a decision had
+            # failed once on the way (a second independent review,
+            # 2026-12-19).
             self.store.set_evidence_baseline(
                 packaged, members, basis=basis,
                 bundle_path=evidence.get("bundlePath"),
-                bundle_sha256=evidence.get("bundleSha256"), over=over)
+                bundle_sha256=evidence.get("bundleSha256"),
+                over=False if accepted is not None else over)
         except Exception as exc:  # noqa: BLE001 - the archive is named all the same
             # The archive is verified and the record names it. Its members
             # are read from it again when the evidence is next decided,
@@ -6061,7 +6211,7 @@ class JobManager:
         it was said: a record can be folded again from the file its job
         wrote, and then carries nothing a second saying could go by."""
         earlier = over.get("earlier") or {}
-        told = (f"than the one its evidence was last verified against "
+        told = (f"than one that was verified before it "
                 f"({earlier.get('bundlePath')} (sha256 "
                 f"{earlier.get('bundleSha256')}))")
         line = f"the run's evidence, {where}, is a later archive of the run {told}"
@@ -6081,13 +6231,14 @@ class JobManager:
             parts.append("it holds "
                          f"{some(departs['changed'], departs['changedCount'])}"
                          " with other bytes")
-        job.log(f"{line}, and does not hold everything that one holds: "
+        job.log(f"{line}, and does not hold everything that was verified "
+                "of the run in that archive and since: "
                 + "; ".join(parts) + ". It is the later word and is taken "
                 "as the run's evidence: nothing is refused or put back. The "
                 "record says so (evidenceReadiness.departsFromVerified), and "
-                "the earlier archive is left where it is, listed as "
+                "the earlier archives are left where they are, listed as "
                 "superseded. If the files were not meant to change, compare "
-                "the two archives")
+                "the archives")
 
     @staticmethod
     def _evidence_place(result: dict) -> tuple[dict | None, str | None]:

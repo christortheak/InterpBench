@@ -199,6 +199,38 @@ class Decision:
     over: dict | None = None
 
 
+def _against(reference: dict, members: dict, run_id: str) -> tuple[list, list, dict]:
+    """What an archive that holds ``members`` lacks and holds differently
+    of ``reference`` (each file as it was verified, by the name an
+    account shows it under), and the verified digests of just those."""
+    holds = {shown(member, run_id): digest for member, digest in members.items()}
+    missing = sorted(name for name in reference if name not in holds)
+    changed = sorted(name for name, digest in reference.items()
+                     if name in holds and holds[name] != digest)
+    return missing, changed, {name: reference[name] for name in (*missing, *changed)}
+
+
+def _departs(over: dict, members: dict | None, run_id: str) -> dict | None:
+    """``over`` as it is to be said of an archive that holds ``members``.
+    None where nothing departs.
+
+    ``over["held"]`` is what each listed file was verified as, kept with
+    the account: nothing is read from the earlier archive, which may be
+    gone, so a file that is back as it was verified leaves the note
+    whatever became of that archive (the lists were carried as they were
+    last said where it could not be read, and named a file the evidence
+    held; a second independent review, 2026-12-19). A note kept without
+    it (one this version did not write), or an archive whose members are
+    not known, is said as it was found."""
+    held = over.get("held")
+    if members is None or not isinstance(held, dict):
+        return over
+    missing, changed, held = _against(held, members, run_id)
+    if not (missing or changed):
+        return None
+    return {**over, "missing": missing, "changed": changed, "held": held}
+
+
 def manifest_sha256(members: dict) -> str:
     """One digest for a set of members, for a record to carry."""
     return hashlib.sha256(json.dumps(
@@ -399,16 +431,49 @@ def survey(packaged: str, *, baseline: Baseline | None = None,
             # files a job that ran on always rewrites, and a guess would
             # hide a changed file behind it.
             carried = run_members(theirs.carried)
-            missing = sorted(shown(member, run_id) for member in baseline.members
-                             if member not in carried)
-            changed = sorted(shown(member, run_id)
-                             for member, digest in baseline.members.items()
-                             if member in carried and carried[member] != digest)
-            if missing or changed:
-                found.over = {"earlier": {
-                    "bundlePath": baseline.bundle_path,
-                    "bundleSha256": baseline.bundle_sha256},
-                    "missing": missing, "changed": changed}
+            prior = baseline.over or {}
+            known = prior.get("held")
+            # Each file as it was verified: as the account's own archive
+            # holds it, and, for a file that archive already lacked or
+            # held differently, as the earlier verified archive held it
+            # (kept with the account). So the note that was on the
+            # account's archive is said of this one for as long as it is
+            # true of it, a file that is back as it was first verified is
+            # not said to differ, and what this archive lacks of the
+            # archive between is said as well. (The note was on the
+            # record and the store could not take its account: the next
+            # decision compared the archive with the one between alone,
+            # found nothing, and took the note off. And compared with the
+            # first archive alone, a verified file the archive between
+            # had gained was lost in silence. Two independent reviews,
+            # 2026-12-19.)
+            missing, changed, held = _against(
+                {**{shown(member, run_id): digest
+                    for member, digest in baseline.members.items()},
+                 **(known if isinstance(known, dict) else {})},
+                carried, run_id)
+            if isinstance(known, dict) and not any(name in known for name in held):
+                # Every file of the earlier note is back as it was
+                # verified: that departure is over, and what is said now
+                # is said of the archive it is a departure from, the
+                # account's own, from now. (The note kept naming the
+                # first archive for a file that one never held, and the
+                # log said to compare the two; a third independent
+                # review, 2026-12-19.)
+                prior = {}
+            if prior and not isinstance(known, dict):
+                # A note kept without what its files were verified as:
+                # said as it was found, with what this archive adds.
+                found.over = {**prior, "missing": sorted(
+                    {*prior.get("missing", []), *missing}), "changed": sorted(
+                    {*prior.get("changed", []), *changed})}
+            elif missing or changed:
+                # ``earlier`` stays the archive that was verified first.
+                found.over = {
+                    "earlier": {"bundlePath": baseline.bundle_path,
+                                "bundleSha256": baseline.bundle_sha256},
+                    **prior, "missing": missing, "changed": changed,
+                    "held": held}
     elif usable and (baseline is None or not baseline.bundle_path):
         # No account, or one of no archive (the parts alone): the archive
         # the record names is the one earlier word about every file the
@@ -490,12 +555,33 @@ def decide(found: Survey, *, must_hold=(), must_be_complete: bool = False,
 
     def result(**said) -> Decision:
         evidence = said.get("evidence")
-        about_this = (found.over and evidence and found.of_path
-                      and os.path.realpath(str(evidence.get("bundlePath")))
-                      == os.path.realpath(str(found.of_path)))
+        over = None
+        if found.over and evidence:
+            at = os.path.realpath(str(evidence.get("bundlePath")))
+            earlier = found.over.get("earlier") or {}
+            try:
+                the_earlier_one = at == os.path.realpath(str(earlier.get("bundlePath")))
+            except (ValueError, OSError):
+                the_earlier_one = False
+            if found.of_path and at == os.path.realpath(str(found.of_path)):
+                over = found.over
+            elif not the_earlier_one:
+                # The evidence is ANOTHER archive than the one the
+                # departure was found for, verified against that one: the
+                # note goes with the run's evidence, and is of the archive
+                # that is the evidence now. What THAT one does not hold of
+                # what was verified, with the earlier archive still the
+                # earlier one; a file that is back as it was verified is
+                # no departure, and a note with nothing left to say is
+                # not written. (The note used to stay behind with the
+                # archive it was first found for. A run that gained a
+                # file before its first decision was given a new archive,
+                # ready, with no word that it lacked a verified file; and
+                # so was every run whose first decision could not finish.
+                # Two independent reviews, 2026-12-19.)
+                over = _departs(found.over, said.get("members"), found.run_id)
         return Decision(established=found.established, basis=found.basis,
-                        unavailable=found.unavailable,
-                        over=found.over if about_this else None, **said)
+                        unavailable=found.unavailable, over=over, **said)
 
     if found.nothing_to_go_by:
         return result(state=readiness.UNCONFIRMED, outcome=readiness.UNCONFIRMED,

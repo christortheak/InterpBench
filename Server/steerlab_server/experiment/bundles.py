@@ -748,7 +748,8 @@ def package_evidence(run_directory: str, *, output_path: str | None = None,
                 except BaseException:
                     landing.close()
                     evidence_archives.end_publishing(
-                        output_path, making, whole=False, created=True)
+                        output_path, making, whole=False, created=True,
+                        reads_whole=reads_whole)
                     raise
                 break
         output_path = os.path.join(run_dir, evidence_archives.next_archive_name(
@@ -779,9 +780,15 @@ def package_evidence(run_directory: str, *, output_path: str | None = None,
             # Said before the marker goes: a writer stopped between its
             # last byte and that leaves an archive that is known to be
             # whole, by this digest, and is kept.
-            digest = sha256_file(output_path)
             try:
-                evidence_archives.whole_by_publisher(output_path, making, digest)
+                digest = sha256_file(output_path)
+            except FileNotFoundError:
+                # A reader took this packager for gone and moved what it
+                # was writing from under the name: said below, in words.
+                digest = None
+            try:
+                if digest is not None:
+                    evidence_archives.whole_by_publisher(output_path, making, digest)
             except OSError:
                 # The archive is whole whether or not its marker could take
                 # the line (a full disk): the marker goes below, and the
@@ -801,7 +808,8 @@ def package_evidence(run_directory: str, *, output_path: str | None = None,
             # replaced): a part-written archive is not left under a name a
             # reader takes for the run's evidence.
             evidence_archives.end_publishing(
-                output_path, making, whole=whole, created=True)
+                output_path, making, whole=whole, created=True,
+                reads_whole=reads_whole)
             if whole and not os.path.isfile(output_path):
                 # A reader took this packager for gone and settled its
                 # marker while it wrote: what it was writing was set
@@ -829,16 +837,17 @@ def package_evidence(run_directory: str, *, output_path: str | None = None,
 def reads_whole(bundle_path: str) -> bool:
     """Whether the file reads as a whole evidence archive: every member,
     the archive's own document, which the packager writes last, and the
-    compressed stream to its end mark. For a file its writer was stopped
-    over. The reader of the members stops at the archive's own end and
-    never reads the stream's end mark, so a file that lacked the last
-    bytes of its stream read as whole (an independent review,
-    2026-12-19)."""
+    compressed stream to its end mark with its own check passing. For a
+    file its writer was stopped over. The reader of the members stops at
+    the archive's own end and never reads the stream's end mark or its
+    check, so a file that lacked the last bytes of its stream read as
+    whole, and so did one whose last bytes were damaged (two independent
+    reviews, 2026-12-19). A stream that fails its check is not whole."""
     try:
         meta, _carried = read_evidence_archive(bundle_path)
         if not isinstance(meta, dict):
             return False
-        return not evidence_archives.reads_cut_short(bundle_path)
+        return evidence_archives.stream_reads_whole(bundle_path)
     except Exception:  # noqa: BLE001 - whatever a cut-short archive raises
         return False
 

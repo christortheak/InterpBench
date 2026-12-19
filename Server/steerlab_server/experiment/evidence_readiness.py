@@ -552,7 +552,10 @@ def departure(over: dict, *, since: float) -> dict:
     list on a record, with the count of each."""
     missing = [str(one) for one in (over.get("missing") or [])]
     changed = [str(one) for one in (over.get("changed") or [])]
-    said = {"earlier": dict(over.get("earlier") or {}), "since": since,
+    earlier = over.get("earlier") or {}
+    said = {"earlier": {"bundlePath": earlier.get("bundlePath"),
+                        "bundleSha256": earlier.get("bundleSha256")},
+            "since": since,
             "missing": missing[:MAX_AFFECTED_FILES],
             "changed": changed[:MAX_AFFECTED_FILES],
             "missingCount": len(missing), "changedCount": len(changed)}

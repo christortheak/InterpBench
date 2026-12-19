@@ -229,11 +229,15 @@ read that file as cut short, and the marker says its publisher created it.
 Anything else is left as it is: the marker stays, the name stays nobody's
 evidence, and it is tried again at the next decision.**
 
-A file reads as cut short when it is empty, or when its compressed stream
-ends before its end mark. That is what a writer that was stopped leaves, in
-all but the rarest case (a file of one byte reads as neither whole nor cut
-short, and stays marked), and a file that reads so is never taken for whole.
-By that rule a marker goes in three cases, and in no other:
+A file reads as cut short when it is empty, when its compressed stream ends
+before its end mark, or when it is the single byte that every such stream
+starts with. That is what a writer that was stopped leaves, and a file that
+reads so is never taken for whole. A file reads as whole only when its
+compressed stream reads to its end mark with the stream's own check and
+length passing, and every member of the archive reads. A stream whose last
+bytes are damaged fails that check while every member still reads: it is
+neither whole nor cut short, and it stays marked. By that rule a marker goes
+in three cases, and in no other:
 
 - **Nothing is under the name.** The name is given up: the marker becomes
   `<archive>.withdrawn`, and a publisher that finds that file does not take
@@ -261,8 +265,9 @@ the marker stays, and the log says which case it is:
 
 - the file cannot be read (an error from the disk is not a file that was cut
   short);
-- the file is neither whole nor cut short: it is no compressed stream, or it
-  is a whole stream that does not read as an archive;
+- the file is neither whole nor cut short: it is no compressed stream, its
+  stream fails its own check, or it is a whole stream that does not read as
+  an archive;
 - the file is cut short, and the marker does not say its publisher created
   it, so it may be another writer's; or
 - what is under the name is not a file.
@@ -273,29 +278,100 @@ request or the command on the server it is the error output, and the logs of
 the jobs that speak for the run. Each line names the scratch file where one
 was moved.
 
-A name is never given up while a file is under it. A marker that cannot be
-read (an empty file, a line that was cut short, a field with a value no
-publisher writes, or anything else a publisher does not write) is left alone
-for five minutes, in case its publisher is about to write it. After that it
-is settled by the same rule, with nothing known of who created the file: the
-name is given up where nothing is under it, the marker is removed where the
-file is whole, and otherwise both stay.
+A name is given up only when nothing is under it, and the settlement looks
+again once it has given the name up. A publisher that was taken for stopped
+while it was still running can create its file between the settlement's look
+and the giving up. Three things keep that file from being taken for the
+run's evidence:
+
+- The publisher looks at its marker once more after it has recorded that it
+  created the file, and before it writes its first byte. Where the marker
+  has gone, it writes nothing.
+- The settlement, having given the name up, settles a file that has come
+  under it by the same rule. The `.withdrawn` file is the marker as it was,
+  with the publisher's line that it created the file. A file that reads as
+  cut short and that the publisher said it created is moved to a scratch
+  name. A file that reads as whole is kept, and the `.withdrawn` file is
+  removed, because the name holds an archive after all. Every later
+  settlement does the same for as long as the `.withdrawn` file is there.
+  The publisher's line is good for one file. A settlement records in the
+  marker that it is taking the file, and then moves it, in that order, so a
+  file that another writer puts under the name later is not moved on the
+  strength of the same line. Where the record cannot be written, nothing is
+  moved, and the settlement is tried again. Where two settlements record it
+  at once, the one that finds the other's record takes its own back and
+  moves nothing. Where the move fails, the settlement records that too, and
+  the line is good again, unless that record cannot be written either.
+- A publisher that ends without a whole archive, and finds in its marker
+  that a settlement was taking its file, touches nothing under its name,
+  because it cannot tell whether what is there is still its own file or
+  another writer's. Where a file is there, it leaves its marker too, so the
+  file stays nobody's evidence, and the next settlement keeps the file if it
+  reads as whole and asks for it to be looked at if it does not.
+- A publisher that ends without a whole archive, and finds its marker gone,
+  moves the file it created to a scratch name unless that file reads as
+  whole. This covers the file a failed packager leaves when it closes its
+  compressed stream over an archive that was cut, which reads as neither
+  whole nor cut short and which no settlement would move.
+
+Two cases are left, and the log names them. In both, a file that is not a
+whole archive is under a given-up name, the settlement can neither keep it
+nor move it, and no marker hides it: a reader that goes by the name is given
+that file as the run's evidence, and the earlier verified archive as
+superseded, until a later archive of the run is published. Both take a
+publisher that was wrongly taken for stopped while it was running, and that
+was then killed before it could move the file itself:
+
+- an empty file that nobody recorded creating, where the publisher was
+  killed between creating the file and recording that it had; and
+- a closed compressed stream over an archive that was cut, where a job that
+  packages its own run failed and was killed before it had moved the file.
+  It reads the whole file first, to be sure that it is not a whole archive,
+  so this window lasts as long as that read.
+
+The settlement says so at each decision where the file or the `.withdrawn`
+file has changed, and asks for the file to be looked at. Where a job's
+record names the run's archive, a listing follows the record and is not
+affected, and the engine never adopts such a file, because it verifies an
+archive before a record names it. Closing these two cases needs a given-up
+name to hide what is under it, in every reader of a run's listing, which
+this version does not do.
+
+A settlement that is itself killed between recording that it is taking a
+file and moving it leaves the file where it was, with the publisher's line
+used. So does a move that fails where that failure cannot be recorded, a
+record that lands and then cannot be read back, and two settlements that met
+where one could not take its record back. That file is no longer moved by
+any settlement. Under a marker it stays hidden, and the log says what
+happened and asks for it to be looked at. Under a given-up name it is a
+third case of the kind above.
+
+A marker that cannot be read (an empty file, a line that was cut short, a
+field with a value no publisher writes, or anything else a publisher does
+not write) is left alone for five minutes, in case its publisher is about to
+write it. After that it is settled by the same rule, with nothing known of
+who created the file: the name is given up where nothing is under it, the
+marker is removed where the file is whole, and otherwise both stay.
 
 What stays marked stays hidden, and it costs a read: a file that can be
 neither kept nor set aside is read again each time that run's evidence is
-decided, until a person removes it or its marker. The run's evidence is not
-held up by it. The earlier verified archive stays the evidence, and a new
-archive takes the next name.
+decided, until a person removes it or its marker. It is read each time
+because a reading that found nothing to go by may have failed, and the next
+one may find a whole archive. The log says it once, and again only when the
+file or its marker changes or the engine is started again. The run's
+evidence is not held up by it. The earlier verified archive stays the
+evidence, and a new archive takes the next name.
 
 A name is given up, and not released, so that a reader that settles the same
 marker late does not find another publication's marker or file under it. A
 settlement also reads a marker again before it moves anything: a marker that
 turns out to be another publication's is left alone. Once the run has a
-whole archive of that generation or a later one, the `.withdrawn` file is
-removed, the next time the run's evidence is decided or an archive of it is
-published. A first archive whose writer was stopped part-way is therefore
-followed by `repaired-1`, although nothing was repaired: `repaired-<n>` says
-only that the archive is the n-th name after the first.
+complete archive of a later generation, the `.withdrawn` file is removed,
+the next time the run's evidence is decided or an archive of it is
+published. A settlement keeps it for as long as a file that it could not
+settle is under the name. A first archive whose writer was stopped part-way
+is therefore followed by `repaired-1`, although nothing was repaired:
+`repaired-<n>` says only that the archive is the n-th name after the first.
 
 A publisher whose process is still running on the same machine, and one on
 another machine, are left alone for six hours, which is longer than any
@@ -309,23 +385,23 @@ after its publication ended is settled at the next decision, with no wait.
 No archive is ever replaced. A publisher that fails while it holds its own
 marker removes the file it created under the name: that is the one removal
 that goes by what a writer knows of its own file, and not by a reading. A
-publisher that cannot write its marker
-removes what it wrote of it and takes no name, and a publisher that cannot
-read its own marker when it is done removes it all the same, so neither
-leaves a marker behind. A publisher writes nothing under a name until its
-marker says the file is its own: where that line cannot be added, the
-publication ends with an error and no byte under the name. A publisher whose
-marker was settled while it was still writing finds that out when it ends.
-One that copies a finished archive publishes it again, under the first name
-that is free. A job
-that packages its own run in place ends with an error that says the archive
-is not under its name, and names no archive that is not there. A publisher
-that cannot find a name to take (each one it chooses is another writer's)
-ends with an error after fifty names.
+publisher that cannot write its marker removes what it wrote of it and takes
+no name, and a publisher that cannot read its own marker when it is done
+removes it all the same, so neither leaves a marker behind. A publisher
+writes nothing under a name until its marker says the file is its own, and
+the marker is still there when the publisher looks again: where that line
+cannot be added, or the marker has gone, the publication ends with an error
+and no byte under the name. A publisher whose marker was settled while it
+was still writing finds that out when it ends. One that copies a finished
+archive publishes it again, under the first name that is free. A job that
+packages its own run in place ends with an error that says the archive is
+not under its name, and names no archive that is not there. A publisher that
+cannot find a name to take (each one it chooses is another writer's) ends
+with an error after fifty names.
 
-A failure's archive (`<run>.partial.evidence-bundle.tar.gz`) holds no marker,
-because it is the one archive that is written again under its own name when
-the run fails again. It is written under a scratch name beside it
+A failure's archive (`<run>.partial.evidence-bundle.tar.gz`) holds no
+marker, because it is the one archive that is written again under its own
+name when the run fails again. It is written under a scratch name beside it
 (`<archive>.<random>.writing`, one for each writer) and given its name in
 one step. While it is written, and after a writer is stopped in the middle,
 the name holds the earlier failure's archive whole, or no archive. Two
@@ -336,8 +412,12 @@ only when it has not been written for six hours and reads as cut short at
 that moment, the next time the run fails, its evidence is decided, or an
 archive of it is published. For a file that was set aside the six hours
 count from then, and the settlement that set it aside never removes it. A
-scratch file that reads any other way is left for a person to look at, and
-is read again at each of those times once it is six hours old. A
+scratch file that holds the marker of the archive it is beside is removed in
+the same way: a settlement that was stopped between moving a whole archive's
+marker and removing it leaves one. A scratch file that reads any other way
+is left for a person to look at. Once it is six hours old it is read once,
+and again only when it changes or the engine is started again, so a whole
+archive kept under a scratch name is not read in full at every decision. A
 later failure still replaces an earlier failure's archive, so the digest a
 record gives for a partial archive is true only until the run fails again.
 An archive of a failure that is written to a path the caller names is
@@ -430,6 +510,15 @@ It comes from four places only:
 - an archive a person accepted as it stands (`accepted`), which is the only
   way a member is ever dropped or changed.
 
+One controller for each job store is relied on. The records and the checks
+that are owed are decided by the one engine process that owns the store, and
+nothing guards two engines that decide the same run's evidence from one
+store at the same time. The command on the server (`steerlab-server bundle
+evidence`) is another process that writes the account, one row at a time,
+and it leaves the records to the engine. The markers beside an archive are a
+separate matter: they guard two writers of one archive name, whichever
+process each is in, including a request or that command.
+
 The parts prove the files a merge rebuilds and compares byte for byte: the
 records, the tables, the weights, and the report. They do not prove
 `config.json` (a merge holds it to three fields it states),
@@ -472,9 +561,28 @@ answer. Every file is compared, including
 the ones a job that ran on always rewrites, because nothing in the engine
 names those and a guessed list could hide a changed file. The note belongs
 to the archive it was made for: it stays on the record while the record
-names that archive, and goes when the record moves to another. It is not
+names that archive. When the run moves on and the engine publishes another
+archive, verified against the one before it, the note goes with the run's
+evidence: it is written for the new archive, it lists what that archive
+lacks or holds differently, `earlier` is still the archive that was
+verified first, and `since` is still the time the departure was first said.
+A file that is back as it was verified is no longer listed, and the note
+goes when nothing is left to list. A departure is therefore said whichever
+decision publishes the archive, including one that was retried after a full
+disk or made after the engine was started again. What each listed file was
+verified as is kept with the account, so none of this needs the earlier
+archive to be readable still. Where a later archive of the run was verified
+with a file that the first one never held, and the archive the record names
+then lacks that file or holds it differently, the file is listed as well.
+`earlier` still names the first archive for as long as a file of that
+archive is listed, so a listed file was verified in that archive or in one
+verified after it, and the log says so. Once every file of the first
+archive is back as it was verified, `earlier` names the archive that the
+remaining files were verified in, and `since` starts again. The note is not
 written where a person accepted the archive as it stands, which
-`acceptedAsItStands` already says.
+`acceptedAsItStands` already says, and that word ends the note of that
+archive: the archives that follow do not carry it. A word for one archive
+does not end the note of a later one.
 
 The archive a record named last keeps speaking for the run while a decision
 is being retried. A `retrying` state means that a decision could not be made

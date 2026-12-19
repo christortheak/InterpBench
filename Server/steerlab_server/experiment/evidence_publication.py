@@ -321,7 +321,8 @@ def _name_never_replace(made: str, final: str, *, first=None) -> bool:
         # A file that was there first, or that this publication did not
         # say it created, is not removed by it: only its marker goes.
         evidence_archives.end_publishing(final, token, whole=whole,
-                                         created=created)
+                                         created=created,
+                                         reads_whole=bundles.reads_whole)
     if not os.path.isfile(final):
         # A reader took this publisher for gone and settled what it was
         # writing while the copy went on: the file was set aside, and no

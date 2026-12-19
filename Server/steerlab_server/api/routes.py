@@ -4504,9 +4504,20 @@ def build_router(state: ServiceState) -> APIRouter:
                 answer, bring_into_line = asked()
         except EvidenceOnDemandRefused as exc:
             # ``detail`` stays a sentence, as every reader of this server's
-            # refusals expects; the account is beside it.
-            return JSONResponse(status_code=409, content={
-                "detail": str(exc), "evidenceReadiness": exc.readiness})
+            # refusals expects; the account is beside it. A path in it
+            # that is no text (a record can name one with a lone
+            # surrogate) is spelled with its escape: the refusal could not
+            # be sent at all.
+            def sayable(value):
+                if isinstance(value, str):
+                    return value.encode("utf-8", "backslashreplace").decode("utf-8")
+                if isinstance(value, dict):
+                    return {sayable(key): sayable(one) for key, one in value.items()}
+                if isinstance(value, (list, tuple)):
+                    return [sayable(one) for one in value]
+                return value
+            return JSONResponse(status_code=409, content=sayable({
+                "detail": str(exc), "evidenceReadiness": exc.readiness}))
         except FileExistsError as exc:
             raise HTTPException(status_code=409, detail=str(exc))
         except (OSError, bundles.BundleError) as exc:
