@@ -137,7 +137,12 @@ with the same flags, which a runner where `result.repeatIsSafe` is true
 answers with the job it already made. Upload and evidence download are safe
 to retry. On
 `bundle package` and `runner evidence`, `--out` names the archive, not the
-envelope's file. `runner jobs --cancel` needs a job id: this client will not
+envelope's file. An `evidenceNotReady` answer from `run` or `runner
+evidence` means the job finished and the runner's record says its archive is
+not ready: say the reason and the repair it carries, fetch nothing, and do
+not submit the study again. While it is `pending` (exit 12) the runner tries
+to write the archive again on its own; the command to fetch it later is in
+the repair. `runner jobs --cancel` needs a job id: this client will not
 cancel a runner's whole queue.
 
 ### A local runner: `runner serve`

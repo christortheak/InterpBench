@@ -267,6 +267,22 @@ migration that rewrites frozen bytes.
   `11`) with what differs, the job, the review, and the runner. The accept
   command is the repair, and the read-only preview is the next action. It
   submits nothing again and accepts nothing itself.
+- **A finished job whose evidence is not ready is said to be that** (Python
+  client; third review, finding C2). A runner's record can now say whether
+  a verified archive of the run is ready (`result.evidenceReadiness`).
+  `steerlab run` and `steerlab runner evidence` read it: when the evidence
+  is not ready they fetch nothing, whatever archive the record names, and
+  answer `evidenceNotReady` with the record's own reason and repair. For
+  the state `retrying` the answer is `pending` (12): the runner's last
+  attempt to write the archive did not finish and it tries again on its
+  own. Otherwise it is a refusal (65) to repair on the runner's machine.
+  The command printed to fetch the archive later carries the token file,
+  the CA bundle, and the request timeout the command was given. The client
+  used to fetch the archive the record still named and report a verified,
+  succeeded run. A failed job whose evidence is not ready is still
+  `remoteJobFailed`, and says so in place of "it packaged no evidence". A
+  record that says its evidence is ready is read for the archive its
+  account names.
 - **Every answer `steerlab run` gives says what became of the job** (Python
   client). A refusal answered `changed: false` whatever the command had
   already done, so a held merge, met after the study was uploaded and its

@@ -191,6 +191,41 @@ EVIDENCE_RESULT_PATHS = (("evidenceBundle",),
                          ("runResult", "evidenceBundle"),
                          ("result", "evidenceBundle"))
 
+#: Beside each of those references a record may say whether the run's
+#: evidence is ready to import (the engine's
+#: ``experiment.evidence_readiness``; external review 2026-12-18, C2). The
+#: key and the one state that means "use the reference" are transcribed
+#: here, as the places above are: this adapter imports nothing of the
+#: engine's. Every other state, one from a later engine included, is "not
+#: ready". A record without the key is one nothing has examined, and its
+#: reference means what it always did.
+EVIDENCE_READINESS_KEY = "evidenceReadiness"
+EVIDENCE_READY_STATE = "ready"
+#: The one not-ready state the server repairs on its own.
+EVIDENCE_RETRYING_STATE = "retrying"
+
+
+def evidence_readiness(record) -> dict | None:
+    """What a job's record says about whether its evidence is ready, or
+    ``None`` for a record nothing has examined."""
+    result = record.get("result") if isinstance(record, dict) else None
+    if not isinstance(result, dict):
+        return None
+    for place in (result, result.get("runResult"), result.get("result")):
+        said = place.get(EVIDENCE_READINESS_KEY) if isinstance(place, dict) else None
+        if isinstance(said, dict):
+            return said
+    return None
+
+
+def evidence_not_ready(record) -> dict | None:
+    """The record's account when it says the evidence is NOT ready; ``None``
+    when it is ready, or nothing has examined the record."""
+    said = evidence_readiness(record)
+    if said is None or said.get("state") == EVIDENCE_READY_STATE:
+        return None
+    return said
+
 
 # --- errors ---------------------------------------------------------------
 #
@@ -1817,11 +1852,22 @@ class RunnerClient:
         Reads all three shapes the engine really writes (see
         :data:`EVIDENCE_RESULT_PATHS`) rather than the one a reader of any
         single code path would expect.
+
+        ``None`` too for a record that says its evidence is not ready
+        (:func:`evidence_not_ready`), whatever reference is still on it: an
+        archive the engine has said is not the run's evidence is never
+        handed to a download.
+        A record that says its evidence is ready is read for the archive
+        its account names.
         """
         job = record if record is not None else self.job(job_id)
+        said = evidence_readiness(job)
+        if said is not None and said.get("state") != EVIDENCE_READY_STATE:
+            return None
         result = job.get("result")
         if not isinstance(result, dict):
             return None
+        named = []
         for path in EVIDENCE_RESULT_PATHS:
             cursor = result
             for key in path:
@@ -1829,8 +1875,16 @@ class RunnerClient:
                 if cursor is None:
                     break
             if isinstance(cursor, dict) and cursor.get("bundlePath"):
-                return cursor
-        return None
+                named.append(cursor)
+        if said is not None and said.get("bundlePath"):
+            # The account says WHICH archive is ready: that one, wherever
+            # the record names it, and never another the record also names.
+            for reference in named:
+                if reference.get("bundlePath") == said["bundlePath"]:
+                    return reference
+            return {"bundlePath": said["bundlePath"],
+                    "bundleSha256": said.get("bundleSha256")}
+        return named[0] if named else None
 
     def download_bundle(self, *, remote_path: str, expected_sha256: str,
                         destination: str, temp_path: str | None = None,

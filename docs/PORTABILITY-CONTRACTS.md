@@ -1234,7 +1234,7 @@ modes — under `--json` stdout carries exactly one document).
 | 4 | `upload` | stage the archive; the cross-socket digest agreement is the adapter's | `RunnerClient.upload_run_bundle` | `uploadDigestMismatch` (65) and the adapter's HTTP vocabulary |
 | 5 | `submit` | submit with an explicit `--verb`, `--executor` and the submit endpoint's pass-throughs | `RunnerClient.submit_uploaded_bundle` (which pre-checks `--bundle-sha` against the runner's own inspect) | `malformedDigestPin` (65, an explicit pin that is not 64 hex characters — never treated as "no pin"); `bundleDigestMismatch` (65); `submitOutcomeUnknown` (`pending`, 12: the request was sent and never answered, or was answered as a success that names no job) |
 | 6 | `wait` | poll to a terminal status | `RunnerClient.job` | `waitDeadlineExceeded` (70); `mergeNeedsAcceptance` (`needsApproval`, 11, a held merge: stages 7–9 are skipped); `remoteJobFailed` (70, after stages 7–9) |
-| 7 | `evidence` | fetch the **strongest evidence available** and verify its outer digest | `RunnerClient.evidence_reference`, `.download_bundle` | `evidenceNotPackaged` (65); `malformedDigestPin` (65, before any bytes move); `evidenceDigestMismatch` (65) |
+| 7 | `evidence` | fetch the **strongest evidence available** and verify its outer digest | `RunnerClient.evidence_reference`, `.download_bundle` | `evidenceNotPackaged` (65); `evidenceNotReady` (65, or `pending`, 12, for the state `retrying`: the record says the archive is not ready, and nothing is fetched); `malformedDigestPin` (65, before any bytes move); `evidenceDigestMismatch` (65) |
 | 8 | `import` | verify-and-extract into this workspace with the out-of-band pin | `bundles.import_bundle(expected_sha256=…)` | `bundleRefused` (65) |
 | 9 | `provenance` | stamp the imported run, additively | `_write_provenance` | never — it skips and says why |
 
@@ -1378,8 +1378,10 @@ The other outcomes, all typed:
 |---|---|
 | job succeeded, evidence imported | `ready` (0), `outcome: "succeeded"` |
 | job succeeded, **packaged none** | `evidenceNotPackaged` (65), `outcome: "noEvidence"` — the repair names why (`verify` writes no run directory by design; a dry run runs nothing) |
+| job succeeded, **its evidence is not ready** (the record's `evidenceReadiness.state` is not `ready`) | `evidenceNotReady`, `outcome: "evidenceNotReady"`, `imported: false`, nothing fetched: `pending` (12) while the state is `retrying`, `refused` (65) otherwise. The reason and repair are the record's own, and `result.evidenceReadiness` carries its account |
 | job failed, evidence imported | `remoteJobFailed` (70), `imported: true`, stamp written |
 | job failed, packaged none | `remoteJobFailed` (70), `imported: false` |
+| job failed, **its evidence is not ready** | `remoteJobFailed` (70), `imported: false`, nothing fetched, `result.evidenceReadiness` beside it, and the record's repair after the failure's own |
 | split run, **merge held** for an acceptance (the record carries `result.mergeHeld`) | `mergeNeedsAcceptance` (`needsApproval`, 11), `outcome: "mergeHeld"`, with `mergeHeld`, `review`, `job`, and `runner` kept; the repair is the accept command for that review and the next action is the read-only preview. Nothing is submitted again and nothing is accepted by `run` |
 | `--no-evidence` / `--dry-run` | stages 7–9 `skipped`, with the flag as the `reason`; **not** a refusal — the caller asked for exactly this |
 | download digest disagrees | the adapter's `evidenceDigestMismatch` (65); `import` and `provenance` are `notReached`, and nothing is written to the workspace |

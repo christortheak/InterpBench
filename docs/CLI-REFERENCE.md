@@ -492,7 +492,7 @@ is authoritative.
 | 4 | `upload` | streams the archive; the digest must agree across the socket | `uploadDigestMismatch` (65) |
 | 5 | `submit` | submits with `--verb` / `--executor` and the submit endpoint's pass-throughs, and a submission key | `submitOutcomeUnknown` (`pending`, 12) |
 | 6 | `wait` | polls `GET /api/jobs/{id}` to a terminal status | `waitDeadlineExceeded` (70) · `remoteJobFailed` (70) · `mergeNeedsAcceptance` (`needsApproval`, 11) |
-| 7 | `evidence` | downloads the job's bundle and verifies its outer digest | `evidenceNotPackaged` (65) · `evidenceDigestMismatch` (65) |
+| 7 | `evidence` | downloads the job's bundle and verifies its outer digest | `evidenceNotPackaged` (65) · `evidenceNotReady` (65, or `pending`, 12, while the runner is trying again) · `evidenceDigestMismatch` (65) |
 | 8 | `import` | verify-and-extract into your workspace with the out-of-band pin | `bundleRefused` (65) |
 | 9 | `provenance` | stamps `runs/<runID>/remote-execution.json` | — |
 
@@ -587,7 +587,7 @@ is written — not the manifest, not `pinned/`, not any hash. The bearer token
 appears nowhere in it; only `runner.tokenPresent`. Schema and rationale:
 `PORTABILITY-CONTRACTS.md` §10.7.
 
-Three traps specific to this verb:
+Four traps specific to this verb:
 
 - **`--timeout` means the WAIT deadline here, and the per-request budget on the
   `runner` verbs.** The divergence is deliberate — a caller of a composite is
@@ -615,6 +615,23 @@ Three traps specific to this verb:
   directory, so it packages no evidence, and the machine ends at a typed
   `evidenceNotPackaged` (65) rather than pretending. Same for `--dry-run`,
   which reports stages 7–9 as `skipped`.
+- **A finished job whose evidence is not ready is said to be that.** A
+  runner's record can say whether a verified archive of the run is ready
+  (`result.evidenceReadiness`). When it says the evidence is not ready,
+  `run` and `runner evidence` fetch nothing, whatever archive the record
+  names, and answer `evidenceNotReady`, with the record's own reason and
+  repair and with `result.evidenceReadiness` (its `state`, `reason`,
+  `affectedFiles`, `repair`, and the archives it lists as `withheld`). The
+  state `retrying` is `pending` (12): the runner's last attempt to write the
+  archive did not finish and it tries again on its own, so fetch the
+  archive later with `runner evidence`. It can stay `pending`; the record's
+  `retry` block says when the next attempt is due. Every other state is a
+  refusal (65) that a person repairs on the runner's machine. In both cases
+  the run is on the runner, `run`'s `result.submission` still names the
+  job, and nothing calls for a new submission. A failed job whose evidence
+  is not ready stays `remoteJobFailed` (70) and carries the same
+  `result.evidenceReadiness`. A record from an engine that does not write
+  `evidenceReadiness` is read as before.
 
 **Do not carry a `~/.local/bin/steerlab` symlink or shim to the Swift CLI on a
 machine that has this client.** `AGENTS.md` step 1 now tells the installing

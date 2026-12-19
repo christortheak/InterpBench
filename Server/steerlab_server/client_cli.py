@@ -860,6 +860,12 @@ RUNNER_USAGE_CODE = "runnerUsage"
 #: `notFound` (the JOB was found) and not a failure (nothing broke): the run
 #: really has no bundle to bring home.
 NO_EVIDENCE_CODE = "evidenceNotPackaged"
+#: A finished job whose record says its evidence is not ready to import
+#: (``result.evidenceReadiness``; external review 2026-12-18, C2). Never
+#: :data:`NO_EVIDENCE_CODE`: an archive was expected, and the record says why
+#: there is none to fetch. ``pending`` while the server is trying again on
+#: its own; a refusal a person acts on otherwise.
+EVIDENCE_NOT_READY_CODE = "evidenceNotReady"
 #: ``runner serve`` was pointed at the workspace it would have to stay out of
 #: (Phase 3, the two-roles rule). A refusal, and one that names the rule: a
 #: managed runner with a client workspace for a root is not a runner, it is
@@ -3953,6 +3959,24 @@ def _runner_verb(client, invocation: Invocation, common: dict) -> CLIResult:
                 repair_action=f"{PROGRAM} {synopsis(spec)}",
                 payload=dict(common))
         record = client.job(job_id)
+        from .client import runner as runner_api
+        said = runner_api.evidence_not_ready(record)
+        if said is not None:
+            # Not "carries no evidence bundle": an archive was expected, and
+            # the record says why there is none to fetch (review C2).
+            import shlex
+            from .client.job_reads import reach
+            answer = _evidence_not_ready(
+                said, job_id=job_id, status=record.get("status"),
+                fetch_command=(f"{PROGRAM} runner evidence "
+                               f"{shlex.quote(str(job_id))} --out "
+                               f"<file.tar.gz> "
+                               f"{reach(invocation, client.base_url)}"))
+            raise ClientRefusal(
+                code=EVIDENCE_NOT_READY_CODE, state=answer["state"],
+                reason=answer["reason"], repair_action=answer["repair"],
+                payload={**common, "jobId": job_id,
+                         "status": record.get("status"), **answer["facts"]})
         reference = client.evidence_reference(job_id, record=record)
         if reference is None:
             raise ClientRefusal(
@@ -4058,6 +4082,66 @@ def _stage_table(recorded: dict) -> list:
     """
     return [recorded.get(name, {"stage": name, "state": STAGE_NOT_REACHED})
             for name in RUN_STAGES]
+
+
+def _evidence_not_ready(said: dict, *, job_id: str, status,
+                        fetch_command: str) -> dict:
+    """How this client answers a job whose record says its evidence is not
+    ready: the envelope ``state``, the ``reason`` and ``repair`` in the
+    record's own words, and ``facts`` (``evidenceReadiness``, for the
+    document).
+
+    The record's ``repair`` is shown as it is written; its ``action`` is
+    never branched on, so a code from a later engine reads as well as one
+    known today. ``fetch_command`` is the ``runner evidence`` command that
+    reaches the runner as the caller's own command did. No answer says to
+    submit the study again: the run is on the runner, and what is missing is
+    an archive of it.
+    """
+    from .client import runner as runner_api
+    state = said.get("state")
+    retrying = state == runner_api.EVIDENCE_RETRYING_STATE
+    repair = said.get("repair") if isinstance(said.get("repair"), dict) else {}
+    why = str(said.get("reason") or "the runner's record gives no reason")
+    # Each step ends on its command, with nothing after it to be copied
+    # along.
+    steps = []
+    if repair.get("command"):
+        steps.append(f"on the runner's machine: {repair['command']}")
+    if retrying:
+        retry = said.get("retry") if isinstance(said.get("retry"), dict) else {}
+        after = retry.get("nextAttemptAfter")
+        when = (f", no sooner than {_iso(after)}"
+                if isinstance(after, (int, float)) and not isinstance(after, bool)
+                else "")
+        steps.append("the runner's last attempt to write the archive did "
+                     f"not finish, and it tries again on its own{when}. "
+                     "Once the record names an archive, fetch it: "
+                     f"{fetch_command}")
+    else:
+        steps.append("the run is on the runner, and nothing here calls for "
+                     "a new submission. Once the record names an archive, "
+                     f"fetch it: {fetch_command}")
+    said_repair = str(repair.get("message") or "").strip()
+    rest = " ; ".join(steps)
+    account = {key: said[key] for key in (
+        "schema", "state", "runId", "runDirectory", "checkedAt", "reason",
+        "reasons", "affectedFiles", "affectedFilesTruncated", "repair",
+        "retry") if key in said}
+    # As the record lists them: on the runner, and not the run's evidence.
+    # This client never fetches one as it.
+    withheld = said.get("withheld")
+    account["withheld"] = [dict(one) for one in (withheld if isinstance(withheld, list) else [])
+                           if isinstance(one, dict) and one.get("bundlePath")]
+    return {
+        "state": "pending" if retrying else "refused",
+        "reason": (f"job {job_id} [{status}]: its evidence is "
+                   + ("not ready yet" if retrying else f"not ready ({state})")
+                   + f": {why}"),
+        "repair": ((said_repair + " ") if said_repair else "")
+                  + rest[:1].upper() + rest[1:],
+        "facts": {"evidenceReadiness": account},
+    }
 
 
 def _note(stage: str, line: str) -> None:
@@ -5394,6 +5478,7 @@ def _run_wire(client, invocation: Invocation, *, stages: dict, common: dict,
     provenance_path: str | None = None
     run_directory: str | None = None
     no_evidence_reason: str | None = None
+    evidence_not_ready: dict | None = None
 
     if not package_evidence:
         no_evidence_reason = "--no-evidence"
@@ -5404,8 +5489,37 @@ def _run_wire(client, invocation: Invocation, *, stages: dict, common: dict,
         for stage in ("evidence", "import", "provenance"):
             _record(stages, stage, STAGE_SKIPPED, reason=no_evidence_reason)
     else:
-        reference = client.evidence_reference(job_id, record=record)
-        if reference is None:
+        not_ready = runner_api.evidence_not_ready(record)
+        reference = (None if not_ready is not None
+                     else client.evidence_reference(job_id, record=record))
+        if not_ready is not None:
+            # The record says the run's evidence is not ready: nothing is
+            # fetched, the archive it used to name included, and this is not
+            # "the job packaged none" (review C2).
+            evidence_not_ready = _evidence_not_ready(
+                not_ready, job_id=job_id, status=status,
+                fetch_command=follow_ups[1])
+            _record(stages, "evidence", STAGE_REFUSED, jobId=job_id,
+                    status=status, code=EVIDENCE_NOT_READY_CODE,
+                    readiness=not_ready.get("state"))
+            for stage in ("import", "provenance"):
+                _record(stages, stage, STAGE_NOT_REACHED)
+            _note("evidence", f"not ready: {not_ready.get('reason')}")
+            if succeeded:
+                raise _die(
+                    stages, "evidence", code=EVIDENCE_NOT_READY_CODE,
+                    state=evidence_not_ready["state"],
+                    reason=evidence_not_ready["reason"],
+                    repair=evidence_not_ready["repair"], common=common,
+                    facts={"job": job_facts, "runner": runner_facts,
+                           "runBundle": bundle_facts, "imported": False,
+                           "outcome": "evidenceNotReady",
+                           "followUps": follow_ups,
+                           **evidence_not_ready["facts"]},
+                    stage_facts={"jobId": job_id, "status": status,
+                                 "code": EVIDENCE_NOT_READY_CODE,
+                                 "readiness": not_ready.get("state")})
+        elif reference is None:
             _record(stages, "evidence", STAGE_REFUSED, jobId=job_id,
                     status=status, code=NO_EVIDENCE_CODE)
             for stage in ("import", "provenance"):
@@ -5519,6 +5633,8 @@ def _run_wire(client, invocation: Invocation, *, stages: dict, common: dict,
                "importedRunDirectory": run_directory,
                "provenancePath": provenance_path,
                "stages": _stage_table(stages)}
+    if evidence_not_ready is not None:
+        payload.update(evidence_not_ready["facts"])
 
     # What the import did to the local draft's model revision (an unpinned
     # draft adopts the commit the runner resolved). Said for every study, in
@@ -5540,6 +5656,10 @@ def _run_wire(client, invocation: Invocation, *, stages: dict, common: dict,
             reason=(f"job {job_id} finished {status!r} — "
                     + (f"its evidence was fetched and imported into "
                        f"{run_directory}" if imported is not None
+                       else "its evidence is not ready: "
+                            + str(evidence_not_ready["facts"]
+                                  ["evidenceReadiness"].get("reason"))
+                       if evidence_not_ready is not None
                        else "it packaged no evidence")
                     + (f"; the runner reported: {record.get('error')}"
                        if record.get("error") else "")),
@@ -5548,7 +5668,9 @@ def _run_wire(client, invocation: Invocation, *, stages: dict, common: dict,
                     + (f", and {run_directory} for what the stage did write"
                        if run_directory else "")
                     + ". A partial is evidence about a FAILURE, never a "
-                      "result."),
+                      "result."
+                    + (" About its evidence: " + evidence_not_ready["repair"]
+                       if evidence_not_ready is not None else "")),
             common=common,
             facts={k: v for k, v in payload.items() if k not in common},
             stage_facts={"jobId": job_id, "status": status})
