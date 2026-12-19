@@ -2141,7 +2141,7 @@ private struct RemoteRunDetailView: View {
     /// via the producing job's row in the Compute section.
     @ViewBuilder
     private var importRow: some View {
-        if ExperimentPanel.evidenceBundleFileName(in: run.files) != nil {
+        if ExperimentPanel.evidenceBundleFileName(for: run) != nil {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
                     Button {

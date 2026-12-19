@@ -556,7 +556,30 @@ def scan_evidence_bundles(profile: ServerProfile | None = None,
                           jobs=None,
                           roots: StorageRoots | None = None) -> list[dict]:
     """Evidence bundles under the runs tree, with the owning job/run where the
-    job store knows them (the reconciler folds ``evidenceBundle`` into results)."""
+    job store knows them (the reconciler folds ``evidenceBundle`` into results).
+
+    Only an archive that IS a run's evidence is listed, by the one rule
+    (``experiment.evidence_archives``): a complete archive that a corrected
+    one supersedes is not offered here, and a corrected archive is listed
+    under the run's own id, never ``<run>.repaired-<n>``. What is
+    superseded is accounted for by :func:`scan_superseded_evidence_bundles`.
+    A failure's partial archive is listed as it always was, name and all."""
+    return _scan_evidence_archives(profile, jobs, roots)[0]
+
+
+def scan_superseded_evidence_bundles(profile: ServerProfile | None = None,
+                                     jobs=None,
+                                     roots: StorageRoots | None = None
+                                     ) -> list[dict]:
+    """The complete archives a corrected one supersedes: on disk, untouched,
+    and not a run's evidence. Each names the archive that superseded it."""
+    return _scan_evidence_archives(profile, jobs, roots)[1]
+
+
+def _scan_evidence_archives(profile: ServerProfile | None = None,
+                            jobs=None, roots: StorageRoots | None = None
+                            ) -> tuple[list[dict], list[dict]]:
+    from ..experiment import evidence_archives
     profile = profile or ServerProfile.from_env()
     roots = roots or StorageRoots.from_profile(profile)
     by_bundle_path: dict[str, str] = {}
@@ -571,10 +594,16 @@ def scan_evidence_bundles(profile: ServerProfile | None = None,
             if isinstance(run_dir, str) and run_dir:
                 by_run_dir[os.path.realpath(run_dir)] = job.id
     out: list[dict] = []
+    apart: list[dict] = []
     cap = _env_int("STEERLAB_HOUSEKEEPING_SCAN_CAP", SCAN_FILE_CAP_DEFAULT)
     scanned = 0
     if os.path.isdir(roots.runs):
         for dirpath, _dirs, filenames in os.walk(roots.runs):
+            # The rule is over ONE directory's archives: a run's evidence
+            # and what it supersedes are siblings.
+            evidence = evidence_archives.run_evidence_archive(filenames)
+            superseded = set(
+                evidence_archives.superseded_evidence_archives(filenames))
             for name in filenames:
                 scanned += 1
                 if scanned > cap:
@@ -589,17 +618,28 @@ def scan_evidence_bundles(profile: ServerProfile | None = None,
                     continue
                 job_id = (by_bundle_path.get(real)
                           or by_run_dir.get(os.path.realpath(dirpath)))
-                out.append({
+                said = evidence_archives.evidence_archive_name(name) or {}
+                entry = {
                     "jobId": job_id,
-                    "runId": name[:-len(EVIDENCE_SUFFIX)],
+                    # A partial archive keeps the name it has always been
+                    # listed under (its reader goes by the path); every
+                    # other archive is an archive of the run itself.
+                    "runId": (name[:-len(EVIDENCE_SUFFIX)]
+                              if said.get("partial") or not said
+                              else said["runId"]),
                     "path": real,
                     "sizeBytes": int(st.st_size),
                     "createdAt": _iso(st.st_mtime),
-                })
+                }
+                if name in superseded:
+                    apart.append({**entry, "supersededBy": evidence})
+                else:
+                    out.append(entry)
             if scanned > cap:
                 break
     out.sort(key=lambda item: item["createdAt"], reverse=True)
-    return out
+    apart.sort(key=lambda item: item["createdAt"], reverse=True)
+    return out, apart
 
 
 # --- throughput table ------------------------------------------------------------
@@ -1044,7 +1084,8 @@ def refresh(jobs=None, profile: ServerProfile | None = None) -> dict:
         "purgeRisk": scan_purge_risk(profile, roots),
         "hfCache": scan_hf_cache(),
         "maintenance": maintenance_status(profile),
-        "evidence": {"bundles": scan_evidence_bundles(profile, jobs, roots)},
+        "evidence": dict(zip(("bundles", "superseded"),
+                             _scan_evidence_archives(profile, jobs, roots))),
         "throughput": {"entries": read_throughput(profile)["entries"]},
     }
     with _IO_LOCK:

@@ -28,6 +28,10 @@ from .pipeline_ledger import resolve_ledger, workspace_reference
 from . import resume as resume_mod
 from . import run_status
 from .manifest import Manifest
+# Which of a run's archives is its evidence: one rule, in its own module.
+from .evidence_archives import (  # noqa: F401 - part of this module's surface
+    evidence_archive_name, next_archive_name, run_evidence_archive,
+    superseded_evidence_archives)
 
 
 BUNDLE_SCHEMA = 1

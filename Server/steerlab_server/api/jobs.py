@@ -3758,15 +3758,19 @@ class JobManager:
         The packager writes over the name it is given, and an archive of a
         run is made inside the run. So the archive is made in scratch
         beside ``runs/`` and put in the directory by the step a repair
-        adds its files with, which fails where a file already is: under
-        the usual name where no archive is there, else the first free
-        ``<run>.repaired-<n>.evidence-bundle.tar.gz``. A process killed
-        while packaging leaves its scratch, which the staging sweep
-        removes, and nothing in the run."""
+        adds its files with, which fails where a file already is. Its name
+        is the one rule's (``evidence_archives.next_archive_name``): the
+        usual one where the run has no complete archive, else
+        ``<run>.repaired-<n>.evidence-bundle.tar.gz`` with ``n`` above
+        every generation there, so the new archive is the one every reader
+        of that rule takes for the run's evidence. The scratch is kept
+        from the staging sweep for as long as the packaging takes. A
+        process killed while packaging leaves its scratch, which the sweep
+        then removes, and nothing in the run."""
         import shutil
         import tempfile
         from ..experiment import bundles as bundles_mod
-        from ..experiment import sharding
+        from ..experiment import evidence_archives, sharding
         real = os.path.realpath(directory)
         run_id = os.path.basename(real.rstrip(os.sep))
         scratch_root = os.path.join(os.path.dirname(real),
@@ -3774,16 +3778,18 @@ class JobManager:
         os.makedirs(scratch_root, exist_ok=True)
         own = tempfile.mkdtemp(prefix=f"archive-{run_id}.", dir=scratch_root)
         try:
-            made = os.path.join(own, f"{run_id}.evidence-bundle.tar.gz")
-            evidence = bundles_mod.package_evidence(directory, output_path=made)
-            count = 0
-            while True:
-                infix = f".repaired-{count}" if count else ""
-                final = os.path.join(
-                    real, f"{run_id}{infix}.evidence-bundle.tar.gz")
-                if sharding.add_never_replace(made, final):
-                    break
-                count += 1
+            made = os.path.join(own, f"{run_id}{evidence_archives.SUFFIX}")
+            with sharding.kept_from_the_sweep(own):
+                evidence = bundles_mod.package_evidence(directory,
+                                                        output_path=made)
+                while True:
+                    # Read again after a collision: the name is one above
+                    # what is there NOW.
+                    final = os.path.join(
+                        real, evidence_archives.next_archive_name(
+                            run_id, os.listdir(real)))
+                    if sharding.add_never_replace(made, final):
+                        break
             evidence["bundlePath"] = final
             return evidence
         finally:

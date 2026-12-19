@@ -42,11 +42,13 @@ the functions that need it.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import shutil
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 
@@ -414,6 +416,10 @@ MERGE_STAGING_DIRNAME = ".merge-staging"
 #: merge or reconcile pass — never against a merge in flight in this process,
 #: which the reconciler's merge lock serialises.
 STALE_STAGING_AGE_SECONDS = 3600.0
+
+#: How often scratch that is being worked in is touched, so the sweep, which
+#: goes by age, leaves it (:func:`kept_from_the_sweep`).
+STAGING_KEPT_FRESH_EVERY_SECONDS = STALE_STAGING_AGE_SECONDS / 6
 
 
 #: The chat-template facts a run's ``notes.modelCapabilities`` states: what
@@ -1311,6 +1317,35 @@ def _refuse_unless_as_rebuilt(merged_dir: str, staging: str, entry: str) -> None
             f"'{entry}' that differs from the one the shard partials "
             "rebuild — the directory is torn or foreign and cannot be "
             "completed in place; the shard partials are intact")
+
+
+@contextlib.contextmanager
+def kept_from_the_sweep(scratch: str):
+    """Keep ``scratch`` (a folder under ``runs/.merge-staging/``) from the
+    sweep for as long as the block runs, however long that is.
+
+    The sweep removes what is older than :data:`STALE_STAGING_AGE_SECONDS`
+    by the folder's own time, which filling a file inside it does not move.
+    A merge in another process (the command-line merge) sweeps too, so work
+    that outlasts that age could lose its scratch mid-way. The folder is
+    touched on a timer until the block ends; a process that is killed stops
+    touching, and its scratch ages and is swept as before."""
+    done = threading.Event()
+
+    def keep():
+        while not done.wait(STAGING_KEPT_FRESH_EVERY_SECONDS):
+            try:
+                os.utime(scratch)
+            except OSError:
+                return
+    keeper = threading.Thread(target=keep, daemon=True,
+                              name="merge-staging-kept-fresh")
+    keeper.start()
+    try:
+        yield
+    finally:
+        done.set()
+        keeper.join(timeout=5)
 
 
 def sweep_stale_merge_staging(root: str, *, log=None,
