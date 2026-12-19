@@ -247,6 +247,10 @@ def test_the_controllers_pass_does_not_wait_minutes_for_another_publisher(
     else:
         _a_marker(theirs, host=evidence_archives._this_host(), pid=os.getpid(),
                   process=evidence_archives._PROCESS)
+        # A publication this process has begun and not ended (one it has
+        # ended, or never began, is settled like any that was stopped).
+        monkeypatch.setattr(evidence_archives, "_PUBLISHING_HERE",
+                            {"another publisher's"}, raising=False)
     monkeypatch.setattr(evidence_publication, "PUBLICATION_WAIT_SECONDS", 12.0)
     monkeypatch.setattr(evidence_publication, "PUBLICATION_WAIT_ELSEWHERE_SECONDS",
                         0.3, raising=False)
@@ -332,12 +336,17 @@ def test_with_the_records_archive_gone_nothing_is_offered_and_nothing_supersedes
     assert sorted(listed["withheldFiles"]) == sorted([other, partial])
     assert listed["evidenceBundleNotThere"] == named
     here, roots = os.path.realpath(merged), offered._roots(root)
-    assert [one for one in housekeeping.scan_evidence_bundles(jobs=jobs, roots=roots)
-            if os.path.dirname(one["path"]) == here] == []
+    # In the status a failure's partial archive is listed as it always
+    # is, under its own name, with a record as without one: by the rule
+    # it is neither superseded nor does it supersede (changed 2026-12-19:
+    # with a record it was listed among the superseded).
+    assert [os.path.basename(one["path"]) for one
+            in housekeeping.scan_evidence_bundles(jobs=jobs, roots=roots)
+            if os.path.dirname(one["path"]) == here] == [partial]
     apart = {os.path.basename(one["path"]): one for one
              in housekeeping.scan_superseded_evidence_bundles(jobs=jobs, roots=roots)
              if os.path.dirname(one["path"]) == here}
-    assert sorted(apart) == sorted([other, partial])
+    assert sorted(apart) == [other]
     for one in apart.values():
         # Nothing that is there supersedes them, and the entry says what
         # the record names instead.

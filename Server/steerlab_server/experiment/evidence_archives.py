@@ -38,27 +38,34 @@ for as long as a copy took, and for good after a process was killed in the
 middle of one (a fourth review of the controller, 2026-12-19, D6).
 
 What a publisher that was stopped left is settled by the next decision in
-that directory (:func:`settle_interrupted`), and by what its marker
-records. An archive that has the digest its marker gives for it was whole:
-it is kept, and the marker goes. A file its marker says the publisher
-itself created, exclusively, is part-written: the settlement records in
-the marker which bytes it is about to remove, removes a file that is
-exactly those bytes, and gives the name up. A name that was given up
-(``<archive>.withdrawn`` says so) is never taken by a publisher again, so
-a reader that settles late finds no other publication's marker or file
-under it; and the file that says so hides nothing: whatever comes to be
-under the name is another writer's, is never removed, and is read as it
-is. Anything else a stopped publisher left is not touched, and its name is
-given up the same way. A marker nobody can read is settled like that too,
-once it is plain that nobody is writing it, so no leftover hides an
-archive for good. Neither a marker, nor the archive it marks, nor a file
-that says a name was given up is shown in a listing, and none is a file of
-the run.
+that directory (:func:`settle_interrupted`), by ONE RULE:
+
+    A file under an archive's name is taken from under it only when its
+    marker says the publisher created it AND the file has been read, at
+    that moment, as cut short: it ends before the end of its stream
+    (:func:`reads_cut_short`). It is not unlinked: it is moved to a
+    scratch name, read there once more, and removed by a later pass that
+    reads it as cut short again. What was moved never comes back under
+    the name. A file that reads whole is kept, and its marker goes. Anything else (a reading that failed, bytes that are no
+    archive's, a file nobody said they created) is not touched: the
+    marker stays, the name stays nobody's evidence, and the next decision
+    tries again. A name is given up (``<archive>.withdrawn``) only when
+    nothing is under it, and a name that was given up is never taken by a
+    publisher again.
+
+"Could not tell" always means keep and hide: never remove, and never
+show. (Three rounds of review found one earlier mechanism after another
+removing or exposing a file: a whole archive whose one reading failed, a
+whole archive another writer had put under a marked name, a part-written
+file put back under a name that was then given up; a third independent
+review, 2026-12-19.) Neither a marker, nor the archive it marks, nor a
+scratch file, nor a file that says a name was given up is shown in a
+listing, and none is a file of the run.
 
 A PARTIAL ARCHIVE is the one archive that is written again under its name,
 when its run fails again. It holds no marker: it is written under a
-scratch name beside it (``<archive>.writing``) and given its name in one
-step, so the name always holds a whole archive or none.
+scratch name beside it (``<archive>.<random>.writing``) and given its
+name in one step, so the name always holds a whole archive or none.
 
 Everything that picks an archive by its name follows this: the housekeeping
 list of archives (``api.housekeeping``), a run's own file listing
@@ -71,6 +78,7 @@ Standard library only: the run listing imports this, and stays light.
 """
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import math
@@ -79,6 +87,7 @@ import re
 import socket
 import time
 import uuid
+import zlib
 from typing import Iterable
 
 SUFFIX = ".evidence-bundle.tar.gz"
@@ -96,13 +105,9 @@ WITHDRAWN = ".withdrawn"
 #: What ends the name of a scratch file beside an archive
 #: (``<archive>.<random>.writing``, :func:`scratch_for`): a PARTIAL archive
 #: is written under one before it is given its name in one step, and a
-#: part-written file is moved to one before it is checked and removed.
-#: Each writer has its own, so two never write into one file.
+#: part-written file is moved to one when it is set aside. Each writer has
+#: its own, so two never write into one file.
 WRITING = ".writing"
-#: How long an EMPTY file under a stopped publisher's unclaimed name is
-#: left alone: a writer that knows nothing of markers may have opened it
-#: this moment, to write an archive into it.
-EMPTY_FILE_SECONDS = 300.0
 #: How long a marker that cannot be read is left alone. Its publisher
 #: writes it in one step, right after creating it, so one that is still
 #: unreadable after this is not being written by anyone.
@@ -142,9 +147,9 @@ def _is_scratch(name: str) -> bool:
 
 def scratch_for(path: str) -> str:
     """A scratch name beside the archive ``path`` that is this caller's
-    alone: no file of the run, no archive by its name, and removed by the
-    sweep when nobody has written to it for
-    :data:`PUBLICATION_STALE_SECONDS`."""
+    alone: no file of the run, and no archive by its name. What is left
+    under one is removed by the sweep only when nobody has written to it
+    for :data:`PUBLICATION_STALE_SECONDS` AND it reads as cut short."""
     return f"{path}.{uuid.uuid4().hex[:16]}{WRITING}"
 
 
@@ -226,37 +231,50 @@ def superseded_evidence_archives(names: Iterable[str]) -> list[str]:
                   if said["generation"] < highest[said["runId"]])
 
 
+def followed(names: Iterable[str], candidates) -> str | None:
+    """Of the archives of one run that succeeded jobs' records name
+    (``candidates``, later generation first;
+    ``evidence_readiness.named_for_runs``), the one a listing of the
+    directory holding ``names`` follows: the first that is a complete,
+    settled archive there, and where none is, the first. Two records can
+    name two archives of one run, and the later one's may be gone while
+    the other's is on disk (a third independent review, 2026-12-19:
+    nothing was offered then)."""
+    candidates = list(candidates or [])
+    if not candidates:
+        return None
+    there = {name for _generation, name in _complete(settled(names))}
+    return next((name for name in candidates if name in there), candidates[0])
+
+
 def chosen(names: Iterable[str], named: str | None = None
            ) -> tuple[str | None, list[str]]:
     """The archive in ONE run directory that is the run's evidence, and
     the complete archives there that are not, for a listing: by the rule
     above, unless a succeeded job's record names an archive of the run
-    (``named``, a file name; ``evidence_readiness.named_for_runs``). Then
-    that archive is the evidence, whatever its generation, and every other
-    complete archive of the same run is set apart, a later generation
-    included: the record is the decision, and the rule over names knows
-    nothing of an archive that was altered before it could be adopted, or
-    of an earlier one that was kept because the directory lost what was
-    verified. Where the record's archive is not in the directory, no
-    archive of that run is offered: another one would not be the one the
-    record names."""
+    (``named``, a file name; :func:`followed`). Then that archive is the
+    evidence, whatever its generation, and every other complete archive
+    of the same run is set apart, a later generation included: the record
+    is the decision, and the rule over names knows nothing of an archive
+    that was altered before it could be adopted, or of an earlier one
+    that was kept because the directory lost what was verified. Where the
+    record's archive is not in the directory, no archive of that run is
+    the evidence, a failure's partial archive included: another one would
+    not be the one the record names. A partial archive is never among
+    the ones set apart: by the rule it is neither superseded nor does it
+    supersede, with a record as without one."""
     names = list(names)
     evidence = run_evidence_archive(names)
     superseded = superseded_evidence_archives(names)
     said = evidence_archive_name(named) if named else None
     if said is None or said["partial"]:
         return evidence, superseded
-    whole = settled(names)
-    complete = [name for _generation, name in _complete(whole)]
-    # Every archive of the record's run that is whole, a failure's partial
-    # archive included: where the record names a complete archive, a
-    # partial one is no more the run's evidence than an earlier complete
-    # one is (an independent review, 2026-12-19: with the record's archive
-    # gone, the partial archive was offered in its place).
-    of_run = [name for name in whole
-              if (evidence_archive_name(name) or {}).get("runId") == said["runId"]]
-    others = [name for name in of_run if name != named]
-    apart = sorted({*(name for name in superseded if name not in of_run), *others})
+    complete = [name for _generation, name in _complete(settled(names))]
+    others = [name for name in complete if name != named and (
+        evidence_archive_name(name) or {}).get("runId") == said["runId"]]
+    apart = sorted({*(name for name in superseded if (
+        evidence_archive_name(name) or {}).get("runId") != said["runId"]),
+        *others})
     if (named in complete or evidence is None
             or (evidence_archive_name(evidence) or {}).get("runId") == said["runId"]):
         evidence = named if named in complete else None
@@ -288,6 +306,13 @@ def _sync_directory(directory: str) -> None:
 
 #: This process, for telling it from an earlier one that had its id.
 _PROCESS = uuid.uuid4().hex
+#: The publications this process has begun and not ended, by token. One
+#: of its own markers whose publication is over (the step that removes
+#: the marker raised) is not a publisher at work, and is settled like any
+#: other that was stopped. (It never was while the process lived, and
+#: every new publication of the run waited its full patience for it; a
+#: third independent review, 2026-12-19.)
+_PUBLISHING_HERE: set[str] = set()
 
 
 def _this_host() -> str:
@@ -320,6 +345,20 @@ def begin_publishing(path: str, **said) -> str:
     second independent review, 2026-12-19: each failed attempt left an
     empty marker and took a generation)."""
     token = uuid.uuid4().hex
+    # This process's own from BEFORE its marker can be seen: a settlement
+    # in another thread, between the marker reaching the disk and this
+    # returning, would otherwise read it as one this process had left
+    # behind, and give the name up under a publisher that is alive (an
+    # independent review of this change, 2026-12-19).
+    _PUBLISHING_HERE.add(token)
+    try:
+        return _begin_publishing(path, token, said)
+    except BaseException:
+        _PUBLISHING_HERE.discard(token)
+        raise
+
+
+def _begin_publishing(path: str, token: str, said: dict) -> str:
     if os.path.lexists(path + WITHDRAWN):
         raise FileExistsError(path + WITHDRAWN)
     descriptor = os.open(path + PUBLISHING,
@@ -358,6 +397,26 @@ def begin_publishing(path: str, **said) -> str:
             pass
         raise FileExistsError(path + WITHDRAWN)
     return token
+
+
+def reads_cut_short(path: str) -> bool:
+    """Whether the file at ``path`` has been READ, now, as an archive
+    that ends before its end: it holds nothing, or its compressed stream
+    stops before the end-of-stream mark. True only for that. False for a
+    stream that reads to its end, and for bytes that are no such stream
+    at all: neither is known to be cut short. A reading that fails raises
+    ``OSError``: nothing was learned."""
+    if os.path.getsize(path) == 0:
+        return True
+    try:
+        with gzip.open(path, "rb") as stream:
+            while stream.read(1024 * 1024):
+                pass
+    except EOFError:
+        return True
+    except (gzip.BadGzipFile, zlib.error):
+        return False
+    return False
 
 
 def _say(path: str, token: str, **said) -> bool:
@@ -426,9 +485,7 @@ def _marker_file_as_read(marker: str) -> tuple[str, dict | None]:
     or says nothing a publisher is known by, and ``("read", said)``: what
     its publisher said first, with what was said after under the same
     token. ``created``: the publisher created the file. ``sha256``: also
-    the digest the publisher gave once the archive was whole.
-    ``removing``: ``{"bytes", "sha256"}`` of the one file a settlement
-    recorded as the publisher's part-written one, before removing it."""
+    the digest the publisher gave once the archive was whole."""
     try:
         with open(marker, encoding="utf-8", errors="replace") as handle:
             lines = handle.read().split("\n")
@@ -442,7 +499,7 @@ def _marker_file_as_read(marker: str) -> tuple[str, dict | None]:
         return "unreadable", None
     if not isinstance(said, dict) or not said:
         return "unreadable", None
-    for key in ("created", "whole", "removing"):
+    for key in ("created", "whole"):
         said.pop(key, None)
     token = said.get("token")
     if not isinstance(token, str) or not token:
@@ -478,10 +535,6 @@ def _marker_file_as_read(marker: str) -> tuple[str, dict | None]:
             said["created"] = True
         if more.get("whole") == token and token and more.get("sha256"):
             said["sha256"] = more["sha256"]
-        if (more.get("removing") == token and token and "removing" not in said
-                and isinstance(more.get("bytes"), int) and more.get("sha256")):
-            # The first such line stands for every reader.
-            said["removing"] = {"bytes": more["bytes"], "sha256": more["sha256"]}
     return "read", said
 
 
@@ -493,29 +546,57 @@ def _marker(path: str) -> dict | None:
 
 
 def end_publishing(path: str, token: str, *, whole: bool,
-                   created: bool = False) -> None:
+                   created: bool = False) -> bool:
     """The publication ``token`` began is over, and its marker goes.
     ``whole``: every byte of the archive is written and synced, and the
     name is an archive from here on. Otherwise a file this publication
     created itself goes first (``created``: the caller's own exclusive
     create succeeded; or the marker says so), so the name is never left
     with part of an archive and no marker; a file it did not create is not
-    touched. Only this publication's own marker is removed.
+    touched. Only this publication's own marker is removed. Returns
+    whether the marker was this publication's own to the end: False means
+    a reader settled it as interrupted while the publication went on, and
+    the caller looks at what is under the name before it says an archive
+    is there.
 
     A marker that cannot be read at this moment is read again, and is
     then taken for this publication's own all the same: it created that
     file exclusively, and no other marker is made under a name while one
-    is there. (It used to return without a word, and a whole archive
-    stayed marked, and nobody's, for as long as its publisher's process
-    lived; a second independent review, 2026-12-19.)"""
+    is there."""
+    try:
+        return _end_publishing(path, token, whole, created)
+    finally:
+        # Over, however that went, and not before: a settlement in
+        # another thread, between this publication's last step and the
+        # removal of its marker, must still read it as one that is going
+        # on. A marker this leaves behind (its removal failed) is no
+        # publisher at work from here, and the next settlement deals
+        # with it.
+        _PUBLISHING_HERE.discard(token)
+
+
+def _end_publishing(path: str, token: str, whole: bool, created: bool) -> bool:
     for attempt in range(4):
         state, said = _marker_as_read(path)
         if state != "unreadable":
             break
         time.sleep(0.05 * (attempt + 1))
-    if state == "missing" or (said is not None and said.get("token") != token):
-        return
     directory = os.path.dirname(path)
+    if state == "missing" or (said is not None and said.get("token") != token):
+        if created and not whole:
+            # The marker was settled under a publisher that was still
+            # there, before it had written a byte: the EMPTY file it then
+            # created exclusively is its own, and is no archive. It is
+            # set aside like any file that ends before its end, never
+            # left as the run's highest generation and never unlinked
+            # here.
+            try:
+                if os.path.isfile(path) and os.path.getsize(path) == 0:
+                    os.rename(path, scratch_for(path))
+                    _sync_directory(directory)
+            except OSError:
+                pass
+        return False
     if not whole and (created or (said or {}).get("created")):
         try:
             os.remove(path)
@@ -527,6 +608,7 @@ def end_publishing(path: str, token: str, *, whole: bool,
     except FileNotFoundError:
         pass
     _sync_directory(directory)
+    return True
 
 
 def _publisher_is_gone(said: dict, *, now: float) -> bool:
@@ -537,8 +619,11 @@ def _publisher_is_gone(said: dict, *, now: float) -> bool:
     if said.get("host") != _this_host() or not isinstance(pid, int):
         return stale
     if pid == os.getpid():
-        # This process, unless an earlier one had the same id.
-        return said.get("process") != _PROCESS
+        # This process, unless an earlier one had the same id: gone when
+        # it is no publication this process still has open, and, like any
+        # other, when it is older than any archive takes to write.
+        return (said.get("process") != _PROCESS
+                or said.get("token") not in _PUBLISHING_HERE or stale)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -557,7 +642,8 @@ def _publisher_is_here(said: dict) -> bool:
             or isinstance(pid, bool):
         return False
     if pid == os.getpid():
-        return said.get("process") == _PROCESS
+        return (said.get("process") == _PROCESS
+                and said.get("token") in _PUBLISHING_HERE)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -662,102 +748,164 @@ def _release(path: str, token: str | None) -> bool:
     return True
 
 
-def _remove_exactly(path: str, said: dict, digest_of) -> bool:
-    """Remove the file at ``path`` if it is, byte for byte, the one a
-    settlement recorded (``said``: ``bytes`` and ``sha256``), and no
-    other. The file is first moved to a scratch name of this caller's own
-    and checked THERE, so what is checked is what is removed: a file
-    another writer puts under the name meanwhile is never the one that
-    goes (a second independent review, 2026-12-19: the file was hashed
-    and then removed by its path, and a whole archive renamed onto the
-    name in between was removed). A file of another size is not moved at
-    all, and one that turns out not to be the recorded bytes is put back
-    under the name, replacing nothing."""
-    try:
-        if not os.path.isfile(path) or os.path.getsize(path) != said["bytes"]:
-            return False
-    except OSError:
-        return False
+def _set_aside(path: str, token: str | None) -> tuple[str, str | None]:
+    """Move the file at ``path``, which was just read as cut short, to a
+    scratch name of this caller's own, and read it THERE: what is read is
+    what was moved, so a file another writer puts under the name between
+    the reading and the move is never taken for the cut-short one.
+    Nothing is unlinked, and what was moved NEVER comes back under the
+    name: a second settlement may have given the name up meanwhile, and a
+    file put back would then be the run's evidence by its name with no
+    marker beside it (a second independent review, 2026-12-19, which
+    found exactly that; the putting back is gone, and with it every
+    window it had to be reasoned about). Returns where the file is:
+
+    * ``("not", None)``: it was not moved (the marker is no longer this
+      reader's, or the file had gone).
+    * ``("aside", scratch)``: it read as cut short at the scratch name.
+    * ``("left", scratch)``: it did not (other bytes than were read under
+      the name, or the reading failed). It stays under the scratch name,
+      as it is, where it is nobody's evidence and where no sweep removes
+      a file it has not just read as cut short.
+
+    The file's time of last writing is set to now BEFORE it is moved: a
+    scratch file is left for six hours from its last writing, a rename
+    keeps that time, and a sweep by another reader would otherwise find a
+    day-old scratch file the moment it appeared."""
+    state, said = _marker_as_read(path)
+    if state != "read" or said.get("token") != token:
+        return "not", None
     scratch = scratch_for(path)
     try:
+        if os.utime in os.supports_follow_symlinks:
+            os.utime(path, follow_symlinks=False)
+        else:
+            os.utime(path)
         os.rename(path, scratch)
     except FileNotFoundError:
-        return False
-    directory = os.path.dirname(path)
+        return "not", None
     try:
-        same = (os.path.getsize(scratch) == said["bytes"]
-                and digest_of(scratch) == said["sha256"])
+        cut_short = reads_cut_short(scratch)
     except OSError:
-        same = False
-    if same:
-        os.remove(scratch)
-        _sync_directory(directory)
-        return True
+        cut_short = False
+    _sync_directory(os.path.dirname(path))
+    return ("aside" if cut_short else "left"), scratch
+
+
+_UNTOUCHED = ("Nothing was touched: it is still nobody's evidence, and it "
+              "is tried again")
+
+
+def _settle_one(path: str, token: str | None, created: bool,
+                digest: str | None, digest_of, reads_whole,
+                aside: set | None = None) -> tuple[bool, str] | None:
+    """Settle one marker whose publisher is gone, by the rule at the top
+    of this module. Returns whether the marker went, and what was done or
+    why nothing could be; None where another reader settled it first.
+    Raises ``OSError`` where a reading failed: nothing was learned, and
+    nothing is done."""
+    if not os.path.lexists(path):
+        if not _withdraw(path, token):
+            return None
+        return True, ("nothing was under the name, which is given up and "
+                      "not used again; no file was touched")
+    if not os.path.isfile(path):
+        return False, "what is under the name is no file. " + _UNTOUCHED
+    if digest and digest_of(path) == digest:
+        if not _release(path, token):
+            return None
+        return True, ("the archive was whole, by the digest its marker "
+                      "gives, and is kept")
+    # Read to the end of its stream first: the reader of an archive
+    # stops at the archive's own end and never reads the stream's end
+    # mark, so a file that lacks its last bytes reads as an archive. A
+    # file that reads cut short is never whole.
+    cut_short = reads_cut_short(path)
+    if not cut_short and reads_whole is not None and reads_whole(path):
+        if not _release(path, token):
+            return None
+        return True, ("the file under the name reads as a whole archive, "
+                      "start to end, and is kept as it is. Nothing was "
+                      "touched")
+    if not cut_short:
+        return False, ("it cannot be told whether the file under the name "
+                       "is whole or cut short (it does not read as an "
+                       "archive, and does not end before its end). "
+                       + _UNTOUCHED)
+    if not created:
+        return False, ("the file under the name ends before its end, and "
+                       "its publisher never said it created it: it cannot "
+                       "be told whose it is, and it is not moved. "
+                       + _UNTOUCHED)
+    where, scratch = _set_aside(path, token)
+    if where == "not":
+        return False, ("the file under the name read as cut short, and was "
+                       "not moved: the marker is not this reader's to "
+                       "settle any more, or the file had gone. It is tried "
+                       "again")
+    if aside is not None:
+        aside.add(os.path.basename(scratch))
+    moved = (f"what was under the name was moved to "
+             f"{os.path.basename(scratch)}, and nothing was removed")
+    if where == "left":
+        return False, (f"{moved}. It did not read as cut short there (it is "
+                       "other bytes than were read under the name, or the "
+                       "reading failed), so it is left there as it is, "
+                       "where it is nobody's evidence: look at it. It is "
+                       "removed only if a later pass reads it as cut short, "
+                       "six hours from now or later. The marker stays, and "
+                       "what is under the archive's name is settled at the "
+                       "next decision")
     try:
-        os.link(scratch, path)
-        os.remove(scratch)
-    except FileExistsError:
-        # Another file has the name now. What was moved is left under its
-        # scratch name, which is nobody's evidence.
-        pass
-    except OSError:
-        if not os.path.lexists(path):
-            os.rename(scratch, path)
-    _sync_directory(directory)
-    return False
+        withdrawn = _withdraw(path, token)
+    except OSError as exc:
+        return False, (f"{moved}; the name could not be given up "
+                       f"({type(exc).__name__}: {exc}), and that is tried "
+                       "again")
+    if not withdrawn:
+        return False, (f"{moved}; another reader settled the marker "
+                       "meanwhile")
+    return True, (f"{moved}: it read as cut short there too. Its name is "
+                  "given up and not used again, and no archive was "
+                  "replaced. The file goes once nobody has written to it "
+                  "for six hours and it still reads as cut short")
 
 
 def settle_interrupted(directory: str, *, digest_of=None, log=None,
                        reads_whole=None) -> list[str]:
     """Settle the publications in ``directory`` whose publisher is gone (a
-    process that has ended on this host; elsewhere, or where the process
-    id is in use, a marker older than :data:`PUBLICATION_STALE_SECONDS`).
-    One that is still being published is left alone. Returns the archive
-    names something was done for.
+    process that has ended on this host, or a publication this process
+    has ended or never will; elsewhere, where the process id is in use,
+    and for any marker at all, one older than
+    :data:`PUBLICATION_STALE_SECONDS`), and the markers nobody has been
+    able to read for :data:`UNREADABLE_MARKER_SECONDS`. One that is still
+    being published is left alone. Returns the archive names whose marker
+    went.
 
-    * The archive has the digest its marker gives for it: it was whole
-      when its publisher stopped. It is kept, and the marker removed.
-    * The marker says its publisher created the file: it is part-written.
-      What is under the name is recorded in the marker first, by its size
-      and its digest, and then removed, and the name is given up
-      (:data:`WITHDRAWN`). Only a file that is those bytes is ever removed
-      for this marker, by this reader or a later one: a file that comes
-      to be under the name afterwards (an engine from before markers, a
-      copy put there by hand) is another writer's, is not removed, and is
-      read as it is. (Until 2026-12-19 the marker stayed for good, and
-      every later settlement removed whatever was under the name, a whole
-      archive included; a second independent review.)
-    * The marker says its publisher created the file and gives no digest
-      for it (the packager writes in place, and says the digest once the
-      archive is whole), and the file READS as a whole archive
-      (``reads_whole``): its writer was stopped between its last byte and
-      saying so. It is kept, and the marker removed.
-    * An EMPTY file under a name whose publisher did not say it created
-      it is what a publisher stopped between its exclusive create and its
-      saying so leaves. It holds nothing of anyone's, and is removed the
-      same way once it is :data:`EMPTY_FILE_SECONDS` old: a newer one may
-      be a file a writer that knows nothing of markers has only now
-      opened. This is the one file removed that no publisher recorded.
-    * Otherwise no file is touched: one its publisher never said it
-      created is not this publication's to remove. The name is given up,
-      and whatever is under it is as it would be had the publisher never
-      taken it.
-    * A marker that cannot be read (empty, cut short, not what a publisher
-      writes) and has been so for :data:`UNREADABLE_MARKER_SECONDS`: no
-      publisher is writing it. No file is touched, and the name is given
-      up, so an archive beside it is hidden no longer.
+    By the one rule (the top of this module), for what is under the name:
 
-    A name that was given up and is no longer needed to keep publishers
-    off it (an archive is under it, or the run has a complete archive of
-    that generation or a later one) loses the file that says so, and a
-    partial archive's scratch file nobody has written to for
-    :data:`PUBLICATION_STALE_SECONDS` is removed.
+    * Nothing: the name is given up (:data:`WITHDRAWN`).
+    * A file with the digest its marker gives, or one that READS as a
+      whole archive, start to end (``reads_whole``): it is kept, and the
+      marker goes. A whole archive is never hidden for good, whoever
+      wrote it.
+    * A file that was read as cut short (:func:`reads_cut_short`), under
+      a marker that says its publisher created it: it is set aside under
+      a scratch name, read there again, and the name is given up. It is
+      not unlinked here.
+    * Anything else: nothing is touched and the marker stays. A reading
+      that failed; bytes that are no archive's; a file, cut short or
+      empty, whose publisher never said it created it (a writer that
+      knows nothing of markers may have it open). The name stays nobody's
+      evidence, the log says why, and the next decision tries again.
 
     ``digest_of``: the SHA-256 of a file, by its path. ``reads_whole``:
-    whether the file at a path reads as a whole archive, start to end;
-    where none is given, no file is kept on that ground."""
+    whether the file at a path reads as a whole archive; where none is
+    given, no file is kept on that ground, and such a file stays
+    marked."""
     digest_of = digest_of or _sha256_of
     now, done = time.time(), []
+    aside: set[str] = set()
     try:
         names = sorted(os.listdir(directory))
     except OSError:
@@ -771,78 +919,49 @@ def settle_interrupted(directory: str, *, digest_of=None, log=None,
             if state == "missing":
                 continue
             if state == "unreadable":
-                try:
-                    age = now - os.path.getmtime(path + PUBLISHING)
-                except OSError:
+                if (now - os.path.getmtime(path + PUBLISHING)
+                        < UNREADABLE_MARKER_SECONDS):
                     continue
-                if age < UNREADABLE_MARKER_SECONDS or not _withdraw(path, None):
-                    continue
-                did = ("its marker could not be read and nobody was writing "
-                       "it: the name is given up, and no file was touched")
+                # Nobody is writing it, and it says nothing: not who took
+                # the name, and not that anything under it is theirs.
+                settled_now = _settle_one(path, None, False, None,
+                                          digest_of, reads_whole, aside)
             elif not _publisher_is_gone(said, now=now):
                 continue
-            elif (os.path.isfile(path) and said.get("sha256")
-                    and "removing" not in said
-                    and digest_of(path) == said["sha256"]):
-                if not _release(path, said.get("token")):
-                    continue                # another reader settled it
-                did = ("the archive was whole, by the digest its marker "
-                       "gives, and is kept")
-            elif (os.path.isfile(path) and said.get("created")
-                    and not said.get("sha256") and "removing" not in said
-                    and reads_whole is not None and reads_whole(path)):
-                # The digest was never said, and the bytes are all there.
-                if not _release(path, said.get("token")):
-                    continue
-                did = ("the archive reads whole, start to end: its writer "
-                       "was stopped after its last byte, and it is kept")
             else:
-                there = os.path.isfile(path)
-                empty = (there and not said.get("created")
-                         and os.path.getsize(path) == 0)
-                if empty and now - os.path.getmtime(path) < EMPTY_FILE_SECONDS:
-                    continue                 # perhaps only now opened
-                own = said.get("created") or empty
-                if "removing" not in said and there and own:
-                    # Said before it is done, and done only for the bytes
-                    # that were said.
-                    if not _say(path, said.get("token"),
-                                removing=said.get("token"),
-                                bytes=os.path.getsize(path),
-                                sha256=digest_of(path)):
-                        continue
-                    token = said.get("token")
-                    state, said = _marker_as_read(path)
-                    if (state != "read" or said.get("token") != token
-                            or "removing" not in said):
-                        continue
-                removed = ("removing" in said and _remove_exactly(
-                    path, said["removing"], digest_of))
-                if not _withdraw(path, said.get("token")):
-                    continue
-                did = ("the part-written file was removed, and its name is "
-                       "not used again. No archive was replaced" if removed
-                       else "its publisher had left nothing of its own under "
-                            "the name, which is not used again; no file was "
-                            "touched")
+                settled_now = _settle_one(
+                    path, said.get("token"), bool(said.get("created")),
+                    said.get("sha256"), digest_of, reads_whole, aside)
         except OSError as exc:
             if log is not None:
                 log(f"an interrupted publication of {path} could not be "
-                    f"settled ({type(exc).__name__}: {exc}): it is still "
-                    "nobody's evidence, and is tried again")
+                    f"settled ({type(exc).__name__}: {exc}): nothing was "
+                    "removed, it is still nobody's evidence, and it is "
+                    "tried again")
             continue
-        done.append(os.path.basename(path))
+        if settled_now is None:
+            continue                          # another reader settled it
+        went, did = settled_now
+        if went:
+            done.append(os.path.basename(path))
         if log is not None:
             log(f"a publication of {path} was interrupted: {did}")
-    sweep(directory, now=now)
+    # What this settlement set aside is not removed by it, whatever its
+    # age: that is a later pass's, which reads it again.
+    sweep(directory, now=now, keep=aside)
     return done
 
 
-def sweep(directory: str, *, now: float | None = None) -> None:
+def sweep(directory: str, *, now: float | None = None, keep=()) -> None:
     """Remove what is kept beside archives and is needed no longer: the
     file that says a name was given up, once the run has a whole archive
     of that generation or a later one, and a scratch file nobody has
-    written to for :data:`PUBLICATION_STALE_SECONDS`. Run by every
+    written to for :data:`PUBLICATION_STALE_SECONDS` that READS as cut
+    short, now. A scratch file that reads whole, is no archive's, or
+    cannot be read is left: it may be a whole archive (one a settlement
+    moved and could not read as cut short; one a person left under such
+    a name), and nothing
+    here removes bytes it has not just read as cut short. Run by every
     settlement, and by a failure's packager before it writes."""
     now = time.time() if now is None else now
     try:
@@ -863,9 +982,10 @@ def sweep(directory: str, *, now: float | None = None) -> None:
                 if said is not None and not said["partial"] and (
                         complete.get(said["runId"], -1) >= said["generation"]):
                     os.remove(os.path.join(directory, name))
-            elif _is_scratch(name):
+            elif _is_scratch(name) and name not in keep:
                 path = os.path.join(directory, name)
-                if now - os.path.getmtime(path) > PUBLICATION_STALE_SECONDS:
+                if (now - os.path.getmtime(path) > PUBLICATION_STALE_SECONDS
+                        and reads_cut_short(path)):
                     os.remove(path)
         except OSError:
             continue

@@ -462,7 +462,7 @@ def list_runs(root: str | None = None) -> list[RunSummary]:
         files = sorted(f for f in evidence_archives.settled(os.listdir(run_dir))
                        if os.path.isfile(os.path.join(run_dir, f)))
         evidence = evidence_archives.run_evidence_archive(files)
-        files = _evidence_before_what_it_supersedes(files, evidence)
+        files = evidence_first(files, evidence)
         task = None
         if "task.txt" in files:
             try:
@@ -491,41 +491,34 @@ def list_runs(root: str | None = None) -> list[RunSummary]:
     return out
 
 
-def _evidence_before_what_it_supersedes(files: list[str],
-                                        evidence: str | None) -> list[str]:
-    """``files`` in name order, except that the run's evidence archive
-    stands where the first of the archives it supersedes stood, with those
-    after it.
-
-    The app released before corrected archives existed takes the FIRST
-    evidence archive in this list, and ``<run>.evidence-bundle.tar.gz``
-    sorts before ``<run>.repaired-1.evidence-bundle.tar.gz``: in name order
-    it would import the superseded one, with no digest to stop it. Nothing
-    is left out of the listing, and a run with one archive is listed
-    exactly as it was."""
-    superseded = evidence_archives.superseded_evidence_archives(files)
-    if evidence is None or not superseded:
-        return files
-    moved = [evidence, *superseded]
-    first = min(files.index(name) for name in moved)
-    rest = [name for name in files if name not in moved]
-    return rest[:first] + moved + rest[first:]
-
-
 def evidence_first(files: list[str], evidence: str | None) -> list[str]:
-    """``files`` with ``evidence`` standing where the first complete
-    archive stood and the other complete archives after it: for a listing
-    whose evidence is the one a record names, which need not be the
-    highest generation (``evidence_archives.chosen``). The app released
-    before the listing named the evidence takes the first archive it
-    sees."""
-    complete = [name for name in files if not (
-        evidence_archives.evidence_archive_name(name) or {"partial": True})["partial"]]
-    if evidence is None or evidence not in complete or len(complete) < 2:
+    """``files`` in name order, except that the run's evidence archive
+    stands where the first archive OF ITS RUN stood, with the other
+    archives of that run after it, in the order they had.
+
+    The app released before the listing named the evidence takes the
+    FIRST evidence archive in this list. In name order that is the
+    superseded ``<run>.evidence-bundle.tar.gz`` before
+    ``<run>.repaired-1…``, and a failure's ``<run>.partial…`` before it
+    too, which is the only one before it in a run whose first name was
+    given up (a third independent review, 2026-12-19: the partial archive
+    led the listing while the complete one was named as the evidence).
+    ``evidence`` is the name rule's choice, or the archive a record names
+    (``evidence_archives.chosen``), which need not be the highest
+    generation. Nothing is left out, archives of another run that share
+    the directory stay where they were, and a run with one archive is
+    listed exactly as it was."""
+    said = evidence_archives.evidence_archive_name(evidence) if evidence else None
+    if said is None or evidence not in files:
         return files
-    first = min(files.index(name) for name in complete)
-    rest = [name for name in files if name not in complete]
-    moved = [evidence, *(name for name in complete if name != evidence)]
+    of_run = [name for name in files if (
+        evidence_archives.evidence_archive_name(name) or {}
+    ).get("runId") == said["runId"]]
+    if of_run[0] == evidence:
+        return files
+    first = files.index(of_run[0])
+    rest = [name for name in files if name not in of_run]
+    moved = [evidence, *(name for name in of_run if name != evidence)]
     return rest[:first] + moved + rest[first:]
 
 

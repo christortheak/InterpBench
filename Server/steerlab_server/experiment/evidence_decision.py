@@ -90,6 +90,11 @@ class Baseline:
     bundle_path: str | None = None
     bundle_sha256: str | None = None
     updated_at: float | None = None
+    #: Where this account's archive was taken as the later word over an
+    #: account of an earlier one and does not hold all of it:
+    #: ``{"earlier": {"bundlePath", "bundleSha256"}, "missing": [...],
+    #: "changed": [...]}``, by file as every account names them.
+    over: dict | None = None
 
 
 @dataclass
@@ -124,6 +129,9 @@ class Survey:
     read: dict = field(default_factory=dict)
     #: Set when nothing on record says what the run held: a sentence.
     nothing_to_go_by: str | None = None
+    #: What the archive that is established departs from (``Baseline.over``):
+    #: found by this survey, or kept with the account it was found for.
+    over: dict | None = None
 
     def archive(self, path: str) -> "_Archive":
         key = os.path.realpath(path)
@@ -185,6 +193,10 @@ class Decision:
     no_word_packages: bool = False
     #: The pair the record named whose bytes are no longer at its path.
     unavailable: dict | None = None
+    #: The evidence is an archive that was taken as the later word over
+    #: an account of an earlier one, and does not hold all of that one
+    #: (``Baseline.over``). Nothing is blocked by it: it is said.
+    over: dict | None = None
 
 
 def manifest_sha256(members: dict) -> str:
@@ -376,6 +388,27 @@ def survey(packaged: str, *, baseline: Baseline | None = None,
         found.established = dict(run_members(theirs.carried)) if usable else {}
         found.basis = ((ACCEPTED if on_a_word else RECORDED) if usable else None)
         found.of_path, found.of_sha256 = theirs.path, (named or {}).get("bundleSha256")
+        if usable and not on_a_word:
+            # The later word is taken, and what it does not hold of the
+            # earlier account is SAID: the engine cannot tell a job that
+            # rewrote a file from damage, so it neither refuses nor goes
+            # back, and it does not pass it over in silence either (a
+            # third independent review, 2026-12-19). A person's word for
+            # the archive already says the run was taken as it stands.
+            # Every member is compared: nothing in the code names the
+            # files a job that ran on always rewrites, and a guess would
+            # hide a changed file behind it.
+            carried = run_members(theirs.carried)
+            missing = sorted(shown(member, run_id) for member in baseline.members
+                             if member not in carried)
+            changed = sorted(shown(member, run_id)
+                             for member, digest in baseline.members.items()
+                             if member in carried and carried[member] != digest)
+            if missing or changed:
+                found.over = {"earlier": {
+                    "bundlePath": baseline.bundle_path,
+                    "bundleSha256": baseline.bundle_sha256},
+                    "missing": missing, "changed": changed}
     elif usable and (baseline is None or not baseline.bundle_path):
         # No account, or one of no archive (the parts alone): the archive
         # the record names is the one earlier word about every file the
@@ -397,6 +430,11 @@ def survey(packaged: str, *, baseline: Baseline | None = None,
         # not prove.
         unspoken = sorted(shown(member, run_id) for member in today
                           if member not in found.established)
+    if not behind and baseline is not None and baseline.over and not on_a_word:
+        # Kept with the account it was found for. A person's word for the
+        # archive says the run was taken as it stands, and that is said
+        # in its own place.
+        found.over = baseline.over
     found.lost = lost_from(found.established, today)
     if unspoken or (behind and not usable and not first_word):
         found.never = set()
@@ -451,8 +489,13 @@ def decide(found: Survey, *, must_hold=(), must_be_complete: bool = False,
         reads_whole=bundles.reads_whole)
 
     def result(**said) -> Decision:
+        evidence = said.get("evidence")
+        about_this = (found.over and evidence and found.of_path
+                      and os.path.realpath(str(evidence.get("bundlePath")))
+                      == os.path.realpath(str(found.of_path)))
         return Decision(established=found.established, basis=found.basis,
-                        unavailable=found.unavailable, **said)
+                        unavailable=found.unavailable,
+                        over=found.over if about_this else None, **said)
 
     if found.nothing_to_go_by:
         return result(state=readiness.UNCONFIRMED, outcome=readiness.UNCONFIRMED,
