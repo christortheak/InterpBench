@@ -143,11 +143,18 @@ migration that rewrites frozen bytes.
     record is now read after every answer from the scheduler: nothing is
     submitted once it is there, and a job that is linked is stopped, by a
     controller that starts later if the first one stopped. A stop the
-    scheduler does not confirm is asked again. The cancel route answered
-    `502` and told the researcher to run `scancel None`; while the job is on
-    its way it answers `202`, says the cancel is waiting, names the run, and
-    says where to look, and a split run whose part did not stop names that
-    part's scheduler job.
+    scheduler does not confirm is asked again, and a stop that cannot be
+    asked for does not fail the run over a running job. A cancel given once
+    every part has finished, when nothing is running, was answered "nothing
+    to stop" and was not kept, and the pipeline's remaining stages were
+    then submitted; for a pipeline it is now kept, the finished parts are
+    still merged, and nothing more is submitted. A continuation that stops
+    at a judging step under a cancel gets no judges, and one that reaches
+    its time limit under a cancel is not submitted again. The cancel route
+    answered `502` and told the researcher to run `scancel None`; while the
+    job is on its way it answers `202`, says the cancel is waiting, names
+    the run, and says where to look, and a split run whose part did not
+    stop names that part's scheduler job.
   - **A continuation an older controller submitted is adopted.** See
     "Before upgrading a cluster's engine" below. Before anything is
     submitted for a split run that has neither an attempt nor a link, the
@@ -171,7 +178,10 @@ migration that rewrites frozen bytes.
     that an earlier release repaired is checked once, whether or not it has
     its report, and the check is noted on its record
     (`mergeRepaired.evidenceChecked`); a run that has been recorded
-    succeeded since then is not failed by that check. A run with its report
+    succeeded since then is not failed by that check. Where the parts are
+    no longer on the server the run cannot be rebuilt, the note says so
+    (`runNotRebuilt`), and the archive is still compared with the run as it
+    stands. A run with its report
     and no repair on record is not opened, as before. A pipeline's archive
     is compared for the merged run's members only, and a corrected one is
     the whole pipeline's.
@@ -182,8 +192,9 @@ migration that rewrites frozen bytes.
     succeeded stayed unfinished for an hour. Each repair now makes a folder
     of its own. A file that another writer puts in the run while the repair
     is adding its own is still never replaced, and is now compared with the
-    rebuilt bytes; one that differs ends the repair before the report is
-    added. On a filesystem without hard links a file is created with
+    rebuilt bytes, whenever it arrives; one that differs ends the repair
+    before the report is added. On a filesystem without hard links a file
+    is created with
     `O_EXCL` and copied, where a rename could replace one that arrived in
     between.
   - **Before upgrading a cluster's engine, look at the scheduler for split
