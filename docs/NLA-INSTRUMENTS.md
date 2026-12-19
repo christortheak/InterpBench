@@ -199,11 +199,18 @@ runs/nla-instruments/<instrument name>/
   be larger than 4 MiB, or could not be written as UTF-8, is refused at the
   plan.
 - **An instrument already held keeps the record it has.** Importing it again
-  writes nothing. The result's `importHistory` says whether the folder still
-  holds its receipt and each source file the receipt names, with the bytes
-  the receipt names. When it does not, the result says which is missing or
-  changed, and the instrument is still used: it is its own description, and
-  that is checked on every use. Nothing is restored, because a receipt
+  writes nothing. The result's `importHistory` is `verified` when three
+  things hold, which `importHistory.covers` lists: the receipt is the plan
+  it records (the plan's hash, computed again from the receipt's own fields,
+  is the hash the receipt carries), the receipt names this instrument with
+  the model and revision the instrument's own record names, and each source
+  file the receipt says was kept is there with the bytes the receipt names.
+  What the import added to the receipt afterwards (when it ran, and where it
+  put things) is outside that hash.
+  That is a check of a record against itself and the instrument. It is not
+  a seal, and it does not say who wrote the receipt. When any of the three
+  fails, the result says which, and the instrument is still used: it is its
+  own description, and that is checked on every use. Nothing is restored, because a receipt
   written now would not be the record of the import that was made. To keep a
   full record, move the folder aside and import again from the source.
 - **What an import cannot check.** It holds no tensors, so it cannot check
@@ -324,6 +331,21 @@ adapter's tensors at that precision. A file's length on disk is reported as
 bfloat16 model takes about half its file's length. Only what is known can
 refuse a GPU type. Where the checkpoint's size or stored precision is not in
 the local cache, the estimate is partial and nothing is compared.
+
+The run precision is the one the request names. With `dtype: "auto"` it is
+the loader's choice for the request's device: bfloat16 on CUDA, float32 on a
+CPU, and float16 on an Apple GPU (Gemma 3 takes bfloat16 there, or float32
+where the build has none). It is never read from the precision
+the checkpoint is stored in. A request with `auto` and no device has no
+certain figure of its own, because the engine picks the device where the job
+runs. When the job is placed on one of the site's GPU types, the estimate for
+a CUDA GPU (`onCUDA`) is the one compared, and the plan's memory review says
+it was counted at bfloat16.
+
+The adapter files a job holds on the host (`hostBytesAtPeak`) are compared
+with the job's Slurm memory request in `memoryReview.host`. That comparison
+is an advisory and never refuses. When the files may not fit, the repair is
+to raise the site's memory request.
 
 The run directory holds `report.json`, `descriptions.jsonl`, and the usual
 `config.json` stamp (engine build, platform, and library versions). Each row

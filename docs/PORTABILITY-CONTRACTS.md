@@ -1253,6 +1253,15 @@ underlying module produced. The translation itself is unchanged — a
 `BundleError` is still `bundleRefused`, a mistyped study is still 66 — the
 composite only adds *where*.
 
+Every answer, a refusal included, also says what the command had done:
+`result.submission` (`state`: `submitted`, `alreadySubmitted`, `notSubmitted`,
+`refused`, or `unknown`, with `jobId` when there is one) and `result.wrote` (the stages
+that finished and left something behind, in the workspace or on the runner).
+The envelope's `changed` is true when `result.wrote` is not empty or the
+submission is `unknown`. A refusal after a submission is therefore
+`changed: true`; a caller decides whether a repeat is safe from
+`result.submission`.
+
 **Stage states** are a smaller, separate vocabulary from the envelope's
 (`ok`, `skipped`, `refused`, `failed`, `notReached`), deliberately, so nobody
 switches on them as if they were the twelve.

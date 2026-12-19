@@ -1205,11 +1205,122 @@ def test_adapters_count_by_their_elements_at_the_run_precision_not_by_file_lengt
                                          {'checkpointBytes': 8 * 1024**3, 'storedDtype': 'float16'},
                                          _held(1024), _sites(1000))
     assert doubled['weightBytes'] == 16 * 1024**3 and doubled['adapterDeviceBytes'] == 4000
-    # `auto` runs at the stored precision; a qualified name is the same precision.
-    auto = describing.memory_estimate(config_for(record, vector, dtype='auto'), None,
-                                      {'checkpointBytes': 8 * 1024**3, 'storedDtype': 'torch.float32'},
-                                      _held(1024), _sites(1000))
-    assert auto['weightBytes'] == 8 * 1024**3 and auto['adapterDeviceBytes'] == 4000
+    # A qualified name is the same stored precision.
+    named = describing.memory_estimate(config_for(record, vector, dtype='float32'), None,
+                                       {'checkpointBytes': 8 * 1024**3, 'storedDtype': 'torch.float32'},
+                                       _held(1024), _sites(1000))
+    assert named['weightBytes'] == 8 * 1024**3 and named['adapterDeviceBytes'] == 4000
+
+
+# --- the precision `auto` runs at (review 2026-12-18, R5) ------------------------------
+
+_FLOAT32_96 = {'checkpointBytes': 96 * 1024**3, 'storedDtype': 'float32'}
+
+
+@pytest.mark.parametrize('device, precision, weights_gib', [
+    ('cuda', 'bfloat16', 48), ('cuda:1', 'bfloat16', 48), ('cpu', 'float32', 96), ('mps', 'float16', 48)])
+def test_automatic_precision_is_the_devices_choice_and_never_the_checkpoints(ready, device, precision, weights_gib):
+    """`auto` is what the loader picks on the device. Read as the precision
+    the checkpoint is stored in, a float32 checkpoint was counted at twice
+    what it loads at on a GPU."""
+    root, _library, _model, _document, record, vector = ready
+    estimate = describing.memory_estimate(config_for(record, vector, dtype='auto', device=device), None,
+                                          dict(_FLOAT32_96), _held(1024), _sites(1000))
+    assert estimate['runDtype'] == precision
+    assert estimate['weightBytes'] == weights_gib * 1024**3
+    assert estimate['adapterDeviceBytes'] == 1000 * (2 if weights_gib == 48 else 4)
+
+
+def test_automatic_precision_with_no_device_has_no_certain_part(ready):
+    """The engine chooses the device where the job runs, so nothing here can
+    refuse a GPU type. What it would be on a CUDA GPU is carried beside it."""
+    root, _library, _model, _document, record, vector = ready
+    estimate = describing.memory_estimate(config_for(record, vector, dtype='auto'), None,
+                                          dict(_FLOAT32_96), _held(1024), _sites(1000))
+    assert estimate['status'] == 'partial' and estimate['missing'] == ['runDtype']
+    assert 'certainBytes' not in estimate and 'weightBytes' not in estimate
+    assert 'names no device' in estimate['summary'] and 'On a CUDA GPU: At least 48.0 GiB' in estimate['summary']
+    assert estimate['onCUDA']['certainBytes'] == 48 * 1024**3 + 2000
+    assert estimate['onCUDA']['runDtype'] == 'bfloat16'
+    # Host memory is the files', whatever the precision.
+    assert estimate['hostBytesAtPeak'] == 2048
+
+
+def _a100_site(monkeypatch, profile, memory=None):
+    monkeypatch.setenv('STEERLAB_SERVER_ROLE', 'controller')
+    monkeypatch.setenv('STEERLAB_EXECUTOR', 'slurm')
+    monkeypatch.setenv('STEERLAB_SLURM_GRES', 'gpu:A100:1')
+    monkeypatch.setenv('STEERLAB_SLURM_GPU_TYPES', 'A100,L4')
+    monkeypatch.setenv('STEERLAB_SLURM_GPU_VRAM', 'A100:80,L4:24')
+    monkeypatch.setenv('STEERLAB_SLURM_WALLTIME', '24:00:00')
+    if memory is not None:
+        monkeypatch.setenv('STEERLAB_SLURM_MEMORY', memory)
+    return replace(profile, executor='slurm')
+
+
+def test_a_float32_checkpoint_with_automatic_precision_is_not_refused_an_80_gib_gpu(engine, monkeypatch):
+    """The reviewer's case, through the planner: 96 GiB stored in float32
+    loads at 48 GiB on CUDA. `auto` was refused as 96 GiB; an explicit
+    bfloat16 was not, and the loader resolves both to the same thing."""
+    from steerlab_server.api import scientific_execution
+    from steerlab_server.experiment import jlens_probe_batch
+    (root, _library, _model, _document, record, vector), profile = engine
+    profile = _a100_site(monkeypatch, profile)
+    monkeypatch.setattr(jlens_probe_batch, 'cached_geometry', lambda *_: {
+        'hiddenSize': fx.HIDDEN, 'layers': fx.LAYERS, **_FLOAT32_96})
+    explicit = scientific_execution.plan(_request(record, vector, dtype='bfloat16'), profile)
+    on_cuda = scientific_execution.plan(_request(record, vector, dtype='auto', device='cuda'), profile)
+    assert explicit['memoryFit'] == on_cuda['memoryFit'] == 'certainPartFits'
+    assert (on_cuda['operationReview']['memoryEstimate']['certainBytes']
+            == explicit['operationReview']['memoryEstimate']['certainBytes'])
+    # No device named: a job this controller places on a GPU type runs on
+    # CUDA, so that figure is the one compared, and the plan says so.
+    open_device = scientific_execution.plan(_request(record, vector, dtype='auto'), profile)
+    assert open_device['memoryFit'] == 'certainPartFits'
+    assert 'counted at bfloat16' in open_device['memoryReview']['summary']
+    assert open_device['operationReview']['memoryEstimate']['status'] == 'partial'
+    # The control: float32 asked for by name is 96 GiB, and is refused.
+    with pytest.raises(scientific_execution.ScientificRefusal, match='less than the weights'):
+        scientific_execution.plan(_request(record, vector, dtype='float32'), profile)
+    # A refusal of the open request names what an NLA job holds, as a named
+    # precision's does, and never a lens's Jacobians.
+    monkeypatch.setenv('STEERLAB_SLURM_GRES', 'gpu:L4:1')
+    with pytest.raises(scientific_execution.ScientificRefusal, match="the instrument's adapters") as refusal:
+        scientific_execution.plan(_request(record, vector, dtype='auto'), profile)
+    assert "the weights and the instrument's adapters" in refusal.value.repair_action
+    assert 'Jacobians' not in refusal.value.repair_action and 'gpuType A100' in refusal.value.repair_action
+
+
+@pytest.mark.parametrize('memory, fit', [('4G', 'exceeds'), ('10G', 'mayExceed'), ('64G', 'fits')])
+def test_adapter_files_held_on_the_host_are_compared_with_the_memory_request(engine, monkeypatch, memory, fit):
+    """A job reads its adapter files whole: both of them held (6 GiB), and
+    for a moment the bytes of the one being read too (9 GiB). That is host memory, compared
+    with the Slurm memory request as an advisory, with the one lever that
+    applies: nothing here is a capture, so nothing says to shorten a prompt."""
+    from steerlab_server.api import scientific_execution
+    from steerlab_server.experiment import jlens_probe_batch
+    (root, _library, _model, _document, record, vector), profile = engine
+    profile = _a100_site(monkeypatch, profile, memory=memory)
+    monkeypatch.setattr(jlens_probe_batch, 'cached_geometry', lambda *_: {
+        'hiddenSize': fx.HIDDEN, 'layers': fx.LAYERS, 'checkpointBytes': 23 * 1024**3, 'storedDtype': 'bfloat16'})
+    real = instruments.holdings
+
+    def three_gib_files(*args, **kwargs):
+        held = real(*args, **kwargs)
+        return {**held, 'files': [{**row, 'bytes': 3 * 1024**3} for row in held['files']]}
+
+    monkeypatch.setattr(instruments, 'holdings', three_gib_files)
+    plan = scientific_execution.plan(_request(record, vector), profile)
+    host = plan['memoryReview']['host']
+    assert plan['memoryFit'] == 'certainPartFits'          # never a refusal
+    assert host['hostFit'] == fit and host['itemized'] == 'hostBytesAtPeak'
+    assert host['hostBytesAtPeak'] == plan['operationReview']['memoryEstimate']['hostBytesAtPeak'] == 9 * 1024**3
+    assert 'adapter files' in host['summary'] and 'capture' not in host['summary']
+    if fit == 'fits':
+        assert 'advisory' not in host
+    else:
+        assert 'STEERLAB_SLURM_MEMORY' in host['advisory']
+        assert 'maxTokens' not in host['advisory'] and 'fewer layers' not in host['advisory']
 
 
 def test_what_is_not_known_is_reported_and_never_made_certain(ready):

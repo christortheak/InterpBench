@@ -239,12 +239,15 @@ def plan(request, profile, *, execution_capsule=None, round_submission=None, gpu
             result['memoryFit'], result['memoryReview'] = fit['memoryFit'], fit
             if fit['memoryFit'] == 'exceeds':
                 holds = fit['certainFittingGPUTypes']
-                named = estimate.get('certainName') or 'the weights and Jacobians'
+                # The estimate that was compared: for a request that leaves
+                # precision and device open, the one for a CUDA GPU.
+                compared = science_placement.on_gpu(resources, estimate)
+                named = compared.get('certainName') or 'the weights and Jacobians'
                 error = ScientificRefusal(fit['summary'] + ' It would fail on the node after the queue wait; nothing was submitted.')
                 error.repair_action = (('Plan and submit with gpuType ' + (fit['fittingGPUTypes'] or holds)[0]
                                         + ' (declared types that hold ' + named + ': ' + ', '.join(holds) + '), or ')
                                        if holds else 'No declared GPU type holds ' + named + ' on one card: ') \
-                    + (estimate.get('exceedsRepair')
+                    + (compared.get('exceedsRepair')
                        or 'arm fewer layers, use a lower precision, or choose a smaller model, then review a fresh plan.')
                 raise error
         # A walltime is execution shape like the GPU type: reviewed here, bound

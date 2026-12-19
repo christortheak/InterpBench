@@ -25,6 +25,31 @@ def capabilities(profile):
             'gpuVRAMGB': resources.gpu_vram_gb}
 
 
+def on_gpu(resources, estimate):
+    """The estimate that applies to a job placed on one of the site's GPUs.
+
+    An operation whose request leaves both the precision and the device to
+    the engine cannot say what its weights weigh until it knows the device,
+    so its estimate has no certain part, and carries ``onCUDA``: the same
+    estimate for a CUDA GPU. A job this controller places on a GPU type runs
+    on that GPU, so that is the one to compare. With no GPU type, or no such
+    part, the estimate is returned as it is.
+
+    One thing this cannot see: a job's own environment can name another
+    device (``STEERLAB_DEVICE``), which the loader obeys. A site that sends
+    GPU jobs to something other than CUDA would be compared at the wrong
+    precision here, and would find out at the load.
+    """
+    estimate = estimate if isinstance(estimate, dict) else {}
+    assumed = estimate.get('onCUDA')
+    if (resources is None or not gpu_type(resources) or not isinstance(assumed, dict)
+            or type(estimate.get('certainBytes')) is int):
+        return estimate
+    return {**estimate, **assumed,
+            'precisionBasis': 'counted at bfloat16, which the engine chooses on a CUDA GPU when a request leaves '
+                              'the precision open'}
+
+
 def memory_fit(resources, estimate):
     """Compare an operation's reviewed device-memory estimate with one GPU of the selected type.
 
@@ -42,7 +67,7 @@ def memory_fit(resources, estimate):
       certain part could be estimated, and it fits.
     * ``capacityUnknown`` / ``notChecked`` — no declared VRAM, or no estimate.
     """
-    estimate = estimate or {}
+    estimate = on_gpu(resources, estimate)
     certain, total = estimate.get('certainBytes'), estimate.get('totalBytes')
     if type(certain) is not int:
         return {'memoryFit': 'notChecked', 'summary': estimate.get('summary', 'No memory estimate is available.')}
@@ -64,6 +89,9 @@ def memory_fit(resources, estimate):
     certain_text = f'{certain / 1024**3:.1f} GiB for {named}'
     full_text = f'about {full / 1024**3:.1f} GiB in all' if full is not None else 'activations not estimated'
     needed = f'{certain_text} ({full_text})'
+    if estimate.get('precisionBasis'):
+        needed += ', ' + estimate['precisionBasis'] + ','
+        result['precisionBasis'] = estimate['precisionBasis']
     if vram is None:
         where = f'no VRAM is declared for {selected}' if selected else 'no GPU type is selected'
         advice = (' Declared types that hold it: ' + ', '.join(fitting) + '.') if fitting else ''
@@ -105,14 +133,31 @@ def host_memory_fit(resources, estimate):
     process (the model load among it) also uses host memory, so ``exceeds``
     (the itemized part alone is more than the request) and ``mayExceed``
     (more than half of it) inform the plan and never refuse it.
+
+    Two things are itemized, each under its own name and with its own
+    levers: a capture a job holds on the host (``hostCaptureBytes``), and the
+    files a job reads whole into host memory before it places them on the
+    device (``hostBytesAtPeak``, an instrument's adapters). Advice to shorten
+    a prompt or arm fewer layers belongs to the first and is never given for
+    the second.
     """
-    capture = (estimate or {}).get('hostCaptureBytes')
-    if type(capture) is not int:
+    estimate = on_gpu(resources, estimate)
+    capture, files = estimate.get('hostCaptureBytes'), estimate.get('hostBytesAtPeak')
+    if type(capture) is int:
+        key, itemized, what = 'hostCaptureBytes', capture, 'capture'
+        held = f'The capture holds about {capture / 1024**3:.1f} GiB on the host'
+        levers = ('set maxTokens to shorten the longest prompt, arm fewer layers, or raise the site\'s Slurm memory '
+                  'request (STEERLAB_SLURM_MEMORY)')
+    elif type(files) is int:
+        key, itemized, what = 'hostBytesAtPeak', files, 'files'
+        held = (f'The job reads its adapter files whole and holds about {files / 1024**3:.1f} GiB of them on the '
+                'host at its peak')
+        levers = 'raise the site\'s Slurm memory request (STEERLAB_SLURM_MEMORY)'
+    else:
         return None
     requested = slurm_memory_bytes(getattr(resources, 'memory', None))
-    result = {'hostCaptureBytes': capture, 'requestedMemory': getattr(resources, 'memory', None),
+    result = {key: itemized, 'itemized': key, 'requestedMemory': getattr(resources, 'memory', None),
               'requestedBytes': requested}
-    held = f'The capture holds about {capture / 1024**3:.1f} GiB on the host'
     if requested is None:
         return {**result, 'hostFit': 'notChecked',
                 'summary': held + '; the job declares no memory request this review can read, so the site default applies.'}
@@ -121,13 +166,12 @@ def host_memory_fit(resources, estimate):
         return {**result, 'hostFit': 'notChecked',
                 'summary': held + "; the job requests all of the node's memory (--mem=0), so it is not compared."}
     asked = f'the job requests {getattr(resources, "memory")} ({requested / 1024**3:.1f} GiB)'
-    levers = ('set maxTokens to shorten the longest prompt, arm fewer layers, or raise the site\'s Slurm memory '
-              'request (STEERLAB_SLURM_MEMORY)')
-    if capture > requested:
+    alone = 'The capture alone exceeds' if what == 'capture' else 'These files alone exceed'
+    if itemized > requested:
         return {**result, 'hostFit': 'exceeds', 'summary': held + ', more than ' + asked + '.',
-                'advisory': 'The capture alone exceeds the memory request, so the job may be killed for memory. '
+                'advisory': alone + ' the memory request, so the job may be killed for memory. '
                             'To be safe, ' + levers + '.'}
-    if capture > requested / 2:
+    if itemized > requested / 2:
         return {**result, 'hostFit': 'mayExceed', 'summary': held + ', more than half of what ' + asked + '.',
                 'advisory': 'With the rest of the process, the job may exceed its memory request. To be safe, '
                             + levers + '.'}
@@ -139,8 +183,8 @@ def review(resources, operation_review):
     result = {'gpuType': selected, 'declaredVRAMGB': resources.gpu_vram_gb.get(selected),
               'memoryFit': 'notChecked',
               'summary': 'GPU capacity is the site declaration, not a peak-memory estimate or a verified workload fit.'}
-    estimate = (operation_review or {}).get('memoryEstimate')
-    if isinstance(estimate, dict) and type(estimate.get('certainBytes')) is int:
+    estimate = on_gpu(resources, (operation_review or {}).get('memoryEstimate'))
+    if type(estimate.get('certainBytes')) is int:
         fit = memory_fit(resources, estimate)
         result.update(memoryFit=fit['memoryFit'], memorySummary=fit['summary'])
     pilot = (operation_review or {}).get('pilotMeasurement')

@@ -168,6 +168,62 @@ def test_cli_review_is_read_only_and_recovery_is_explicit(foreign, monkeypatch, 
     assert foreign.load_all()["orphan"].status == "failed"
 
 
+def _recoveries(store):
+    with store._connect() as conn:
+        return conn.execute("SELECT COUNT(*) FROM job_recoveries").fetchone()[0]
+
+
+@pytest.mark.parametrize("words, said", [
+    # A second job id: the first was recovered and the second dropped.
+    (["orphan", "secondID", "--review-token", "TOKEN", "--reason", "verified",
+      "--confirm-owner-exited"], "takes one job id, and was given 2 (orphan, secondID)"),
+    # A flag where the reason belongs: its name was recorded as the reason.
+    (["orphan", "--review-token", "TOKEN", "--reason", "--confirm-owner-exited"],
+     "--reason needs a value, and '--confirm-owner-exited' is a flag"),
+    (["orphan", "--reason", "verified", "--confirm-owner-exited", "--review-token"],
+     "--review-token needs a value, and nothing follows it"),
+    (["orphan", "--review-token", "TOKEN", "--reason", "one", "--reason", "two",
+      "--confirm-owner-exited"], "--reason was given twice"),
+    (["orphan", "--review-token", "TOKEN", "--reason", "   ", "--confirm-owner-exited"],
+     "--reason is blank"),
+])
+def test_a_malformed_recovery_writes_nothing(foreign, monkeypatch, capsys, words, said):
+    """`jobs recover` reads its whole command before it opens the job store
+    (external review 2026-12-18, R6). Each of these carries a VALID review
+    token, so nothing but the command's shape stands between it and a
+    recorded recovery."""
+    from steerlab_server import cli
+    monkeypatch.setenv("STEERLAB_JOBS_DB", foreign.path)
+    with foreign._connect() as conn:
+        conn.execute("DELETE FROM job_owners")
+    assert cli.main(["jobs", "recovery", "orphan", "--json"]) == 0
+    token = json.loads(capsys.readouterr().out)["result"]["reviewToken"]
+    command = [token if word == "TOKEN" else word for word in words]
+    # `--json` leads: where it follows a value flag, the envelope's own parser
+    # refuses first, with the same exit code.
+    assert cli.main(["jobs", "recover", "--json", *command]) == 64
+    answer = capsys.readouterr()
+    envelope = json.loads(answer.out)
+    assert envelope["state"] == "blocked" and not envelope["changed"]
+    assert said in envelope["message"] and said in answer.err
+    assert "nothing was recorded" in envelope["message"].lower()
+    assert foreign.load_all()["orphan"].status == "running"
+    assert _recoveries(foreign) == 0
+    # The control: the well-formed command, with the same token, still recovers.
+    assert cli.main(["jobs", "recover", "orphan", "--json", "--review-token", token,
+                     "--confirm-owner-exited", "--reason", "Controller shutdown verified"]) == 0
+    assert json.loads(capsys.readouterr().out)["result"]["recovered"]
+    assert foreign.load_all()["orphan"].status == "failed"
+    assert _recoveries(foreign) == 1
+
+
+def test_a_recovery_review_names_one_job(foreign, monkeypatch, capsys):
+    from steerlab_server import cli
+    monkeypatch.setenv("STEERLAB_JOBS_DB", foreign.path)
+    assert cli.main(["jobs", "recovery", "orphan", "another", "--json"]) == 64
+    assert "takes one job id" in json.loads(capsys.readouterr().out)["message"]
+
+
 def test_job_insert_records_controller_allocation_not_compute_allocation(tmp_path, monkeypatch):
     from steerlab_server.api import executors
     monkeypatch.setenv("SLURM_JOB_ID", "42")

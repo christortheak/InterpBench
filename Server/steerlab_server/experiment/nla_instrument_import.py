@@ -370,6 +370,31 @@ def held(plan, root):
 
 HISTORY_VERIFIED = 'verified'
 HISTORY_INCOMPLETE = 'incomplete'
+#: What ``verified`` was checked against, named in every answer so the word
+#: is never read as more than this.
+HISTORY_COVERS = ('receiptIsThePlanItRecords', 'receiptNamesThisInstrument', 'keptSourcesMatchTheReceipt')
+#: What an import adds to the reviewed plan to make its receipt.
+_RECEIPT_ADDS = ('instrumentID', 'importedAt', 'outputRelative', 'retainedSources')
+
+
+def _receipt(plan, **added):
+    """The receipt of an import: the reviewed plan, marked as carried out,
+    with what the import alone knows."""
+    if set(added) != set(_RECEIPT_ADDS):
+        raise ValueError('a receipt carries exactly ' + ', '.join(_RECEIPT_ADDS))
+    return {**plan, 'changed': True, **added}
+
+
+def _reviewed_plan_digest(receipt):
+    """The hash of the plan a receipt was written from, computed from the
+    receipt's own fields (``inspect`` hashes the plan before it adds the
+    hash, with ``changed`` false). None for anything that cannot be one."""
+    plan = {key: value for key, value in receipt.items() if key not in _RECEIPT_ADDS and key != 'planSHA256'}
+    plan['changed'] = False
+    try:
+        return archives.digest(plan)
+    except (TypeError, ValueError, RecursionError):
+        return None
 
 
 def history(name, root):
@@ -383,15 +408,27 @@ def history(name, root):
     Nothing is rewritten or restored: a receipt written now would not be the
     record of the import that was made. The check is of the folder against
     its own receipt, so importing the same instrument from sources that are
-    laid out differently is not a difference. ``verified`` therefore means
-    the folder agrees with the receipt it holds and the receipt names this
-    instrument; it does not mean the receipt was written by an import.
+    laid out differently is not a difference.
+
+    ``verified`` means three things, listed in ``covers``. The receipt is
+    the plan it records: the plan's hash, computed again from the receipt's
+    own fields, is the hash the receipt carries, so a field of the reviewed
+    plan changed after the import (the model revision, say) is found. What
+    the import added afterwards (when it ran, and where it put things) is
+    outside that hash. Before 2026-12-18 that
+    was not checked, and a receipt with its revision edited read as
+    verified (external review, R8). The receipt names this instrument, and
+    the model and revision the instrument's own record names. And each
+    source file the receipt says was kept is there with the bytes the
+    receipt names. It is a check of a record against itself and the
+    instrument, not a seal: a receipt rewritten together with its hash and
+    its kept sources would pass, and nothing here says who wrote it.
     """
     folder = f'{FOLDER}/{name}'
     problems = []
 
     def incomplete(problem):
-        return {'status': HISTORY_INCOMPLETE, 'problems': problems + [problem]}
+        return {'status': HISTORY_INCOMPLETE, 'problems': problems + [problem], 'covers': list(HISTORY_COVERS)}
 
     try:
         path = archives.ordinary(root, f'{folder}/{RECEIPT_NAME}', missing=True)
@@ -404,6 +441,21 @@ def history(name, root):
         return incomplete(f'the import receipt ({RECEIPT_NAME}) cannot be read')
     if not isinstance(receipt, dict) or receipt.get('instrumentID') != name:
         return incomplete(f'the import receipt ({RECEIPT_NAME}) is not this instrument\'s')
+    stated, computed = receipt.get('planSHA256'), _reviewed_plan_digest(receipt)
+    # Both must be there: a receipt with no hash whose plan cannot be hashed
+    # (a NaN, say) is not one that agrees with itself.
+    if not isinstance(stated, str) or computed is None or stated != computed:
+        problems.append(f'the import receipt ({RECEIPT_NAME}) is not the plan it records: a field in it was '
+                        'changed after the import, or an import did not write it')
+    else:
+        try:
+            record = json.loads(archives.ordinary(root, f'{folder}/{DESCRIPTION_NAME}', missing=True).read_bytes())
+        except (archives.Refusal, ValueError, OSError, RecursionError):
+            record = None
+        for key, called in (('modelID', 'model'), ('modelRevision', 'model revision')):
+            if isinstance(record, dict) and receipt.get(key) != record.get(key):
+                problems.append(f'the import receipt ({RECEIPT_NAME}) names another {called} than the '
+                                'instrument does')
     files = receipt.get('files') if isinstance(receipt, dict) else None
     kept = receipt.get('retainedSources') if isinstance(receipt, dict) else None
     if not isinstance(files, dict) or not isinstance(kept, dict) or not kept or set(kept) != set(files):
@@ -420,8 +472,8 @@ def history(name, root):
         except (archives.Refusal, OSError, TypeError):
             problems.append(f'the kept source {relative} cannot be read')
     if problems:
-        return {'status': HISTORY_INCOMPLETE, 'problems': problems}
-    return {'status': HISTORY_VERIFIED, 'problems': []}
+        return {'status': HISTORY_INCOMPLETE, 'problems': problems, 'covers': list(HISTORY_COVERS)}
+    return {'status': HISTORY_VERIFIED, 'problems': [], 'covers': list(HISTORY_COVERS)}
 
 
 def _history_warning(name, found):
@@ -483,10 +535,11 @@ def publish(plan):
         if _details(instrument, spec, revisions) != details:
             raise ImportRefusal('The captured instrument differs from the review. Review these source files again.')
         (staged / DESCRIPTION_NAME).write_bytes(stored_bytes(instrument))
-        receipt = {**plan, 'changed': True, 'instrumentID': details['instrumentID'],
-                   'importedAt': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
-                   'outputRelative': target.relative_to(root).as_posix(),
-                   'retainedSources': {name: copied.relative_to(staged).as_posix() for name, copied in captured.items()}}
+        receipt = _receipt(
+            plan, instrumentID=details['instrumentID'],
+            importedAt=datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+            outputRelative=target.relative_to(root).as_posix(),
+            retainedSources={name: copied.relative_to(staged).as_posix() for name, copied in captured.items()})
         (staged / RECEIPT_NAME).write_bytes(archives.encoded(receipt))
         try:
             archives.publish_directory(staged, target)

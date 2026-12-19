@@ -515,13 +515,23 @@ def _checkpoint_bytes(model_id, revision):
         return None
 
 
-def _run_bytes(config, geometry):
-    """Bytes per parameter in the run: the requested dtype, else the checkpoint's own."""
+def _run_bytes(config, geometry, device=None):
+    """Bytes per parameter in the run and in the checkpoint, and why the first is unknown.
+
+    The run precision is the request's, or what ``auto`` means on the
+    request's device (``steering.run_precision``, the loader's own policy).
+    ``auto`` with no device has no answer where a plan is made: the first
+    value is None and the third says why. Reading it as the checkpoint's own
+    precision refused a GPU that holds a float32 checkpoint at bfloat16
+    (external review 2026-12-18, R5).
+    """
+    from ..steering import run_precision
     stored = _STORED_DTYPE_BYTES.get(str((geometry or {}).get('storedDtype')), 2)
-    return DTYPES[config.dtype] or stored, stored
+    name, unknown = run_precision.planned(config.dtype, device or config.device, config.modelID)
+    return (run_precision.BYTES.get(name) if name else None), stored, unknown
 
 
-def memory_estimate(config, geometry, d_model, layers, longest, basis='exact'):
+def memory_estimate(config, geometry, d_model, layers, longest, basis='exact', *, device=None):
     """Peak device memory, itemized: weights, Jacobians, activations, readout, headroom.
 
     Two figures with different standing. ``certainBytes`` is what will be
@@ -532,17 +542,37 @@ def memory_estimate(config, geometry, d_model, layers, longest, basis='exact'):
     headroom, which are assumptions. Only the certain part can refuse a plan;
     the total informs it. A missing component leaves the corresponding figure
     out, and the summary says what is known.
+
+    A request with dtype ``auto`` and no device has no certain part: the
+    engine chooses the device where the job runs. Its estimate carries
+    ``onCUDA``, the same estimate for a CUDA GPU, which is what a job placed
+    on a scheduler's GPU runs on (``api.science_placement`` reads it there).
+    ``device`` is that assumption, and is no part of a request.
     """
     jacobians = len(layers) * d_model * d_model * 4
     result = {'jacobianBytes': jacobians, 'armedLayers': len(layers), 'hiddenSize': d_model,
               'tokenBasis': basis}
     geometry = geometry or {}
-    run_bytes, stored_bytes = _run_bytes(config, geometry)
+    run_bytes, stored_bytes, unknown = _run_bytes(config, geometry, device)
     if not geometry.get('checkpointBytes'):
         return {**result, 'status': 'partial', 'missing': ['checkpointBytes'],
                 'summary': f'Partial estimate: the armed Jacobians alone need {jacobians / 1024**3:.2f} GiB in '
                            'float32. The checkpoint size is not in the local cache here, so memory is not '
                            'compared with a GPU.'}
+    if run_bytes is None:
+        from ..steering import run_precision
+        partial = {**result, 'status': 'partial', 'missing': ['runDtype'],
+                   'summary': f'Partial estimate: the armed Jacobians alone need {jacobians / 1024**3:.2f} GiB in '
+                              f"float32, and the checkpoint is {geometry['checkpointBytes'] / 1024**3:.1f} GiB "
+                              'on disk. ' + run_precision.unresolved_sentence(unknown)}
+        if unknown != run_precision.NO_DEVICE:
+            return {**partial, 'summary': partial['summary'] + ' The weights are not compared with a GPU.'}
+        on_cuda = memory_estimate(config, geometry, d_model, layers, longest, basis, device='cuda')
+        if type(on_cuda.get('hostCaptureBytes')) is int:
+            # Host memory, in float32 whatever the run precision: known here.
+            partial['hostCaptureBytes'] = on_cuda['hostCaptureBytes']
+        return {**partial, 'onCUDA': {**on_cuda, 'runDtype': 'bfloat16', 'runDtypeBasis': 'a CUDA GPU'},
+                'summary': partial['summary'] + ' On a CUDA GPU: ' + on_cuda['summary']}
     weights = int(geometry['checkpointBytes'] * run_bytes / stored_bytes)
     result.update(weightBytes=weights, runDtypeBytes=run_bytes, certainBytes=weights + jacobians)
     needed = ('vocabSize', 'hiddenSize', 'layers', 'keyValueHeads', 'headDim', 'attentionHeads', 'intermediateSize')
@@ -619,7 +649,14 @@ def walltime_estimate(config, prompts, layers, d_model, geometry, lens_bytes):
     vocab, hidden = geometry.get('vocabSize'), geometry.get('hiddenSize')
     if not vocab or not hidden or any(p['tokenCount'] is None for p in prompts):
         return None
-    run_bytes, stored_bytes = _run_bytes(config, geometry)
+    run_bytes, stored_bytes, unknown = _run_bytes(config, geometry)
+    # A time, never a refusal. Where the precision is the device's to choose
+    # and no device is named, it is counted as on a CUDA GPU, as the memory
+    # review counts a job placed on one; where even that cannot be said, as
+    # the checkpoint's own.
+    if run_bytes is None:
+        from ..steering import run_precision
+        run_bytes = (run_precision.BYTES['bfloat16'] if unknown == run_precision.NO_DEVICE else stored_bytes)
     head = vocab * hidden * run_bytes
     jacobian = d_model * d_model * 4
     projections = sum(p['projections'] for p in prompts)

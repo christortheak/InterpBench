@@ -389,7 +389,7 @@ def _zero_norm(reference, instrument):
                    'another layer does to this one is propagated mode, which is not built yet.')
 
 
-def memory_estimate(config, instrument, geometry, held, layouts=None):
+def memory_estimate(config, instrument, geometry, held, layouts=None, *, device=None):
     """Device memory that is resident whatever is described.
 
     Only what is known enters the certain part, because the certain part can
@@ -401,6 +401,14 @@ def memory_estimate(config, instrument, geometry, held, layouts=None):
     adapter). A file's length on disk is not resident memory: it holds the
     stored precision and a header. It is reported under its own name and
     never added to the certain part.
+
+    The run precision is the request's, or what ``auto`` means on the
+    request's device (``steering.run_precision``, the loader's own policy).
+    A request with ``auto`` and no device has no certain part: the engine
+    chooses the device where the job runs. Its estimate carries ``onCUDA``,
+    the same estimate for a CUDA GPU, which is what a job placed on a
+    scheduler's GPU runs on (``api.science_placement`` reads it there).
+    ``device`` is that assumption, and is no part of a request.
     """
     on_disk = sum(row['bytes'] for row in held['files'])
     largest = max((row['bytes'] for row in held['files']), default=0)
@@ -417,7 +425,19 @@ def memory_estimate(config, instrument, geometry, held, layouts=None):
                 'summary': f'Partial estimate: the instrument\'s adapter files are {disk_text}. The base model\'s '
                            'checkpoint size is not in the local cache here, so memory is not compared with a GPU.'}
     stored = _DTYPE_BYTES.get(_dtype_name(geometry.get('storedDtype')))
-    run = _DTYPE_BYTES.get(config.dtype, stored)
+    from ..steering import run_precision
+    run_name, unknown = run_precision.planned(config.dtype, device or config.device, config.modelID)
+    if stored is not None and run_name is None:
+        partial = {**result, 'status': 'partial', 'missing': ['runDtype'],
+                   'summary': f"Partial estimate: the base model's checkpoint is "
+                              f"{geometry['checkpointBytes'] / 1024**3:.1f} GiB on disk and the instrument's "
+                              f'adapter files are {disk_text}. ' + run_precision.unresolved_sentence(unknown)}
+        if unknown != run_precision.NO_DEVICE:
+            return {**partial, 'summary': partial['summary'] + ' Their size in memory is not compared with a GPU.'}
+        on_cuda = memory_estimate(config, instrument, geometry, held, layouts, device='cuda')
+        return {**partial, 'onCUDA': {**on_cuda, 'runDtype': 'bfloat16', 'runDtypeBasis': 'a CUDA GPU'},
+                'summary': partial['summary'] + ' On a CUDA GPU: ' + on_cuda['summary']}
+    run = _DTYPE_BYTES.get(run_name)
     if stored is None or run is None:
         return {**result, 'status': 'partial', 'missing': ['storedDtype'],
                 'summary': f"Partial estimate: the base model's checkpoint is "
@@ -431,7 +451,7 @@ def memory_estimate(config, instrument, geometry, held, layouts=None):
             f'In host memory, the job holds the adapter files ({disk_text}) while the model loads, and for a '
             f'moment about {(on_disk + largest) / 1024**3:.2f} GiB.')
     if layouts is None:
-        return {**result, 'status': 'certainOnly', 'weightBytes': weights, 'certainBytes': weights,
+        return {**result, 'status': 'certainOnly', 'runDtype': run_name, 'weightBytes': weights, 'certainBytes': weights,
                 'certainName': 'the weights', 'adapterDeviceBytes': None,
                 'summary': f'At least {weights / 1024**3:.1f} GiB of device memory for the weights. The '
                            f'instrument\'s adapter files are {disk_text}; their size in memory depends on the '
@@ -439,7 +459,7 @@ def memory_estimate(config, instrument, geometry, held, layouts=None):
                 'limitation': limitation}
     elements = sum(_elements(site.shapeA) + _elements(site.shapeB) for sites in layouts for site in sites)
     adapters = elements * run
-    return {**result, 'status': 'certainOnly', 'weightBytes': weights, 'adapterDeviceBytes': adapters,
+    return {**result, 'status': 'certainOnly', 'runDtype': run_name, 'weightBytes': weights, 'adapterDeviceBytes': adapters,
             'certainBytes': weights + adapters, 'certainName': 'the weights and the instrument\'s adapters',
             'summary': f'At least {(weights + adapters) / 1024**3:.1f} GiB of device memory: '
                        f'{weights / 1024**3:.1f} GiB of weights and {adapters / 1024**3:.2f} GiB of adapters at the '

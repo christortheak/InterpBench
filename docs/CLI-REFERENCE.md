@@ -501,6 +501,23 @@ is authoritative.
 produced. A failure names `result.failedStage`. In human mode each transition
 prints one `run[<stage>]: …` line on **stderr**.
 
+**What became of the job is said in every answer.** `result.submission.state`
+is one of five. `submitted`: this command created the job in
+`result.submission.jobId`. `alreadySubmitted`: the runner answered with the
+job an earlier, identical command created, and created none. `notSubmitted`:
+no request to create a job was sent, so a repeat creates the first.
+`refused`: the request was sent and the runner answered it with a refusal or
+an error that names no job (the answer is the envelope's `error`). `unknown`:
+the request was sent and its answer was lost, or the command was interrupted
+while it was unanswered, so look before repeating. `result.wrote` names the
+stages that finished and left something behind: `package` (a bundle in the
+workspace), `upload` (a copy on the runner), `submit` (a job this command
+created), `evidence`, `import`, and `provenance`. `changed` is true when
+`result.wrote` is not empty or the submission is `unknown`, on a refusal as
+on a result. Decide whether a repeat is safe from `result.submission`, never
+from `changed` alone. An interrupt during any other stage before the wait
+ends the command with no document, as before.
+
 | flag | meaning |
 |---|---|
 | `--runner <url>` | required. Where to execute |
