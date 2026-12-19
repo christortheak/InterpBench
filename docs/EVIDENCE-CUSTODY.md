@@ -314,37 +314,36 @@ run's evidence:
   compressed stream over an archive that was cut, which reads as neither
   whole nor cut short and which no settlement would move.
 
-Two cases are left, and the log names them. In both, a file that is not a
-whole archive is under a given-up name, the settlement can neither keep it
-nor move it, and no marker hides it: a reader that goes by the name is given
-that file as the run's evidence, and the earlier verified archive as
-superseded, until a later archive of the run is published. Both take a
-publisher that was wrongly taken for stopped while it was running, and that
-was then killed before it could move the file itself:
+A given-up name hides what is under it. Three kinds of file can be left
+under one that a settlement can neither keep nor move, each by a publisher
+that was wrongly taken for stopped while it was running, and that was then
+killed before it could move the file itself:
 
 - an empty file that nobody recorded creating, where the publisher was
-  killed between creating the file and recording that it had; and
+  killed between creating the file and recording that it had;
 - a closed compressed stream over an archive that was cut, where a job that
-  packages its own run failed and was killed before it had moved the file.
-  It reads the whole file first, to be sure that it is not a whole archive,
-  so this window lasts as long as that read.
+  packages its own run failed and was killed before it had moved the file;
+  and
+- a file a settlement was taking when it was itself killed, between
+  recording that and moving the file. The publisher's line is used then, and
+  no settlement moves that file afterwards. The same holds for a move that
+  fails where that failure cannot be recorded, a record that lands and then
+  cannot be read back, and two settlements that met where one could not take
+  its record back.
 
-The settlement says so at each decision where the file or the `.withdrawn`
-file has changed, and asks for the file to be looked at. Where a job's
-record names the run's archive, a listing follows the record and is not
-affected, and the engine never adopts such a file, because it verifies an
-archive before a record names it. Closing these two cases needs a given-up
-name to hide what is under it, in every reader of a run's listing, which
-this version does not do.
-
-A settlement that is itself killed between recording that it is taking a
-file and moving it leaves the file where it was, with the publisher's line
-used. So does a move that fails where that failure cannot be recorded, a
-record that lands and then cannot be read back, and two settlements that met
-where one could not take its record back. That file is no longer moved by
-any settlement. Under a marker it stays hidden, and the log says what
-happened and asks for it to be looked at. Under a given-up name it is a
-third case of the kind above.
+By its name, such a file would be the run's newest archive. So the file
+that says a name was given up (`<archive>.withdrawn`) hides whatever is
+under that name from every reader, as a marker does, for as long as it is
+there: the run listing, the housekeeping status, the rule that says which
+archive is a run's evidence, and the list of what that archive supersedes.
+The earlier verified archive stays the run's evidence. The settlement says
+what it found at each decision where the file or the `.withdrawn` file has
+changed, and asks for the file to be looked at. A whole archive that comes
+under a given-up name is hidden in the same way until a settlement has read
+it as whole; the `.withdrawn` file is removed then, and the name is the
+archive's own. While a file is under the name, nothing else removes the
+`.withdrawn` file, whatever later archive the run has. Under a marker, a
+file that no settlement moves stays hidden in the same way.
 
 A marker that cannot be read (an empty file, a line that was cut short, a
 field with a value no publisher writes, or anything else a publisher does
@@ -366,10 +365,10 @@ A name is given up, and not released, so that a reader that settles the same
 marker late does not find another publication's marker or file under it. A
 settlement also reads a marker again before it moves anything: a marker that
 turns out to be another publication's is left alone. Once the run has a
-complete archive of a later generation, the `.withdrawn` file is removed,
-the next time the run's evidence is decided or an archive of it is
-published. A settlement keeps it for as long as a file that it could not
-settle is under the name. A first archive whose writer was stopped part-way
+complete archive of a later generation, and nothing is under the given-up
+name, the `.withdrawn` file is removed, the next time the run's evidence is
+decided or an archive of it is published. While a file is under the name it
+stays, because it is what hides that file. A first archive whose writer was stopped part-way
 is therefore followed by `repaired-1`, although nothing was repaired:
 `repaired-<n>` says only that the archive is the n-th name after the first.
 

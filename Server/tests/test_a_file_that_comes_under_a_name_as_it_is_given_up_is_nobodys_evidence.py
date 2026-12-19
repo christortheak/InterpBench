@@ -520,7 +520,7 @@ def test_a_whole_archive_under_a_given_up_name_is_kept_and_the_name_is_its_own(
 def test_what_cannot_be_settled_under_a_given_up_name_is_said_and_tried_again(
         tmp_path, monkeypatch, left):
     """What the rule does not let a settlement move is not moved under a
-    given-up name either. No marker hides it there, so the log says to
+    given-up name either. It stays hidden there, and the log says to
     look at it: once, for as long as it does not change, and the file
     that says the name was given up stays for the next decision to go
     by, whatever later archive the run has."""
@@ -537,9 +537,11 @@ def test_what_cannot_be_settled_under_a_given_up_name_is_said_and_tried_again(
     for _decision in range(3):
         _settle(run, logged.append)
     assert len(logged) == 1 and "look at it" in logged[0], logged
-    # THE CASE THAT IS LEFT, stated here as it is: until a later archive
-    # is published, a reader that goes by the name is given this file.
-    assert _not_whole_by_name(run) == [os.path.basename(second)]
+    # The file that says the name was given up hides what is under the
+    # name, as a marker would: a reader that goes by the name is not
+    # given this file (test_a_given_up_name_hides_what_is_under_it).
+    assert _not_whole_by_name(run) == []
+    _the_first_is_the_evidence(root, run, first)
     shutil.copyfile(made["bundlePath"], _second(run, 2))      # a later archive
     for _decision in range(2):
         _settle(run, logged.append)

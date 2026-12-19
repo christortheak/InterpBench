@@ -388,6 +388,10 @@ migration that rewrites frozen bytes.
       was damaged, so the state stays `ready`, nothing is refused, the job's
       log says it once, and the earlier archive stays on disk, listed as
       superseded. An answer to packaging on demand carries the same key.
+      The note follows the run's evidence: where a later archive is
+      published in that one's place, the note goes with it, less any file
+      that is back as it was verified, and it ends when nothing is left or
+      when you accept the archive with `--as-it-stands`.
       For a run merged from parts, the parts speak only for the files they
       prove byte for byte, and the record's archive speaks for the rest. A
       file a person accepted with `--as-it-stands`, in place of the parts'
@@ -471,13 +475,22 @@ migration that rewrites frozen bytes.
       stays the run's evidence. What a stopped writer left is settled by
       the next decision about that run, by one rule. An archive with the
       digest its marker records, or one that reads whole from start to end,
-      is kept, and its marker goes. A file is taken from under an archive's
+      is kept, and its marker goes. Whole means that every member reads
+      and the compressed stream reads to its end with its own check
+      passing: a file whose last bytes are damaged is neither whole nor
+      cut short, and stays marked. A file is taken from under an archive's
       name only where it was just read as cut short (it is empty, or its
       compressed stream ends before its end) and the marker says the writer
       itself created it. It is moved to a scratch name beside it
       (`<archive>.<random>.writing`), not deleted, and never moved back;
       its name is then given up (`<archive>.withdrawn`) and the next
-      archive takes the next number. Everything else stays as it is,
+      archive takes the next number. A given-up name hides whatever is
+      under it, as a marker does: a writer that was wrongly taken for
+      stopped, and was then killed, can leave a file there that can be
+      neither kept nor moved, and by its name that file would be the
+      run's newest archive. A whole archive that comes under such a name
+      is kept, and is offered once a settlement has read it as whole.
+      Everything else stays as it is,
       marked and offered nowhere, and is tried again at the next decision:
       a file that could not be read, one that is neither whole nor cut
       short, and a cut-short one the marker does not say its writer

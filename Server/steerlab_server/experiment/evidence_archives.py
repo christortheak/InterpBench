@@ -190,11 +190,22 @@ def in_the_making(names: Iterable[str]) -> set[str]:
 
 
 def settled(names: Iterable[str]) -> list[str]:
-    """``names`` without the markers and the archives they mark: what a
-    listing shows, and what the rule chooses among."""
+    """``names`` without the markers, the archives they mark, and what is
+    under a name that was given up: what a listing shows, and what the
+    rule chooses among.
+
+    A name is given up only when nothing is under it, and no publisher
+    takes it again. A file can still come under one: a publisher that
+    was taken for gone while it was still there, and was then stopped,
+    leaves what it wrote. A settlement keeps such a file where it reads
+    as a whole archive, and the file that says the name was given up
+    goes then (:func:`_came_under`). Until that has been read, and for
+    good where the file can be neither kept nor moved, the file is
+    hidden as a marked one is: by its name it would be the run's newest
+    archive, with nothing verified of it."""
     names = list(names)
-    making = in_the_making(names)
-    return [name for name in names if name not in making and not _beside(name)]
+    hidden = in_the_making(names) | withdrawn(names)
+    return [name for name in names if name not in hidden and not _beside(name)]
 
 
 def _complete(names: Iterable[str], *, taken: bool = False
@@ -203,9 +214,10 @@ def _complete(names: Iterable[str], *, taken: bool = False
     with the ones in the making, whose names no other archive may have."""
     names = list(names)
     making = in_the_making(names)
+    given_up = withdrawn(names)
     found = []
-    for name in {*names, *making, *withdrawn(names)} if taken else names:
-        if name in making and not taken:
+    for name in {*names, *making, *given_up} if taken else names:
+        if (name in making or name in given_up) and not taken:
             continue
         said = evidence_archive_name(name)
         if said is not None and not said["partial"]:
@@ -965,9 +977,9 @@ def _set_aside(path: str, token: str | None,
 
 _UNTOUCHED = ("Nothing was touched: it is still nobody's evidence, and it "
               "is tried again")
-_LOOK = ("Nothing was touched. No marker hides it: by its name it is an "
-         "archive of the run, so look at it. It is tried again at the next "
-         "decision")
+_LOOK = ("Nothing was touched. It stays hidden for as long as the file that "
+         "says the name was given up is beside it, and is nobody's evidence: "
+         "look at it. It is tried again at the next decision")
 
 
 def _came_under(path: str, digest_of, reads_whole,
@@ -1367,8 +1379,12 @@ def sweep(directory: str, *, now: float | None = None, keep=()) -> None:
                 said = evidence_archive_name(name[:-len(WITHDRAWN)])
                 # No publisher takes a name below the run's highest
                 # complete archive, so nothing is kept off it by this.
+                # While a file is under the name, this file is what
+                # hides it (:func:`settled`), and it stays: a settlement
+                # removes it once it has read that file as whole.
                 if said is not None and not said["partial"] and (
-                        complete.get(said["runId"], -1) > said["generation"]):
+                        complete.get(said["runId"], -1) > said["generation"]
+                        ) and name[:-len(WITHDRAWN)] not in names:
                     os.remove(os.path.join(directory, name))
             elif _is_scratch(name):
                 path = os.path.join(directory, name)
