@@ -20,8 +20,10 @@ A candidate that fails is discarded, the archive that was there stays, and
 the record says the evidence is not ready and why.
 """
 import errno
+import io
 import json
 import os
+import tarfile
 import threading
 
 import pytest
@@ -843,3 +845,252 @@ def test_a_persons_word_stays_on_the_record_through_a_later_check(
     assert said["state"] == "ready"
     assert said["acceptedAsItStands"] == first["acceptedAsItStands"]
     assert said["correction"] == first["correction"]
+
+
+# --- what a third review, of those fixes, found (2026-12-18) ----------------------------
+
+def _listed(client, run):
+    [one] = [one for one in client.get("/api/runs").json()["runs"]
+             if one["id"] == run]
+    return one
+
+
+def _everything_offered(jobs, root):
+    return sorted(os.path.basename(one["path"]) for one in
+                  housekeeping.scan_evidence_bundles(
+                      jobs=jobs, roots=offered._roots(root)))
+
+
+@pytest.mark.parametrize("where", [
+    "{run}/zz.repaired-9.evidence-bundle.tar.gz",
+    "{run}/zz.evidence-bundle.tar.gz",
+    "{run}.evidence-bundle.tar.gz",
+    "copies/{run}.evidence-bundle.tar.gz",
+    "copies/another.repaired-2.evidence-bundle.tar.gz",
+])
+def test_a_named_output_takes_no_evidence_name_where_a_listing_looks(
+        tmp_path, monkeypatch, where):
+    """The listings find evidence by name, anywhere under the runs
+    directory, and the highest generation in a run directory whatever run
+    its name gives. An output path of the caller's own that is such a name
+    there would be offered as evidence without having passed the rule.
+    Only a path named for the run itself, inside the run, used to be
+    refused."""
+    jobs, root, merged, whole, stale, corrected = offered._corrected(
+        tmp_path, monkeypatch)
+    run = os.path.basename(merged)
+    client = _client(monkeypatch, root, jobs)
+    before = (_everything_offered(jobs, root), _listed(client, run)["evidenceBundle"])
+    assert before[1] == os.path.basename(corrected["bundlePath"])
+    answer = client.post("/api/bundles/evidence", json={
+        "runDirectory": run, "outputPath": where.format(run=run)})
+    assert answer.status_code == 400, answer.json()
+    assert "evidence" in answer.json()["detail"]
+    assert not os.path.lexists(os.path.join(os.path.dirname(merged),
+                                            where.format(run=run)))
+    assert (_everything_offered(jobs, root),
+            _listed(client, run)["evidenceBundle"]) == before
+
+
+def test_a_named_output_is_refused_under_every_directory_the_listings_read(
+        tmp_path, monkeypatch):
+    """The directories the listings read are the caller's to name (the
+    server's runs directory); the one the run is in is always among them."""
+    from steerlab_server.experiment import evidence_publication
+    root, shards, merged, whole = repaired._merged_study(tmp_path, monkeypatch)
+    elsewhere = tmp_path / "also-listed"
+    target = str(elsewhere / "deep" / "a-copy.evidence-bundle.tar.gz")
+    with pytest.raises(bundles.BundleError, match="where the listings look"):
+        evidence_publication.publish_at(merged, target,
+                                        listed_under=[str(elsewhere)])
+    assert not os.path.lexists(target)
+    made = evidence_publication.publish_at(merged, target)
+    assert made["bundlePath"] == target
+    _pairs_hold(made)
+
+
+def test_a_named_output_under_another_name_is_made_and_is_nobodys_evidence(
+        tmp_path, monkeypatch):
+    jobs, root, merged, whole, stale, corrected = offered._corrected(
+        tmp_path, monkeypatch)
+    run = os.path.basename(merged)
+    client = _client(monkeypatch, root, jobs)
+    before = _everything_offered(jobs, root)
+    answer = client.post("/api/bundles/evidence", json={
+        "runDirectory": run, "outputPath": "copies/a-copy.tar.gz"})
+    assert answer.status_code == 200, answer.json()
+    assert os.path.isfile(os.path.join(os.path.dirname(merged), "copies",
+                                       "a-copy.tar.gz"))
+    assert _everything_offered(jobs, root) == before
+    assert _listed(client, run)["evidenceBundle"] == os.path.basename(
+        corrected["bundlePath"])
+
+
+def test_a_named_output_is_no_way_round_a_run_that_is_unconfirmed(
+        tmp_path, monkeypatch, capsys):
+    """A run whose record says unconfirmed is packaged on a person's word
+    only. Naming an output path used to skip that: the path was packaged
+    before any record was read."""
+    root, shards, parent_id, merged, whole, evidence = archives._succeeded(
+        tmp_path, monkeypatch,
+        repair_on_record={"added": ["report.json"], "repairedAt": 5.0})
+    repaired._alter(merged, WEIGHTS)
+    jobs = _controller(tmp_path)
+    jobs._reconcile_shard_parents()
+    assert jobs.get(parent_id).result["evidenceReadiness"]["state"] == "unconfirmed"
+    client = _client(monkeypatch, root, jobs)
+    run = os.path.basename(merged)
+    answer = client.post("/api/bundles/evidence", json={
+        "runDirectory": run, "outputPath": "copies/a-copy.tar.gz"})
+    assert answer.status_code == 409, answer.json()
+    assert answer.json()["evidenceReadiness"]["state"] == "unconfirmed"
+    out_path = str(tmp_path / "mine.tar.gz")
+    code, out = _command(tmp_path, monkeypatch, capsys, merged, "--out", out_path)
+    assert code == 65 and not os.path.lexists(out_path)
+    assert _everything_offered(jobs, root) == []
+
+    # On a person's word it is made, and it is still nobody's evidence:
+    # the record is as it was.
+    code, out = _command(tmp_path, monkeypatch, capsys, merged, "--out",
+                         out_path, "--as-it-stands")
+    assert code == 0, out
+    assert os.path.isfile(out_path)
+    assert jobs._reconcile_shard_parents() == 0
+    assert jobs.get(parent_id).result["evidenceReadiness"]["state"] == "unconfirmed"
+
+
+def _saying(tmp_path, archive, **changes):
+    """``archive`` rewritten in place with its own document changed."""
+    out = str(tmp_path / "document-changed.tar.gz")
+    with tarfile.open(archive, "r:gz") as source, tarfile.open(out, "w:gz") as target:
+        for member in source.getmembers():
+            payload = source.extractfile(member).read()
+            if member.name == "steerlab-evidence.json":
+                document = json.loads(payload)
+                document.update(changes)
+                payload = json.dumps(document, indent=2, sort_keys=True).encode()
+                member.size = len(payload)
+            target.addfile(member, io.BytesIO(payload))
+    os.replace(out, archive)
+    return bundles.sha256_file(archive)
+
+
+@pytest.mark.parametrize("shape", ["a plain split run", "a pipeline"])
+def test_an_archive_that_calls_itself_incomplete_is_not_kept_as_ready(
+        tmp_path, monkeypatch, shape):
+    """The record names an archive whose own document says its evidence is
+    incomplete, and every file it carries matches the run. The rule and a
+    pipeline's check reject it; a plain split run's check compared the
+    files alone, kept it, and wrote ready."""
+    if shape == "a pipeline":
+        parent, merged, packaged, whole = archives._run_only_pipeline(
+            tmp_path, monkeypatch)
+        parent_id, evidence = parent.id, dict(parent.result["evidenceBundle"])
+    else:
+        root, shards, parent_id, merged, whole, evidence = archives._succeeded(
+            tmp_path, monkeypatch)
+        packaged = merged
+    digest = _saying(tmp_path, evidence["bundlePath"], evidenceComplete=False,
+                     missingEvidence=["the judgments of a later stage"])
+    jobs = _controller(tmp_path)
+    parent = jobs.get(parent_id)
+    result = dict(parent.result)
+    result["evidenceBundle"] = {**result["evidenceBundle"], "bundleSha256": digest}
+    result.pop("evidenceReadiness", None)
+    parent.result = result
+    jobs.store.update(parent)
+
+    jobs.store.request_evidence_check(packaged)
+    jobs._reconcile_shard_parents()
+    after = jobs.get(parent_id).result
+    assert after["evidenceReadiness"]["state"] == "ready"
+    named = after["evidenceBundle"]
+    assert named["bundlePath"] != evidence["bundlePath"]
+    meta, _carried = bundles.read_evidence_archive(named["bundlePath"])
+    assert meta.get("evidenceComplete") is not False and not meta.get("missingEvidence")
+    assert [one["bundlePath"] for one in after["supersededEvidenceBundles"]] == [
+        evidence["bundlePath"]]
+
+
+def test_a_record_follows_a_later_archive_of_the_run_that_holds_it_too(
+        tmp_path, monkeypatch):
+    """The archive on the record holds the run, and so does a later one
+    beside it (a job that packaged itself again). The listings go by name
+    and offer the later one, so the record names it: one answer."""
+    root, shards, parent_id, merged, whole, evidence = archives._succeeded(
+        tmp_path, monkeypatch)
+    later = bundles.package_evidence(merged)
+    assert later["bundlePath"] != evidence["bundlePath"]
+    jobs = _controller(tmp_path)
+    jobs.store.request_evidence_check(merged)
+    jobs._reconcile_shard_parents()
+    after = jobs.get(parent_id).result
+    assert after["evidenceReadiness"]["state"] == "ready"
+    assert after["evidenceBundle"]["bundlePath"] == later["bundlePath"]
+    assert [one["bundlePath"] for one in after["supersededEvidenceBundles"]] == [
+        evidence["bundlePath"]]
+    assert archives._archives(merged) == sorted(
+        os.path.basename(one["bundlePath"]) for one in (evidence, later))
+    _pairs_hold(evidence, later)
+
+
+# --- what an independent review of the third review's fixes found (2026-12-18) ----------
+
+def test_a_named_output_is_refused_however_the_runs_directory_is_spelled(
+        tmp_path, monkeypatch):
+    """On a filesystem that ignores case (the Mac's default), the runs
+    directory under another spelling is the same directory. The refusal
+    compared spellings, so such a path was written, listed, and offered."""
+    from steerlab_server.experiment import evidence_publication
+    jobs, root, merged, whole, stale, corrected = offered._corrected(
+        tmp_path, monkeypatch)
+    runs, run = os.path.dirname(merged), os.path.basename(merged)
+    spelled = os.path.join(os.path.dirname(runs), os.path.basename(runs).upper())
+    if not os.path.isdir(spelled) or not os.path.samefile(spelled, runs):
+        pytest.skip("this filesystem tells the two spellings apart")
+    client = _client(monkeypatch, root, jobs)
+    before = _everything_offered(jobs, root)
+    target = os.path.join(spelled, run, "zz.repaired-9.evidence-bundle.tar.gz")
+    with pytest.raises(bundles.BundleError, match="where the listings look"):
+        evidence_publication.publish_at(merged, target, listed_under=[runs])
+    answer = client.post("/api/bundles/evidence", json={
+        "runDirectory": run, "outputPath": target})
+    assert answer.status_code == 400, answer.json()
+    assert _everything_offered(jobs, root) == before
+    assert _listed(client, run)["evidenceBundle"] == os.path.basename(
+        corrected["bundlePath"])
+
+
+def test_a_run_reached_through_a_link_takes_no_named_output_by_its_real_path(
+        tmp_path, monkeypatch):
+    from steerlab_server.experiment import evidence_publication
+    root, shards, merged, whole = repaired._merged_study(tmp_path, monkeypatch)
+    apart = tmp_path / "kept-elsewhere"
+    apart.mkdir()
+    moved = str(apart / "the-run-itself")
+    os.rename(merged, moved)
+    os.symlink(moved, merged)
+    target = os.path.join(moved, "zz.repaired-3.evidence-bundle.tar.gz")
+    with pytest.raises(bundles.BundleError):
+        evidence_publication.publish_at(merged, target,
+                                        listed_under=[os.path.dirname(merged)])
+    assert not os.path.lexists(target)
+
+
+def test_a_named_output_is_never_put_inside_the_run_it_is_of(tmp_path, monkeypatch):
+    """Whatever its ending: a file added to the run changes the run. The
+    run's verified archive would no longer hold it, and the next request
+    would publish another, with the copy inside."""
+    jobs, root, merged, whole, stale, corrected = offered._corrected(
+        tmp_path, monkeypatch)
+    run = os.path.basename(merged)
+    client = _client(monkeypatch, root, jobs)
+    held = _tree(merged)
+    answer = client.post("/api/bundles/evidence", json={
+        "runDirectory": run, "outputPath": f"{run}/a-copy.tar.gz"})
+    assert answer.status_code == 400, answer.json()
+    assert "inside the run" in answer.json()["detail"]
+    assert _tree(merged) == held
+    again = client.post("/api/bundles/evidence", json={"runDirectory": run})
+    assert again.status_code == 200 and again.json()["reused"] is True
+    assert again.json()["bundlePath"] == corrected["bundlePath"]

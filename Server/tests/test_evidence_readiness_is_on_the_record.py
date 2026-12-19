@@ -533,3 +533,181 @@ def test_the_readers_agree_on_what_a_record_says():
                     for place in evidence_readiness.places(case["result"]))
         offers = named and evidence_readiness.not_ready(case["result"]) is None
         assert offers == case["offersItsArchive"], case["case"]
+
+
+# --- what a third review, of those fixes, found (2026-12-18) ----------------------------
+
+def _a_job_with_a_record_file(tmp_path, monkeypatch, *, lifted=False):
+    """An ordinary cluster job that succeeded: its record was folded from
+    the file its own script wrote, which names the archive the job made.
+    ``lifted``: the file names the archive one level down as well."""
+    root, shards, merged, whole = repaired._merged_study(tmp_path, monkeypatch)
+    first = bundles.package_evidence(merged)
+    records = tmp_path / "records"
+    records.mkdir()
+    jobs = _controller(tmp_path)
+    job = jobs.record_external(
+        "study-submit-bundle", status="running", executor="slurm",
+        executor_job_id="55",
+        requested_resources={"recordsDirectory": str(records)},
+        result={"recordsDirectory": str(records)})
+    result = {"runDirectory": merged, "evidenceBundle": first}
+    if lifted:
+        result["runResult"] = {"runDirectory": merged,
+                               "evidenceBundle": dict(first)}
+    path = records / f"{job.id}.json"
+    path.write_text(json.dumps({
+        "id": job.id, "status": "succeeded", "executor": "slurm",
+        "executorJobID": "55", "finishedAt": 5.0, "result": result}))
+    assert jobs.reconcile(str(records)) == 1
+    assert jobs.get(job.id).status == "succeeded"
+    with open(os.path.join(merged, "added-later.json"), "w") as handle:
+        handle.write("{}")
+    return root, str(records), str(path), job.id, merged, first
+
+
+def _offered(jobs, root):
+    return [os.path.basename(one["path"]) for one in
+            housekeeping.scan_evidence_bundles(jobs=jobs, roots=offered._roots(root))]
+
+
+@pytest.mark.parametrize("lifted", [False, True])
+def test_a_corrected_reference_is_still_the_records_after_its_file_is_folded_again(
+        tmp_path, monkeypatch, lifted):
+    """The record names a corrected archive and lists the first as
+    superseded. A new controller folds the job's record file again (any
+    job ending in the same records directory does that), and the result
+    the script wrote, which names the first archive, used to replace the
+    decision whole."""
+    root, records, _path, job_id, merged, first = _a_job_with_a_record_file(
+        tmp_path, monkeypatch, lifted=lifted)
+    jobs = _controller(tmp_path)
+    jobs.store.request_evidence_check(merged)
+    jobs._reconcile_shard_parents()
+    before = jobs.get(job_id).result
+    assert before["evidenceReadiness"]["state"] == "ready"
+    corrected = before["evidenceBundle"]
+    assert corrected["bundlePath"] != first["bundlePath"]
+
+    jobs = _controller(tmp_path)
+    assert jobs.reconcile(records) == 1
+    after = jobs.get(job_id).result
+    assert after["evidenceBundle"] == corrected
+    assert after["evidenceReadiness"] == before["evidenceReadiness"]
+    assert [one["bundlePath"] for one in after["supersededEvidenceBundles"]] == [
+        first["bundlePath"]]
+    if lifted:
+        assert after["runResult"]["evidenceBundle"] == corrected
+    assert _offered(jobs, root) == [os.path.basename(corrected["bundlePath"])]
+
+
+@pytest.mark.parametrize("lifted", [False, True])
+def test_a_withheld_archive_is_not_named_again_when_the_record_file_is_folded(
+        tmp_path, monkeypatch, lifted):
+    """The record says retrying and names no archive. A forced fold of
+    its record file used to put the rejected archive back as
+    ``evidenceBundle`` and drop the readiness, so nothing tried again."""
+    root, records, _path, job_id, merged, first = _a_job_with_a_record_file(
+        tmp_path, monkeypatch, lifted=lifted)
+    jobs = _controller(tmp_path)
+    with monkeypatch.context() as patched:
+        patched.setattr(bundles, "package_evidence", _no_room)
+        jobs.store.request_evidence_check(merged)
+        jobs._reconcile_shard_parents()
+    before = jobs.get(job_id).result
+    assert before["evidenceReadiness"]["state"] == "retrying"
+    assert _offered(jobs, root) == []
+
+    assert jobs.reconcile(records, force=True) == 1
+    after = jobs.get(job_id).result
+    assert "evidenceBundle" not in after
+    assert "evidenceBundle" not in (after.get("runResult") or {})
+    assert after["evidenceReadiness"] == before["evidenceReadiness"]
+    assert _offered(jobs, root) == []
+
+    # And the retry still happens, now that there is room.
+    jobs = _controller(tmp_path)
+    jobs.reconcile(records)
+    jobs._reconcile_shard_parents()
+    result = jobs.get(job_id).result
+    assert result["evidenceReadiness"]["state"] == "ready"
+    assert result["evidenceBundle"]["bundlePath"] != first["bundlePath"]
+
+
+def test_an_archive_the_job_made_since_is_the_records_and_supersedes_the_rest(
+        tmp_path, monkeypatch):
+    """The other way round: the job's file is written again and names an
+    archive the decision never saw (the job ran on and packaged itself
+    again). That is news, not an old reference: the record names it,
+    nothing has examined it yet, and what the record named before stays
+    listed as superseded."""
+    root, records, path, job_id, merged, first = _a_job_with_a_record_file(
+        tmp_path, monkeypatch)
+    jobs = _controller(tmp_path)
+    jobs.store.request_evidence_check(merged)
+    jobs._reconcile_shard_parents()
+    corrected = jobs.get(job_id).result["evidenceBundle"]
+
+    with open(os.path.join(merged, "added-later-still.json"), "w") as handle:
+        handle.write("{}")
+    newest = bundles.package_evidence(merged)
+    assert newest["bundlePath"] not in (first["bundlePath"], corrected["bundlePath"])
+    with open(path, encoding="utf-8") as handle:
+        written = json.load(handle)
+    written["result"]["evidenceBundle"] = newest
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(written, handle)
+    assert jobs.reconcile(records) == 1
+    after = jobs.get(job_id).result
+    assert after["evidenceBundle"]["bundlePath"] == newest["bundlePath"]
+    assert "evidenceReadiness" not in after
+    assert sorted(one["bundlePath"] for one in after["supersededEvidenceBundles"]) == sorted(
+        [first["bundlePath"], corrected["bundlePath"]])
+    assert _offered(jobs, root) == [os.path.basename(newest["bundlePath"])]
+
+
+def test_what_was_said_of_one_archive_is_not_said_of_another():
+    """A correction, and a person's word for a run as it stands, are said
+    of one archive. A later check that finds that archive still holds
+    keeps them; a record that goes on to name another archive does not
+    carry them to it."""
+    from steerlab_server.experiment import evidence_readiness
+    first = {"bundlePath": "/runs/r/r.repaired-1.evidence-bundle.tar.gz",
+             "bundleSha256": "a" * 64}
+    other = {"bundlePath": "/runs/r/r.repaired-2.evidence-bundle.tar.gz",
+             "bundleSha256": "b" * 64}
+    word = {"correction": {"supersedes": ["/runs/r/r.evidence-bundle.tar.gz"],
+                           "message": "corrected"},
+            "acceptedAsItStands": {"at": 5.0}}
+    place = {}
+    evidence_readiness.set_ready(place, "/runs/r", dict(first), **word)
+
+    again = evidence_readiness.set_ready(place, "/runs/r", dict(first))
+    assert {key: again[key] for key in word} == word
+
+    rewritten = evidence_readiness.set_ready(
+        dict(place), "/runs/r", {**first, "bundleSha256": "c" * 64})
+    assert not set(word) & set(rewritten)
+
+    moved = evidence_readiness.set_ready(place, "/runs/r", dict(other))
+    assert not set(word) & set(moved)
+    assert moved["bundlePath"] == other["bundlePath"]
+
+
+def test_a_fold_never_lists_the_archive_it_names_as_superseded():
+    """The file names the decision's own path with another digest (an
+    archive written over in place, which the packager no longer does).
+    The record names it, and does not also list that path as superseded."""
+    from steerlab_server.experiment import evidence_readiness
+    path = "/runs/r/r.repaired-1.evidence-bundle.tar.gz"
+    older = {"bundlePath": "/runs/r/r.evidence-bundle.tar.gz", "bundleSha256": "a" * 64}
+    before = {"runDirectory": "/runs/r",
+              "supersededEvidenceBundles": [dict(older)]}
+    evidence_readiness.set_ready(before, "/runs/r", {
+        "bundlePath": path, "bundleSha256": "b" * 64})
+    after = {"runDirectory": "/runs/r",
+             "evidenceBundle": {"bundlePath": path, "bundleSha256": "c" * 64}}
+    evidence_readiness.carry_through_fold(before, after)
+    assert after["evidenceBundle"]["bundleSha256"] == "c" * 64
+    assert "evidenceReadiness" not in after
+    assert after["supersededEvidenceBundles"] == [older]

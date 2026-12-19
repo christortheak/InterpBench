@@ -398,7 +398,8 @@ class EvidenceOnDemandRefused(Exception):
 
 def package_evidence_on_demand(run_directory: str, records, *,
                                output_path: str | None = None,
-                               as_it_stands: bool = False) -> tuple[dict, bool]:
+                               as_it_stands: bool = False,
+                               listed_under=()) -> tuple[dict, bool]:
     """A run's archive for whoever asks (``POST /api/bundles/evidence``,
     ``steerlab-server bundle evidence``), by the one publication rule
     (``experiment.evidence_publication``): the verified archive that is
@@ -414,15 +415,14 @@ def package_evidence_on_demand(run_directory: str, records, *,
     not what its parts rebuild) is packaged only ``as_it_stands``, on a
     person's word. ``output_path``: an archive at a path of the caller's
     own, which is nobody's evidence by name; never over a file that is
-    there.
+    there, never under a name and in a place a listing would find it
+    (``listed_under``: the server's runs directory), and no way round the
+    word an unconfirmed run needs.
 
     Raises :class:`EvidenceOnDemandRefused` when no archive is given. A
     record is not changed by a refusal: what an archive made earlier holds
     is not disproved by what the run's files are now."""
     from ..experiment import evidence_publication, evidence_readiness
-    if output_path:
-        return {**evidence_publication.publish_at(run_directory, output_path),
-                "reused": False}, False
     real = os.path.realpath(run_directory)
     naming = [job for job in records if job.status == "succeeded"
               and os.path.realpath(JobManager._evidence_place(job.result or {})[1]
@@ -496,6 +496,12 @@ def package_evidence_on_demand(run_directory: str, records, *,
                         "is still its evidence."),
                     "command": (f"steerlab-server bundle evidence {real} "
                                 "--as-it-stands")}))
+    if output_path:
+        # After the records were read: a path of the caller's own is not
+        # a way to have an unconfirmed run packaged without the word.
+        return {**evidence_publication.publish_at(
+            run_directory, output_path, listed_under=listed_under),
+            "reused": False}, False
     try:
         evidence, reused = evidence_publication.publish(
             real, must_hold=must_hold, must_be_complete=bool(naming))
@@ -3515,6 +3521,30 @@ class JobManager:
                 return state
         return "handed" if slot.get("lastSubmitAt") else "waiting"
 
+    def _judge_fanout_cannot_finish(self, parent: "Job") -> str | None:
+        """Why this fan-out can no longer complete whatever is handed over
+        now, or None: a judge that is a job ended without success, its
+        record is gone, or a judge was refused or withdrawn. A judge
+        submitted for such a fan-out would run under a run that is marked
+        failed in the same pass, and is not looked at again."""
+        for slot in self._judge_slots(parent):
+            state, model = self._judge_slot_state(slot), slot.get("model")
+            if state == "refused":
+                return ("the scheduler refused the judge worker for model "
+                        f"'{model}'")
+            if state == "withdrawn":
+                return f"the judge worker for model '{model}' was not submitted"
+            if state != "recorded":
+                continue
+            record = self.get(str(slot.get("jobId")))
+            if record is None:
+                return (f"the record of judge worker {slot.get('jobId')} "
+                        f"for model '{model}' is gone")
+            if self._shard_effective(record)[0] in ("failed", "cancelled"):
+                return (f"judge worker {record.id} for model '{model}' "
+                        "ended without success")
+        return None
+
     def _judge_slots(self, parent: "Job") -> list[dict]:
         fanout = (parent.requested_resources or {}).get("judgeFanout")
         workers = fanout.get("workers") if isinstance(fanout, dict) else None
@@ -3760,11 +3790,48 @@ class JobManager:
                            f"worker for model '{model}' is not submitted")
                 changed = True
                 continue
+            moot = self._judge_fanout_cannot_finish(parent)
+            if moot:
+                # Read after whatever the scheduler answered, as the cancel
+                # is (a third review of this change, 2026-12-18: a judge
+                # whose lost reply turned out to be "never taken", or whose
+                # hold cleared, was submitted after another had failed).
+                self._judge_slot_set(parent, key, withdrawn=True,
+                                     withdrawnBecause=moot)
+                parent.log(f"the judge worker for model '{model}' is not "
+                           "submitted: this fan-out can no longer complete "
+                           f"({moot})")
+                changed = True
+                continue
             held = slot.get("held") if isinstance(slot.get("held"), dict) else {}
             if time.time() < float(held.get("notBefore") or 0):
                 continue
             changed = self._hand_over_judge_worker(parent, fanout, slot) or changed
         return changed
+
+    def _judge_hold(self, slot: dict, kind: str, message: str) -> dict:
+        """What a held judge's slot says of the wait. ``since`` and
+        ``attempts`` are of this ``kind`` of hold alone: a judge that
+        waited a day for the job limit, which it may, has not thereby had
+        a day of some other trouble (an independent review of this
+        change, 2026-12-18: its first failure of another kind refused
+        it)."""
+        held = slot.get("held") if isinstance(slot.get("held"), dict) else {}
+        same = held.get("kind") == kind
+        now = time.time()
+        return {"kind": kind,
+                "since": (held.get("since") if same else None) or now,
+                "attempts": (int(held.get("attempts") or 0) if same else 0) + 1,
+                "lastAttemptAt": now,
+                "notBefore": now + self.JUDGE_HOLD_SECONDS,
+                "lastRefusal": message[:300]}
+
+    def _judge_held_for(self, slot: dict, kind: str) -> float:
+        """Seconds this slot has been held for ``kind``; 0 when it is not."""
+        held = slot.get("held") if isinstance(slot.get("held"), dict) else {}
+        if held.get("kind") != kind or not held.get("since"):
+            return 0.0
+        return time.time() - float(held["since"])
 
     def _hand_over_judge_worker(self, parent: "Job", fanout: dict,
                                 slot: dict) -> bool:
@@ -3773,7 +3840,37 @@ class JobManager:
         first. Returns whether the slot was settled."""
         from .executors import submit_refusal_kind
         key, model = slot["slot"], slot.get("model")
-        bundle = self._judge_worker_bundle(parent, fanout, slot)
+        try:
+            bundle = self._judge_worker_bundle(parent, fanout, slot)
+        except Exception as exc:  # noqa: BLE001 - held, or refused
+            # Nothing was handed over. What stops a script being written
+            # (no room, a directory that does not answer) can pass: the
+            # judge is held with a pause, and refused when a day of it has
+            # passed. Anything else is a fault in the judge's own settings,
+            # which waiting does not mend: it is refused at once. Either
+            # used to be tried on every pass, for ever, with a line in the
+            # log each time.
+            message = f"{type(exc).__name__}: {exc}"
+            passes = isinstance(exc, OSError)
+            if not passes or (self._judge_held_for(slot, "preparing")
+                              >= self.JUDGE_POLICY_HOLD_SECONDS):
+                self._judge_slot_set(parent, key, refused=(
+                    "its submission could not be prepared: " + message)[:500])
+                parent.log("the judge worker for model "
+                           f"'{model}' could not be prepared"
+                           + (" for a day" if passes else "")
+                           + f" ({message[:300]}): it is not submitted")
+                return True
+            self._judge_slot_set(
+                parent, key,
+                held=self._judge_hold(slot, "preparing", message))
+            self._continuation_note(
+                parent, "held",
+                f"held: the submission of the judge worker for model "
+                f"'{model}' could not be prepared ({message[:200]}). Nothing "
+                "was submitted for it; SteerLab tries again after a pause. "
+                "Cancel this run to stop waiting", about=str(key))
+            return False
         slot = self._judge_slot_set(parent, key, lastSubmitAt=time.time(),
                                     scriptPath=bundle.script_path)
         if self._cancel_asked(parent):
@@ -3790,26 +3887,20 @@ class JobManager:
             message = str(exc).strip() or type(exc).__name__
             kind = submit_refusal_kind(message)
             answered = getattr(exc, "answered", True) and kind != "retryLater"
-            held = slot.get("held") if isinstance(slot.get("held"), dict) else {}
             # The general accounting sentence may be the job limit: held,
             # as a shard part is, and refused only when a day of it has
             # passed.
             waits = kind in ("jobLimit", "maintenanceWindow") or (
-                kind == "policy" and time.time() - float(
-                    held.get("since") or time.time()) < self.JUDGE_POLICY_HOLD_SECONDS)
+                kind == "policy" and self._judge_held_for(slot, "policy")
+                < self.JUDGE_POLICY_HOLD_SECONDS)
             if answered and waits:
                 # Refused outright, so nothing landed, for a reason that
                 # frees by itself (jobs leave the queue; the window
                 # passes): the judge is held, as a shard part is, and
                 # handed over again after a pause.
-                now = time.time()
                 self._judge_slot_set(
                     parent, key, lastSubmitAt=None,
-                    held={"since": held.get("since") or now,
-                          "attempts": int(held.get("attempts") or 0) + 1,
-                          "lastAttemptAt": now,
-                          "notBefore": now + self.JUDGE_HOLD_SECONDS,
-                          "lastRefusal": message[:300]})
+                    held=self._judge_hold(slot, str(kind), message))
                 self._continuation_note(
                     parent, "held",
                     f"held: the judge worker for model '{model}' was not "
@@ -3844,7 +3935,7 @@ class JobManager:
                 about=str(key))
             return False
         self._record_judge_worker(parent, fanout, slot, str(slurm_id))
-        self._judge_slot_set(parent, key, recorded=True)
+        self._judge_slot_set(parent, key, recorded=True, held=None)
         return True
 
     def _reconcile_judge_fanout(self, parent: "Job") -> bool:
@@ -3876,10 +3967,31 @@ class JobManager:
         if any(record is None for record in records):
             missing = [str(w.get("jobId")) for w, record
                        in zip(workers, records) if record is None]
+            waited_for = [slot for slot, state in zip(slots, states)
+                          if state == "handed"]
+            if waited_for:
+                # The run is not ended over this while a judge may be in
+                # the scheduler unnamed: it is looked for first, as below.
+                self._continuation_note(
+                    parent, "unnamed",
+                    f"the record(s) of judge worker job(s) {missing} are "
+                    "gone, so this run cannot complete. It is not ended "
+                    "yet: the judge worker(s) for "
+                    + ", ".join(f"'{slot.get('model')}'" for slot in waited_for)
+                    + " were handed to the scheduler and it has not said "
+                    "whether it took them. SteerLab asks for each by name "
+                    "first", about="lost")
+                return changed
             if parent.status != "failed":
+                running = [record.id for record in records
+                           if record is not None and self._chain_is_live(record)]
                 parent.status = "failed"
                 parent.error = ("judge fan-out lost track of worker job "
-                                f"record(s) {missing} — cannot derive state")
+                                f"record(s) {missing} — cannot derive state"
+                                + (". Judge worker job(s) "
+                                   + ", ".join(running)
+                                   + " are still running: cancel this run "
+                                   "to stop them" if running else ""))
                 parent.finished_at = time.time()
                 parent.log(parent.error)
                 self.store.update(parent)
@@ -3889,8 +4001,12 @@ class JobManager:
         live = [record for record in records if self._chain_is_live(record)]
         refused = [slot for slot, state in zip(slots, states)
                    if state == "refused"]
+        # Withdrawn for a cancel, or because the fan-out could no longer
+        # complete: only the first is a stop somebody asked for.
+        moot = [slot for slot, state in zip(slots, states)
+                if state == "withdrawn" and slot.get("withdrawnBecause")]
         never = [slot for slot, state in zip(slots, states)
-                 if state == "withdrawn"]
+                 if state == "withdrawn" and not slot.get("withdrawnBecause")]
         # A judge handed to the scheduler and not yet known to have landed
         # may be running: it counts as live, and the run is not ended over
         # it. An ended run is never looked at again, so that judge would
@@ -3903,6 +4019,9 @@ class JobManager:
             # A judge the scheduler may hold is not finished.
             + ["submitted" for state in states if state in ("handed", "waiting")]
             + ["failed" for _ in refused]
+            # Withdrawn because the fan-out could no longer complete: one
+            # judge short, whatever the others come to read.
+            + ["failed" for _ in moot]
             # A judge that was never submitted ends the fan-out once no
             # judge that was is still running: until then the run is not
             # stopped, and does not read as stopped.
@@ -3940,6 +4059,12 @@ class JobManager:
                         "the judge worker(s) for "
                         + ", ".join(f"'{slot.get('model')}'" for slot in never)
                         + " were not submitted (a cancel was on record)")
+                if moot:
+                    said.append(
+                        "the judge worker(s) for "
+                        + ", ".join(f"'{slot.get('model')}'" for slot in moot)
+                        + " were not submitted (the fan-out could no longer "
+                        "complete by then)")
                 if derived == "cancelled" and self._cancel_asked(parent):
                     # The stop a person asked for, carried out: not an error.
                     parent.log("cancelled: " + "; ".join(said)
@@ -4608,19 +4733,15 @@ class JobManager:
         # one check rejected is not kept by the next (a second review of
         # this change, 2026-12-18: the retry compared the merged run alone
         # and named the rejected archive ready).
-        whole = bool(compare_with) and (bool(must_hold) or os.path.realpath(
-            packaged) != os.path.realpath(compare_with))
+        # A plain split run's archive is held to the same account (a third
+        # review, 2026-12-18: its check compared the files alone, and kept
+        # an archive whose own document says its evidence is incomplete).
         if named and compare_with:
             try:
-                if whole:
-                    differences, _meta = evidence_publication.account_of(
-                        named, packaged, must_hold=must_hold,
-                        must_be_complete=True,
-                        expected_sha256=reference.get("bundleSha256"))
-                else:
-                    differences = bundles_mod.evidence_archive_differences(
-                        named, compare_with,
-                        expected_sha256=reference.get("bundleSha256"))
+                differences, _meta = evidence_publication.account_of(
+                    named, packaged, must_hold=must_hold,
+                    must_be_complete=True,
+                    expected_sha256=reference.get("bundleSha256"))
                 if not differences and os.path.dirname(os.path.realpath(
                         named)) == os.path.realpath(packaged):
                     # Held, and still not the run's evidence where a later
@@ -4650,10 +4771,8 @@ class JobManager:
                     job.log(f"the archive this run's record names ({named}) "
                             "holds the run; it is kept")
                     return "kept"
-        within = (self._within(packaged, compare_with)
-                  if compare_with and not whole else "")
         reasons = [sentence for _file, sentence in differences]
-        files = [within + file for file, _sentence in differences if file]
+        files = [file for file, _sentence in differences if file]
         shown = "; ".join(reasons[:5]) + (
             f"; and {len(reasons) - 5} more" if len(reasons) > 5 else "")
         stale = (f"The archive the record named ({named}) does not hold the "
@@ -5947,7 +6066,13 @@ class JobManager:
             slurm_id = self._submit_under_name(
                 bundle, str(attempt.get("submissionName") or ""))
         except Exception as exc:  # noqa: BLE001 - classified below
-            if getattr(exc, "answered", True):
+            from .executors import submit_refusal_kind
+            # sbatch that could not reach the scheduler has said nothing
+            # about the job, as for a judge worker (a third review of this
+            # change, 2026-12-18: a run whose judges had merged was failed
+            # as "merge refused" on it).
+            if (getattr(exc, "answered", True) and submit_refusal_kind(
+                    str(exc)) != "retryLater"):
                 # A refusal is an answer: nothing landed, and the attempt is
                 # over. The caller fails the run with the scheduler's words,
                 # as it did.
@@ -8223,7 +8348,15 @@ class JobManager:
             job.status = data.get("status", job.status)
             job.executor = data.get("executor", job.executor)
             job.executor_job_id = data.get("executorJobID", job.executor_job_id)
+            decided = job.result
             job.result = data.get("result", job.result)
+            if job.result is not decided:
+                # What the controller decided about the run's evidence is
+                # not in the file the job wrote (a third review of this
+                # change, 2026-12-18: a fold put back an archive that was
+                # superseded, or withheld, and dropped the readiness).
+                from ..experiment import evidence_readiness
+                evidence_readiness.carry_through_fold(decided, job.result)
             # The scheduler's word for how a run ended belongs to the state
             # it was recorded with. A record that folds in a DIFFERENT status
             # (a resumed run's continuation finishing under the chain's

@@ -1777,6 +1777,7 @@ def _bundle(args: list[str]) -> int:
         # record says is not what its parts rebuild.
         from .api.jobs import (DurableJobStore, EvidenceOnDemandRefused,
                                package_evidence_on_demand)
+        from .experiment import paths
         as_it_stands = "--as-it-stands" in args
         # This process is not the controller, which is the one writer of
         # its jobs' records: they are read here, and the controller is
@@ -1795,7 +1796,8 @@ def _bundle(args: list[str]) -> int:
         try:
             answer, bring_into_line = package_evidence_on_demand(
                 args[1], records,
-                output_path=_flag(args, "--out"), as_it_stands=as_it_stands)
+                output_path=_flag(args, "--out"), as_it_stands=as_it_stands,
+                listed_under=[paths.runs_directory()])
         except EvidenceOnDemandRefused as exc:
             print(json.dumps({"published": False, "message": str(exc),
                               "evidenceReadiness": exc.readiness},

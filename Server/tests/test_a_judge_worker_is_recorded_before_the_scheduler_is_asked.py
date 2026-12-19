@@ -593,7 +593,11 @@ def test_a_cancel_given_while_the_second_judge_is_being_prepared_stops_both(
     jobs._reconcile_shard_parents()
 
     assert answers == [False]
+    # The second judge was prepared and never handed over: the cancel is
+    # read again once "being handed over" is on record.
+    assert len(scheduler.accepted) == 1, scheduler.accepted
     jobs = _passes(tmp_path, scheduler)
+    assert len(scheduler.accepted) == 1, scheduler.accepted
     parent = jobs.get(parent_id)
     assert parent.status == "cancelled", (parent.status, parent.error)
     # Whatever the scheduler was given is stopped; nothing runs on.
@@ -813,3 +817,362 @@ def test_the_general_policy_sentence_holds_a_judge_for_a_day_at_most(
     parent = jobs.get(parent_id)
     assert parent.status == "failed"
     assert "accounting/QOS policy" in parent.error
+
+
+# --- what a third review, of those fixes, found (2026-12-18) ----------------------------
+
+def _states(jobs, parent_id):
+    return [jobs._judge_slot_state(slot) for slot in
+            jobs.get(parent_id).requested_resources["judgeFanout"]["workers"]]
+
+
+def _second_reply(scheduler, how):
+    """The scheduler's reply to the second submission is lost: ``"taken"``
+    (the job is there) or ``"lost"`` (it never was)."""
+    real, calls = scheduler.submit, []
+
+    def submit(bundle, **kwargs):
+        calls.append(1)
+        if len(calls) == 2:
+            scheduler.silent = how
+        return real(bundle, **kwargs)
+    scheduler.submit = submit
+
+
+@pytest.mark.parametrize("second", ["its reply was lost", "held for the job limit"])
+def test_a_fan_out_that_cannot_finish_hands_over_no_further_judge(
+        tmp_path, monkeypatch, fake_slurm, second):
+    """Judge 1 has failed, so the fan-out cannot complete. Judge 2 was not
+    yet a job (its reply lost and the job never taken, or held). When the
+    scheduler could say "no such job", or the hold cleared, judge 2 used
+    to be submitted fresh, and the run was marked failed in the same pass
+    with that judge running under it."""
+    scheduler = _Scheduler()
+    jobs, parent_id, _root, _request = _judging(tmp_path, monkeypatch, scheduler)
+    refusing = [second == "held for the job limit"]
+    if refusing[0]:
+        monkeypatch.setattr(type(jobs), "JUDGE_HOLD_SECONDS", 0.0)
+        real, calls = scheduler.submit, []
+
+        def submit(bundle, **kwargs):
+            calls.append(1)
+            if len(calls) >= 2 and refusing[0]:
+                raise _job_limit()
+            return real(bundle, **kwargs)
+        scheduler.submit = submit
+    else:
+        _second_reply(scheduler, "lost")
+        scheduler.cannot_say = True
+    jobs._reconcile_shard_parents()
+    assert len(scheduler.accepted) == 1
+    [worker] = _workers(jobs)
+    worker.status, worker.error = "failed", "the judge model did not load"
+    jobs.store.update(worker)
+
+    scheduler.cannot_say = False
+    refusing[0] = False
+    jobs = _passes(tmp_path, scheduler)
+
+    assert len(scheduler.accepted) == 1, scheduler.accepted
+    parent = jobs.get(parent_id)
+    assert parent.status == "failed", (parent.status, parent.error)
+    assert _states(jobs, parent_id) == ["recorded", "withdrawn"]
+    assert worker.id in parent.error and "still running" not in parent.error
+    assert "was not submitted" in parent.error or "were not submitted" in parent.error
+    assert "a cancel was on record" not in parent.error
+
+
+def test_a_lost_worker_record_does_not_end_a_run_with_a_judge_unnamed(
+        tmp_path, monkeypatch, fake_slurm):
+    """A named judge's record is gone while another was taken with its
+    reply lost. The run used to be failed there ("lost track"), and the
+    unnamed judge was never looked for."""
+    scheduler = _Scheduler()
+    jobs, parent_id, _root, _request = _judging(tmp_path, monkeypatch, scheduler)
+    _second_reply(scheduler, "taken")
+    scheduler.cannot_say = True
+    jobs._reconcile_shard_parents()
+    [worker] = _workers(jobs)
+    jobs._jobs.pop(worker.id)
+    jobs._reconcile_shard_parents()
+    assert jobs.get(parent_id).status not in ("failed", "cancelled", "succeeded")
+    assert _states(jobs, parent_id) == ["recorded", "handed"]
+
+    scheduler.cannot_say = False
+    jobs._reconcile_shard_parents()
+    jobs._reconcile_shard_parents()
+    parent = jobs.get(parent_id)
+    assert _states(jobs, parent_id) == ["recorded", "recorded"]
+    assert parent.status == "failed" and "lost track" in parent.error
+    # The judge that was found is named, so a cancel of the run reaches it.
+    [found] = _workers(jobs)
+    assert found.executor_job_id == "9002"
+    assert found.id in parent.error and "cancel this run" in parent.error
+
+
+@pytest.mark.parametrize("second", ["held", "unanswered"])
+def test_a_judge_still_to_be_named_keeps_a_fan_out_from_merging(
+        tmp_path, monkeypatch, fake_slurm, second):
+    """Every judge that is a job has succeeded, and one is not a job yet.
+    The fan-out is neither merged (one judge short) nor ended."""
+    scheduler = _Scheduler()
+    jobs, parent_id, root, request = _judging(tmp_path, monkeypatch, scheduler)
+    if second == "held":
+        real, calls = scheduler.submit, []
+
+        def submit(bundle, **kwargs):
+            calls.append(1)
+            if len(calls) >= 2:
+                raise _job_limit()
+            return real(bundle, **kwargs)
+        scheduler.submit = submit
+    else:
+        _second_reply(scheduler, "taken")
+        scheduler.cannot_say = True
+    jobs._reconcile_shard_parents()
+    [worker] = _workers(jobs)
+    _judge(jobs, root, request, worker)
+    jobs._reconcile_shard_parents()
+    parent = jobs.get(parent_id)
+    assert parent.status not in ("failed", "cancelled", "succeeded"), (
+        parent.status, parent.error)
+    assert parent.requested_resources["judgeFanout"]["merged"] is False
+    assert _states(jobs, parent_id) == [
+        "recorded", "waiting" if second == "held" else "handed"]
+
+
+def test_no_such_job_is_not_final_for_a_judge_just_handed_over(
+        tmp_path, monkeypatch, fake_slurm, settled):
+    """The reply is lost and the scheduler has no job of that name yet.
+    Inside the time a job handed over may still appear, nothing is
+    submitted again, by this controller or the next."""
+    scheduler = _Scheduler()
+    jobs, parent_id, _root, _request = _judging(tmp_path, monkeypatch, scheduler)
+    settled(True)
+    scheduler.silent = "lost"
+    jobs._reconcile_shard_parents()
+    taken = len(scheduler.accepted)
+    for _ in range(3):
+        jobs = once._controller(tmp_path, scheduler)
+        jobs._reconcile_shard_parents()
+    assert len(scheduler.accepted) == taken, scheduler.accepted
+    assert _states(jobs, parent_id)[0] == "handed"
+    assert jobs.get(parent_id).status not in ("failed", "cancelled", "succeeded")
+
+    settled(False)
+    jobs = _passes(tmp_path, scheduler)
+    _one_allocation_each(jobs, scheduler, parent_id)
+
+
+def test_a_withdrawn_judge_does_not_end_a_run_whose_other_judge_still_runs(
+        tmp_path, monkeypatch, fake_slurm):
+    """A cancel withdraws judge 2 while judge 1 runs, and the scheduler
+    does not confirm judge 1's stop. The run does not read cancelled until
+    it does."""
+    scheduler = _Scheduler()
+    jobs, parent_id, _root, _request = _judging(tmp_path, monkeypatch, scheduler)
+    scheduler.while_submitting = lambda: jobs.store.mark_cancel_requested(parent_id)
+    scheduler.unconfirmed = 5
+    for _ in range(3):
+        jobs._reconcile_shard_parents()
+        assert _states(jobs, parent_id) == ["recorded", "withdrawn"]
+        assert jobs.get(parent_id).status != "cancelled"
+    [worker] = _workers(jobs)
+    assert worker.status != "cancelled"
+    scheduler.unconfirmed = 0
+    _stopped_for_good(tmp_path, scheduler, parent_id, taken=1)
+
+
+def test_an_unreachable_scheduler_does_not_fail_a_run_whose_judges_merged(
+        tmp_path, monkeypatch, fake_slurm):
+    """Both judges succeeded and their judgments are merged. sbatch cannot
+    reach the scheduler for the remaining stages: that is no answer about
+    the job. The run used to be failed, "judge fan-out merge refused",
+    though the merge was complete."""
+    from steerlab_server.api import executors
+    scheduler = _Scheduler()
+    jobs, parent_id, root, request = _judging(tmp_path, monkeypatch, scheduler)
+    jobs._reconcile_shard_parents()
+    for worker in _workers(jobs):
+        _judge(jobs, root, request, worker)
+    real, unreachable = scheduler.submit, [True]
+
+    def submit(bundle, **kwargs):
+        if unreachable[0]:
+            raise executors.SchedulerSubmitError(
+                "sbatch: error: Batch job submission failed: Unable to "
+                "contact slurm controller (connect failure)", returncode=1)
+        return real(bundle, **kwargs)
+    scheduler.submit = submit
+    jobs._reconcile_shard_parents()
+    parent = jobs.get(parent_id)
+    assert parent.status != "failed", parent.error
+    assert parent.requested_resources["judgeFanout"]["merged"] is True
+    assert len(scheduler.accepted) == 2
+
+    unreachable[0] = False
+    jobs = _passes(tmp_path, scheduler)
+    parent = jobs.get(parent_id)
+    assert parent.status != "failed", parent.error
+    assert len(scheduler.accepted) == 3, scheduler.accepted
+    assert parent.requested_resources.get("continuationJob")
+
+
+def test_a_judge_that_cannot_be_prepared_is_held_and_then_refused(
+        tmp_path, monkeypatch, fake_slurm):
+    """The judge's script cannot be written (no room). That used to raise
+    out of the pass, on every pass, for ever. The judge is held and tried
+    again after a pause, and refused when a day of it has passed."""
+    import time as clock
+    scheduler = _Scheduler()
+    jobs, parent_id, _root, _request = _judging(tmp_path, monkeypatch, scheduler)
+    real, failing = jobs._judge_worker_bundle, [True]
+
+    def bundle(parent, fanout, slot):
+        if failing[0]:
+            raise OSError(28, "No space left on device")
+        return real(parent, fanout, slot)
+    monkeypatch.setattr(type(jobs), "_judge_worker_bundle",
+                        lambda self, parent, fanout, slot: bundle(parent, fanout, slot))
+    for _ in range(4):
+        jobs._reconcile_shard_parents()
+    parent = jobs.get(parent_id)
+    assert parent.status not in ("failed", "cancelled", "succeeded"), parent.error
+    assert _states(jobs, parent_id) == ["waiting", "waiting"]
+    held = [slot["held"] for slot in
+            parent.requested_resources["judgeFanout"]["workers"]]
+    # Asked once each, then paused: not once a pass.
+    assert [one["attempts"] for one in held] == [1, 1]
+    assert all("No space left" in one["lastRefusal"] for one in held)
+    assert scheduler.accepted == []
+
+    now = clock.time()
+    monkeypatch.setattr(clock, "time", lambda: now + 90000.0)
+    jobs._reconcile_shard_parents()
+    jobs._reconcile_shard_parents()
+    parent = jobs.get(parent_id)
+    assert parent.status == "failed" and "could not be prepared" in parent.error
+    assert scheduler.accepted == []
+
+
+def test_a_judge_that_could_not_be_prepared_is_handed_over_when_it_can_be(
+        tmp_path, monkeypatch, fake_slurm):
+    scheduler = _Scheduler()
+    jobs, parent_id, _root, _request = _judging(tmp_path, monkeypatch, scheduler)
+    monkeypatch.setattr(type(jobs), "JUDGE_HOLD_SECONDS", 0.0)
+    real, failing = type(jobs)._judge_worker_bundle, [True]
+
+    def bundle(self, parent, fanout, slot):
+        if failing[0]:
+            raise OSError(28, "No space left on device")
+        return real(self, parent, fanout, slot)
+    monkeypatch.setattr(type(jobs), "_judge_worker_bundle", bundle)
+    jobs._reconcile_shard_parents()
+    assert scheduler.accepted == []
+    failing[0] = False
+    jobs = _passes(tmp_path, scheduler)
+    _one_allocation_each(jobs, scheduler, parent_id)
+
+
+# --- what an independent review of the third review's fixes found (2026-12-18) ----------
+
+def test_a_long_wait_for_the_job_limit_is_not_a_day_of_some_other_trouble(
+        tmp_path, monkeypatch, fake_slurm):
+    """A judge is held for the job limit for more than a day, which is
+    allowed. One failure to prepare it, or one general accounting
+    sentence, then used to refuse it at once: each kind of hold counted
+    its day from the first hold of any kind."""
+    import time as clock
+    from steerlab_server.api import executors
+    scheduler = _Scheduler()
+    jobs, parent_id, _root, _request = _judging(tmp_path, monkeypatch, scheduler)
+    monkeypatch.setattr(type(jobs), "JUDGE_HOLD_SECONDS", 0.0)
+    real_submit, calls, saying = scheduler.submit, [], ["limit"]
+
+    def submit(bundle, **kwargs):
+        calls.append(1)
+        if len(calls) >= 2 and saying[0] == "limit":
+            raise _job_limit()
+        if len(calls) >= 2 and saying[0] == "policy":
+            raise executors.SchedulerSubmitError(
+                "sbatch: error: Batch job submission failed: Job violates "
+                "accounting/QOS policy (job submit limit, user's size "
+                "and/or time limits)", returncode=1)
+        return real_submit(bundle, **kwargs)
+    scheduler.submit = submit
+    jobs._reconcile_shard_parents()
+    assert _states(jobs, parent_id) == ["recorded", "waiting"]
+
+    now = clock.time()
+    monkeypatch.setattr(clock, "time", lambda: now + 90000.0)
+    real_bundle, failing = type(jobs)._judge_worker_bundle, [True]
+
+    def bundle(self, parent, fanout, slot):
+        if failing[0]:
+            failing[0] = False
+            raise OSError(28, "No space left on device")
+        return real_bundle(self, parent, fanout, slot)
+    monkeypatch.setattr(type(jobs), "_judge_worker_bundle", bundle)
+    jobs._reconcile_shard_parents()
+    assert _states(jobs, parent_id) == ["recorded", "waiting"]
+    assert jobs.get(parent_id).status not in ("failed", "cancelled", "succeeded")
+
+    saying[0] = "policy"
+    jobs._reconcile_shard_parents()
+    assert _states(jobs, parent_id) == ["recorded", "waiting"]
+    assert jobs.get(parent_id).status not in ("failed", "cancelled", "succeeded")
+
+    saying[0] = None
+    jobs = _passes(tmp_path, scheduler)
+    _one_allocation_each(jobs, scheduler, parent_id)
+    # What was said of the wait is not left on a judge that is now a job.
+    assert not any(slot.get("held") for slot in
+                   jobs.get(parent_id).requested_resources["judgeFanout"]["workers"])
+
+
+def test_a_judge_that_can_never_be_prepared_is_refused_at_once(
+        tmp_path, monkeypatch, fake_slurm):
+    """Only what can pass is waited for. A fault in the judge's own
+    settings fails the run with its reason, and nothing is submitted."""
+    scheduler = _Scheduler()
+    jobs, parent_id, _root, _request = _judging(tmp_path, monkeypatch, scheduler)
+
+    def bundle(self, parent, fanout, slot):
+        raise KeyError("partition")
+    monkeypatch.setattr(type(jobs), "_judge_worker_bundle", bundle)
+    jobs._reconcile_shard_parents()
+    jobs._reconcile_shard_parents()
+    parent = jobs.get(parent_id)
+    assert parent.status == "failed", parent.status
+    assert "could not be prepared" in parent.error and "partition" in parent.error
+    assert scheduler.accepted == []
+
+
+def test_a_judge_withdrawn_because_the_fan_out_could_not_finish_is_never_one_that_succeeded(
+        tmp_path, monkeypatch, fake_slurm):
+    """Should the other judges then all read succeeded (a failed one
+    resumed, say), the fan-out is still one judge short: it fails for that
+    reason, and is not sent to a merge that would refuse it for another."""
+    scheduler = _Scheduler()
+    jobs, parent_id, root, request = _judging(tmp_path, monkeypatch, scheduler)
+    real, calls = scheduler.submit, []
+
+    def submit(bundle, **kwargs):
+        calls.append(1)
+        if len(calls) >= 2:
+            raise _job_limit()
+        return real(bundle, **kwargs)
+    scheduler.submit = submit
+    jobs._reconcile_shard_parents()
+    parent = jobs.get(parent_id)
+    held = parent.requested_resources["judgeFanout"]["workers"][1]
+    jobs._judge_slot_set(parent, held["slot"], withdrawn=True,
+                         withdrawnBecause="judge worker x ended without success")
+    [worker] = _workers(jobs)
+    _judge(jobs, root, request, worker)
+    jobs._reconcile_shard_parents()
+    parent = jobs.get(parent_id)
+    assert parent.status == "failed", parent.status
+    assert "merge refused" not in parent.error
+    assert "not submitted" in parent.error and held["model"] in parent.error
+    assert parent.requested_resources["judgeFanout"]["merged"] is False

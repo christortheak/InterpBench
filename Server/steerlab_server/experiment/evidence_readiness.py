@@ -30,6 +30,7 @@ import time
 SCHEMA = 1
 KEY = "evidenceReadiness"
 REFERENCE = "evidenceBundle"
+SUPERSEDED = "supersededEvidenceBundles"
 READY = "ready"
 RETRYING = "retrying"
 INCOMPLETE = "incomplete"
@@ -101,8 +102,7 @@ def set_ready(place: dict, run_directory: str, evidence: dict, *,
     earlier = place.get(KEY)
     kept = ({key: earlier[key] for key in ("correction", "acceptedAsItStands")
              if key in earlier}
-            if is_ready(earlier) and earlier.get("bundlePath") == evidence.get(
-                "bundlePath") else {})
+            if is_ready(earlier) and _same_archive(earlier, evidence) else {})
     place[REFERENCE] = evidence
     place[KEY] = {**_run(run_directory), "state": READY,
                   "checkedAt": time.time() if now is None else now,
@@ -163,6 +163,86 @@ def align(result, place: dict) -> None:
             other[REFERENCE] = dict(current)
         else:
             other.pop(REFERENCE)
+
+
+def _positions(result) -> dict[str, dict]:
+    """:func:`places`, each under where it is: ``""`` for the result."""
+    if not isinstance(result, dict):
+        return {}
+    found = {"": result}
+    for key in ("runResult", "result"):
+        if isinstance(result.get(key), dict):
+            found[key] = result[key]
+    return found
+
+
+def _same_archive(one, other) -> bool:
+    if not (isinstance(one, dict) and isinstance(other, dict)
+            and one.get("bundlePath") and other.get("bundlePath")):
+        return False
+    if os.path.realpath(str(one["bundlePath"])) != os.path.realpath(
+            str(other["bundlePath"])):
+        return False
+    digests = (one.get("bundleSha256"), other.get("bundleSha256"))
+    return not all(digests) or digests[0] == digests[1]
+
+
+def carry_through_fold(before, after) -> None:
+    """A record's result (``before``) is being replaced by the one its own
+    job wrote to its record file (``after``, changed in place). What the
+    controller decided about the run's evidence is not the job's to say,
+    and is not in that file: it is carried over.
+
+    Where a place of ``before`` states a readiness, the same place of
+    ``after`` gets that readiness, the reference as it was decided (there
+    or not), and the list of superseded archives; every other place is
+    then brought into line (:func:`align`). Without this a file folded
+    again (after a restart every file in a records directory is, and an
+    operator can force it) put back the archive the job first made: one a
+    correction had superseded, or one that was withheld.
+
+    One case is the job's to say: its file names an archive the decision
+    never saw (the job ran on and packaged itself again). That reference
+    stands, nothing has examined it, and what the record named or
+    withheld before is listed as superseded, so no listing offers it."""
+    was, now = _positions(before), _positions(after)
+    for position, earlier in was.items():
+        said = earlier.get(KEY)
+        place = now.get(position)
+        if not isinstance(said, dict) or place is None:
+            continue
+        directories = (earlier.get("runDirectory"), place.get("runDirectory"))
+        if all(isinstance(one, str) and one for one in directories) and (
+                os.path.realpath(directories[0]) != os.path.realpath(directories[1])):
+            continue    # the file speaks of another run than the decision
+        seen = [earlier.get(REFERENCE), said,
+                *(said.get("withheld") or []), *(earlier.get(SUPERSEDED) or [])]
+        incoming = next((one.get(REFERENCE) for one in now.values()
+                         if isinstance(one.get(REFERENCE), dict)
+                         and one[REFERENCE].get("bundlePath")), None)
+        if incoming is not None and not any(
+                _same_archive(incoming, one) for one in seen):
+            # The archive the file names is the record's: it is not also
+            # listed as superseded, whatever was at that path before.
+            aside = [one for one in (earlier.get(SUPERSEDED) or [])
+                     if isinstance(one, dict) and one.get("bundlePath")
+                     and one["bundlePath"] != incoming["bundlePath"]]
+            for one in (earlier.get(REFERENCE), *(said.get("withheld") or [])):
+                if isinstance(one, dict) and one.get("bundlePath") and not any(
+                        other["bundlePath"] == one["bundlePath"]
+                        for other in (*aside, incoming)):
+                    aside.append({"bundlePath": one["bundlePath"],
+                                  "bundleSha256": one.get("bundleSha256")})
+            if aside:
+                place[SUPERSEDED] = aside
+            continue
+        place[KEY] = said
+        for key in (REFERENCE, SUPERSEDED):
+            if key in earlier:
+                place[key] = earlier[key]
+            else:
+                place.pop(key, None)
+        align(after, place)
 
 
 def last_named(place: dict) -> dict | None:
