@@ -61,6 +61,13 @@ def evidence_archive_name(name: str) -> dict | None:
     return {"runId": stem, "partial": False, "generation": 0}
 
 
+def is_archive_file(name: str) -> bool:
+    """Whether a file in a run directory is an evidence archive, or belongs
+    to the publication of one: no such file is a file of the run, and none
+    is a member of the run's archive."""
+    return name.endswith(SUFFIX)
+
+
 def _complete(names: Iterable[str]) -> list[tuple[int, str]]:
     found = []
     for name in names:

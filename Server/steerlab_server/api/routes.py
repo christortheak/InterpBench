@@ -4419,10 +4419,24 @@ def build_router(state: ServiceState) -> APIRouter:
         # job's record names with a digest came back with other bytes.
         from .jobs import EvidenceOnDemandRefused, package_evidence_on_demand
         jobs = state.job_manager_or_none
-        try:
-            answer, bring_into_line = package_evidence_on_demand(
+        def asked():
+            return package_evidence_on_demand(
                 run_dir, jobs.list() if jobs is not None else [],
-                output_path=output, listed_under=[paths.runs_directory()])
+                output_path=output, listed_under=[paths.runs_directory()],
+                store=jobs.store if jobs is not None else None)
+        try:
+            try:
+                answer, bring_into_line = asked()
+            except EvidenceOnDemandRefused as exc:
+                if not exc.settle or jobs is None:
+                    raise
+                # A record calls the run's evidence ready, and this
+                # request found it is not as the record says: the
+                # controller decides it again (it alone may hold a run to
+                # its retained parts and mend it), and the request is
+                # answered by what stands then.
+                jobs.evidence_published(run_dir)
+                answer, bring_into_line = asked()
         except EvidenceOnDemandRefused as exc:
             # ``detail`` stays a sentence, as every reader of this server's
             # refusals expects; the account is beside it.
@@ -4433,7 +4447,7 @@ def build_router(state: ServiceState) -> APIRouter:
         except (OSError, bundles.BundleError) as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         if bring_into_line and jobs is not None:
-            jobs.evidence_published(run_dir)
+            jobs.evidence_published(run_dir, receipt=answer)
         return answer
 
     @router.post("/api/bundles/upload")

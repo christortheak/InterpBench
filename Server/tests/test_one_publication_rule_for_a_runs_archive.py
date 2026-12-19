@@ -97,6 +97,10 @@ def _stale_pipeline(tmp_path, monkeypatch, *, later_stage=False):
                                          os.path.basename(later))}
         with open(ledger_path, "w", encoding="utf-8") as handle:
             json.dump(ledger, handle, indent=2, sort_keys=True)
+        # The record is one an earlier release left: that release kept no
+        # account of what was verified, and the ledger written here is not
+        # the one this controller saw when it made the fixture's pipeline.
+        _controller(tmp_path).store.forget_evidence_baseline(pipeline)
     os.unlink(os.path.join(merged, WEIGHTS))
     earlier = dict(parent.result["evidenceBundle"])
     stale = bundles.package_evidence(pipeline, output_path=earlier["bundlePath"])
@@ -469,7 +473,12 @@ def test_a_split_run_altered_after_its_archive_gets_no_new_one_without_a_persons
     weights then change on disk, and the app's import asks for an archive.
     It used to be given one of the altered run, and the record was brought
     into line with it as ready: the gate held only if the controller's own
-    check saw the change first."""
+    check saw the change first.
+
+    Since a fourth review (2026-12-19, D1 to D3) the request is answered
+    the verified archive itself, which is still the run's evidence, and is
+    told what the directory no longer holds: an archive that verifies is
+    not withheld because the directory beside it changed."""
     jobs, root, merged, whole, stale, corrected = offered._corrected(
         tmp_path, monkeypatch)
     [parent] = jobs.jobs_naming_run(merged)
@@ -479,18 +488,22 @@ def test_a_split_run_altered_after_its_archive_gets_no_new_one_without_a_persons
     client = _client(monkeypatch, root, jobs)
     answer = client.post("/api/bundles/evidence", json={
         "runDirectory": os.path.basename(merged)})
-    assert answer.status_code == 409, answer.json()
-    said = answer.json()["evidenceReadiness"]
-    assert said["state"] == "unconfirmed" and WEIGHTS in said["affectedFiles"]
+    assert answer.status_code == 200, answer.json()
+    given = answer.json()
+    assert (given["bundlePath"], given["bundleSha256"], given["reused"]) == (
+        corrected["bundlePath"], corrected["bundleSha256"], True)
+    said = given["discrepancy"]
+    assert WEIGHTS in said["affectedFiles"]
     assert said["repair"]["command"].endswith("--as-it-stands")
     assert "submit" not in said["repair"]["message"].lower()
-    code, _out = _command(tmp_path, monkeypatch, capsys, merged)
-    assert code == 65
+    code, out = _command(tmp_path, monkeypatch, capsys, merged)
+    assert code == 0 and json.loads(out)["bundleSha256"] == corrected["bundleSha256"]
     # Nothing was published, and the record still names what the parts made.
     assert archives._archives(merged) == before
     jobs._reconcile_shard_parents()
     record = jobs.get(parent.id).result
     assert record["evidenceReadiness"]["state"] == "ready"
+    assert WEIGHTS in record["evidenceReadiness"]["discrepancy"]["affectedFiles"]
     assert record["evidenceBundle"]["bundlePath"] == corrected["bundlePath"]
     [listed] = [run for run in client.get("/api/runs").json()["runs"]
                 if run["id"] == os.path.basename(merged)]
@@ -759,9 +772,15 @@ def test_an_archive_the_first_check_rejected_is_not_kept_by_the_retry(
 
 def test_the_record_names_the_archive_a_person_made_after_a_repair(
         tmp_path, monkeypatch, capsys):
-    """The ledger is unusable, so the record says incomplete. A person puts
-    it back and runs the repair command, which makes a verified archive.
-    The record used to go ready naming the older one beside it."""
+    """The ledger is unusable when the chain ends. The archive its job
+    made of the pipeline holds the ledger as it was, so it is the run's
+    evidence, and the record says the directory no longer holds what it
+    holds (it said incomplete, and named no archive, until a fourth
+    review, 2026-12-19: an archive that verifies is not withheld because
+    the directory beside it was damaged). A person puts the ledger back
+    and packages the run, which makes a verified archive with the table
+    that came late. The record used to go ready naming the older one
+    beside it."""
     jobs, parent_id, merged, pipeline, whole, made = _a_continuation_has_ended(
         tmp_path, monkeypatch, later_stage="early")
     ledger_path = os.path.join(pipeline, "pipeline.json")
@@ -769,12 +788,17 @@ def test_the_record_names_the_archive_a_person_made_after_a_repair(
         ledger = handle.read()
     _damage(pipeline, "truncated")
     jobs._reconcile_shard_parents()
-    said = jobs.get(parent_id).result["evidenceReadiness"]
-    assert said["state"] == "incomplete"
+    result = jobs.get(parent_id).result
+    said = result["evidenceReadiness"]
+    assert said["state"] == "ready"
+    assert (result["evidenceBundle"]["bundlePath"],
+            result["evidenceBundle"]["bundleSha256"]) == (
+        made["bundlePath"], made["bundleSha256"])
+    assert "pipeline.json" in said["discrepancy"]["affectedFiles"]
+    assert archives._archives(pipeline) == [os.path.basename(made["bundlePath"])]
     with open(ledger_path, "wb") as handle:
         handle.write(ledger)
-    code, out = _command(tmp_path, monkeypatch, capsys,
-                         *said["repair"]["command"].split()[3:])
+    code, out = _command(tmp_path, monkeypatch, capsys, pipeline)
     assert code == 0, out
     person = json.loads(out)
     jobs._reconcile_shard_parents()

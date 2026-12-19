@@ -1797,8 +1797,12 @@ def _bundle(args: list[str]) -> int:
             answer, bring_into_line = package_evidence_on_demand(
                 args[1], records,
                 output_path=_flag(args, "--out"), as_it_stands=as_it_stands,
-                listed_under=[paths.runs_directory()])
+                listed_under=[paths.runs_directory()], store=store)
         except EvidenceOnDemandRefused as exc:
+            if exc.settle:
+                # A record calls this evidence ready: the controller is
+                # asked to decide it again, by the same rule.
+                store.request_evidence_check(args[1])
             print(json.dumps({"published": False, "message": str(exc),
                               "evidenceReadiness": exc.readiness},
                              indent=2, sort_keys=True))
@@ -1814,11 +1818,17 @@ def _bundle(args: list[str]) -> int:
                 "were\n")
             return 70
         if bring_into_line:
-            store.request_evidence_check(args[1], as_it_stands=as_it_stands)
+            # The request is for THIS archive: its path, its digest, and
+            # its run. A word given `--as-it-stands` is for these bytes,
+            # whatever the directory holds when the controller comes to it.
+            store.request_evidence_check(
+                args[1], as_it_stands=as_it_stands, receipt=answer)
             sys.stderr.write(
                 "a job's record names this run: the controller brings it "
                 "into line with this archive on its next pass (a running "
-                "`steerlab-server serve`, or the next one to start)\n")
+                "`steerlab-server serve`, or the next one to start)"
+                + (". Your word is for this archive, with this digest, "
+                   "and for no other" if as_it_stands else "") + "\n")
         print(json.dumps(answer, indent=2, sort_keys=True))
         return 0
     if verb == "inspect":

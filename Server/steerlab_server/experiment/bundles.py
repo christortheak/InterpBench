@@ -616,7 +616,7 @@ def package_evidence(run_directory: str, *, output_path: str | None = None,
                 path = os.path.join(dirpath, name)
                 if os.path.realpath(path) == os.path.realpath(output_path):
                     continue
-                if name.endswith(".evidence-bundle.tar.gz"):
+                if evidence_archives.is_archive_file(name):
                     continue  # never nest a stage's own prior bundle
                 files.append((path, os.path.join(
                     "runs", source_id, os.path.relpath(path, source_dir))))
@@ -774,8 +774,32 @@ def read_evidence_archive(bundle_path: str) -> tuple[dict | None, dict[str, str]
     return meta, carried
 
 
+def run_directory_hashes(run_directory: str, hashed: dict | None = None
+                         ) -> dict[str, str]:
+    """The SHA-256 of every file of one run directory that an evidence
+    archive carries, by its path in the run: every file but the run's own
+    archives, as ``package_evidence`` walks it. ``hashed``: a caller that
+    holds several archives to the same directories passes one dict, and
+    each directory is read once."""
+    run_dir = os.path.realpath(run_directory)
+    if hashed is not None and run_dir in hashed:
+        return hashed[run_dir]
+    held: dict[str, str] = {}
+    for dirpath, _dirs, filenames in os.walk(run_dir):
+        for name in filenames:
+            if evidence_archives.is_archive_file(name):
+                continue
+            path = os.path.join(dirpath, name)
+            relative = os.path.relpath(path, run_dir).replace(os.sep, "/")
+            held[relative] = sha256_file(path)
+    if hashed is not None:
+        hashed[run_dir] = held
+    return held
+
+
 def run_differences(meta: dict | None, carried: dict[str, str],
-                    run_directory: str) -> list[tuple[str, str]]:
+                    run_directory: str, *, hashed: dict | None = None
+                    ) -> list[tuple[str, str]]:
     """Where an archive already read (:func:`read_evidence_archive`) and one
     run directory disagree: ``(file, sentence)`` for each, the file by its
     path in the run. Only members under ``runs/<this run>/`` are compared,
@@ -791,14 +815,7 @@ def run_differences(meta: dict | None, carried: dict[str, str],
             listed[str(entry["path"])[len(prefix):]] = str(entry.get("sha256") or "")
     inside = {name[len(prefix):]: digest for name, digest in carried.items()
               if name.startswith(prefix)}
-    held: dict[str, str] = {}
-    for dirpath, _dirs, filenames in os.walk(run_dir):
-        for name in filenames:
-            if name.endswith(".evidence-bundle.tar.gz"):
-                continue
-            path = os.path.join(dirpath, name)
-            relative = os.path.relpath(path, run_dir).replace(os.sep, "/")
-            held[relative] = sha256_file(path)
+    held = run_directory_hashes(run_dir, hashed)
     said: list[tuple[str, str]] = []
     for relative in sorted(set(held) | set(inside) | set(listed)):
         if relative in held and relative not in inside:
@@ -844,36 +861,6 @@ def evidence_archive_differences(bundle_path: str, run_directory: str, *,
         return [(None, f"the archive {bundle_path} cannot be read "
                        f"({type(exc).__name__}: {exc})")]
     return list(run_differences(meta, carried, run_directory))
-
-
-def files_changed_since_archive(bundle_path: str, run_directory: str
-                                ) -> list[tuple[str, str]]:
-    """The files of ``run_directory`` that an archive carries and that the
-    run now holds with other bytes, or no longer holds: ``(file,
-    sentence)``. That is a run changed after its archive was made. A file
-    the run holds and the archive does not is not counted (an archive made
-    before a repair put files back is short, and the run is as it should
-    be), and an archive that cannot be read says nothing about the run:
-    the answer is then empty."""
-    run_dir = os.path.realpath(run_directory)
-    prefix = f"runs/{os.path.basename(run_dir.rstrip(os.sep))}/"
-    try:
-        _meta, carried = read_evidence_archive(bundle_path)
-    except (OSError, EOFError, ValueError, tarfile.TarError):
-        return []
-    said: list[tuple[str, str]] = []
-    for name in sorted(carried):
-        if not name.startswith(prefix):
-            continue
-        relative = name[len(prefix):]
-        path = os.path.join(run_dir, relative)
-        if not os.path.isfile(path):
-            said.append((relative, f"the archive holds '{relative}', which "
-                                   "the run does not"))
-        elif sha256_file(path) != carried[name]:
-            said.append((relative, f"the archive holds '{relative}' with "
-                                   "other bytes than the run's"))
-    return said
 
 
 def evidence_archive_disagreements(bundle_path: str, run_directory: str, *,
