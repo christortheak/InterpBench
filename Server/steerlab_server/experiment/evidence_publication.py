@@ -262,23 +262,66 @@ def publish(directory: str, *, must_hold=(), must_be_complete: bool = False,
         shutil.rmtree(own, ignore_errors=True)
 
 
-def publish_at(directory: str, output_path: str) -> dict:
+def _is_inside(target: str, tree: str) -> bool:
+    """Whether ``target`` would be a file somewhere under ``tree``, by what
+    the directories ARE and not how they are spelled: a path through a
+    link, or in another case on a filesystem that ignores case, is the
+    same directory. Ancestors that do not exist yet are passed over; a
+    tree that does not exist yet has only its spelling to go by."""
+    if not os.path.exists(tree):
+        where, under = os.path.realpath(target), os.path.realpath(tree)
+        return where.startswith(under.rstrip(os.sep) + os.sep)
+    current = os.path.dirname(os.path.abspath(target))
+    while True:
+        try:
+            if os.path.samefile(current, tree):
+                return True
+        except OSError:
+            pass
+        parent = os.path.dirname(current)
+        if parent == current:
+            return False
+        current = parent
+
+
+def publish_at(directory: str, output_path: str, *, listed_under=()) -> dict:
     """An archive of ``directory`` at a path the caller names, outside the
     rule above: it is nobody's evidence by name. Made in scratch beside
     the target and put there by the step that never replaces a file; a
-    file already at ``output_path`` is left as it is, and that is said."""
+    file already at ``output_path`` is left as it is, and that is said.
+
+    ``listed_under``: directories whose trees the listings read for
+    evidence (the server's runs directory). The directory the run is in
+    is always one of them."""
     target = os.path.abspath(output_path)
-    named = evidence_archives.evidence_archive_name(os.path.basename(target))
-    if named is not None and named["runId"] == os.path.basename(
-            os.path.dirname(os.path.realpath(target))):
-        # The listings find a run's evidence by name, in the run: a file
-        # put there under such a name would be offered as its evidence
-        # without having passed the rule above.
+    if os.path.basename(target).endswith(evidence_archives.SUFFIX):
+        # The listings find evidence by name: every file with this ending
+        # anywhere under the runs directory is offered by housekeeping,
+        # and a run's listing takes the highest generation in its
+        # directory whatever run the name gives (a third review of this
+        # change, 2026-12-18: only the run's own name inside the run was
+        # refused). A file put there under such a name would be offered
+        # as evidence without having passed the rule above.
+        for tree in (os.path.dirname(os.path.realpath(directory)),
+                     os.path.dirname(os.path.abspath(directory)),
+                     *listed_under):
+            if _is_inside(target, tree):
+                raise bundles.BundleError(
+                    f"{output_path} has the ending evidence archives are "
+                    f"found by ({evidence_archives.SUFFIX}), under {tree}, "
+                    "where the listings look: an archive is published "
+                    "there only by the rule that verifies it. Name a path "
+                    "outside that directory, or leave the path out and "
+                    "take the run's own verified archive")
+    if _is_inside(target, directory):
+        # Whatever it is called: a file added to the run changes the run,
+        # and the run's verified archive would no longer hold it.
         raise bundles.BundleError(
-            f"{output_path} is a name a run's evidence is found by, inside "
-            "that run: an archive is published there only by the rule that "
-            "verifies it. Name a path outside the run, or leave the path "
-            "out and take the run's own verified archive")
+            f"{output_path} is inside the run it would be an archive of: a "
+            "file put there changes the run, and its verified archive "
+            "would no longer hold it. Name a path outside the server's "
+            "runs directory, or leave the path out and take the run's own "
+            "verified archive")
     if os.path.lexists(target):
         raise FileExistsError(
             f"a file is already at {output_path}: it is left as it is. "

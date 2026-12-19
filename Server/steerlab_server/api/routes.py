@@ -4422,7 +4422,7 @@ def build_router(state: ServiceState) -> APIRouter:
         try:
             answer, bring_into_line = package_evidence_on_demand(
                 run_dir, jobs.list() if jobs is not None else [],
-                output_path=output)
+                output_path=output, listed_under=[paths.runs_directory()])
         except EvidenceOnDemandRefused as exc:
             # ``detail`` stays a sentence, as every reader of this server's
             # refusals expects; the account is beside it.
