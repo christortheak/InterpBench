@@ -6210,11 +6210,24 @@ to a file you name, which is nobody's evidence by name, and the answer's
 `bundlePath` is the path that was written. It refuses a file that exists
 (exit `65`), and any path under the server's runs directory or inside a run
 the archive holds, where everything is read as a run or as evidence (exit
-`70`). A run that was merged from parts and
-no longer is what the archive on its record holds, or whose evidence is
-`unconfirmed`, is packaged only with `--as-it-stands`, with or without
-`--out`; without it nothing is published, the answer names the files that
-differ, and the exit is `65`. On a ledger-only
+`70`). The run is held to what was last verified as its evidence, which the
+engine keeps in its job store ("What a run's evidence is held to" in the same
+document). A directory that still holds it, and may have gained files, is
+answered as above. A directory that lost a verified file, or holds one with
+other bytes, is not packaged: where an archive on the server still holds what
+was verified, that archive is the answer, unchanged, with `discrepancy`
+naming the files; where none does, nothing is published, the answer names the
+files and the repair, and the exit is `65`. Such a directory is packaged only
+with `--as-it-stands`, with or without `--out`, and so is a run whose
+evidence is `unconfirmed`. That word is for the archive the command prints,
+with its digest, and for no other: the controller adopts exactly that archive
+on its next pass, or none if it has been deleted or altered by then, and the
+record carries `evidenceReadiness.acceptedAsItStands`. Where a job's record
+names this run, the command says on stderr that the controller brings the
+record into line on its next pass; that includes a record that names one
+archive under two digests. A job that did not succeed is never given the
+archive this command answers with: its record is brought to the bytes its
+own archive has on disk, and the command says which job. On a ledger-only
 pipeline failure record (a refused continuation: seed snapshot + `pipeline.json`,
 no `run-status.json`, no reachable stage outputs) it prints a structured skip
 (`{"skipped": true, "reason": …}`) instead of erroring — same contract as

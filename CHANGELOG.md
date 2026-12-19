@@ -348,6 +348,98 @@ migration that rewrites frozen bytes.
       (`<run>.partial.evidence-bundle.tar.gz`) is still written over by a
       later failure of the same run, and the `merge_incomplete` failure
       text still advises submitting again.
+  - After a fourth review (findings D1 to D6):
+    - **A run's evidence is held to what was last verified, not to the
+      run directory as it is today.** Every path that decided which
+      archive is a run's evidence compared an archive with the directory
+      as it was at that moment. A directory that had lost a table, or held
+      an edited one, therefore made the earlier and better archive look
+      wrong: a new archive of the damaged directory was published, called
+      complete, and named on the record. Both archives verify when
+      imported, because an import checks every file an archive lists and
+      cannot know that one is missing from the list. The engine now keeps
+      its own account of what was verified: for each run, the member names
+      and hashes last established as its evidence, every stage and the
+      pipeline's ledger included. The account is in the job store, outside
+      the run. One decision (`experiment/evidence_decision.py`) is taken by
+      a run that has just finished, the repair of an interrupted merge, a
+      retry, a check another process asked for, and packaging on demand.
+      Where the directory still holds everything that was verified, a file
+      written late is added and a new archive is published beside the old
+      one, as before. Where it lost a verified file or holds one with
+      other bytes, nothing is published from it. An archive on the server
+      that still holds what was verified stays the run's evidence, with
+      the same path and digest, and the record says what the directory no
+      longer holds (`evidenceReadiness.discrepancy`). Where no archive
+      holds it, the state is `incomplete` or `unconfirmed`, with the files
+      named. A retry goes by the same account, so a file that is lost
+      while an archive is waiting to be written is not dropped from it. A
+      pipeline stage the ledger records as completed must name a run
+      directory that holds something (promotion writes none). Nothing asks
+      you to run a study again.
+    - **`--as-it-stands` is a word for one archive.** The command left a
+      request that named the run directory and a flag, requests for one
+      directory were combined, and the controller packaged whatever the
+      directory held when it came to it, so a person's word could pass to
+      bytes nobody had seen. The request now names the archive's path, its
+      digest, and its run, each request is kept on its own, and the
+      controller adopts exactly that archive or none. The record carries
+      `evidenceReadiness.acceptedAsItStands` with `at`, `bundlePath`, and
+      `bundleSha256`. If the accepted archive was deleted or altered in
+      the meantime, nothing is adopted and the job's log says so. A
+      request an earlier release left with the flag and no archive is
+      answered as a plain check.
+    - **The engine treats an archive as its path and its digest
+      together.** Packaging on demand compared a record with an archive
+      by path alone, and in the first place a record names one, so a
+      record that named the path under another digest anywhere was never
+      brought into line. A record is now in line only when every place
+      that names an archive, and its readiness, give the same path and the
+      same digest. Where the file at a recorded path has another digest
+      and still holds the verified evidence, the record is brought to the
+      digest on disk, and the pair it named is listed under
+      `result.unavailableEvidenceBundles`, apart from
+      `supersededEvidenceBundles`, whose files are all still there. A
+      controller that starts looks for records that name one path under
+      two digests and decides them without being asked, and
+      `steerlab-server bundle evidence <run-dir>` does the same on
+      request. A job that did not succeed is never given an archive made
+      from the run's files: its record is brought to the bytes its own
+      partial archive has on disk.
+    - **A judge's judgments are merged on the worker's own record, not on
+      the scheduler's word.** The digest a judge worker's output is held
+      to is in the record the worker writes when it ends. The scheduler
+      can report a job completed before that record can be read, and the
+      merge then went ahead with no digest to compare, so judgments that
+      had been changed on disk were merged. The merge now waits for every
+      worker's record. While it waits the run stays running, nothing is
+      submitted again, and the worker's entry in `judgeFanout.workers`
+      carries `awaitingRecord` with the time and the path where the record
+      should be. After an hour the entry reads `overdue` and the run's log
+      gives the two ways on: put the record back, or cancel the run. The
+      run is not failed for a late record. A record that arrives and does
+      not match the output refuses the merge and says which worker. A
+      worker of this release whose record names no digest is refused. One
+      that release 0.9.26 or earlier submitted recorded none: it is merged
+      after the other checks, and the run lists it under
+      `judgeFanout.mergedWithoutWorkerDigest`.
+    - **An archive that is still being written is nobody's evidence.** On
+      a filesystem that makes no hard links, a corrected archive is
+      created under its final name and its bytes are copied in. For as
+      long as the copy took, and for good after a controller was stopped
+      in the middle of one, the part-written file was the run's newest
+      archive in the run listing and the housekeeping status. Whoever
+      creates an archive's name now writes a marker beside it first
+      (`<archive>.publishing`) and removes it once the archive is whole
+      and synced. A marked archive is passed over everywhere, supersedes
+      nothing, and appears in no listing, and the earlier verified archive
+      stays the run's evidence. What a stopped writer left is settled by
+      the next decision about that run: an archive with the digest its
+      marker records is kept, and a file the marker says the writer itself
+      created is removed, with the name never used again. No archive is
+      replaced, and no file is removed that its writer did not record as
+      its own. A job's first archive of its own run is written the same
+      way.
   - **Before upgrading a cluster's engine, look at the scheduler for split
     pipelines in flight.** A controller of release 0.9.26 or earlier that
     stopped after the scheduler took a continuation and before it stored
