@@ -1211,10 +1211,16 @@ def complete_merged_run(name: str, merged_dir: str, shard_dirs: list[str], *,
             key=lambda entry: (entry == resume_mod.COMPLETION_FILENAME, entry))
         # Refuse BEFORE adding anything: every file already present must be
         # byte-identical to what the shards rebuild.
+        # Whether a file is here is decided FIRST, and the comparison comes
+        # after: a file that arrives between the two is then either compared
+        # here, or not counted as held and met again by the add below, which
+        # compares what it collides with. The other order counted a file
+        # that arrived after the comparison as held, uncompared.
         held: set[str] = set()
         for entry in staged:
+            here = os.path.lexists(os.path.join(merged_dir, entry))
             _refuse_unless_as_rebuilt(merged_dir, staging, entry)
-            if os.path.lexists(os.path.join(merged_dir, entry)):
+            if here:
                 held.add(entry)
         # A long rebuild is still this repair's: the sweep goes by age.
         os.utime(own)

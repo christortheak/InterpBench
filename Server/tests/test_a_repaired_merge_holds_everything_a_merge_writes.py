@@ -736,3 +736,38 @@ def test_a_controller_whose_repair_meets_a_late_file_marks_only_a_whole_run_fini
         assert parent.status == "succeeded", (parent.status, parent.error)
         assert parent.result["runDirectory"] != merged
         assert _archive(tmp_path, parent)[WEIGHTS] == whole[WEIGHTS]
+
+
+@pytest.mark.parametrize("arrives", ["the same bytes", "other bytes"])
+def test_a_file_that_arrives_as_the_repair_looks_for_it_is_still_compared(
+        tmp_path, monkeypatch, arrives):
+    """The repair first holds every file the run has to the rebuilt bytes,
+    and then adds what the run lacks. A file that arrived between the
+    comparison and the look that decides which of the two it is was counted
+    as held, and was never compared (found by a reading of this repair,
+    2026-12-18)."""
+    root, shards, merged, whole = _merged_study(tmp_path, monkeypatch)
+    _lose(merged, WEIGHTS)
+    target = os.path.join(merged, WEIGHTS)
+    late = whole[WEIGHTS] if arrives == "the same bytes" else whole[WEIGHTS] + b"x"
+    real = sharding._refuse_unless_as_rebuilt
+
+    def compared(merged_dir, staging, entry):
+        real(merged_dir, staging, entry)
+        if entry == WEIGHTS and not os.path.lexists(target):
+            # Another writer puts it there once the repair has found
+            # nothing to compare.
+            with open(target, "wb") as handle:
+                handle.write(late)
+    monkeypatch.setattr(sharding, "_refuse_unless_as_rebuilt", compared)
+
+    if arrives == "the same bytes":
+        added = sharding.complete_merged_run(NAME, merged, shards, root=root)
+        assert added == ["report.json"]
+        assert _tree(merged) == whole
+    else:
+        with pytest.raises(sharding.ShardMergeError) as refused:
+            sharding.complete_merged_run(NAME, merged, shards, root=root)
+        assert WEIGHTS in str(refused.value)
+        assert not resume.is_complete(merged)
+        assert fanout._read(target) == late

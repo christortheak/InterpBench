@@ -269,6 +269,60 @@ def test_an_earlier_repair_whose_run_holds_other_bytes_is_said_and_not_failed(
     assert any(f"'{WEIGHTS}'" in reason for reason in incomplete["reasons"])
     assert "merge" in incomplete["repair"]
     assert parent.result["mergeRepaired"]["evidenceChecked"]["outcome"] == "notConfirmed"
+    # The archive was made before the weights were altered, and the record
+    # says that too: it is compared whether or not the run is confirmed.
+    assert any("the archive holds" in reason and WEIGHTS in reason
+               and "other bytes" in reason for reason in incomplete["reasons"])
+    again = _controller(tmp_path)
+    assert again._reconcile_shard_parents() == 0
+
+
+@pytest.mark.parametrize("gone", ["the parts", "a part's record"])
+@pytest.mark.parametrize("archive", ["holds the run", "was made before a file"])
+def test_an_earlier_repair_whose_parts_are_gone_still_has_its_archive_compared(
+        tmp_path, monkeypatch, gone, archive):
+    """The parts were purged from scratch, or a part's job record is lost:
+    the run cannot be rebuilt, so it cannot be held to its parts. Its
+    archive can still be held to the run, which needs only the two of them;
+    the check used to be closed without that."""
+    import shutil
+    stale = archive == "was made before a file"
+    root, shards, parent_id, merged, whole, evidence = _succeeded(
+        tmp_path, monkeypatch, packaged_without=[WEIGHTS] if stale else (),
+        repair_on_record={"added": ["report.json"], "repairedAt": 5.0})
+    if stale:
+        # The run has its weights; the archive the record names does not.
+        with open(os.path.join(merged, WEIGHTS), "wb") as handle:
+            handle.write(whole[WEIGHTS])
+    before = _kept(evidence["bundlePath"])
+    jobs = _controller(tmp_path)
+    if gone == "the parts":
+        for shard in shards:
+            shutil.rmtree(shard)
+    else:
+        child = jobs.get(jobs.get(parent_id).requested_resources[
+            "shardChildren"][0])
+        with jobs.store._lock, jobs.store._connect() as conn:
+            conn.execute("DELETE FROM jobs WHERE id = ?", (child.id,))
+        jobs = _controller(tmp_path)
+
+    assert jobs._reconcile_shard_parents() == 1
+    parent = jobs.get(parent_id)
+
+    assert parent.status == "succeeded" and parent.error is None
+    checked = parent.result["mergeRepaired"]["evidenceChecked"]
+    # The record says the run was not rebuilt, and why.
+    assert checked["runNotRebuilt"]
+    assert _kept(evidence["bundlePath"]) == before
+    if stale:
+        assert checked["outcome"] == "corrected"
+        corrected = parent.result["evidenceBundle"]
+        assert corrected["bundlePath"] != evidence["bundlePath"]
+        assert _imported(tmp_path, corrected, os.path.basename(merged)) == whole
+    else:
+        assert checked["outcome"] == "kept"
+        assert parent.result["evidenceBundle"] == evidence
+        assert _archives(merged) == [os.path.basename(evidence["bundlePath"])]
     again = _controller(tmp_path)
     assert again._reconcile_shard_parents() == 0
 

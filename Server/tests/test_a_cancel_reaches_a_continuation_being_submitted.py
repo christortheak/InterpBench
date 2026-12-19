@@ -331,3 +331,176 @@ def test_the_route_names_the_part_whose_stop_is_not_confirmed(
     assert "scancel 7001" in detail and "sacct -j 7001" in detail
     assert parts[0].id in detail and parent.id in detail
     assert "7002" not in detail
+
+
+# --- a cancel given when nothing is in the scheduler, and something is still to go -----
+#
+# (Found by a reading of these repairs, 2026-12-18.) Between the last part's
+# success and the continuation's attempt going on record there is no job to
+# stop and no attempt to wait on. The cancel was answered "nothing to stop",
+# which was true, and was not kept: the merge then went on to submit the
+# pipeline's remaining stages. And a continuation that stopped at the
+# judging step, under a cancel that was on record, was followed by its
+# judge workers.
+
+import test_judge_fanout as judging  # noqa: E402 - beside the tests that use it
+
+
+@pytest.mark.parametrize("step", sorted(STEPS))
+def test_a_cancel_given_once_every_part_has_finished_submits_nothing_more(
+        tmp_path, monkeypatch, fake_slurm, step):
+    serve = _route(tmp_path, monkeypatch)
+    scheduler = _Scheduler()
+    jobs, parent_id, taken = STEPS[step](tmp_path, monkeypatch, scheduler)
+    assert len(scheduler.accepted) == taken
+
+    answer = serve(jobs).post(f"/api/jobs/{parent_id}/cancel")
+    # Nothing is running, so nothing failed to stop: the cancel is accepted.
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["ok"] is True
+    assert "None" not in answer.text
+    assert jobs.get(parent_id).to_dict()["cancellationRequested"] is True
+    assert any("remaining stages are not submitted" in line
+               for line in jobs.get(parent_id).all_logs())
+
+    jobs = _stays_stopped(tmp_path, scheduler, parent_id, taken=taken)
+    assert scheduler.asked_to_stop == []
+    if step == "after the merge":
+        # The finished parts are still merged: that is not undone.
+        merged = jobs.get(parent_id).result["mergedRunDirectory"]
+        assert fanout.resume.is_complete(merged)
+
+
+def test_a_plain_split_run_cancelled_once_its_parts_have_finished_is_still_merged(
+        tmp_path, monkeypatch, fake_slurm):
+    """A split run with no later stages has nothing to submit: the cancel
+    is the no-op it always was, and the run succeeds with its merge."""
+    root = str(tmp_path)
+    prompts = fanout._study_fixture(root, "plaincancel")
+    shard_dirs = fanout._run_shards(root, "plaincancel", prompts, monkeypatch,
+                                    count=2)
+    scheduler = _Scheduler()
+    jobs = once._controller(tmp_path, scheduler)
+    parent, _children = fanout._record_fanout(jobs, tmp_path, "plaincancel",
+                                              root, shard_dirs)
+
+    assert jobs.cancel(parent.id) is True
+    assert jobs.get(parent.id).to_dict()["cancellationRequested"] is False
+    jobs._reconcile_shard_parents()
+    assert jobs.get(parent.id).status == "succeeded"
+
+
+def _stopped_at_the_judging_step(tmp_path, monkeypatch, scheduler):
+    root, pipe_dir, request = judging._fanout_setup(tmp_path, monkeypatch)
+    jobs = once._controller(tmp_path, scheduler)
+    parent, generation = judging._fanout_parent(tmp_path, root, jobs, request,
+                                                pipe_dir)
+    return jobs, parent.id, generation.id
+
+
+@pytest.mark.parametrize("cancel", ["on record from before", "given now"])
+def test_a_continuation_that_stopped_at_the_judging_step_under_a_cancel_gets_no_judges(
+        tmp_path, monkeypatch, fake_slurm, cancel):
+    """``on record from before``: the cancel was put on record while the
+    continuation was on its way, and the controller that linked it stopped
+    before it stopped the job, or the stop was never confirmed; the job ran
+    to the judging step meanwhile. ``given now``: the cancel arrives after
+    the continuation has ended and before the judges are submitted."""
+    scheduler = _Scheduler()
+    jobs, parent_id, generation = _stopped_at_the_judging_step(
+        tmp_path, monkeypatch, scheduler)
+    if cancel == "on record from before":
+        assert jobs.store.mark_cancel_requested(parent_id)
+    else:
+        assert jobs.cancel(parent_id) is True
+
+    for _ in range(3):
+        jobs = once._controller(tmp_path, scheduler)
+        jobs._reconcile_shard_parents()
+        jobs._retry_incomplete_cleanups()
+    assert scheduler.accepted == [], scheduler.accepted
+    parent = jobs.get(parent_id)
+    assert parent.status == "cancelled", (parent.status, parent.error)
+    assert "judgeFanout" not in parent.requested_resources
+    assert any("judging step is not submitted" in line
+               for line in parent.all_logs())
+    # The stages that ran are kept, and the record still names their job.
+    assert parent.requested_resources["continuationJob"] == generation
+
+
+def test_a_continuation_that_ended_is_not_resubmitted_under_a_cancel(
+        tmp_path, monkeypatch, fake_slurm):
+    """The controller stopped once the continuation was linked, with a
+    cancel on record, and the job ran into its time limit while no
+    controller was there. The one that starts does not submit the job
+    again to stop it afterwards."""
+    scheduler = _Scheduler()
+    jobs, parent_id, _taken = _after_the_merge(tmp_path, monkeypatch, scheduler)
+    jobs._reconcile_shard_parents()
+    [continuation] = once._continuations(jobs)
+    assert jobs.store.mark_cancel_requested(parent_id)
+    continuation.status = "checkpointed"
+    continuation.requested_resources = {**continuation.requested_resources,
+                                        "auto_resubmit": True}
+    jobs.store.update(continuation)
+
+    jobs = once._controller(tmp_path, scheduler)
+    continuation = jobs.get(continuation.id)
+    # This controller saw the job reach its time limit.
+    jobs._checkpoint_witnessed[continuation.id] = 1.0e12
+    notes = []
+    monkeypatch.setattr(jobs, "_resubmit_note",
+                        lambda job, key, message: notes.append((key, message)))
+    assert jobs._maybe_auto_resubmit(continuation) is False
+    assert len(scheduler.accepted) == 1, scheduler.accepted
+    [(key, message)] = notes
+    assert key == "runCancelled" and parent_id in message
+
+
+def test_a_stop_that_cannot_be_asked_for_does_not_fail_the_run(
+        tmp_path, monkeypatch, fake_slurm):
+    """The job is linked and running. A cancel that then cannot be carried
+    out (the store, or the scheduler's client, raises) is asked for again
+    by the next pass: the run is not marked failed over a running job."""
+    scheduler = _Scheduler()
+    jobs, parent_id, _taken = _after_the_merge(tmp_path, monkeypatch, scheduler)
+    real = jobs.cancel
+
+    def cancel(job_id):
+        raise RuntimeError("database is locked")
+    scheduler.while_submitting = lambda: (
+        real(parent_id), setattr(jobs, "cancel", cancel))
+    jobs._reconcile_shard_parents()
+    parent = jobs.get(parent_id)
+    assert parent.status not in ("failed", "cancelled"), (parent.status,
+                                                          parent.error)
+    assert scheduler.asked_to_stop == []
+    jobs.cancel = real
+
+    [continuation] = once._continuations(jobs)
+    _stays_stopped(tmp_path, scheduler, parent_id, taken=1,
+                   slurm_id=continuation.executor_job_id)
+
+
+# --- the route does not call a stop that failed a success ------------------------------
+
+def test_a_cancelled_job_whose_resumed_link_does_not_stop_is_not_answered_ok(
+        tmp_path, monkeypatch, fake_slurm):
+    """A cancelled job that a person resumed has a running link. Asked to
+    cancel again, with a scheduler that does not confirm the stop, the
+    route says the stop is unconfirmed, as it always did: the record's own
+    "cancelled" is from the first cancel."""
+    serve = _route(tmp_path, monkeypatch)
+    scheduler = _Scheduler()
+    jobs = once._controller(tmp_path, scheduler)
+    link = jobs.record_external("study-submit-bundle", status="running",
+                                executor="slurm", executor_job_id="802")
+    first = jobs.record_external("study-submit-bundle", status="cancelled",
+                                 executor="slurm", executor_job_id="801",
+                                 result={"resubmittedAs": link.id})
+    scheduler.unconfirmed = 1
+
+    answer = serve(jobs).post(f"/api/jobs/{first.id}/cancel")
+    assert answer.status_code == 502, answer.text
+    assert "None" not in answer.text
+    assert jobs.get(link.id).status != "cancelled"

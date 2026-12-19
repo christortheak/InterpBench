@@ -1719,6 +1719,22 @@ class JobManager:
                             "nothing to stop; the merge is held for an "
                             "acceptance, and the shards are kept")
                     return True
+                if (rr.get("shardMerge") or {}).get("verb") == "pipeline":
+                    # A pipeline has more to submit: its remaining stages,
+                    # or its judges. "Nothing to stop" is true and is not
+                    # the whole answer: the cancel is kept, and whoever
+                    # would submit next reads it and submits nothing
+                    # (``_hand_over_continuation``, ``_follow_continuation``;
+                    # external review 2026-12-18, R1). The merge of the
+                    # finished parts is still completed.
+                    job._cancel.set()
+                    self.store.mark_cancel_requested(job.id)
+                    job.log("cancel requested: every part has finished and "
+                            "nothing is running, so there is nothing to "
+                            "stop. The finished parts are merged and kept, "
+                            "and the pipeline's remaining stages are not "
+                            "submitted")
+                    return True
                 job.log("cancel requested, but every shard has already "
                         "succeeded and nothing is running — there is nothing "
                         "to stop; the reconciler completes the merge of the "
@@ -3522,15 +3538,21 @@ class JobManager:
         if cannot is not None:
             self._merge_verified.add(parent.id)
             if has_report:
-                # Nothing to rebuild from, so nothing to compare with: the
-                # record says the check was not possible, once.
+                # Nothing to rebuild from, so the run cannot be held to its
+                # parts, and the record says so, once. Its archive can
+                # still be held to the run as it stands: that needs only
+                # the two of them.
                 parent.log(f"merged run {merged} was repaired earlier; it "
-                           f"could not be checked against its parts ({cannot})")
+                           f"cannot be rebuilt from its parts ({cannot}), "
+                           "so the run is taken as it stands, and the "
+                           "archive its record names is compared with it")
                 result = dict(parent.result or {})
+                outcome = self._settle_repaired_evidence(
+                    parent, merged, merge_cfg, result)
                 result["mergeRepaired"] = {
                     **(result.get("mergeRepaired") or {}),
-                    "evidenceChecked": {"at": time.time(),
-                                        "outcome": "notChecked", "why": cannot}}
+                    "evidenceChecked": {"at": time.time(), "outcome": outcome,
+                                        "runNotRebuilt": cannot}}
                 parent.result = result
                 self.store.update(parent)
                 return True
@@ -3566,13 +3588,27 @@ class JobManager:
         except sharding.ShardMergeError as exc:
             self._merge_verified.add(parent.id)
             if has_report:
+                from ..experiment import bundles as bundles_mod
                 result = dict(parent.result or {})
                 reference = result.get("evidenceBundle")
+                # The archive is compared with the run all the same, and
+                # what that shows is said with the rest. No corrected
+                # archive is made of a run that is not confirmed.
+                beside: list[str] = []
+                if isinstance(reference, dict) and reference.get("bundlePath"):
+                    try:
+                        beside = bundles_mod.evidence_archive_disagreements(
+                            str(reference["bundlePath"]), merged,
+                            expected_sha256=reference.get("bundleSha256"))
+                    except Exception as compare_exc:  # noqa: BLE001
+                        beside = ["the archive could not be compared with "
+                                  f"the run ({type(compare_exc).__name__}: "
+                                  f"{compare_exc})"]
                 result["evidenceIncomplete"] = {
                     "foundAt": time.time(), "runDirectory": merged,
                     "bundlePath": (reference.get("bundlePath")
                                    if isinstance(reference, dict) else None),
-                    "reasons": [str(exc)],
+                    "reasons": [str(exc), *beside[:50]],
                     "repair": (
                         "compare the named file with the shard partials' "
                         "own; if the run is not what its parts rebuild, "
@@ -3844,6 +3880,26 @@ class JobManager:
             # merge.
             request = self._continuation_fanout_request(continuation)
             if request is not None:
+                if self._cancel_asked(parent):
+                    # The stages before the judging ran to their end under
+                    # a cancel that was on record (the controller that
+                    # linked their job stopped before it stopped the job,
+                    # or the stop was never confirmed), or the cancel came
+                    # once they had ended. Judges are fresh submissions:
+                    # none is made (external review 2026-12-18, R1).
+                    parent.status = "cancelled"
+                    parent.finished_at = time.time()
+                    parent.result = {
+                        key: value for key, value
+                        in (parent.result or {}).items()
+                        if key != "cleanupIncomplete"}
+                    parent.log(
+                        "cancelled: a cancel is on record for this run, so "
+                        "its judging step is not submitted. The stages "
+                        f"that ran (continuation {continuation_id}) and "
+                        "the merged run are kept")
+                    self.store.update(parent)
+                    return True
                 return self._start_judge_fanout(parent, continuation_id,
                                                 request)
             result = dict(parent.result or {})
@@ -4448,8 +4504,9 @@ class JobManager:
             parent.result = result
             self._link_continuation(parent, only)
             parent.log(
-                f"pipeline continuation {only.id} (Slurm "
-                f"{only.executor_job_id}) is in the job store, submitted for "
+                f"pipeline continuation {only.id} "
+                f"({self._scheduler_job_words(only)}) is in the job store, "
+                "submitted for "
                 "this run by an earlier controller that stopped before it "
                 "linked it; its record is linked here, and nothing was "
                 "submitted")
@@ -4518,11 +4575,26 @@ class JobManager:
         if continuation.id in [str(cid) for cid in pending]:
             return False
         parent.log(f"a cancel is on record for this run, and its pipeline "
-                   f"continuation {continuation.id} (Slurm "
-                   f"{continuation.executor_job_id}) is still in the "
-                   "scheduler: stopping it")
-        self.cancel(parent.id)
+                   f"continuation {continuation.id} "
+                   f"({self._scheduler_job_words(continuation)}) is still "
+                   "in the scheduler: stopping it")
+        try:
+            self.cancel(parent.id)
+        except Exception as exc:  # noqa: BLE001 - asked again, see below
+            # The job is linked and running. A caller that let this out
+            # would mark the run failed over it, and a failed run is not
+            # looked at again. The cancel is still on record and the link
+            # is written, so the next pass comes here and asks again.
+            parent.log("the stop could not be asked for "
+                       f"({type(exc).__name__}: {str(exc)[:200]}); it is "
+                       "asked again on the next pass")
         return True
+
+    @staticmethod
+    def _scheduler_job_words(job: "Job") -> str:
+        """``Slurm <id>``, or words for a record that holds no id."""
+        return (f"Slurm {job.executor_job_id}" if job.executor_job_id
+                else "no scheduler id on its record")
 
     def _withdraw_continuation(self, parent: "Job", why: str) -> None:
         """A cancel is on record and the scheduler has no job for the run's
@@ -4906,6 +4978,23 @@ class JobManager:
         result = job.result or {}
         if result.get("resubmittedAs"):
             return False
+        if job.kind == "study-submit-bundle-continuation":
+            # The run's cancel, not only the job's own: a continuation
+            # linked under a cancel that the controller did not live to
+            # carry out has no flag of its own yet, and submitting it again
+            # to stop it afterwards is a submission after a cancel
+            # (external review 2026-12-18, R1). A run that a person resumed
+            # has no cancel on record: the resume clears it.
+            owner_id = ((job.requested_resources or {}).get("parentJob")
+                        or result.get("parentJob"))
+            owner = self.get(str(owner_id)) if owner_id else None
+            if (owner is not None and owner.status not in TERMINAL
+                    and self._cancel_asked(owner)):
+                self._resubmit_note(
+                    job, "runCancelled",
+                    "not auto-resubmitting: a cancel is on record for its "
+                    f"run {owner.id}, which stops this job instead")
+                return False
         existing = self._existing_resubmission(job)
         if existing is not None:
             # Submit-then-stamp crash repair: the child exists in the store but

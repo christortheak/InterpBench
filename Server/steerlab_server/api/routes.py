@@ -3704,6 +3704,7 @@ def build_router(state: ServiceState) -> APIRouter:
         job = state.jobs.get(job_id)
         if job is None:
             raise HTTPException(status_code=404, detail="no such job")
+        was = job.status
         if not state.jobs.cancel(job_id):
             # A cancel that is on record and has no scheduler job to stop
             # yet (the run's remaining stages are on their way to the
@@ -3712,8 +3713,12 @@ def build_router(state: ServiceState) -> APIRouter:
             waiting = state.jobs.cancel_waiting(job_id)
             if waiting is not None:
                 return JSONResponse(status_code=202, content=waiting)
-            if job.status == "cancelled":
-                # Carried out between the request and this answer.
+            if (job.status == "cancelled" and was != "cancelled"
+                    and (job.requested_resources or {}).get("shardChildren")):
+                # A split run whose waiting cancel was carried out between
+                # the request and this answer. Never a record that was
+                # cancelled before the request: its own "cancelled" says
+                # nothing about a resumed link that did not stop just now.
                 return state.jobs.cancel_answer(job_id)
             # cancel() returns achieved-or-honestly-accepted; False here means
             # a Slurm scancel failed — answering ok would hide a possibly
