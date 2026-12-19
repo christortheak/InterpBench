@@ -39,6 +39,10 @@ public struct RemoteStampedRunRecord: Codable, Sendable, Identifiable, Equatable
     public var experiment: String?
     public var substrate: String?
     public var appVersion: String?
+    /// The file in `files` that the engine says is this run's evidence
+    /// archive (`catalog.list_runs`); nil from an engine that does not say,
+    /// and for a run with no archive.
+    public var evidenceBundle: String?
 
     public init(
         id: String, path: String, task: String? = nil,
@@ -48,11 +52,12 @@ public struct RemoteStampedRunRecord: Codable, Sendable, Identifiable, Equatable
         runType: String? = nil, createdAt: String? = nil,
         modelID: String? = nil, revision: String? = nil,
         experiment: String? = nil, substrate: String? = nil,
-        appVersion: String? = nil
+        appVersion: String? = nil, evidenceBundle: String? = nil
     ) {
         self.id = id
         self.path = path
         self.task = task
+        self.evidenceBundle = evidenceBundle
         self.hasReport = hasReport
         self.hasGenerations = hasGenerations
         self.hasCosineMatrix = hasCosineMatrix

@@ -305,29 +305,54 @@ public final class EvidenceAutoImportService {
 
     /// Candidates from the housekeeping status (no hash — the per-file
     /// manifest verification inside the importer still applies).
+    ///
+    /// Only an archive that is a run's evidence becomes a candidate, by the
+    /// one rule (`EvidenceArchiveName`): an archive that a corrected one
+    /// beside it supersedes is not offered, and the corrected one is a
+    /// candidate for the run itself, never for `<run>.repaired-<n>`. The
+    /// engine's list already follows the rule; this holds against one that
+    /// lists every archive as it finds it.
     public static func candidates(
         fromHousekeepingBundles bundles: [HousekeepingEvidenceBundle]
     ) -> [EvidenceCandidate] {
+        // The rule is over ONE run directory's archives.
+        func place(_ path: String) -> (directory: String, name: String) {
+            guard let slash = path.lastIndex(of: "/") else { return ("", path) }
+            return (String(path[..<slash]), String(path[path.index(after: slash)...]))
+        }
+        var names: [String: [String]] = [:]
+        for bundle in bundles {
+            guard let path = bundle.path, !path.isEmpty else { continue }
+            let (directory, name) = place(path)
+            names[directory, default: []].append(name)
+        }
+        let superseded = names.mapValues { Set(EvidenceArchiveName.superseded(in: $0)) }
         var seen = Set<String>()
         return bundles.compactMap { bundle -> EvidenceCandidate? in
             guard let path = bundle.path, !path.isEmpty else { return nil }
+            let (directory, name) = place(path)
+            if superseded[directory]?.contains(name) == true { return nil }
             let partial = path.hasSuffix(".partial.evidence-bundle.tar.gz")
+            // A corrected archive is the run's: the id comes from its name,
+            // whatever a list that predates the rule called it.
+            let corrected = (EvidenceArchiveName.parse(name)?.generation ?? 0) > 0
             return EvidenceCandidate(
                 bundlePath: path,
-                runId: partial ? runID(fromBundlePath: path) : (bundle.runId ?? runID(fromBundlePath: path)),
+                runId: partial || corrected
+                    ? runID(fromBundlePath: path)
+                    : (bundle.runId ?? runID(fromBundlePath: path)),
                 jobId: bundle.jobId,
                 sha256: nil, isPartial: partial)
         }
         .filter { seen.insert($0.bundlePath).inserted }
     }
 
-    /// `<run_id>.evidence-bundle.tar.gz` → `<run_id>`; nil for other names.
+    /// The run an evidence archive belongs to, from its file name:
+    /// `<run_id>.evidence-bundle.tar.gz`, `<run_id>.partial.…`, and
+    /// `<run_id>.repaired-<n>.…` are all archives of `<run_id>`; nil for
+    /// other names (`EvidenceArchiveName`).
     public static func runID(fromBundlePath path: String) -> String? {
-        let name = URL(filePath: path).lastPathComponent
-        let suffix = ".evidence-bundle.tar.gz"
-        guard name.hasSuffix(suffix), name.count > suffix.count else { return nil }
-        let stem = String(name.dropLast(suffix.count))
-        return stem.hasSuffix(".partial") ? String(stem.dropLast(".partial".count)) : stem
+        EvidenceArchiveName.parse(URL(filePath: path).lastPathComponent)?.runId
     }
 
     private static func string(in value: JSONValue, at keyPath: [String]) -> String? {

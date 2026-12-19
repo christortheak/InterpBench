@@ -1535,8 +1535,27 @@ public final class ExperimentPanel {
     /// server's `package_evidence`). Its presence is what lets the remote
     /// detail header offer a direct Import Evidence — the existing, only way
     /// to make a remote run durable in this workspace.
+    ///
+    /// A run can hold more than one: a repair that finds the archive stale
+    /// publishes a corrected one beside it and never replaces the old one.
+    /// Which of them is the run's evidence is one rule
+    /// (`EvidenceArchiveName`), not the first by name, which is the
+    /// superseded one.
     public nonisolated static func evidenceBundleFileName(in files: [String]) -> String? {
-        files.first { $0.hasSuffix(".evidence-bundle.tar.gz") }
+        EvidenceArchiveName.evidence(in: files)
+    }
+
+    /// The same for a listed server run: the archive the engine names as
+    /// the run's evidence (`RemoteStampedRunRecord.evidenceBundle`), and
+    /// the rule over the run's files from an engine that names none. A name
+    /// that is not one of the run's own archives is not taken.
+    public nonisolated static func evidenceBundleFileName(for run: RemoteStampedRunRecord) -> String? {
+        if let named = run.evidenceBundle, run.files.contains(named),
+            EvidenceArchiveName.parse(named) != nil
+        {
+            return named
+        }
+        return evidenceBundleFileName(in: run.files)
     }
 
     /// Import the evidence bundle contained in a SERVER run directory:
@@ -1549,7 +1568,7 @@ public final class ExperimentPanel {
             results.remoteResultsStatus = "invalid server URL"
             return
         }
-        guard let bundleName = Self.evidenceBundleFileName(in: run.files) else {
+        guard let bundleName = Self.evidenceBundleFileName(for: run) else {
             results.remoteResultsStatus = "run \(run.id) carries no evidence bundle — "
                 + "import from the producing job instead (Compute section)"
             return

@@ -16,7 +16,7 @@ import math
 import os
 from dataclasses import asdict, dataclass
 
-from . import paths
+from . import evidence_archives, paths
 from .manifest import Manifest
 
 
@@ -419,6 +419,10 @@ class RunSummary:
     experiment: str | None = None
     substrate: str | None = None
     appVersion: str | None = None
+    # The file in ``files`` that is this run's evidence archive, by the one
+    # rule (``evidence_archives``); None when the run has no archive. A
+    # reader takes this and does not choose among the names itself.
+    evidenceBundle: str | None = None
 
 
 _STAMP_FIELDS = ("runType", "createdAt", "modelID", "revision", "experiment",
@@ -455,6 +459,8 @@ def list_runs(root: str | None = None) -> list[RunSummary]:
             continue
         files = sorted(f for f in os.listdir(run_dir)
                        if os.path.isfile(os.path.join(run_dir, f)))
+        evidence = evidence_archives.run_evidence_archive(files)
+        files = _evidence_before_what_it_supersedes(files, evidence)
         task = None
         if "task.txt" in files:
             try:
@@ -478,8 +484,30 @@ def list_runs(root: str | None = None) -> list[RunSummary]:
                          if f.endswith(".safetensors")],
             files=files,
             fileEntries=entries,
+            evidenceBundle=evidence,
             **_read_run_stamp(run_dir)))
     return out
+
+
+def _evidence_before_what_it_supersedes(files: list[str],
+                                        evidence: str | None) -> list[str]:
+    """``files`` in name order, except that the run's evidence archive
+    stands where the first of the archives it supersedes stood, with those
+    after it.
+
+    The app released before corrected archives existed takes the FIRST
+    evidence archive in this list, and ``<run>.evidence-bundle.tar.gz``
+    sorts before ``<run>.repaired-1.evidence-bundle.tar.gz``: in name order
+    it would import the superseded one, with no digest to stop it. Nothing
+    is left out of the listing, and a run with one archive is listed
+    exactly as it was."""
+    superseded = evidence_archives.superseded_evidence_archives(files)
+    if evidence is None or not superseded:
+        return files
+    moved = [evidence, *superseded]
+    first = min(files.index(name) for name in moved)
+    rest = [name for name in files if name not in moved]
+    return rest[:first] + moved + rest[first:]
 
 
 @dataclass

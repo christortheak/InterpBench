@@ -42,10 +42,13 @@ the functions that need it.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import shutil
+import tempfile
+import threading
 import time
 from dataclasses import dataclass
 
@@ -413,6 +416,10 @@ MERGE_STAGING_DIRNAME = ".merge-staging"
 #: merge or reconcile pass — never against a merge in flight in this process,
 #: which the reconciler's merge lock serialises.
 STALE_STAGING_AGE_SECONDS = 3600.0
+
+#: How often scratch that is being worked in is touched, so the sweep, which
+#: goes by age, leaves it (:func:`kept_from_the_sweep`).
+STAGING_KEPT_FRESH_EVERY_SECONDS = STALE_STAGING_AGE_SECONDS / 6
 
 
 #: The chat-template facts a run's ``notes.modelCapabilities`` states: what
@@ -1058,7 +1065,7 @@ def merge_shard_runs(name: str, shard_dirs: list[str], *, root: str,
 
 def complete_merged_run(name: str, merged_dir: str, shard_dirs: list[str], *,
                         root: str, shard_job_ids: list[str] | None = None,
-                        log=None) -> list[str]:
+                        log=None, even_if_complete: bool = False) -> list[str]:
     """Finish a merged run directory that an interrupted merge left without
     ``report.json``, the completion marker, or that lost it afterwards.
 
@@ -1077,10 +1084,26 @@ def complete_merged_run(name: str, merged_dir: str, shard_dirs: list[str], *,
     the device-memory figures, a panel's transcript directories, and the
     files derived from the records. Every file the directory already holds
     must match the rebuilt bytes, or the completion refuses before adding
-    anything. ONLY what the directory lacks is added, by ``link(2)``, which
-    fails rather than replaces, with ``report.json`` last, so a reader that
-    sees the marker sees everything else. Nothing in the run directory is
-    ever rewritten, and nothing in a shard partial is touched.
+    anything. ONLY what the directory lacks is added, by a step that fails
+    where a file already is and never replaces one
+    (:func:`_add_never_replace`), with ``report.json`` last, so a reader
+    that sees the marker sees everything else. Nothing in the run directory
+    is ever rewritten, and nothing in a shard partial is touched.
+
+    A file that another writer puts in the directory after it was checked
+    and before this repair adds its own is not replaced, and is not taken
+    on trust either: it is held to the rebuilt bytes like any file that was
+    there from the start, and one that differs ends the repair before the
+    report is added.
+
+    The staging twin is this repair's own
+    (``runs/.merge-staging/repair-<run>.<random>/<run>``): the scratch of a
+    repair that was killed is never in the way of the next one, and two
+    repairs of one run never write into one folder. What a killed repair
+    leaves is the sweep's to remove, when it is old enough to be nobody's
+    (:func:`sweep_stale_merge_staging`). (Before 2026-12-18 the twin had
+    the run's own name, and a killed repair's left every later one failing
+    on it until it was an hour old; external review 2026-12-18, R4.)
 
     (Before 2026-12-18 only the files derived from the records were rebuilt
     and compared. A directory that had lost its report and its weights was
@@ -1096,12 +1119,18 @@ def complete_merged_run(name: str, merged_dir: str, shard_dirs: list[str], *,
     (:func:`_hold_experiment_to_shards`); one that is missing is written
     from the experiment the shards are proved against.
 
+    A directory that has its report is complete, and is returned as it is,
+    unopened. ``even_if_complete`` opens it all the same and holds it to the
+    same account, report included: for a run that an earlier repair marked
+    finished, which may have been given its report without the rest
+    (external review 2026-12-18, R3).
+
     Returns the paths added, relative to the directory (empty when it was
     already complete). Raises :class:`ShardMergeError` when it cannot be
     completed in place; the shard partials are untouched either way.
     """
     _log = log or (lambda *_: None)
-    if resume_mod.is_complete(merged_dir):
+    if resume_mod.is_complete(merged_dir) and not even_if_complete:
         return []
     # A half-written merge of shards that ran under different environments is
     # finished only on the acceptance its own stamp records; with none there,
@@ -1157,11 +1186,16 @@ def complete_merged_run(name: str, merged_dir: str, shard_dirs: list[str], *,
     _hold_experiment_to_shards(merged_dir, proven)
 
     sweep_stale_merge_staging(root, log=_log)
-    staging = _staging_path_for(merged_dir)
-    os.makedirs(os.path.dirname(staging), exist_ok=True)
-    os.mkdir(staging)
+    # The twin keeps the run's basename (what a merge's writers stamp names
+    # from) under a parent that is this repair's alone.
+    basename = os.path.basename(os.path.normpath(merged_dir))
+    staging_root = os.path.dirname(_staging_path_for(merged_dir))
+    os.makedirs(staging_root, exist_ok=True)
+    own = tempfile.mkdtemp(prefix=f"repair-{basename}.", dir=staging_root)
+    staging = os.path.join(own, basename)
     added: list[str] = []
     try:
+        os.mkdir(staging)
         # The whole run a merge of these shards writes, beside the directory.
         # The record streams proved in place above are not written again:
         # they can run to gigabytes, and what is there is already theirs.
@@ -1183,17 +1217,42 @@ def complete_merged_run(name: str, merged_dir: str, shard_dirs: list[str], *,
             key=lambda entry: (entry == resume_mod.COMPLETION_FILENAME, entry))
         # Refuse BEFORE adding anything: every file already present must be
         # byte-identical to what the shards rebuild.
+        # Whether a file is here is decided FIRST, and the comparison comes
+        # after: a file that arrives between the two is then either compared
+        # here, or not counted as held and met again by the add below, which
+        # compares what it collides with. The other order counted a file
+        # that arrived after the comparison as held, uncompared.
+        held: set[str] = set()
         for entry in staged:
+            here = os.path.lexists(os.path.join(merged_dir, entry))
             _refuse_unless_as_rebuilt(merged_dir, staging, entry)
+            if here:
+                held.add(entry)
+        # A long rebuild is still this repair's: the sweep goes by age.
+        os.utime(own)
         for entry in staged:
-            target = os.path.join(merged_dir, entry)
-            if os.path.lexists(target):
+            if entry in held:
                 continue
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            if _add_never_replace(os.path.join(staging, entry), target):
+            target = os.path.join(merged_dir, entry)
+            try:
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                landed = _add_never_replace(os.path.join(staging, entry), target)
+            except (FileExistsError, NotADirectoryError):
+                # Something arrived where a directory of the run belongs.
+                _refuse_unless_as_rebuilt(merged_dir, staging, entry)
+                raise
+            if landed:
                 added.append(entry)
+                continue
+            # Another writer put this file here after it was checked. Theirs
+            # stays: nothing is replaced. It is held to the rebuilt bytes
+            # like any file that was here from the start, and the report,
+            # which is last, is not added over one that differs.
+            _refuse_unless_as_rebuilt(merged_dir, staging, entry)
+            if entry == _EXPERIMENT_FILENAME:
+                _hold_experiment_to_shards(merged_dir, proven)
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
+        shutil.rmtree(own, ignore_errors=True)
     _log(f"merge completion: added {', '.join(added) or 'nothing'} to "
          f"{merged_dir} (rebuilt from {proven.count} shard partial(s))")
     return added
@@ -1258,6 +1317,35 @@ def _refuse_unless_as_rebuilt(merged_dir: str, staging: str, entry: str) -> None
             f"'{entry}' that differs from the one the shard partials "
             "rebuild — the directory is torn or foreign and cannot be "
             "completed in place; the shard partials are intact")
+
+
+@contextlib.contextmanager
+def kept_from_the_sweep(scratch: str):
+    """Keep ``scratch`` (a folder under ``runs/.merge-staging/``) from the
+    sweep for as long as the block runs, however long that is.
+
+    The sweep removes what is older than :data:`STALE_STAGING_AGE_SECONDS`
+    by the folder's own time, which filling a file inside it does not move.
+    A merge in another process (the command-line merge) sweeps too, so work
+    that outlasts that age could lose its scratch mid-way. The folder is
+    touched on a timer until the block ends; a process that is killed stops
+    touching, and its scratch ages and is swept as before."""
+    done = threading.Event()
+
+    def keep():
+        while not done.wait(STAGING_KEPT_FRESH_EVERY_SECONDS):
+            try:
+                os.utime(scratch)
+            except OSError:
+                return
+    keeper = threading.Thread(target=keep, daemon=True,
+                              name="merge-staging-kept-fresh")
+    keeper.start()
+    try:
+        yield
+    finally:
+        done.set()
+        keeper.join(timeout=5)
 
 
 def sweep_stale_merge_staging(root: str, *, log=None,
@@ -2206,21 +2294,62 @@ def _same_bytes(left: str, right: str) -> bool:
 
 
 def _add_never_replace(source: str, target: str) -> bool:
-    """Move ``source`` to ``target`` without ever replacing an existing file:
-    ``link(2)`` fails with EEXIST where ``rename(2)`` would silently clobber.
-    Falls back to rename (after an existence check) only on a filesystem
-    that refuses hard links. Returns whether the file was added."""
+    """Move ``source`` to ``target`` without ever replacing an existing file.
+    Returns whether the file was added: False means a file is already at
+    ``target``, which is left exactly as it is, and which the caller must
+    not take for its own (it compares it).
+
+    ``link(2)`` fails with EEXIST where ``rename(2)`` would silently
+    replace, and commits bytes that are already on the disk. On a filesystem
+    that refuses hard links the name is created with ``O_EXCL``, which fails
+    the same way, and the bytes are copied into it and flushed to the disk.
+    Neither path can replace a file, whenever it appears. (The fallback was
+    an existence check and then a rename: a file that arrived between the
+    two was replaced. A rename that refuses to replace is not to be had
+    everywhere, and not on the cluster filesystem this runs on; external
+    review 2026-12-18, R4.)
+
+    The residual on the ``O_EXCL`` path, the same as its twin's in
+    ``bundles._commit_no_replace``: the name is visible, empty and then
+    partial, for as long as the copy takes. A copy that fails takes the name
+    back out. One whose process is killed leaves a short file, which the
+    next repair refuses as not being what the shards rebuild: the run is
+    then not marked finished, and is never marked finished over it."""
     try:
         os.link(source, target)
     except FileExistsError:
         return False
     except OSError:
-        if os.path.exists(target):
+        try:
+            descriptor = os.open(
+                target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        except FileExistsError:
             return False
-        os.rename(source, target)
-        return True
+        landed = False
+        try:
+            try:
+                landing = os.fdopen(descriptor, "wb")
+            except BaseException:
+                os.close(descriptor)
+                raise
+            with landing, open(source, "rb") as staged:
+                shutil.copyfileobj(staged, landing, 1024 * 1024)
+                landing.flush()
+                os.fsync(landing.fileno())
+            landed = True
+        finally:
+            if not landed:
+                try:
+                    os.remove(target)
+                except OSError:
+                    pass
     os.unlink(source)
     return True
+
+
+#: The same step, for a caller outside this module that publishes a file
+#: beside a run's own (a corrected evidence archive; ``api.jobs``).
+add_never_replace = _add_never_replace
 
 
 def _describe_key(key: tuple) -> str:
