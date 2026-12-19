@@ -513,13 +513,12 @@ def _judged(tmp_path, monkeypatch, scheduler):
     for entry in workers:
         worker = jobs.get(entry["jobId"])
         spec = worker.requested_resources["judgeWorker"]
-        judging.tasks.judge_worker(
+        result = judging.tasks.judge_worker(
             "ev", request["evaluateRun"], spec["model"],
             revision=spec.get("revision"), out_path=spec["artifactPath"],
             root=root, log=lambda *_: None,
             generate_fn=lambda p, m=spec["model"]: judging._verdict_text(m, p))
-        worker.status = "succeeded"
-        jobs.store.update(worker)
+        judging._finished(jobs, worker, result)
     return jobs, parent.id, root, pipe_dir, len(workers)
 
 

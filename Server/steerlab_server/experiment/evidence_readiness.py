@@ -32,6 +32,7 @@ SCHEMA = 1
 KEY = "evidenceReadiness"
 REFERENCE = "evidenceBundle"
 SUPERSEDED = "supersededEvidenceBundles"
+UNAVAILABLE = "unavailableEvidenceBundles"
 READY = "ready"
 RETRYING = "retrying"
 INCOMPLETE = "incomplete"
@@ -54,6 +55,127 @@ def places(result) -> list[dict]:
         if isinstance(inner, dict):
             found.append(inner)
     return found
+
+
+def named(result) -> list[tuple[dict, str, str | None]]:
+    """Every archive a record's result names, as ``(holder, path, digest)``:
+    the reference in each of its places, and each place's account where it
+    says ready and repeats the pair. ``holder`` is the object that carries
+    ``bundlePath`` and ``bundleSha256``."""
+    found = []
+    for place in places(result):
+        for holder in (place.get(REFERENCE), place.get(KEY)):
+            if not isinstance(holder, dict) or not holder.get("bundlePath"):
+                continue
+            if holder is place.get(KEY) and holder.get("state") != READY:
+                continue
+            found.append((holder, str(holder["bundlePath"]),
+                          holder.get("bundleSha256") or None))
+    return found
+
+
+def names_only(result, evidence: dict) -> bool:
+    """Whether a record names ``evidence`` and nothing else: every place
+    that names an archive, and every ready account, gives this path AND
+    this digest. An archive is the two together; a record that names the
+    path under another digest anywhere is not in line with it (a fourth
+    review of the controller, 2026-12-19, D5: the first place alone was
+    compared, by path, so a record that named one path under two digests
+    was never brought into line, and both clients refuse such a record)."""
+    said = named(result)
+    return bool(said) and all(
+        os.path.realpath(path) == os.path.realpath(str(evidence.get("bundlePath")))
+        and digest is not None and digest == evidence.get("bundleSha256")
+        for _holder, path, digest in said)
+
+
+def conflicts(result) -> dict[str, list[str]]:
+    """The paths a record names under more than one digest, each with the
+    digests: nothing on such a record says which bytes are meant."""
+    digests: dict[str, list[str]] = {}
+    for _holder, path, digest in named(result):
+        known = digests.setdefault(os.path.realpath(path), [])
+        if digest is not None and digest not in known:
+            known.append(digest)
+    return {path: known for path, known in digests.items() if len(known) > 1}
+
+
+def off_the_disk(result, *, within: str, digest_of) -> dict[str, str | None]:
+    """The archives in the directory ``within`` that a record names
+    otherwise than they are on disk: under a digest the file at the path
+    does not have, or under two digests where no file is. By path, with
+    the digest on disk (``None`` where there is no file). A path named
+    under one digest whose file is gone is left out: the record is not in
+    doubt about it. ``digest_of``: the SHA-256 of a file, by its path."""
+    within = os.path.realpath(within)
+    said: dict[str, set] = {}
+    for _holder, path, digest in named(result):
+        real = os.path.realpath(path)
+        if os.path.dirname(real) == within:
+            said.setdefault(real, set()).add(digest)
+    off: dict[str, str | None] = {}
+    for real, digests in said.items():
+        try:
+            there = digest_of(real) if os.path.isfile(real) else None
+        except OSError:
+            continue                    # cannot be read now: nothing is said
+        if (there is None and len(digests) > 1) or (
+                there is not None and digests != {there}):
+            off[real] = there
+    return off
+
+
+def bring_to_the_disk(result, *, within: str, digest_of,
+                      now: float | None = None) -> bool:
+    """Bring what a record names in ``within`` to the bytes that are on
+    disk (:func:`off_the_disk`), for a job that did not succeed, whose
+    archive is a failure's record and is written again under one path.
+    Where a file is at the path, every place names it under the digest it
+    has. Where none is and the record gave two digests, no place names it.
+    Each pair that is not to be had is kept under :data:`UNAVAILABLE`, at
+    the root: history, never offered. No readiness is stated: nothing here
+    is anybody's verified evidence. Returns whether the record changed."""
+    off = off_the_disk(result, within=within, digest_of=digest_of)
+    if not off:
+        return False
+    now = time.time() if now is None else now
+    gone = [one for one in (result.get(UNAVAILABLE) or []) if isinstance(one, dict)]
+
+    def note(path: str, digest: str | None, why: str) -> None:
+        if digest is None or any(one.get("bundlePath") == path
+                                 and one.get("bundleSha256") == digest
+                                 for one in gone):
+            return
+        gone.append({"bundlePath": path, "bundleSha256": digest,
+                     "since": now, "why": why})
+    for place in places(result):
+        for key in (REFERENCE, KEY):
+            holder = place.get(key)
+            if not isinstance(holder, dict) or not holder.get("bundlePath"):
+                continue
+            if key == KEY and holder.get("state") != READY:
+                continue
+            real = os.path.realpath(str(holder["bundlePath"]))
+            if real not in off:
+                continue
+            there, digest = off[real], holder.get("bundleSha256") or None
+            if there is None:
+                note(str(holder["bundlePath"]), digest,
+                     "no file is at this path, and the record named it "
+                     "under more than one digest: the bytes are not on "
+                     "this server, and cannot be downloaded")
+                if key == REFERENCE:
+                    place.pop(REFERENCE)
+            elif digest != there:
+                note(str(holder["bundlePath"]), digest,
+                     "the file at this path now has another digest (a "
+                     "later failure of the run wrote its archive again): "
+                     "the bytes this receipt names are not on this "
+                     "server, and cannot be downloaded")
+                holder["bundleSha256"] = there
+    if gone:
+        result[UNAVAILABLE] = gone
+    return True
 
 
 def of(result) -> dict | None:
@@ -272,6 +394,52 @@ def carry_through_fold(before, after) -> None:
             else:
                 place.pop(key, None)
         align(after, place)
+    _keep_what_is_gone(was, now)
+
+
+def _keep_what_is_gone(was: dict, now: dict) -> None:
+    """The pairs a record lists as no longer to be had (:data:`UNAVAILABLE`)
+    are the controller's to say, like its decision, and are not in the
+    job's file: they are carried over, place by place. And a record never
+    names, as its archive, a pair it lists as gone: where the file names
+    one (a job that did not succeed names its partial archive under the
+    digest of an earlier writing, at every restart), the reference takes
+    the digest the bytes at that path have, or goes where no file is."""
+    listed: list[dict] = []
+    for position, earlier in was.items():
+        gone = [one for one in (earlier.get(UNAVAILABLE) or [])
+                if isinstance(one, dict) and one.get("bundlePath")]
+        place = now.get(position, now.get(""))
+        if not gone or place is None:
+            continue
+        have = [one for one in (place.get(UNAVAILABLE) or [])
+                if isinstance(one, dict)]
+        place[UNAVAILABLE] = have + [
+            one for one in gone
+            if not any(had.get("bundlePath") == one["bundlePath"]
+                       and had.get("bundleSha256") == one.get("bundleSha256")
+                       for had in have)]
+        listed.extend(gone)
+    if not listed:
+        return
+    for place in now.values():
+        reference = place.get(REFERENCE)
+        if not isinstance(reference, dict) or not any(
+                one["bundlePath"] == reference.get("bundlePath")
+                and one.get("bundleSha256") == reference.get("bundleSha256")
+                for one in listed):
+            continue
+        try:
+            digest = hashlib.sha256()
+            with open(str(reference["bundlePath"]), "rb") as handle:
+                for chunk in iter(lambda: handle.read(1 << 20), b""):
+                    digest.update(chunk)
+        except FileNotFoundError:
+            place.pop(REFERENCE)
+            continue
+        except OSError:
+            continue              # cannot be read now: nothing is said
+        reference["bundleSha256"] = digest.hexdigest()
 
 
 def last_named(place: dict) -> dict | None:

@@ -35,6 +35,12 @@ import tempfile
 from . import bundles, evidence_archives, sharding
 
 
+#: Stages whose work is not a run directory of their own: ``promote``
+#: mints agents, which the ledger names one by one. Every other stage
+#: (``experiment.pipeline_workflow``) ends with the directory it wrote.
+STAGES_WITHOUT_A_RUN = frozenset({"promote"})
+
+
 class EvidenceNotPublished(Exception):
     """No verified archive of the run could be published, for a reason
     that trying again will not change: the run's own files do not make
@@ -81,6 +87,8 @@ def _ledger_account(real: str, info, *, must_hold, must_be_complete: bool
     elif disposition == "completed":
         results = ledger.get("stageResults")
         results = results if isinstance(results, dict) else {}
+        resolved = bundles.resolve_ledger(ledger, real).get("stageResults")
+        resolved = resolved if isinstance(resolved, dict) else {}
         for stage in stages:
             entry = results.get(stage)
             if not isinstance(entry, dict) or entry.get("status") != "completed":
@@ -88,12 +96,35 @@ def _ledger_account(real: str, info, *, must_hold, must_be_complete: bool
                              f"the pipeline's ledger says the chain "
                              f"completed, and records no completed "
                              f"'{stage}' stage"))
+                continue
+            if stage in STAGES_WITHOUT_A_RUN:
+                continue
+            # A completed stage's output is a run directory of its own (a
+            # fourth review of the controller, 2026-12-19, D1: a stage that
+            # read "completed" and named no directory, or an empty one, was
+            # passed, and its whole output was absent from an archive
+            # called complete).
+            where = (resolved.get(stage) or {}).get("runDirectory")
+            if not isinstance(where, str) or not where:
+                said.append(("pipeline.json",
+                             f"the pipeline's ledger records the '{stage}' "
+                             "stage as completed, and names no run "
+                             "directory for it"))
+            elif os.path.isdir(where) and not any(
+                    files for _path, _dirs, files in os.walk(where)):
+                said.append(("pipeline.json",
+                             f"the run directory the pipeline's ledger "
+                             f"names for its completed '{stage}' stage "
+                             f"('{os.path.basename(os.path.normpath(where))}"
+                             "') holds no file"))
     return said
 
 
 def account_of(bundle_path: str, directory: str, *, must_hold=(),
                must_be_complete: bool = False,
-               expected_sha256: str | None = None
+               expected_sha256: str | None = None,
+               read: tuple[dict | None, dict] | None = None,
+               hashed: dict | None = None
                ) -> tuple[list[tuple[str | None, str]], dict | None]:
     """Why ``bundle_path`` is not a verified archive of ``directory`` as it
     is now, as ``(file, sentence)``, and the archive's own document. An
@@ -107,14 +138,20 @@ def account_of(bundle_path: str, directory: str, *, must_hold=(),
     record names). ``must_be_complete``, for a run a record says
     succeeded: the archive does not call itself incomplete or a failure's,
     and a pipeline's ledger is usable, says how the chain ended, and
-    records every declared stage of a completed chain."""
+    records every declared stage of a completed chain.
+
+    ``read``: the archive as a caller already read it
+    (``bundles.read_evidence_archive``); ``hashed``: the directories as a
+    caller already hashed them (``bundles.run_directory_hashes``). One
+    decision holds several archives to the same directories."""
     real = os.path.realpath(directory)
     run_id = os.path.basename(real.rstrip(os.sep))
     try:
         if expected_sha256 and bundles.sha256_file(bundle_path) != expected_sha256:
             return [(None, f"the archive {bundle_path} does not have the "
                            "digest the record names for it")], None
-        meta, carried = bundles.read_evidence_archive(bundle_path)
+        meta, carried = (read if read is not None
+                         else bundles.read_evidence_archive(bundle_path))
     except (OSError, EOFError, ValueError, tarfile.TarError) as exc:
         return [(None, f"the archive {bundle_path} cannot be read "
                        f"({type(exc).__name__}: {exc})")], None
@@ -145,7 +182,8 @@ def account_of(bundle_path: str, directory: str, *, must_hold=(),
     for source in [real, *directories]:
         source_id = os.path.basename(source.rstrip(os.sep))
         known.add(source_id)
-        for relative, sentence in bundles.run_differences(meta, carried, source):
+        for relative, sentence in bundles.run_differences(
+                meta, carried, source, hashed=hashed):
             said.append((relative if source == real
                          else f"../{source_id}/{relative}",
                          sentence if source == real
@@ -186,12 +224,87 @@ def _refusal(run_id: str, said: list[tuple[str | None, str]], kept: str | None
         affected_files=sorted({file for file, _sentence in said if file}))
 
 
+def _name_never_replace(made: str, final: str) -> bool:
+    """Give the validated archive ``made`` the name ``final`` in its run,
+    never replacing a file and never leaving a part-written file under a
+    name a reader chooses by. Returns whether it was named: False means
+    the name is another's, which is left exactly as it is.
+
+    The name's marker is held throughout (``evidence_archives``), so the
+    name is nobody's evidence until the archive is whole and synced. A
+    hard link fails where a file is, and the name appears with every byte
+    behind it. On a filesystem that makes none, the name is created
+    exclusively and the bytes copied into it: for as long as that takes,
+    and after a kill in the middle of it, the earlier archive is still
+    the run's evidence (a fourth review of the controller, 2026-12-19,
+    D6). A rename that refuses to replace is not to be had everywhere, and
+    not on the cluster filesystem this runs on."""
+    try:
+        token = evidence_archives.begin_publishing(
+            final, sha256=bundles.sha256_file(made), bytes=os.path.getsize(made))
+    except FileExistsError:
+        return False
+    whole = created = False
+    try:
+        try:
+            os.link(made, final)
+        except FileExistsError:
+            return False
+        except OSError:
+            try:
+                descriptor = os.open(
+                    final, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            except FileExistsError:
+                return False
+            created = True
+            try:
+                landing = os.fdopen(descriptor, "wb")
+            except BaseException:
+                os.close(descriptor)
+                raise
+            with landing:
+                # Said before the first byte: from here the file is this
+                # publication's own to remove if it is cut short.
+                evidence_archives.created_by_publisher(final, token)
+                with open(made, "rb") as staged:
+                    shutil.copyfileobj(staged, landing, 1024 * 1024)
+                landing.flush()
+                os.fsync(landing.fileno())
+        whole = True
+    finally:
+        # A file that was there first, or that this publication did not
+        # say it created, is not removed by it: only its marker goes.
+        evidence_archives.end_publishing(final, token, whole=whole,
+                                         created=created)
+    os.unlink(made)
+    return True
+
+
+def _short_of(carried: dict, established: dict) -> list[tuple[str | None, str]]:
+    """What ``carried`` (an archive's members) lacks of ``established``."""
+    return [(None, f"the archive does not hold '{member}' as the run's "
+                   "evidence was last verified to hold it")
+            for member, digest in sorted(established.items())
+            if carried.get(member) != digest]
+
+
 def publish(directory: str, *, must_hold=(), must_be_complete: bool = False,
-            log=None) -> tuple[dict, bool]:
+            log=None, established: dict | None = None, never=(),
+            hashed: dict | None = None, seen: dict | None = None
+            ) -> tuple[dict, bool]:
     """The verified evidence archive of ``directory``: the one that is
     there when it holds the run, else a new one beside it. Returns the
     packager's receipt for it (``bundlePath``, ``bundleSha256``, and the
     rest) and whether an archive that was already there was reused.
+
+    ``established``: members (archive name to SHA-256) the run's evidence
+    was verified to hold before (``evidence_decision``); an archive that
+    lacks one, or holds it with other bytes, is neither reused nor
+    published. ``never``: ``(real path, digest or None)`` of archives that
+    are not to be reused whatever they hold (ones a record withheld; None
+    is any bytes at that path). ``seen``: a
+    dict the members of the archive returned are put in, under
+    ``"members"``.
 
     Raises :class:`EvidenceNotPublished` when the run's files do not make
     a verified archive, and whatever the packager or the filesystem raised
@@ -203,14 +316,37 @@ def publish(directory: str, *, must_hold=(), must_be_complete: bool = False,
         raise bundles.BundleError(f"run directory not found: {directory}")
     run_id = os.path.basename(real.rstrip(os.sep))
 
+    established = established or {}
+    # What a publisher that was stopped left here is settled first: a
+    # part-written file goes, and an archive that was whole is read below
+    # like any other that is there.
+    evidence_archives.settle_interrupted(
+        real, digest_of=bundles.sha256_file, log=log)
+
     def current() -> tuple[str | None, list, dict | None]:
         name = evidence_archives.run_evidence_archive(os.listdir(real))
         said = evidence_archives.evidence_archive_name(name) if name else None
         if not said or said["partial"]:
             return None, [], None
-        account, meta = account_of(os.path.join(real, name), real,
-                                   must_hold=must_hold,
-                                   must_be_complete=must_be_complete)
+        path = os.path.join(real, name)
+        try:
+            read = bundles.read_evidence_archive(path)
+            digest = bundles.sha256_file(path)
+        except (OSError, EOFError, ValueError, tarfile.TarError) as exc:
+            return name, [(None, f"the archive {path} cannot be read "
+                                 f"({type(exc).__name__}: {exc})")], None
+        account, meta = account_of(path, real, must_hold=must_hold,
+                                   must_be_complete=must_be_complete,
+                                   read=read, hashed=hashed)
+        account = [*account, *_short_of(read[1], established)]
+        if not account and any(
+                os.path.realpath(path) == withheld and said_digest in (None, digest)
+                for withheld, said_digest in never):
+            account = [(None, f"the archive {path} was withheld by the "
+                              "run's record: it is not returned to")]
+        if not account and seen is not None:
+            seen["members"] = {member: value for member, value
+                               in read[1].items() if member.startswith("runs/")}
         return name, account, meta
 
     there, account, there_meta = current()
@@ -235,9 +371,14 @@ def publish(directory: str, *, must_hold=(), must_be_complete: bool = False,
                 raise _refusal(run_id, [(None, str(exc))], there) from exc
             # Validated HERE, in scratch: a candidate has no name a reader
             # can find until it has passed.
+            if bundles.sha256_file(made) != evidence.get("bundleSha256"):
+                raise OSError(f"the archive written at {made} does not have "
+                              "the digest its packager gave for it")
+            read = bundles.read_evidence_archive(made)
             said, meta = account_of(made, real, must_hold=must_hold,
                                     must_be_complete=must_be_complete,
-                                    expected_sha256=evidence.get("bundleSha256"))
+                                    read=read, hashed=hashed)
+            said = [*said, *_short_of(read[1], established)]
             if not said and content_complete(there_meta) and not content_complete(meta):
                 said = [(None, "the run's files no longer make a complete "
                                "archive, and a complete one is there: an "
@@ -249,7 +390,7 @@ def publish(directory: str, *, must_hold=(), must_be_complete: bool = False,
                 # is there NOW.
                 final = os.path.join(real, evidence_archives.next_archive_name(
                     run_id, os.listdir(real)))
-                if sharding.add_never_replace(made, final):
+                if _name_never_replace(made, final):
                     break
                 # Another publisher was first. Theirs is taken when it
                 # holds the run, and this candidate is dropped.
@@ -257,6 +398,9 @@ def publish(directory: str, *, must_hold=(), must_be_complete: bool = False,
                 if theirs is not None and not account:
                     return _receipt_of(os.path.join(real, theirs), real), True
         evidence["bundlePath"] = final
+        if seen is not None:
+            seen["members"] = {member: value for member, value
+                               in read[1].items() if member.startswith("runs/")}
         return evidence, False
     finally:
         shutil.rmtree(own, ignore_errors=True)

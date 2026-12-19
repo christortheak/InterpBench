@@ -457,7 +457,9 @@ def list_runs(root: str | None = None) -> list[RunSummary]:
         run_dir = os.path.join(runs, entry)
         if not os.path.isdir(run_dir):
             continue
-        files = sorted(f for f in os.listdir(run_dir)
+        # An archive in the making, and its marker, are not files of the
+        # run and are shown to no reader (``evidence_archives``).
+        files = sorted(f for f in evidence_archives.settled(os.listdir(run_dir))
                        if os.path.isfile(os.path.join(run_dir, f)))
         evidence = evidence_archives.run_evidence_archive(files)
         files = _evidence_before_what_it_supersedes(files, evidence)

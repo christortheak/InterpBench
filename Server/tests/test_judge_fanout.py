@@ -93,6 +93,25 @@ def _verdict_text(model, prompt):
                        "brief_reason": "deterministic fake"})
 
 
+def _finished(jobs, worker, result, *, on=None):
+    """The worker's job succeeded, and its own record is on it: what it
+    judged and the digest of the judgments it wrote, as the reconciler
+    folds them from the record file the worker writes when it ends. The
+    merge waits for that record
+    (``test_a_judges_own_record_is_waited_for_before_the_merge``)."""
+    said = {key: value for key, value in result.items() if key != "rows"}
+    path = said.get("artifactPath")
+    if path:
+        # Of the file as it is: a test that rewrites the judgments stands
+        # for a worker that wrote them so.
+        said["artifactSha256"] = hashlib.sha256(
+            open(path, "rb").read()).hexdigest()
+    job = on or worker
+    job.status = "succeeded"
+    job.result = {**(job.result or {}), **said}
+    jobs.store.update(job)
+
+
 def _run_workers(root, awaiting_run, out_dir):
     """Judge both models via the worker function (the fan-out's unit),
     returning {model: artifact_path}."""
@@ -462,13 +481,12 @@ def test_controller_fans_out_merges_and_submits_final_continuation(
     for worker_entry in fanout["workers"]:
         worker = jobs.get(worker_entry["jobId"])
         spec = worker.requested_resources["judgeWorker"]
-        tasks.judge_worker(
+        result = tasks.judge_worker(
             "ev", request["evaluateRun"], spec["model"],
             revision=spec.get("revision"), out_path=spec["artifactPath"],
             root=root, log=lambda *_: None,
             generate_fn=lambda p, m=spec["model"]: _verdict_text(m, p))
-        worker.status = "succeeded"
-        jobs.store.update(worker)
+        _finished(jobs, worker, result)
 
     # Tick 2: merge (completeness-verified) + final continuation.
     assert jobs._reconcile_shard_parents() == 1
@@ -520,7 +538,7 @@ def test_merge_refusal_fails_parent_and_keeps_artifacts(
     for index, worker_entry in enumerate(fanout["workers"]):
         worker = jobs.get(worker_entry["jobId"])
         spec = worker.requested_resources["judgeWorker"]
-        tasks.judge_worker(
+        result = tasks.judge_worker(
             "ev", request["evaluateRun"], spec["model"],
             revision=spec.get("revision"), out_path=spec["artifactPath"],
             root=root, log=lambda *_: None,
@@ -531,8 +549,7 @@ def test_merge_refusal_fails_parent_and_keeps_artifacts(
             with open(spec["artifactPath"], "w",
                       encoding="utf-8") as handle:
                 json.dump(artifact, handle)
-        worker.status = "succeeded"
-        jobs.store.update(worker)
+        _finished(jobs, worker, result)
     jobs._reconcile_shard_parents()
     parent = jobs.get(parent.id)
     assert parent.status == "failed"
@@ -560,16 +577,16 @@ def test_resumed_judge_worker_completes_the_merge(
         worker = jobs.get(worker_entry["jobId"])
         spec = worker.requested_resources["judgeWorker"]
         if worker_entry is entries[0]:
-            tasks.judge_worker(
+            result = tasks.judge_worker(
                 "ev", request["evaluateRun"], spec["model"],
                 revision=spec.get("revision"),
                 out_path=spec["artifactPath"], root=root,
                 log=lambda *_: None,
                 generate_fn=lambda p, m=spec["model"]: _verdict_text(m, p))
-            worker.status = "succeeded"
+            _finished(jobs, worker, result)
         else:
             worker.status = "checkpointed"
-        jobs.store.update(worker)
+            jobs.store.update(worker)
     jobs._reconcile_shard_parents()
     parent = jobs.get(parent.id)
     assert parent.status == "checkpointed"
@@ -578,7 +595,7 @@ def test_resumed_judge_worker_completes_the_merge(
     # finishes the judging.
     lagging = jobs.get(entries[1]["jobId"])
     spec = lagging.requested_resources["judgeWorker"]
-    tasks.judge_worker(
+    result = tasks.judge_worker(
         "ev", request["evaluateRun"], spec["model"],
         revision=spec.get("revision"), out_path=spec["artifactPath"],
         root=root, log=lambda *_: None,
@@ -588,6 +605,7 @@ def test_resumed_judge_worker_completes_the_merge(
         executor_job_id="99",
         requested_resources={**lagging.requested_resources,
                              "resubmitOf": lagging.id})
+    _finished(jobs, lagging, result, on=resumed)
     lagging.result = {**(lagging.result or {}), "resubmittedAs": resumed.id}
     jobs.store.update(lagging)
 

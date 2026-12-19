@@ -1,0 +1,427 @@
+"""Which archive is a run's evidence: one decision, whoever asks.
+
+Until 2026-12-19 every path that had to answer this (a run finishing, the
+repair, a retry, a check another process asked for, a person asking on
+demand) compared an archive with the run directory AS IT IS NOW. A
+directory that had lost a table, or held a changed one, therefore made the
+earlier and better archive look wrong: a new archive of the damaged
+directory was published, called complete, and named by the record as the
+run's evidence. Both archives verify when imported, because an importer
+checks every byte an archive lists and cannot know a file should have been
+listed too (a fourth review of the controller, 2026-12-19, D1 to D3, D5).
+
+What was missing is a memory of what was verified. That is the
+**baseline**: the members (archive name to SHA-256, every stage and the
+ledger included) last established as a run's evidence. It is kept in the
+job store, outside the run (``api.jobs.DurableJobStore.evidence_baseline``),
+and it grows from four places only:
+
+``archive``   an archive was verified as the run's evidence: its members.
+``parts``     a merged run was held to its retained parts: its files.
+``recorded``  a record written before there were baselines names an
+              archive that still has its recorded digest: its members.
+``accepted``  a person packaged the run as it stands: that archive's
+              members, exactly. Nothing else drops or changes a member.
+
+THE RULE. An archive, or the run directory, is *supported* only if it holds
+every member of the baseline with the baseline's hash.
+
+1. The directory is supported (it may have gained files). The run's archive
+   by the name rule is kept when it equals the directory and passes the
+   publication rule's account; else a candidate is made in scratch,
+   validated, and published under the next name
+   (``evidence_publication.publish``). An archive the record withheld is
+   never returned to.
+2. The directory is not supported: a member is missing, or has other
+   bytes. Nothing is published from it. An archive that is there, can be
+   read, calls itself complete, and holds the whole baseline STAYS the
+   run's evidence, with the discrepancy said and the files named. Where
+   there is none, the evidence is not ready: ``incomplete`` when files are
+   only missing (put them back), ``unconfirmed`` when one has other bytes
+   (a person decides).
+
+The one way past the baseline is a person's word (``as_it_stands``), and
+that is taken for one exact archive (``api.jobs``).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import tarfile
+import time
+from dataclasses import dataclass, field
+
+from . import bundles, evidence_archives, evidence_publication
+from . import evidence_readiness as readiness
+
+#: A baseline's ``basis``; see the module's account.
+ARCHIVE, PARTS, RECORDED, ACCEPTED = "archive", "parts", "recorded", "accepted"
+
+
+@dataclass
+class Baseline:
+    members: dict
+    basis: str
+    bundle_path: str | None = None
+    bundle_sha256: str | None = None
+    updated_at: float | None = None
+
+
+@dataclass
+class Survey:
+    """A run directory and everything that speaks for its evidence, read
+    once: what :func:`decide` goes by."""
+    packaged: str
+    run_id: str
+    today: dict
+    #: The baseline, a seed from the record's own archive included.
+    established: dict
+    basis: str | None
+    #: The established members the directory does not hold as verified:
+    #: ``missing`` or ``changed``, by member.
+    lost: dict
+    named: dict | None
+    theirs: "_Archive | None"
+    #: The archive the record names is there with the digest on record.
+    intact: bool
+    unavailable: dict | None
+    never: set
+    as_it_stands: bool
+    baseline_archive: str | None
+    hashed: dict = field(default_factory=dict)
+    read: dict = field(default_factory=dict)
+    #: Set when nothing on record says what the run held: a sentence.
+    nothing_to_go_by: str | None = None
+
+    def archive(self, path: str) -> "_Archive":
+        key = os.path.realpath(path)
+        if key not in self.read:
+            self.read[key] = _Archive(path)
+        return self.read[key]
+
+    def account(self) -> tuple[list[str], list[str]]:
+        """What the directory lost, in sentences, and the files."""
+        return _sentences(self.lost, self.run_id)
+
+    def stale(self, *, must_hold=(), must_be_complete: bool = False) -> list:
+        """Why the archive the record names is not the run as it is now:
+        ``(file, sentence)`` for each, none when it holds the run."""
+        theirs = self.theirs
+        if theirs is None:
+            return []
+        if theirs.error is not None:
+            return [(None, f"the archive {theirs.path} "
+                           + ("is not there" if theirs.missing
+                              else f"cannot be read ({theirs.error})"))]
+        recorded = (self.named or {}).get("bundleSha256")
+        if recorded and recorded != theirs.sha256:
+            return [(None, f"the archive {theirs.path} does not have the "
+                           "digest the record names for it")]
+        said, _meta = evidence_publication.account_of(
+            theirs.path, self.packaged, must_hold=must_hold,
+            must_be_complete=must_be_complete,
+            read=(theirs.meta, theirs.carried), hashed=self.hashed)
+        return said
+
+
+@dataclass
+class Decision:
+    """``state``: ``ready``, ``incomplete``, or ``unconfirmed``.
+    ``outcome``: ``kept`` (the archive the record names), ``reconciled``
+    (the same path, with the digest that is on disk), ``corrected`` or
+    ``packaged`` (another archive, or the first), ``keptAgainstTheRun``
+    (rule 2: the archive stands and the directory does not), or the state
+    for a decision that is not ready."""
+    state: str
+    outcome: str
+    evidence: dict | None = None
+    reused: bool = False
+    #: The ``runs/`` members of the archive that is the evidence.
+    members: dict | None = None
+    #: The baseline this was decided against, a seed from the record's own
+    #: archive included, and its basis: what the store keeps when the
+    #: decision does not replace it.
+    established: dict = field(default_factory=dict)
+    basis: str | None = None
+    reasons: list = field(default_factory=list)
+    affected_files: list = field(default_factory=list)
+    discrepancy: dict | None = None
+    #: Why the archive the record named is not the one kept.
+    stale: list = field(default_factory=list)
+    #: Rule 2 only: the directory's own ledger makes no archive at all, so
+    #: no word can have it packaged as it stands; its files are put back.
+    no_word_packages: bool = False
+    #: The pair the record named whose bytes are no longer at its path.
+    unavailable: dict | None = None
+
+
+def manifest_sha256(members: dict) -> str:
+    """One digest for a set of members, for a record to carry."""
+    return hashlib.sha256(json.dumps(
+        sorted(members.items()), separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def verified(members: dict, basis: str, *, now: float | None = None) -> dict:
+    """What a record says its evidence was held to."""
+    return {"at": time.time() if now is None else now, "basis": basis,
+            "members": len(members), "manifestSha256": manifest_sha256(members)}
+
+
+def run_members(carried: dict) -> dict:
+    """The members of an archive that are files of runs. The archive's own
+    document and its portable ledger are made by the packager, from
+    these."""
+    return {name: digest for name, digest in carried.items()
+            if name.startswith("runs/")}
+
+
+def directory_members(packaged: str, *, hashed: dict | None = None,
+                      only: str | None = None) -> dict:
+    """What an archive of ``packaged`` made now would carry of its runs:
+    every file of the run, and for a pipeline of every run its ledger
+    names, by archive name. ``only``: one run directory's files alone."""
+    real = os.path.realpath(packaged)
+    info = (bundles._pipeline_evidence_directories(real)
+            if os.path.isfile(os.path.join(real, "pipeline.json")) else None)
+    sources = [real, *(info[0] if info is not None else [])]
+    if only is not None:
+        sources = [os.path.realpath(only)]
+    found: dict = {}
+    for source in sources:
+        run_id = os.path.basename(source.rstrip(os.sep))
+        for relative, digest in bundles.run_directory_hashes(source, hashed).items():
+            found[f"runs/{run_id}/{relative}"] = digest
+    return found
+
+
+def shown(member: str, run_id: str) -> str:
+    """A member by its path relative to the packaged run, as every account
+    names files: ``<file>``, or ``../<run>/<file>`` for another run of a
+    pipeline."""
+    _runs, owner, relative = member.split("/", 2)
+    return relative if owner == run_id else f"../{owner}/{relative}"
+
+
+class _Archive:
+    def __init__(self, path: str):
+        self.path = path
+        self.sha256 = None
+        self.meta = None
+        self.carried: dict = {}
+        self.error = None
+        self.missing = not os.path.isfile(path)
+        try:
+            self.sha256 = bundles.sha256_file(path)
+            self.meta, self.carried = bundles.read_evidence_archive(path)
+        except (OSError, EOFError, ValueError, tarfile.TarError) as exc:
+            self.error = f"{type(exc).__name__}: {exc}"
+
+    def is_of(self, run_id: str) -> bool:
+        return (self.error is None and isinstance(self.meta, dict)
+                and self.meta.get("runID") == run_id)
+
+
+def lost_from(established: dict, today: dict) -> dict:
+    """The established members the directory does not hold as they were
+    verified: ``missing`` or ``changed``, by member."""
+    return {member: ("missing" if member not in today else "changed")
+            for member, digest in established.items()
+            if today.get(member) != digest}
+
+
+def _sentences(lost: dict, run_id: str) -> tuple[list[str], list[str]]:
+    files = [shown(member, run_id) for member in sorted(lost)]
+    reasons = [
+        (f"the run no longer holds '{shown(member, run_id)}', which its "
+         "verified evidence holds" if lost[member] == "missing" else
+         f"the run holds '{shown(member, run_id)}' with other bytes than "
+         "its verified evidence")
+        for member in sorted(lost)]
+    return reasons, files
+
+
+def survey(packaged: str, *, baseline: Baseline | None = None,
+           named: dict | None = None, named_is_current: bool = True,
+           withheld=(), as_it_stands: bool = False,
+           first_word: bool = False, unsettled: bool = False,
+           hashed: dict | None = None) -> Survey:
+    """Read the run at ``packaged`` and what speaks for its evidence.
+
+    ``named``: the archive the run's record names, or named last
+    (``named_is_current`` says which). ``withheld``: the archives the
+    record says are not the run's evidence. ``as_it_stands``: a person's
+    word: the directory is taken as it is, held to no baseline.
+    ``first_word``: the run has only now ended, and its directory is the
+    first there is to go by. ``unsettled``: the record names no archive
+    now, and the one it named last is still the earlier word there is: a
+    decision could not be made and is being retried (nothing was found
+    against the archive; a write failed), or the rule left the evidence
+    unconfirmed."""
+    real = os.path.realpath(packaged)
+    if not os.path.isdir(real):
+        raise bundles.BundleError(f"run directory not found: {packaged}")
+    run_id = os.path.basename(real.rstrip(os.sep))
+    hashed = {} if hashed is None else hashed
+    today = directory_members(real, hashed=hashed)
+    found = Survey(packaged=real, run_id=run_id, today=today, established={},
+                   basis=None, lost={}, named=named, theirs=None, intact=False,
+                   unavailable=None, never=set(), as_it_stands=as_it_stands,
+                   baseline_archive=(baseline.bundle_path
+                                     if baseline is not None else None),
+                   hashed=hashed)
+    recorded = (named or {}).get("bundleSha256")
+    theirs = (found.archive(str(named["bundlePath"]))
+              if (named or {}).get("bundlePath") else None)
+    found.theirs = theirs
+    found.intact = (theirs is not None and theirs.error is None
+                    and (not recorded or recorded == theirs.sha256))
+    if theirs is not None and recorded and recorded != theirs.sha256:
+        # The pair the record names is not on this server any more: the
+        # path is gone, or holds other bytes. It is history.
+        found.unavailable = {"bundlePath": str(named["bundlePath"]),
+                             "bundleSha256": recorded}
+    if as_it_stands:
+        return found
+    if baseline is not None:
+        found.established, found.basis = dict(baseline.members), baseline.basis
+    speaks = named_is_current or unsettled
+    if (speaks and theirs is not None and theirs.error is None
+            and theirs.is_of(run_id)
+            and found.basis not in (ARCHIVE, ACCEPTED)):
+        # A record from before there were baselines: the archive it names
+        # is the one earlier word about what the run's evidence holds.
+        # What the parts proved since wins. An archive of this run that is
+        # at the path under ANOTHER digest than recorded (compressed again
+        # in place, as packaging over the usual name left it) is that word
+        # too: passed over, nothing stood against the directory as it is
+        # now, and a run that had lost its weights was packaged beside the
+        # archive that held them (an independent review, 2026-12-19).
+        for member, digest in run_members(theirs.carried).items():
+            found.established.setdefault(member, digest)
+        found.basis = found.basis or RECORDED
+    found.lost = lost_from(found.established, today)
+    if not found.established:
+        # With nothing established, an archive the record withheld is not
+        # returned to because the directory happens to match it again.
+        found.never = {
+            (os.path.realpath(str(one["bundlePath"])), one.get("bundleSha256"))
+            for one in withheld
+            if isinstance(one, dict) and one.get("bundlePath")}
+        if (theirs is not None and speaks and not found.intact
+                and not first_word
+                and (theirs.error is not None or not theirs.is_of(run_id))):
+            # The record named an archive, its bytes cannot be read, and
+            # nothing else says what the run held: the directory as it is
+            # now is no comparison, and an archive of it would call
+            # unverified files verified.
+            found.nothing_to_go_by = (
+                f"the archive the record names ({theirs.path}) "
+                + ("is not there" if theirs.missing else "cannot be read")
+                + ", and nothing else on record says what the run held")
+    return found
+
+
+def decide(found: Survey, *, must_hold=(), must_be_complete: bool = False,
+           log=None) -> Decision:
+    """The evidence of the run ``found`` is a survey of, by the rule above.
+
+    Raises ``evidence_publication.EvidenceNotPublished`` when the
+    directory is supported and its files still make no verified archive
+    (an unusable ledger), and whatever a write that can pass raises.
+    Nothing in the run is changed or replaced, and no record is written:
+    the caller writes the decision."""
+    real, run_id, theirs = found.packaged, found.run_id, found.theirs
+    recorded = (found.named or {}).get("bundleSha256")
+    # What a publisher that was stopped left beside the run is settled by
+    # whoever decides next: it is no file of the run, and was never
+    # anybody's evidence.
+    evidence_archives.settle_interrupted(
+        real, digest_of=bundles.sha256_file, log=log)
+
+    def result(**said) -> Decision:
+        return Decision(established=found.established, basis=found.basis,
+                        unavailable=found.unavailable, **said)
+
+    if found.nothing_to_go_by:
+        return result(state=readiness.UNCONFIRMED, outcome=readiness.UNCONFIRMED,
+                      reasons=[found.nothing_to_go_by], affected_files=[],
+                      stale=[(None, found.nothing_to_go_by)])
+
+    if not found.lost:
+        stale = found.stale(must_hold=must_hold,
+                            must_be_complete=must_be_complete)
+        seen: dict = {}
+        evidence, reused = evidence_publication.publish(
+            real, must_hold=must_hold, must_be_complete=must_be_complete,
+            log=log, established=found.established, never=found.never,
+            hashed=found.hashed, seen=seen)
+        same_path = theirs is not None and os.path.realpath(
+            str(evidence["bundlePath"])) == os.path.realpath(theirs.path)
+        if same_path and (not recorded or recorded == evidence.get("bundleSha256")):
+            outcome = "kept"
+        elif same_path:
+            outcome = "reconciled"
+        else:
+            outcome = "corrected" if (stale or found.named) else "packaged"
+            if theirs is not None and not stale:
+                stale = [(None, "a later archive of the run is there ("
+                                f"{os.path.basename(str(evidence['bundlePath']))})")]
+        return result(state=readiness.READY, outcome=outcome, evidence=evidence,
+                      reused=reused, members=seen.get("members"), stale=stale)
+
+    # Rule 2: the directory does not hold what was verified.
+    reasons, files = found.account()
+    # What the pipeline's ledger itself shows of the loss is said with it.
+    try:
+        ledger_says = evidence_publication._ledger_account(
+            real, (bundles._pipeline_evidence_directories(real)
+                   if os.path.isfile(os.path.join(real, "pipeline.json"))
+                   else None),
+            must_hold=must_hold, must_be_complete=True)
+    except Exception as exc:  # noqa: BLE001 - a ledger that cannot be used
+        ledger_says = [("pipeline.json", "the pipeline's ledger cannot be "
+                                         f"used ({type(exc).__name__}: {exc})")]
+    for file, sentence in ledger_says:
+        if sentence not in reasons:
+            reasons.append(sentence)
+        if file and file not in files:
+            files.append(file)
+    names = [name for _generation, name in reversed(
+        evidence_archives._complete(os.listdir(real)))]
+    candidates = [os.path.join(real, name) for name in names]
+    for path in ((found.named or {}).get("bundlePath"), found.baseline_archive):
+        if path and os.path.realpath(str(path)) not in {
+                os.path.realpath(one) for one in candidates}:
+            candidates.append(str(path))
+    for path in candidates:
+        one = found.archive(path)
+        if (not one.is_of(run_id)
+                or any(os.path.realpath(one.path) == withheld
+                       and digest in (None, one.sha256)
+                       for withheld, digest in found.never)
+                or (must_be_complete
+                    and not evidence_publication.content_complete(one.meta))
+                or any(one.carried.get(member) != digest
+                       for member, digest in found.established.items())):
+            continue
+        receipt = evidence_publication._receipt_of(one.path, real)
+        same_path = theirs is not None and os.path.realpath(
+            one.path) == os.path.realpath(theirs.path)
+        return result(
+            state=readiness.READY,
+            outcome=("reconciled" if same_path and recorded
+                     and recorded != one.sha256 else "keptAgainstTheRun"),
+            evidence=receipt, reused=True, members=run_members(one.carried),
+            reasons=reasons, affected_files=files,
+            no_word_packages=bool(ledger_says),
+            discrepancy={"reasons": reasons, "affectedFiles": files,
+                         "kinds": sorted(set(found.lost.values()))})
+    # A file with other bytes is a person's to decide; but a directory
+    # whose ledger makes no archive at all is not one any word can have
+    # packaged as it stands: its files are put back first.
+    state = (readiness.UNCONFIRMED
+             if "changed" in found.lost.values() and not ledger_says
+             else readiness.INCOMPLETE)
+    return result(state=state, outcome=state, reasons=reasons,
+                  affected_files=files, no_word_packages=bool(ledger_says))

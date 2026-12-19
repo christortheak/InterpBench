@@ -53,6 +53,7 @@ import time
 from dataclasses import dataclass
 
 from ..memory_diagnostic import FILENAME as _MEMORY_DIAGNOSTIC_FILENAME
+from . import evidence_archives
 from . import resume as resume_mod
 from . import run_status
 from . import voice_lint
@@ -2530,7 +2531,7 @@ def _copy_invariant_artifacts(stamps: list[dict], merged_dir: str | None) -> Non
         return [entry for entry in os.listdir(directory)
                 if entry not in _PER_SHARD_FILES
                 and not entry.startswith(".") and not entry.endswith(".tmp")
-                and not entry.endswith(".evidence-bundle.tar.gz")
+                and not evidence_archives.is_archive_file(entry)
                 and os.path.isfile(os.path.join(directory, entry))]
 
     written: set[str] = set()

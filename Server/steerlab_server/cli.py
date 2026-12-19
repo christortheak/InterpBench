@@ -1776,6 +1776,7 @@ def _bundle(args: list[str]) -> int:
         # gives for it. `--as-it-stands` is a person's word for a run its
         # record says is not what its parts rebuild.
         from .api.jobs import (DurableJobStore, EvidenceOnDemandRefused,
+                               jobs_named_against_the_disk,
                                package_evidence_on_demand)
         from .experiment import paths
         as_it_stands = "--as-it-stands" in args
@@ -1793,12 +1794,37 @@ def _bundle(args: list[str]) -> int:
                 "keeps its jobs elsewhere, run this command under the "
                 "server's own environment (the one `steerlab-server serve` "
                 "runs under)\n")
+        # A job that did not succeed is never given the archive this
+        # command makes or answers. Where its record names an archive in
+        # this run otherwise than it is on disk, the controller is asked
+        # to bring that record to the bytes on disk, and the person is
+        # told which record, so the answer below is not read as its repair.
+        try:
+            unsucceeded = jobs_named_against_the_disk(args[1], records)
+        except Exception:  # noqa: BLE001 - the command's answer does not depend on it
+            unsucceeded = []
+        if unsucceeded:
+            store.request_evidence_check(args[1])
+            sys.stderr.write(
+                "the record of "
+                + ", ".join(job.id for job in unsucceeded)
+                + ", which did not succeed, names an archive in this run "
+                "under a digest the file there does not have, or under "
+                "two. The controller brings that record to the bytes on "
+                "disk on its next pass (a running `steerlab-server serve`, "
+                "or the next one to start). The archive this command "
+                "answers with is made from the run's files and is not "
+                "that job's\n")
         try:
             answer, bring_into_line = package_evidence_on_demand(
                 args[1], records,
                 output_path=_flag(args, "--out"), as_it_stands=as_it_stands,
-                listed_under=[paths.runs_directory()])
+                listed_under=[paths.runs_directory()], store=store)
         except EvidenceOnDemandRefused as exc:
+            if exc.settle:
+                # A record calls this evidence ready: the controller is
+                # asked to decide it again, by the same rule.
+                store.request_evidence_check(args[1])
             print(json.dumps({"published": False, "message": str(exc),
                               "evidenceReadiness": exc.readiness},
                              indent=2, sort_keys=True))
@@ -1814,11 +1840,17 @@ def _bundle(args: list[str]) -> int:
                 "were\n")
             return 70
         if bring_into_line:
-            store.request_evidence_check(args[1], as_it_stands=as_it_stands)
+            # The request is for THIS archive: its path, its digest, and
+            # its run. A word given `--as-it-stands` is for these bytes,
+            # whatever the directory holds when the controller comes to it.
+            store.request_evidence_check(
+                args[1], as_it_stands=as_it_stands, receipt=answer)
             sys.stderr.write(
                 "a job's record names this run: the controller brings it "
                 "into line with this archive on its next pass (a running "
-                "`steerlab-server serve`, or the next one to start)\n")
+                "`steerlab-server serve`, or the next one to start)"
+                + (". Your word is for this archive, with this digest, "
+                   "and for no other" if as_it_stands else "") + "\n")
         print(json.dumps(answer, indent=2, sort_keys=True))
         return 0
     if verb == "inspect":

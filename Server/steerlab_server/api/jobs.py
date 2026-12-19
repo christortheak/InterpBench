@@ -391,124 +391,244 @@ class EvidenceOnDemandRefused(Exception):
     ``readiness`` is the account, in the shape a record carries
     (``experiment.evidence_readiness``)."""
 
-    def __init__(self, message: str, readiness: dict):
+    def __init__(self, message: str, readiness: dict, *, settle: bool = False):
         super().__init__(message)
         self.readiness = readiness
+        #: The records that name the run say more than this refusal found:
+        #: the controller is to decide their evidence again.
+        self.settle = settle
+
+
+def _last_word_still_speaks(said) -> bool:
+    """Whether a record that names no archive now is still spoken for by
+    the one it named last (``evidence_decision.survey``, ``unsettled``).
+    ``retrying``: a decision could not be made, or its archive could not
+    be written. Nothing was found against the archive that was withheld
+    meanwhile, and without it a retry went by the directory as it was by
+    then: a file lost in between was dropped from a new archive (an
+    independent review, 2026-12-19). ``unconfirmed`` by the rule: the
+    archive could not be read, and is still the only earlier word."""
+    from ..experiment import evidence_readiness
+    return isinstance(said, dict) and (
+        said.get("state") == evidence_readiness.RETRYING
+        or (said.get("state") == evidence_readiness.UNCONFIRMED
+            and said.get("comparedWith") == "lastVerified"))
+
+
+def _evidence_discrepancy(decision, packaged: str, *, since: float | None = None
+                          ) -> dict:
+    """What a record, or an answer on demand, says of an archive that
+    stays a run's evidence while the run directory no longer holds what it
+    holds (``experiment.evidence_decision``, rule 2)."""
+    files = [str(one) for one in decision.affected_files]
+    said = {
+        "since": time.time() if since is None else since,
+        "reason": ("The run directory no longer holds what this archive "
+                   "holds. The archive was verified as the run's evidence "
+                   "and still is; no archive of the directory as it is now "
+                   "was made."),
+        "reasons": [str(one) for one in decision.reasons][:50],
+        "affectedFiles": files[:200],
+        "repair": ({
+            "action": "inspectFiles",
+            "message": (
+                "Nothing needs doing to use the archive: it imports as it "
+                "was verified. To bring the run directory back into line, "
+                "put the named files back as the archive holds them. The "
+                "directory as it is now makes no complete archive, so it "
+                "cannot be packaged as it stands.")}
+            if getattr(decision, "no_word_packages", False) else {
+            "action": "inspectFiles",
+            "message": (
+                "Nothing needs doing to use the archive: it imports as it "
+                "was verified. To bring the run directory back into line, "
+                "put the named files back as the archive holds them. If "
+                "the files as they are now are the ones to keep, package "
+                "the run as it stands with the command, on the server; the "
+                "record then names that archive."),
+            "command": f"steerlab-server bundle evidence {packaged} --as-it-stands"})}
+    if len(files) > 200:
+        said["affectedFilesTruncated"] = True
+    return said
+
+
+def _evidence_not_ready(decision, packaged: str, place: dict | None = None,
+                        **more) -> dict:
+    """Write a decision that is not ready into ``place`` (or a new
+    account), in the shape a record carries."""
+    from ..experiment import evidence_readiness
+    changed = decision.state == evidence_readiness.UNCONFIRMED
+    if not decision.affected_files and changed:
+        reason = ("The archive the record names cannot be consulted, and "
+                  "nothing else on record says what the run held: the run "
+                  "as it is now cannot be confirmed to be the run that was "
+                  "verified, so no archive of it is offered as its evidence.")
+    elif changed:
+        reason = ("The run holds files that are not what was verified as "
+                  "its evidence, and no archive on this server holds the "
+                  "verified ones: no archive of the run as it is now is "
+                  "made without a person's word.")
+    else:
+        reason = ("The run no longer holds files that were verified as its "
+                  "evidence, and no archive on this server holds them: no "
+                  "archive of what is left is offered as the run's "
+                  "evidence.")
+    plain = f"steerlab-server bundle evidence {packaged}"
+    if changed and not decision.affected_files:
+        repair = {
+            "action": "inspectFiles",
+            "message": (
+                "If the archive can be put back at its path as it was, put "
+                f"it back, and package the run with `{plain}`. Otherwise "
+                "look at the run's files: if they are the ones to keep, "
+                "package the run as it stands with the command, on the "
+                "server; the record then names that archive."),
+            "command": f"{plain} --as-it-stands"}
+    elif changed:
+        repair = {
+            "action": "inspectFiles",
+            "message": (
+                "Compare the named files with what the run wrote. If the "
+                "files as they are now are the ones to keep, package the "
+                "run as it stands with the command, on the server; the "
+                "record then names that archive. If they are not, put the "
+                f"verified files back, and package the run with `{plain}`."),
+            "command": f"{plain} --as-it-stands"}
+    else:
+        # A directory whose own ledger makes no archive is packaged on no
+        # word: that command would be refused, and is not advised.
+        repair = {
+            "action": "inspectFiles",
+            "message": (
+                "Put the named files back as the run wrote them; the "
+                "record of what was verified says when they are right. "
+                "Then package the run with the command, on the server; "
+                "the record then names that archive."
+                + ("" if getattr(decision, "no_word_packages", False) else
+                   " If the files are gone for good, package what is left "
+                   f"on your own word with `{plain} --as-it-stands`.")),
+            "command": plain}
+    said = evidence_readiness.set_not_ready(
+        {} if place is None else place, decision.state, packaged,
+        reason=reason, reasons=decision.reasons,
+        affected_files=decision.affected_files, repair=repair, **more)
+    # Decided against what was verified, not against retained parts: it is
+    # decided again by the same rule whenever it is asked.
+    said["comparedWith"] = "lastVerified"
+    return said
 
 
 def package_evidence_on_demand(run_directory: str, records, *,
                                output_path: str | None = None,
                                as_it_stands: bool = False,
-                               listed_under=()) -> tuple[dict, bool]:
+                               listed_under=(), store=None
+                               ) -> tuple[dict, bool]:
     """A run's archive for whoever asks (``POST /api/bundles/evidence``,
-    ``steerlab-server bundle evidence``), by the one publication rule
-    (``experiment.evidence_publication``): the verified archive that is
-    there, as it is, else a new one beside it. Nothing is written over.
-    Returns the packager's receipt with ``reused`` (whether the archive
-    was already there), and whether records that name the run are to be
-    brought into line with it (``DurableJobStore.request_evidence_check``).
+    ``steerlab-server bundle evidence``), by the one decision every path
+    takes (``experiment.evidence_decision``): the run's verified archive as
+    it is, else a new one beside it. Nothing is written over. Returns the
+    packager's receipt with ``reused`` (whether the archive was already
+    there), and whether records that name the run are to be brought into
+    line with it (``DurableJobStore.request_evidence_check``, with this
+    receipt).
 
     ``records``: the jobs of the store, as the caller has them. They say
     what the archive must hold: a run a record says succeeded gets a
     complete archive or none, and a split pipeline's archive holds its
-    merged run. A run whose record says its evidence is unconfirmed (it is
-    not what its parts rebuild) is packaged only ``as_it_stands``, on a
-    person's word. ``output_path``: an archive at a path of the caller's
-    own, which is nobody's evidence by name; never over a file that is
-    there, never under a name and in a place a listing would find it
-    (``listed_under``: the server's runs directory), and no way round the
-    word an unconfirmed run needs.
+    merged run. ``store``: where what was last verified as the run's
+    evidence is kept. A directory that no longer holds it is not packaged:
+    the archive that does is answered, with ``discrepancy``; where there is
+    none, the request is refused, and the files are named. A run whose
+    record says its evidence is unconfirmed is packaged only
+    ``as_it_stands``, on a person's word, and that word is for the archive
+    this call returns and no other. ``output_path``: an archive at a path
+    of the caller's own, which is nobody's evidence by name; never over a
+    file that is there, never under a name and in a place a listing would
+    find it (``listed_under``: the server's runs directory), and no way
+    round the word.
 
     Raises :class:`EvidenceOnDemandRefused` when no archive is given. A
-    record is not changed by a refusal: what an archive made earlier holds
-    is not disproved by what the run's files are now."""
-    from ..experiment import evidence_publication, evidence_readiness
+    record is not changed by a refusal."""
+    from ..experiment import (evidence_decision, evidence_publication,
+                              evidence_readiness)
     real = os.path.realpath(run_directory)
     naming = [job for job in records if job.status == "succeeded"
               and os.path.realpath(JobManager._evidence_place(job.result or {})[1]
                                    or os.devnull) == real]
     must_hold: list[str] = []
+    named, named_is_current, withheld, unsettled = None, True, [], False
     for job in naming:
         said = evidence_readiness.of(job.result)
+        unsettled = unsettled or _last_word_still_speaks(said)
         if (isinstance(said, dict) and not as_it_stands
-                and said.get("state") == evidence_readiness.UNCONFIRMED):
+                and said.get("state") == evidence_readiness.UNCONFIRMED
+                and said.get("comparedWith") != "lastVerified"):
             raise EvidenceOnDemandRefused(
                 f"the evidence of {run_directory} is unconfirmed: "
                 f"{said.get('reason')} {(said.get('repair') or {}).get('message')}",
                 said)
         rr = job.requested_resources or {}
         merge_cfg = rr.get("shardMerge") or {}
-        pipeline = merge_cfg.get("verb") == "pipeline"
-        merged = (job.result or {}).get("mergedRunDirectory") if pipeline else real
-        if not rr.get("shardChildren") or not isinstance(merged, str) or not merged:
-            continue
-        if pipeline:
+        merged = (job.result or {}).get("mergedRunDirectory")
+        if (rr.get("shardChildren") and merge_cfg.get("verb") == "pipeline"
+                and isinstance(merged, str) and merged):
             must_hold.append(merged)
-        # A run made from parts is what its parts made, and the archive on
-        # its record was held to that. Where the run no longer is what
-        # that archive holds, a new archive would certify the change: it
-        # is made on a person's word only, whoever sees the change first
-        # (an independent review of this change, 2026-12-18: this path
-        # packaged the altered run and the record followed it as ready,
-        # where the controller's own check says unconfirmed).
         place, _directory = JobManager._evidence_place(job.result or {})
-        reference = (place or {}).get(evidence_readiness.REFERENCE)
-        named = str((reference or {}).get("bundlePath") or "") if isinstance(
-            reference, dict) else ""
-        if as_it_stands or not named or not os.path.isfile(named):
+        if place is None:
             continue
-        from ..experiment import bundles as bundles_mod
-        # A file the archive carries that the run now holds with other
-        # bytes, or not at all, is the run changed. An archive that cannot
-        # be read, one that is short of the run (made before a repair put
-        # files back), or a run that is not there, is not: the archive is
-        # made again by the rule.
-        differences = (bundles_mod.files_changed_since_archive(named, merged)
-                       if os.path.isdir(merged) else [])
-        if not differences:
-            continue
-        within = JobManager._within(real, merged)
-        reasons = [sentence for _file, sentence in differences]
-        raise EvidenceOnDemandRefused(
-            f"the run {merged} is no longer what the archive on its record "
-            f"holds ({named}): {'; '.join(reasons[:3])}"
-            + (f"; and {len(reasons) - 3} more" if len(reasons) > 3 else "")
-            + ". No new archive was made, and the record's archive is left "
-            "as it is",
-            evidence_readiness.set_not_ready(
-                {}, evidence_readiness.UNCONFIRMED, real,
-                reason=("The run's files are not what the archive on its "
-                        "record holds, and that archive was held to the "
-                        "parts the run was made from: no new archive of "
-                        "the run is made without a person's word."),
-                reasons=reasons,
-                affected_files=[within + file for file, _sentence
-                                in differences if file],
-                repair={
-                    "action": "inspectFiles",
-                    "message": (
-                        "Compare the named files in the run with the "
-                        f"archive its record names ({named}). If the run's "
-                        "files are the ones to keep, package the run as it "
-                        "stands with the command, on the server; the "
-                        "record then names that archive. If they are not, "
-                        "leave the run as it is: the archive on its record "
-                        "is still its evidence."),
-                    "command": (f"steerlab-server bundle evidence {real} "
-                                "--as-it-stands")}))
+        if isinstance(said, dict):
+            withheld.extend(one for one in (said.get("withheld") or [])
+                            if isinstance(one, dict))
+        current = isinstance(place.get(evidence_readiness.REFERENCE), dict)
+        if named is None or (current and not named_is_current):
+            reference = evidence_readiness.last_named(place)
+            if reference is not None:
+                named, named_is_current = reference, current
+    baseline = None
+    if store is not None:
+        try:
+            baseline = store.evidence_baseline(real)
+        except Exception:  # noqa: BLE001 - then nothing is established here
+            baseline = None
+    found = evidence_decision.survey(
+        real, baseline=baseline, named=named, named_is_current=named_is_current,
+        withheld=withheld, as_it_stands=as_it_stands, first_word=not naming,
+        unsettled=unsettled)
+    on_record = next((said for said in (
+        evidence_readiness.not_ready(job.result) for job in naming)
+        if said is not None), None)
+
+    def refused(decision) -> EvidenceOnDemandRefused:
+        account = _evidence_not_ready(decision, real)
+        shown = "; ".join(decision.reasons[:3]) + (
+            f"; and {len(decision.reasons) - 3} more"
+            if len(decision.reasons) > 3 else "")
+        return EvidenceOnDemandRefused(
+            f"no archive of {run_directory} is given: {shown}. "
+            f"{account['repair']['message']} No new archive was made, and "
+            "the archives that are there are as they were",
+            on_record or account, settle=bool(naming) and on_record is None)
+
     if output_path:
         # After the records were read: a path of the caller's own is not
-        # a way to have an unconfirmed run packaged without the word.
+        # a way to have a run packaged without the word, or to have a
+        # directory that lost verified files packaged as the run.
+        if found.lost or found.nothing_to_go_by:
+            reasons, files = found.account()
+            raise refused(evidence_decision.Decision(
+                state=(evidence_readiness.UNCONFIRMED
+                       if found.nothing_to_go_by or "changed" in found.lost.values()
+                       else evidence_readiness.INCOMPLETE),
+                outcome="refused",
+                reasons=reasons or [found.nothing_to_go_by],
+                affected_files=files))
         return {**evidence_publication.publish_at(
             run_directory, output_path, listed_under=listed_under,
             must_hold=must_hold), "reused": False}, False
     try:
-        evidence, reused = evidence_publication.publish(
-            real, must_hold=must_hold, must_be_complete=bool(naming))
+        decision = evidence_decision.decide(
+            found, must_hold=must_hold, must_be_complete=bool(naming))
     except evidence_publication.EvidenceNotPublished as exc:
-        on_record = next((said for said in (
-            evidence_readiness.not_ready(job.result) for job in naming)
-            if said is not None), None)
         raise EvidenceOnDemandRefused(str(exc), on_record or (
             evidence_readiness.set_not_ready(
                 {}, evidence_readiness.INCOMPLETE, real,
@@ -521,15 +641,59 @@ def package_evidence_on_demand(run_directory: str, records, *,
                                     "the command, on the server."),
                         "command": f"steerlab-server bundle evidence {real}"}))
         ) from exc
+    if decision.state != evidence_readiness.READY:
+        raise refused(decision)
+    evidence = decision.evidence
+    if (store is not None and decision.members is not None and naming
+            and not as_it_stands):
+        # What this archive holds is what the run's evidence holds, where
+        # a record says the run is finished: a run no record speaks for
+        # may still be being written. A person's word is the controller's
+        # to adopt, with the record.
+        try:
+            store.set_evidence_baseline(
+                real, decision.members,
+                basis=(evidence_decision.ACCEPTED if as_it_stands
+                       else evidence_decision.ARCHIVE),
+                bundle_path=evidence.get("bundlePath"),
+                bundle_sha256=evidence.get("bundleSha256"))
+        except Exception:  # noqa: BLE001 - the answer does not depend on it
+            pass
 
-    def names_it(job) -> bool:
+    def in_line(job) -> bool:
         place, _directory = JobManager._evidence_place(job.result or {})
         reference = (place or {}).get(evidence_readiness.REFERENCE)
-        return (isinstance(reference, dict) and os.path.realpath(
-            str(reference.get("bundlePath"))) == os.path.realpath(
-                str(evidence.get("bundlePath"))))
-    return ({**evidence, "reused": reused},
-            any(not names_it(job) for job in naming))
+        said = (place or {}).get(evidence_readiness.KEY)
+        said = said if isinstance(said, dict) else {}
+        # An archive is its path and its digest together, in EVERY place a
+        # record names one and in its account (a fourth review of the
+        # controller, 2026-12-19, D5: by path alone, and by the first
+        # place alone, a record that named this path under another digest
+        # anywhere was never brought into line; an import by its receipt
+        # failed, and both clients refuse one path under two digests).
+        return (isinstance(reference, dict)
+                and evidence_readiness.names_only(job.result, evidence)
+                and bool(said.get("discrepancy")) == bool(decision.discrepancy))
+    answer = {**evidence, "reused": decision.reused}
+    if decision.discrepancy:
+        answer["discrepancy"] = _evidence_discrepancy(decision, real)
+    return answer, any(not in_line(job) for job in naming)
+
+
+def jobs_named_against_the_disk(run_directory: str, records) -> list["Job"]:
+    """The jobs that ended WITHOUT succeeding whose record names an archive
+    in ``run_directory`` otherwise than it is on disk
+    (``evidence_readiness.off_the_disk``): a failure's partial archive is
+    written again under one path, so its record can name that path under
+    the digest of an earlier writing, or under two. The controller brings
+    such a record to the bytes on disk (``request_evidence_check``); it is
+    never given the archive a request made of the run's files, which is
+    not that job's. A job that has not ended writes its own record."""
+    from ..experiment import bundles, evidence_readiness
+    return [job for job in records
+            if job.status in TERMINAL and job.status != "succeeded"
+            and evidence_readiness.off_the_disk(
+                job.result, within=run_directory, digest_of=bundles.sha256_file)]
 
 
 class DurableJobStore:
@@ -618,6 +782,44 @@ class DurableJobStore:
                     as_it_stands INTEGER NOT NULL DEFAULT 0
                 )
             """)
+            # One row a request, each with the exact archive it is about
+            # (a fourth review of the controller, 2026-12-19, D3). The
+            # table above kept one row a directory and combined the flags,
+            # so a person's word for one archive passed to whatever the
+            # directory held when the controller came to it, and to any
+            # later request. Rows an earlier release left there are moved
+            # here as plain checks: a word with no archive named is a word
+            # for none.
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS evidence_requests (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    run_directory TEXT NOT NULL,
+                    requested_at REAL NOT NULL,
+                    as_it_stands INTEGER NOT NULL DEFAULT 0,
+                    bundle_path TEXT,
+                    bundle_sha256 TEXT,
+                    run_id TEXT
+                )
+            """)
+            conn.execute(
+                "INSERT INTO evidence_requests (run_directory, requested_at, "
+                "as_it_stands) SELECT run_directory, requested_at, "
+                "as_it_stands FROM evidence_check_requests")
+            conn.execute("DELETE FROM evidence_check_requests")
+            # What was last established as a run's evidence: member names
+            # and hashes, by the run's real path (the same review, D1 and
+            # D2; ``experiment.evidence_decision``). Outside the run, and
+            # not in the job's result, which every listing reads.
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS evidence_baselines (
+                    run_directory TEXT PRIMARY KEY,
+                    updated_at REAL NOT NULL,
+                    basis TEXT NOT NULL,
+                    bundle_path TEXT,
+                    bundle_sha256 TEXT,
+                    members_json TEXT NOT NULL
+                )
+            """)
 
     def request_merge_acceptance(self, job_id: str, review: str | None = None) -> bool:
         """Record that the held merge of ``job_id`` is accepted, for the
@@ -644,37 +846,91 @@ class DurableJobStore:
                          (job_id,))
 
     def request_evidence_check(self, run_directory: str, *,
-                               as_it_stands: bool = False) -> None:
-        """Ask the controller to hold every record that names
-        ``run_directory`` to the archive the run has now. ``as_it_stands``:
-        a person packaged a run its parts contradict, as it is, on purpose;
-        it is never lost to a later request without it."""
+                               as_it_stands: bool = False,
+                               receipt: dict | None = None) -> None:
+        """Ask the controller to decide again the evidence of every record
+        that names ``run_directory``. ``receipt``: the archive the asking
+        process was given (``bundlePath``, ``bundleSha256``, ``runID``).
+        ``as_it_stands``: a person packaged the run as it is, on purpose;
+        that word is for the archive in ``receipt`` and for no other, and
+        each request is a row of its own."""
+        receipt = receipt if isinstance(receipt, dict) else {}
         with self._lock, self._connect() as conn:
             conn.execute(
-                "INSERT INTO evidence_check_requests "
-                "(run_directory, requested_at, as_it_stands) VALUES (?, ?, ?) "
-                "ON CONFLICT(run_directory) DO UPDATE SET "
-                "requested_at = excluded.requested_at, "
-                "as_it_stands = MAX(as_it_stands, excluded.as_it_stands)",
+                "INSERT INTO evidence_requests (run_directory, requested_at, "
+                "as_it_stands, bundle_path, bundle_sha256, run_id) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
                 (os.path.realpath(run_directory), time.time(),
-                 int(bool(as_it_stands))))
+                 int(bool(as_it_stands)), receipt.get("bundlePath"),
+                 receipt.get("bundleSha256"), receipt.get("runID")))
 
-    def evidence_check_requests(self) -> list[tuple[str, float, bool]]:
-        """``(run directory, when it was asked, as it stands)``, oldest
-        first."""
+    def evidence_check_requests(self) -> list[dict]:
+        """The requests not yet answered, oldest first: ``id``,
+        ``runDirectory``, ``requestedAt``, ``asItStands``, and the archive
+        each is about (``bundlePath``, ``bundleSha256``, ``runID``)."""
         with self._lock, self._connect() as conn:
-            return [(row["run_directory"], float(row["requested_at"]),
-                     bool(row["as_it_stands"]))
+            return [{"id": int(row["id"]),
+                     "runDirectory": row["run_directory"],
+                     "requestedAt": float(row["requested_at"]),
+                     "asItStands": bool(row["as_it_stands"]),
+                     "bundlePath": row["bundle_path"],
+                     "bundleSha256": row["bundle_sha256"],
+                     "runID": row["run_id"]}
                     for row in conn.execute(
-                        "SELECT run_directory, requested_at, as_it_stands "
-                        "FROM evidence_check_requests ORDER BY requested_at")]
+                        "SELECT * FROM evidence_requests ORDER BY id")]
 
-    def clear_evidence_check(self, run_directory: str, asked_at: float) -> None:
-        """Clear a request that was answered: one asked again since stays."""
+    def clear_evidence_check(self, request_id: int) -> None:
+        """Clear one request that was answered."""
+        with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM evidence_requests WHERE id = ?",
+                         (int(request_id),))
+
+    def evidence_baseline(self, run_directory: str):
+        """What was last established as the evidence of ``run_directory``
+        (``experiment.evidence_decision.Baseline``), or None."""
+        from ..experiment.evidence_decision import Baseline
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM evidence_baselines WHERE run_directory = ?",
+                (os.path.realpath(run_directory),)).fetchone()
+        if row is None:
+            return None
+        try:
+            members = json.loads(row["members_json"])
+        except ValueError:
+            return None
+        if not isinstance(members, dict):
+            return None
+        return Baseline(members=members, basis=row["basis"],
+                        bundle_path=row["bundle_path"],
+                        bundle_sha256=row["bundle_sha256"],
+                        updated_at=float(row["updated_at"]))
+
+    def forget_evidence_baseline(self, run_directory: str) -> None:
+        """Drop what is kept as established for ``run_directory``: for a
+        directory that is no longer the run it was (one removed and made
+        again under the same name). The next decision then goes by the
+        archive the run's record names, as for a record written before
+        anything was kept."""
+        with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM evidence_baselines WHERE run_directory = ?",
+                         (os.path.realpath(run_directory),))
+
+    def set_evidence_baseline(self, run_directory: str, members: dict, *,
+                              basis: str, bundle_path: str | None = None,
+                              bundle_sha256: str | None = None) -> None:
         with self._lock, self._connect() as conn:
             conn.execute(
-                "DELETE FROM evidence_check_requests WHERE run_directory = ? "
-                "AND requested_at <= ?", (run_directory, asked_at))
+                "INSERT INTO evidence_baselines (run_directory, updated_at, "
+                "basis, bundle_path, bundle_sha256, members_json) "
+                "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(run_directory) DO "
+                "UPDATE SET updated_at = excluded.updated_at, "
+                "basis = excluded.basis, bundle_path = excluded.bundle_path, "
+                "bundle_sha256 = excluded.bundle_sha256, "
+                "members_json = excluded.members_json",
+                (os.path.realpath(run_directory), time.time(), basis,
+                 bundle_path, bundle_sha256,
+                 json.dumps(members, sort_keys=True, separators=(",", ":"))))
 
     def change_if_still(self, job_id: str, decide) -> dict | None:
         """Change a job's record only as the store holds it NOW, in one
@@ -1369,7 +1625,8 @@ class JobManager:
         #: confirmed (``_resume_continuation_attempt``): said once, not once
         #: a pass.
         self._continuation_notes: dict[str, tuple[str, str]] = {}
-        self._evidence_check_failures: dict[tuple, int] = {}
+        self._evidence_check_failures: dict[int, int] = {}
+        self._records_in_doubt_asked = False
         # This manager's identity on durable resubmission claims (finding 1):
         # distinguishes claims across restarts/processes so a claim is only
         # ever released by the actor that took it.
@@ -3508,6 +3765,10 @@ class JobManager:
     #: How long the general accounting refusal, which names no limit, holds
     #: a judge before it is taken for a refusal that will not clear.
     JUDGE_POLICY_HOLD_SECONDS = 86400.0
+    #: How long a judge's own record may be awaited, after the scheduler
+    #: says its job completed, before the run says the record is overdue.
+    #: The run waits on after that: see ``_await_judge_records``.
+    JUDGE_RECORD_OVERDUE_SECONDS = 3600.0
 
     @staticmethod
     def _judge_slot_state(slot) -> str:
@@ -4051,6 +4312,12 @@ class JobManager:
                 "looks at again", about="ending")
             return changed
         if derived == "succeeded":
+            if self._await_judge_records(parent, workers, records):
+                return True
+            fanout = (parent.requested_resources or {}).get("judgeFanout") or {}
+            workers = [slot for slot in self._judge_slots(parent)
+                       if self._judge_slot_state(slot) == "recorded"]
+            records = [self.get(str(slot.get("jobId"))) for slot in workers]
             return self._merge_judge_fanout(parent, fanout, workers, records)
         if derived != parent.status:
             parent.status = derived
@@ -4104,25 +4371,141 @@ class JobManager:
             return True
         return changed
 
+    def _judge_succeeded_link(self, record: "Job") -> "Job | None":
+        """The job of a worker's resubmit chain that succeeded."""
+        seen: set[str] = set()
+        current: Job | None = record
+        while current is not None and current.id not in seen:
+            seen.add(current.id)
+            if current.status == "succeeded":
+                return current
+            following = (current.result or {}).get("resubmittedAs")
+            current = self.get(str(following)) if following else None
+        return None
+
+    @staticmethod
+    def _judge_own_record(link: "Job | None") -> dict | None:
+        """What the worker's own process recorded when it ended, as folded
+        onto its job, or None while no such record has been read. A job the
+        scheduler alone has called done carries what it was submitted with,
+        and nothing the worker wrote."""
+        result = (link.result or {}) if link is not None else {}
+        for said in (result, result.get("result")):
+            if isinstance(said, dict) and any(
+                    key in said for key in ("artifactSha256", "judgments",
+                                            "judgeModel")):
+                return said
+        return None
+
+    @staticmethod
+    def _judge_digest_is_owed(slot: dict) -> bool:
+        """Whether this slot's worker records the digest of what it wrote:
+        every worker this release submits does. A slot release 0.9.26 or
+        earlier wrote, and a worker it submitted that this release found
+        and named (``adopted``), never did."""
+        return bool(slot.get("submissionName")) and not slot.get("adopted")
+
+    def _await_judge_records(self, parent: "Job", workers: list[dict],
+                             records: list["Job"]) -> bool:
+        """Whether the merge still waits for a worker's own record.
+
+        Every judge is done by the scheduler's word here. That word is the
+        scheduler's alone: the worker's own record, which names the digest
+        of the judgments it wrote, is what the merge holds its file to, and
+        it is read from a file that can be shown late, or be lost (a fourth
+        review of the controller, 2026-12-19, D4: with no record to read,
+        the file was merged as it stood, changed verdicts included).
+
+        So the record is read again, on every pass and by every controller,
+        and until it is there nothing is merged and nothing is submitted.
+        The slot says since when and where the record should be; the log
+        says it once, and once more when ``JUDGE_RECORD_OVERDUE_SECONDS``
+        have passed, with what a person can do. The run is not failed over
+        it: the judgments are written, and a record that comes merges them.
+        """
+        now = time.time()
+        waiting: list[tuple[dict, str]] = []
+        for slot, record in zip(workers, records):
+            if not self._judge_digest_is_owed(slot):
+                continue
+            link = self._judge_succeeded_link(record)
+            where = str((record.requested_resources or {}).get("recordsDirectory")
+                        or (record.result or {}).get("recordsDirectory") or "")
+            # The record is written under the id the script was made for,
+            # whichever link of the chain ran it.
+            path = os.path.join(where, f"{record.id}.json") if where else ""
+            if self._judge_own_record(link) is None and where:
+                self.reconcile(where, only={f"{record.id}.json"})
+                link = self._judge_succeeded_link(record)
+                if link is None:
+                    # What was read says the worker did not succeed: the
+                    # next pass derives the run's state from that.
+                    return True
+            if self._judge_own_record(link) is not None:
+                if slot.get("awaitingRecord"):
+                    self._judge_slot_set(parent, slot["slot"], awaitingRecord=None)
+                continue
+            waiting.append((slot, path))
+        if not waiting:
+            return False
+        if self._cancel_asked(parent):
+            # Every judge has ended, so there is no job to stop, and the
+            # merge that would have read the cancel is not reached.
+            parent.status = "cancelled"
+            parent.finished_at = now
+            parent.log("cancelled: a cancel is on record, and the judgments "
+                       "were not merged (the own record of a judge worker "
+                       "had not been read). The judgment artifacts and the "
+                       "stages that ran are kept")
+            self.store.update(parent)
+            return True
+        overdue = []
+        for slot, path in waiting:
+            was = slot.get("awaitingRecord")
+            was = was if isinstance(was, dict) else {}
+            since = float(was.get("since") or now)
+            late = now - since >= self.JUDGE_RECORD_OVERDUE_SECONDS
+            if late:
+                overdue.append((slot, path, since))
+            said = {"since": since, "recordPath": path, "overdue": late}
+            if said != was:
+                self._judge_slot_set(parent, slot["slot"], awaitingRecord=said)
+        names = "; ".join(
+            f"{slot.get('jobId')} for model '{slot.get('model')}' ({path})"
+            for slot, path in waiting)
+        if overdue:
+            hours = self.JUDGE_RECORD_OVERDUE_SECONDS / 3600.0
+            self._continuation_note(
+                parent, "record-overdue",
+                "overdue: the scheduler says every judge worker completed, "
+                f"and for more than {hours:g} hour(s) the own record of "
+                + "; ".join(
+                    f"{slot.get('jobId')} for model '{slot.get('model')}' "
+                    f"has not been at {path}" for slot, path, _ in overdue)
+                + ". That record names the digest of the judgments the "
+                "worker wrote, and the judgments are not merged without "
+                "it. They are intact, and this run stays as it is and "
+                "keeps looking: if the record is put back where it "
+                "belongs, the run goes on by itself, and to end the run "
+                "instead, cancel it", about="judge-records")
+        else:
+            self._continuation_note(
+                parent, "record-awaited",
+                "waiting: the scheduler says every judge worker completed, "
+                "and the own record of " + names + " cannot be read yet. "
+                "That record names the digest of the judgments the worker "
+                "wrote; the judgments are merged once it is here, and not "
+                "before. Nothing is submitted again meanwhile",
+                about="judge-records")
+        return True
+
     def _judge_worker_said(self, fanout: dict, slot: dict,
                            record: "Job") -> dict:
         """What a worker's records say its artifact is: whose it is, what it
         was asked to judge, and the digest the worker itself recorded for
         the bytes it wrote (on the succeeded link of its resubmit chain)."""
-        digest = None
-        seen: set[str] = set()
-        current = record
-        while current is not None and current.id not in seen:
-            seen.add(current.id)
-            if current.status == "succeeded":
-                result = current.result or {}
-                inner = result.get("result")
-                digest = (result.get("artifactSha256")
-                          or (inner.get("artifactSha256")
-                              if isinstance(inner, dict) else None))
-                break
-            following = (current.result or {}).get("resubmittedAs")
-            current = self.get(str(following)) if following else None
+        own = self._judge_own_record(self._judge_succeeded_link(record)) or {}
+        digest = own.get("artifactSha256")
         # A slot of this release says how its judge was resolved. One an
         # earlier release wrote names the job, the model, and the output
         # alone: the worker's own record says the rest, and what neither
@@ -4150,15 +4533,37 @@ class JobManager:
                    "judgment artifacts")
         try:
             rows: list[dict] = []
+            undigested: list[str] = []
             for worker, record in zip(workers, records):
                 # Held to its worker before a row of it is taken: the model
                 # and judges it was written for, the run and packets it
                 # judged, and the digest its worker recorded.
+                said = self._judge_worker_said(fanout, worker, record)
+                if not said.get("artifactSha256"):
+                    if self._judge_digest_is_owed(worker):
+                        raise ValueError(
+                            f"the record of judge worker {record.id} (judge "
+                            f"model '{worker.get('model')}') names no digest "
+                            "for the judgments it wrote, and a worker of "
+                            "this release always records one: its file "
+                            "cannot be held to it")
+                    undigested.append(record.id)
                 artifact = tasks_mod.read_judge_worker_artifact(
                     str(worker.get("artifactPath")),
                     expected_packets_sha=fanout.get("packetsSha256"),
-                    worker=self._judge_worker_said(fanout, worker, record))
+                    worker=said)
                 rows.extend(artifact.get("rows") or [])
+            if undigested:
+                # Said, not passed over: these judgments were checked for
+                # whose they are and what they judged, and not for their
+                # bytes, because their workers recorded no digest.
+                parent.log(
+                    "judge worker(s) " + ", ".join(undigested) + " were "
+                    "submitted by release 0.9.26 or earlier, which recorded "
+                    "no digest of the judgments a worker wrote: their "
+                    "judgments are merged without a digest to hold them to "
+                    "(the model, the judges, the run, and the packets each "
+                    "file names were checked)")
             completion_dir = tasks_mod.complete_evaluate_judgment(
                 name, evaluate_run, rows, root=target, log=parent.log)
             # Mark the pipeline ledger's evaluate stage completed so the
@@ -4170,8 +4575,10 @@ class JobManager:
                 self._mark_pipeline_evaluate_completed(
                     pipeline_dir, completion_dir, log=parent.log)
             new_rr = dict(parent.requested_resources or {})
-            new_rr["judgeFanout"] = {**fanout, "merged": True,
-                                     "completionRun": completion_dir}
+            new_rr["judgeFanout"] = {
+                **fanout, "merged": True, "completionRun": completion_dir,
+                **({"mergedWithoutWorkerDigest": undigested}
+                   if undigested else {})}
             parent.requested_resources = new_rr
             # The merge above is its own record: asked again after a stop, it
             # returns the judged run it already wrote, and the ledger is
@@ -4268,6 +4675,10 @@ class JobManager:
                 parent.log(f"shard reconcile error: {type(exc).__name__}: {exc}")
         changed += self._repair_half_merged_parents()
         changed += self._retry_unwritten_evidence()
+        # Last, so that a record the repair or a retry above still owed a
+        # decision has had it, and is noted as that decision notes it.
+        if self._ask_about_records_in_doubt():
+            changed += self._apply_evidence_check_requests()
         return changed
 
     def _sweep_merge_staging_once(self) -> None:
@@ -4514,33 +4925,9 @@ class JobManager:
                                    "the archive could not be compared with "
                                    f"the run ({type(compare_exc).__name__}: "
                                    f"{compare_exc})")]
-                within = self._within(packaged, merged)
-                partials = ", ".join(str(run_dir) for _, run_dir in effective)
-                said = evidence_readiness.set_not_ready(
-                    result, evidence_readiness.UNCONFIRMED, packaged,
-                    reason=("The run holds files that are not what its "
-                            "retained parts rebuild, so no archive of it is "
-                            "offered as its evidence."),
-                    reasons=[str(exc), *(sentence for _file, sentence in beside)],
-                    affected_files=[
-                        *(within + one for one in
-                          getattr(exc, "affected_files", ())),
-                        *(within + one for one, _sentence in beside if one)],
-                    repair={
-                        "action": "inspectFiles",
-                        "message": (
-                            "Compare the named files in the run with the "
-                            f"same files in its retained parts ({partials}). "
-                            "If the run's files are the ones to keep, "
-                            "package the run as it stands with the command, "
-                            "on the server; the record then names that "
-                            "archive. If they are not, leave this run as it "
-                            "is: its parts are intact, and can be merged "
-                            "again into a new run."),
-                        "command": ("steerlab-server bundle evidence "
-                                    f"{packaged} --as-it-stands")},
-                    why_withheld=("made of a run that is not what its "
-                                  "retained parts rebuild"))
+                said = self._say_parts_contradict(
+                    result, packaged, merged, exc,
+                    [str(run_dir) for _, run_dir in effective], beside)
                 result["mergeRepaired"] = {
                     **(result.get("mergeRepaired") or {}),
                     "evidenceChecked": {"at": time.time(),
@@ -4593,6 +4980,12 @@ class JobManager:
         self.store.update(parent)
         result = dict(result)
         stamp = dict(stamp)
+        # What the parts just proved of the run goes on record, outside the
+        # run, before its archive is attempted: a write that fails now is
+        # tried again against this, not against whatever the directory
+        # holds then (a fourth review of the controller, 2026-12-19, D2).
+        self._establish_from_parts(
+            self._packaged_directory(result, merged, merge_cfg), merged)
         checked["outcome"] = self._settle_repaired_evidence(
             parent, merged, merge_cfg, result)
         if checked["outcome"] != "retrying":
@@ -4660,6 +5053,85 @@ class JobManager:
             return ""
         return f"../{os.path.basename(os.path.normpath(run_directory))}/"
 
+    def _say_parts_contradict(self, place: dict, packaged: str, merged: str,
+                              exc: Exception, partials: list[str],
+                              beside=()) -> dict:
+        """``place`` says the run's evidence is unconfirmed: the merged
+        run holds files that are not what its retained parts rebuild."""
+        from ..experiment import evidence_readiness
+        within = self._within(packaged, merged)
+        return evidence_readiness.set_not_ready(
+            place, evidence_readiness.UNCONFIRMED, packaged,
+            reason=("The run holds files that are not what its "
+                    "retained parts rebuild, so no archive of it is "
+                    "offered as its evidence."),
+            reasons=[str(exc), *(sentence for _file, sentence in beside)],
+            affected_files=[
+                *(within + one for one in getattr(exc, "affected_files", ())),
+                *(within + one for one, _sentence in beside if one)],
+            repair={
+                "action": "inspectFiles",
+                "message": (
+                    "Compare the named files in the run with the "
+                    f"same files in its retained parts ({', '.join(partials)}). "
+                    "If the run's files are the ones to keep, "
+                    "package the run as it stands with the command, "
+                    "on the server; the record then names that "
+                    "archive. If they are not, leave this run as it "
+                    "is: its parts are intact, and can be merged "
+                    "again into a new run."),
+                "command": ("steerlab-server bundle evidence "
+                            f"{packaged} --as-it-stands")},
+            why_withheld=("made of a run that is not what its "
+                          "retained parts rebuild"))
+
+    def _hold_to_parts(self, job: "Job", merged: str, merge_cfg: dict,
+                       packaged: str) -> tuple[str, Exception | None, list[str]]:
+        """Before a split run's evidence is decided again (a retry, a check
+        that was asked for): hold the merged run to its retained parts
+        where what is on record does not already settle it. A file the
+        parts prove and the run lost is added back, by the repair that
+        only adds; nothing in the run is changed.
+
+        ``notNeeded``: the run holds what was established, or holds some
+        of it with other bytes, which the parts cannot mend.
+        ``unavailable``: the parts are not all on this server. ``held``:
+        the run is what its parts rebuild, and that is on record.
+        ``contradicted``: it is not; the error says how."""
+        from ..experiment import evidence_decision, sharding
+        baseline = self._evidence_baseline(packaged)
+        if baseline is not None:
+            prefix = f"runs/{os.path.basename(os.path.normpath(merged))}/"
+            now = evidence_decision.directory_members(packaged, only=merged)
+            lost = {member: ("missing" if member not in now else "changed")
+                    for member, digest in baseline.members.items()
+                    if member.startswith(prefix) and now.get(member) != digest}
+            if not lost or "changed" in lost.values():
+                return "notNeeded", None, []
+        rr = job.requested_resources or {}
+        children = [self.get(str(cid)) for cid in rr.get("shardChildren") or []]
+        effective = [self._shard_effective(child) if child is not None
+                     else (None, None) for child in children]
+        partials = [str(run_dir) for _state, run_dir in effective]
+        if not children or not all(
+                state == "succeeded" and run_dir and os.path.isdir(str(run_dir))
+                for state, run_dir in effective):
+            return "unavailable", None, partials
+        try:
+            added = sharding.complete_merged_run(
+                str(merge_cfg.get("experiment") or ""), merged, partials,
+                root=str(merge_cfg.get("targetRoot") or ""),
+                shard_job_ids=[child.id for child in children],
+                log=job.log, even_if_complete=True)
+        except sharding.ShardMergeError as exc:
+            return "contradicted", exc, partials
+        self._establish_from_parts(packaged, merged)
+        job.log(f"merged run {merged} was held to its shard partials before "
+                "its evidence was decided again: "
+                + (f"added {', '.join(added)}" if added
+                   else "it is what they rebuild"))
+        return "held", None, partials
+
     def _settle_repaired_evidence(self, parent: "Job", merged: str,
                                   merge_cfg: dict, result: dict) -> str:
         """Hold the archive a split run's record names to its merged run,
@@ -4683,27 +5155,71 @@ class JobManager:
             return "noArchive"
         return self._settle_place(
             parent, result, self._packaged_directory(result, merged, merge_cfg),
-            compare_with=merged, must_hold=[merged] if pipeline else [])
+            must_hold=[merged] if pipeline else [])
+
+    def _evidence_baseline(self, packaged: str):
+        try:
+            return self.store.evidence_baseline(packaged)
+        except Exception:  # noqa: BLE001 - then nothing is established
+            return None
+
+    def _establish_from_parts(self, packaged: str, merged: str) -> None:
+        """The merged run was held to its retained parts, now: its files
+        as they are go on record as established for the run ``packaged``
+        (itself, or the pipeline it is the run of), and win over what was
+        there for the same files (``experiment.evidence_decision``)."""
+        from ..experiment import evidence_decision
+        try:
+            baseline = self._evidence_baseline(packaged)
+            members = dict(baseline.members) if baseline is not None else {}
+            members.update(
+                evidence_decision.directory_members(packaged, only=merged))
+            kept = baseline is not None and baseline.basis in (
+                evidence_decision.ARCHIVE, evidence_decision.ACCEPTED)
+            self.store.set_evidence_baseline(
+                packaged, members,
+                basis=baseline.basis if kept else evidence_decision.PARTS,
+                bundle_path=baseline.bundle_path if baseline is not None else None,
+                bundle_sha256=(baseline.bundle_sha256
+                               if baseline is not None else None))
+        except Exception as exc:  # noqa: BLE001 - the run is not failed over it
+            # The run merged, and is what its parts made. That this could
+            # not be put on record fails nothing: the parts are consulted
+            # again when the run's evidence is next decided.
+            self._monitor_note(
+                f"what the parts of {merged} proved could not be put on "
+                f"record ({type(exc).__name__}: {exc}): the run is not "
+                "failed over it, and its parts are consulted again when "
+                "its evidence is next decided")
 
     def _settle_place(self, job: "Job", place: dict, packaged: str, *,
-                      compare_with: str | None, must_hold: list[str]) -> str:
+                      must_hold: list[str], first_word: bool = False) -> str:
         """Decide the evidence of the run at ``packaged`` for the record
-        object ``place``, and write the decision into it.
+        object ``place``, and write the decision into it. The decision is
+        the one every path takes (``experiment.evidence_decision``): the
+        run is held to what was last verified as its evidence, which is
+        kept in the store, outside the run.
 
-        ``kept``: the archive the record names (or named last) holds
-        ``compare_with``, member by member and hash by hash, with the
-        digest on record. Nothing is written to disk; the record is ready.
-        ``corrected``: it does not. It is left where it is, exactly as it
-        is; the run's verified archive is published by the one rule, and
-        the record names that one and lists what it supersedes.
-        ``packaged``: the record named none. ``incomplete``: the run's
-        files do not make a verified archive; nothing is published, the
-        record names no archive, and says which files and what repairs it.
-        ``retrying``: the archive could not be written for a reason that
-        can pass; the record names no archive, and it is tried again. An
-        archive is never replaced, referenced or not."""
-        from ..experiment import bundles as bundles_mod
-        from ..experiment import (evidence_archives, evidence_publication,
+        ``kept``: the archive the record names is the run's evidence, with
+        the digest on record. ``reconciled``: the same path holds the same
+        evidence under another digest; the record names the digest that is
+        there, and lists the pair it named as unavailable.
+        ``corrected``: another archive is; the one the record named is
+        left where it is, exactly as it is, and listed as superseded.
+        ``packaged``: the record named none. ``keptAgainstTheRun``: the
+        directory no longer holds what was verified, an archive that does
+        is there, and it stays the run's evidence; the record says what
+        the directory lost (``discrepancy``). ``incomplete`` and
+        ``unconfirmed``: the directory lost verified files, or holds them
+        with other bytes, and no archive holds them: nothing is published,
+        the record names no archive, and says which files and what repairs
+        it. ``retrying``: the archive could not be written for a reason
+        that can pass; it is tried again. An archive is never replaced,
+        referenced or not, and nothing is ever published from a directory
+        that lost what was verified.
+
+        ``first_word``: the run has only now ended."""
+        from ..experiment import (evidence_decision, evidence_publication,
                                   evidence_readiness)
         reference = evidence_readiness.last_named(place)
         named = reference.get("bundlePath") if reference else None
@@ -4739,63 +5255,59 @@ class JobManager:
                     "the record names no archive of it, and says the "
                     "evidence is incomplete")
             return "incomplete"
-        differences: list[tuple[str | None, str]] = []
-        # A pipeline's archive is of more than its merged run: it is held
-        # to the whole account the publication rule holds a candidate to
-        # (the ledger, every stage, every run it names), so that an archive
-        # one check rejected is not kept by the next (a second review of
-        # this change, 2026-12-18: the retry compared the merged run alone
-        # and named the rejected archive ready).
-        # A plain split run's archive is held to the same account (a third
-        # review, 2026-12-18: its check compared the files alone, and kept
-        # an archive whose own document says its evidence is incomplete).
-        if named and compare_with:
+        earlier = place.get(evidence_readiness.KEY)
+        earlier = earlier if isinstance(earlier, dict) else {}
+        command = f"steerlab-server bundle evidence {packaged}"
+        found = None
+
+        def stale_now() -> tuple[list[str], list[str], str, str]:
             try:
-                differences, _meta = evidence_publication.account_of(
-                    named, packaged, must_hold=must_hold,
-                    must_be_complete=True,
-                    expected_sha256=reference.get("bundleSha256"))
-                if not differences and os.path.dirname(os.path.realpath(
-                        named)) == os.path.realpath(packaged):
-                    # Held, and still not the run's evidence where a later
-                    # archive is there: the listings go by name, and the
-                    # record names what they offer.
-                    current = evidence_archives.run_evidence_archive(
-                        os.listdir(packaged))
-                    if current and current != os.path.basename(named):
-                        differences = [(None, f"a later archive of the run "
-                                              f"is there ({current})")]
+                differences = (found.stale(must_hold=must_hold,
+                                           must_be_complete=True)
+                               if found is not None and named else [])
             except Exception as exc:  # noqa: BLE001 - not confirmed is not kept
                 differences = [(None,
                                 f"the archive {named} could not be compared "
                                 f"with the run ({type(exc).__name__}: {exc})")]
-            if not differences:
-                try:
-                    evidence = (place[evidence_readiness.REFERENCE] if referenced
-                                else {**bundles_mod.inspect_bundle(named),
-                                      "runDirectory": os.path.realpath(packaged)})
-                except Exception as exc:  # noqa: BLE001 - then it is not kept
-                    differences = [(None,
-                                    f"the archive {named} could not be read "
-                                    f"({type(exc).__name__}: {exc})")]
-                else:
-                    evidence_readiness.set_ready(place, packaged, evidence)
-                    place.pop("evidenceIncomplete", None)
-                    job.log(f"the archive this run's record names ({named}) "
-                            "holds the run; it is kept")
-                    return "kept"
-        reasons = [sentence for _file, sentence in differences]
-        files = [file for file, _sentence in differences if file]
-        shown = "; ".join(reasons[:5]) + (
-            f"; and {len(reasons) - 5} more" if len(reasons) > 5 else "")
-        stale = (f"The archive the record named ({named}) does not hold the "
-                 f"run ({shown}), and is left as it is. " if reasons else "")
-        command = f"steerlab-server bundle evidence {packaged}"
+            reasons = [sentence for _file, sentence in differences]
+            files = [file for file, _sentence in differences if file]
+            shown = "; ".join(reasons[:5]) + (
+                f"; and {len(reasons) - 5} more" if len(reasons) > 5 else "")
+            stale = (f"The archive the record named ({named}) does not hold "
+                     f"the run ({shown}), and is left as it is. "
+                     if reasons else "")
+            return reasons, files, shown, stale
+
         try:
-            evidence, reused = evidence_publication.publish(
-                packaged, must_hold=must_hold, must_be_complete=True,
-                log=job.log)
+            baseline = self.store.evidence_baseline(packaged)
+            if (first_word and baseline is not None
+                    and baseline.basis != evidence_decision.PARTS):
+                # The run has only now ended. What an archive held while
+                # it was still being written (its ledger, its records) is
+                # not what the finished run is held to; what its parts
+                # proved of the merged run is.
+                baseline = None
+            found = evidence_decision.survey(
+                packaged, baseline=baseline, named=reference,
+                named_is_current=referenced,
+                withheld=earlier.get("withheld") or [], first_word=first_word,
+                unsettled=_last_word_still_speaks(earlier))
+            if found.established and (baseline is None
+                                      or baseline.members != found.established):
+                # On record before anything is written: what the record's
+                # own archive says the run held is not lost with a write
+                # that fails, to be decided next time by the directory
+                # alone.
+                self.store.set_evidence_baseline(
+                    packaged, found.established, basis=found.basis,
+                    bundle_path=(baseline.bundle_path if baseline is not None
+                                 else named),
+                    bundle_sha256=(baseline.bundle_sha256 if baseline is not None
+                                   else (reference or {}).get("bundleSha256")))
+            decision = evidence_decision.decide(
+                found, must_hold=must_hold, must_be_complete=True, log=job.log)
         except evidence_publication.EvidenceNotPublished as exc:
+            reasons, files, shown, stale = stale_now()
             evidence_readiness.set_not_ready(
                 place, evidence_readiness.INCOMPLETE, packaged,
                 reason=("The run's files do not make a complete archive: "
@@ -4818,9 +5330,9 @@ class JobManager:
                     f"the evidence is incomplete. To repair: {command}")
             return "incomplete"
         except Exception as exc:  # noqa: BLE001 - a write that can pass
-            earlier = place.get(evidence_readiness.KEY)
-            earlier = earlier.get("retry") if isinstance(earlier, dict) else None
-            attempts = int((earlier or {}).get("attempts") or 0) + 1
+            reasons, files, shown, stale = stale_now()
+            retried = earlier.get("retry")
+            attempts = int((retried or {}).get("attempts") or 0) + 1
             delays = self.EVIDENCE_RETRY_DELAYS
             now = time.time()
             evidence_readiness.set_not_ready(
@@ -4851,32 +5363,133 @@ class JobManager:
                     f"no archive until one is written; attempt {attempts}, "
                     "and it is tried again")
             return "retrying"
-        # A verified archive. What the record named before, and whatever was
-        # withheld since, is superseded where it is another file.
+        reasons = [sentence for _file, sentence in decision.stale]
+        shown = "; ".join(reasons[:5]) + (
+            f"; and {len(reasons) - 5} more" if len(reasons) > 5 else "")
+        stale = (f"The archive the record named ({named}) does not hold the "
+                 f"run ({shown}), and is left as it is. " if reasons else "")
+        if decision.state != evidence_readiness.READY:
+            # The directory lost what was verified, and no archive holds
+            # it: nothing is published from what is left.
+            said = _evidence_not_ready(
+                decision, packaged, place,
+                why_withheld=("; ".join(decision.reasons[:5])
+                              or "it could not be held to what was verified"))
+            place.pop("evidenceIncomplete", None)
+            lost = "; ".join(decision.reasons[:5]) + (
+                f"; and {len(decision.reasons) - 5} more"
+                if len(decision.reasons) > 5 else "")
+            job.log(f"the evidence of {packaged} is {decision.state}: {lost}. "
+                    f"{stale_now()[3]}"
+                    "Nothing was published from the run as it is now, and "
+                    "the record names no archive. To repair: "
+                    f"{said['repair']['message']} ({said['repair']['command']})")
+            return decision.state
+        return self._name_as_evidence(
+            job, place, packaged, decision, stale=stale, reasons=reasons)
+
+    def _name_as_evidence(self, job: "Job", place: dict, packaged: str,
+                          decision, *, stale: str = "", reasons=(),
+                          accepted: dict | None = None) -> str:
+        """``place`` names the archive of a ready ``decision`` as the
+        run's evidence: what it supersedes and what is no longer to be
+        had are listed, and what the archive holds becomes what the run's
+        evidence is held to from here on. ``accepted``: a person's word
+        for exactly this archive."""
+        from ..experiment import bundles, evidence_decision, evidence_readiness
+        reference = evidence_readiness.last_named(place)
+        named = reference.get("bundlePath") if reference else None
+        referenced = isinstance(place.get(evidence_readiness.REFERENCE), dict)
         earlier = place.get(evidence_readiness.KEY)
-        set_aside = [one for one in ((earlier or {}).get("withheld") or [])
-                     if isinstance(one, dict)] if isinstance(earlier, dict) else []
-        if referenced and not any(one.get("bundlePath") == named
-                                  for one in set_aside):
+        earlier = earlier if isinstance(earlier, dict) else {}
+        evidence = decision.evidence
+        now = time.time()
+
+        def same(one: dict, other: dict) -> bool:
+            # An archive is its path and its digest together.
+            return (os.path.realpath(str(one.get("bundlePath")))
+                    == os.path.realpath(str(other.get("bundlePath")))
+                    and (not one.get("bundleSha256")
+                         or not other.get("bundleSha256")
+                         or one.get("bundleSha256") == other.get("bundleSha256")))
+
+        if referenced and same(place[evidence_readiness.REFERENCE], evidence) \
+                and place[evidence_readiness.REFERENCE].get("bundleSha256"):
+            # The receipt the record already carries for this archive.
+            evidence = place[evidence_readiness.REFERENCE]
+        # What the record named before, and whatever was withheld since, is
+        # superseded where it is another file, and unavailable where its
+        # path now holds other bytes.
+        set_aside = [one for one in (earlier.get("withheld") or [])
+                     if isinstance(one, dict)]
+        if referenced and not any(same(one, reference) for one in set_aside):
             set_aside.append({"bundlePath": named,
                               "bundleSha256": reference.get("bundleSha256")})
+        if decision.unavailable and not any(
+                same(one, decision.unavailable) for one in set_aside):
+            set_aside.append(dict(decision.unavailable))
         listed = [one for one in (place.get("supersededEvidenceBundles") or [])
                   if isinstance(one, dict)]
-        superseded = []
+        gone = [one for one in (place.get("unavailableEvidenceBundles") or [])
+                if isinstance(one, dict)]
+        superseded, unavailable = [], []
+
+        def not_to_be_had(one: dict, why: str) -> None:
+            # History: never offered, and never called superseded, which
+            # says a file is there to be left alone.
+            if one.get("bundleSha256") and not any(
+                    same(had, one) and had.get("bundleSha256")
+                    == one.get("bundleSha256") for had in [*gone, *unavailable]):
+                unavailable.append({
+                    "bundlePath": one.get("bundlePath"),
+                    "bundleSha256": one.get("bundleSha256"),
+                    "since": now, "why": why})
+
+        def on_disk(path) -> str | None:
+            try:
+                return (bundles.sha256_file(str(path))
+                        if os.path.isfile(str(path)) else None)
+            except OSError:
+                return None
+
         for one in set_aside:
-            if one.get("bundlePath") == evidence.get("bundlePath") or any(
-                    had.get("bundlePath") == one.get("bundlePath")
-                    for had in [*listed, *superseded]):
+            if same(one, evidence):
+                continue
+            if os.path.realpath(str(one.get("bundlePath"))) == os.path.realpath(
+                    str(evidence.get("bundlePath"))):
+                # The bytes this pair names are not at its path any more.
+                not_to_be_had(one, "the file at this path now has another "
+                                   "digest: the bytes this receipt names "
+                                   "are not on this server, and cannot be "
+                                   "downloaded")
+                continue
+            there = on_disk(one.get("bundlePath"))
+            if one.get("bundleSha256") and there != one.get("bundleSha256"):
+                # Another path than the evidence, and the same is true of
+                # it: the pair is gone. What is superseded is the file
+                # that is there, under the digest it has (an independent
+                # review, 2026-12-19: the pair was listed as superseded
+                # under a digest no file had).
+                not_to_be_had(one, (
+                    "the file at this path now has another digest"
+                    if there else "no file is at this path")
+                    + ": the bytes this receipt names are not on this "
+                    "server, and cannot be downloaded")
+                if there is None:
+                    continue
+                one = {**one, "bundleSha256": there}
+            if any(had.get("bundlePath") == one.get("bundlePath")
+                   for had in [*listed, *superseded]):
                 continue
             superseded.append({
                 "bundlePath": one.get("bundlePath"),
                 "bundleSha256": one.get("bundleSha256"),
-                "supersededAt": time.time(),
-                "reasons": (reasons[:50] if one.get("bundlePath") == named
+                "supersededAt": now,
+                "reasons": (list(reasons)[:50] if one.get("bundlePath") == named
                             and reasons else [str(one.get("why") or
                                                   "a later archive of the "
                                                   "run is its evidence")])})
-        said = {}
+        said: dict = {}
         if superseded:
             place["supersededEvidenceBundles"] = [*listed, *superseded]
             # Said where the correction is reported (external review
@@ -4885,16 +5498,79 @@ class JobManager:
             said["correction"] = {
                 "supersedes": [one["bundlePath"] for one in superseded],
                 "message": self.CORRECTED_ARCHIVE_ADVICE}
-        evidence_readiness.set_ready(place, packaged, evidence, **said)
+        if unavailable:
+            place["unavailableEvidenceBundles"] = [*gone, *unavailable]
+        members = decision.members or {}
+        basis = (evidence_decision.ACCEPTED if accepted is not None or (
+            decision.basis == evidence_decision.ACCEPTED
+            and members == decision.established) else evidence_decision.ARCHIVE)
+        said["verified"] = evidence_decision.verified(members, basis, now=now)
+        if decision.discrepancy:
+            before = earlier.get("discrepancy")
+            still = (isinstance(before, dict) and evidence_readiness.is_ready(earlier)
+                     and same(earlier, evidence))
+            said["discrepancy"] = _evidence_discrepancy(
+                decision, packaged,
+                since=before.get("since") if still else now)
+        if accepted is not None:
+            said["acceptedAsItStands"] = {
+                "at": now, "bundlePath": evidence.get("bundlePath"),
+                "bundleSha256": evidence.get("bundleSha256"),
+                **({"decidedAt": accepted["decidedAt"]}
+                   if accepted.get("decidedAt") else {})}
+        evidence_readiness.set_ready(place, packaged, evidence, now=now, **said)
         place.pop("evidenceIncomplete", None)
+        try:
+            self.store.set_evidence_baseline(
+                packaged, members, basis=basis,
+                bundle_path=evidence.get("bundlePath"),
+                bundle_sha256=evidence.get("bundleSha256"))
+        except Exception as exc:  # noqa: BLE001 - the archive is named all the same
+            # The archive is verified and the record names it. Its members
+            # are read from it again when the evidence is next decided,
+            # which is what the store would have said.
+            job.log(f"what the archive {evidence.get('bundlePath')} holds "
+                    "could not be put on record beside the job store "
+                    f"({type(exc).__name__}: {exc}): the archive is the "
+                    "run's evidence all the same, and is read again when "
+                    "the evidence is next decided")
         where = (f"{evidence.get('bundlePath')} (sha256 "
                  f"{evidence.get('bundleSha256')})")
+        if decision.discrepancy:
+            lost = "; ".join(decision.reasons[:5]) + (
+                f"; and {len(decision.reasons) - 5} more"
+                if len(decision.reasons) > 5 else "")
+            job.log(f"the run directory {packaged} no longer holds what its "
+                    f"verified evidence holds ({lost}). Nothing was published "
+                    f"from the directory as it is now: {where} was verified "
+                    "as the run's evidence, still holds it, and stays the "
+                    "run's evidence. "
+                    + said["discrepancy"]["repair"]["message"])
+        if accepted is not None:
+            job.log("a person packaged the run as it stands: exactly that "
+                    f"archive ({where}) is taken as its evidence, and the "
+                    "record says on whose word")
+            return "accepted"
+        if unavailable and not superseded:
+            job.log(f"the archive at {evidence.get('bundlePath')} has "
+                    "another digest than the record named, and holds the "
+                    "run's verified evidence: the record now names the "
+                    f"digest that is there ({evidence.get('bundleSha256')}), "
+                    "and lists the receipt it named as unavailable")
+            return "reconciled"
+        if decision.outcome == "kept" and not superseded:
+            job.log(f"the archive this run's record names ({named}) "
+                    "holds the run; it is kept")
+            return "kept"
+        if decision.discrepancy and not superseded:
+            return "keptAgainstTheRun"
         if not superseded:
-            job.log(("the run's verified archive is " if reused
+            job.log(("the run's verified archive is " if decision.reused
                      else "evidence bundle packaged for the run → ") + where)
             return "packaged" if not reasons else "corrected"
         job.log(f"{stale}It is superseded. The run's verified archive is "
-                f"{where}, " + ("which was already there, " if reused else "")
+                f"{where}, " + ("which was already there, " if decision.reused
+                                else "")
                 + "and the record now names it: import that one. "
                 + self.CORRECTED_ARCHIVE_ADVICE)
         return "corrected"
@@ -4928,16 +5604,17 @@ class JobManager:
                 and os.path.realpath(self._evidence_place(job.result or {})[1]
                                      or os.devnull) == real]
 
-    def _settle_evidence(self, job: "Job", *, as_it_stands: bool = False) -> bool:
-        """Decide a succeeded job's evidence again, from the run as it is
-        and the archives it has now, and put the decision on its record.
-        For a retry, and for a record to be brought into line with an
-        archive another process published. Returns whether the record was
-        written.
+    def _settle_evidence(self, job: "Job", *, accepted: dict | None = None) -> bool:
+        """Decide a succeeded job's evidence again and put the decision on
+        its record. For a retry, and for a record to be brought into line
+        with an archive another process published. Returns whether the
+        record was written.
 
-        A run its parts contradict (``unconfirmed``) is decided again only
-        ``as_it_stands``: on a person's word, never by a retry or a request
-        that does not carry it."""
+        ``accepted``: a person packaged the run as it stands, and this is
+        the receipt they were given (``bundlePath``, ``bundleSha256``,
+        ``runID``). Exactly that archive is adopted, or nothing is. Without
+        it the decision is the rule's (``experiment.evidence_decision``),
+        and a run its parts contradict stays unconfirmed."""
         import copy
         from ..experiment import evidence_readiness
         result = copy.deepcopy(job.result or {})
@@ -4946,35 +5623,57 @@ class JobManager:
             return False
         before = place.get(evidence_readiness.KEY)
         before = before if isinstance(before, dict) else {}
-        unconfirmed = before.get("state") == evidence_readiness.UNCONFIRMED
-        if unconfirmed and not as_it_stands:
-            job.log("the run's evidence is unconfirmed (the run is not what "
-                    "its retained parts rebuild): an archive of it is taken "
-                    "only when a person packages it as it stands ("
-                    f"{(before.get('repair') or {}).get('command')})")
-            return False
         rr = job.requested_resources or {}
         merge_cfg = rr.get("shardMerge") or {}
         split = bool(rr.get("shardChildren")) and place is result
         merged = ((result.get("mergedRunDirectory")
                    if merge_cfg.get("verb") == "pipeline"
                    else result.get("runDirectory")) if split else None)
-        if split and isinstance(merged, str) and merged:
-            outcome = self._settle_repaired_evidence(job, merged, merge_cfg, result)
+        split = split and isinstance(merged, str) and bool(merged)
+        packaged = (self._packaged_directory(result, merged, merge_cfg)
+                    if split else directory)
+        if accepted is not None:
+            outcome = self._adopt_as_it_stands(job, place, packaged, accepted)
+            if outcome is None:
+                return False
+        elif (before.get("state") == evidence_readiness.UNCONFIRMED
+                and before.get("comparedWith") != "lastVerified"):
+            job.log("the run's evidence is unconfirmed (the run is not what "
+                    "its retained parts rebuild): an archive of it is taken "
+                    "only when a person packages it as it stands ("
+                    f"{(before.get('repair') or {}).get('command')})")
+            return False
+        elif split:
+            outcome = None
+            if (merge_cfg.get("packageEvidence", True) and os.path.isdir(merged)
+                    and not rr.get("judgeFanout")):
+                held, exc, partials = self._hold_to_parts(
+                    job, merged, merge_cfg, packaged)
+                if held == "contradicted" and self._evidence_baseline(
+                        packaged) is None:
+                    # Nothing on record says what the run held, and its
+                    # parts say it is not this.
+                    said = self._say_parts_contradict(
+                        result, packaged, merged, exc, partials)
+                    job.log(f"the evidence of merged run {merged} could not "
+                            f"be confirmed: {exc}. Nothing in the run was "
+                            "changed, and no archive of it is offered as "
+                            f"its evidence. To repair: {said['repair']['message']} "
+                            f"({said['repair']['command']})")
+                    outcome = "notConfirmed"
+                elif held == "contradicted":
+                    job.log(f"merged run {merged} is not what its shard "
+                            f"partials rebuild ({exc}): nothing was added "
+                            "to it")
+            if outcome is None:
+                outcome = self._settle_repaired_evidence(
+                    job, merged, merge_cfg, result)
         else:
-            outcome = self._settle_place(job, place, directory,
-                                         compare_with=None, must_hold=[])
+            outcome = self._settle_place(job, place, directory, must_hold=[])
         if outcome in ("noArchive", "notRequested"):
             # Nothing was decided: nothing is written.
             return False
         evidence_readiness.align(result, place)
-        after = place.get(evidence_readiness.KEY)
-        if evidence_readiness.is_ready(after) and (unconfirmed or (
-                as_it_stands and outcome == "corrected")):
-            after["acceptedAsItStands"] = {"at": time.time()}
-            job.log("a person packaged the run as it stands: its archive is "
-                    "taken as its evidence, and the record says on whose "
-                    "word")
         stamp = result.get("mergeRepaired")
         if split and isinstance(stamp, dict) and outcome != "retrying":
             result["mergeRepaired"] = {
@@ -4985,6 +5684,73 @@ class JobManager:
         job.result = result
         self.store.update(job)
         return True
+
+    def _adopt_as_it_stands(self, job: "Job", place: dict, packaged: str,
+                            accepted: dict) -> str | None:
+        """A person packaged the run at ``packaged`` as it stands and was
+        given the receipt ``accepted``. That archive, with that digest, is
+        named as the run's evidence, on their word; or nothing is adopted
+        and the record stays as it was (None). Whatever the directory
+        holds by now is not looked to: the word was for those bytes (a
+        fourth review of the controller, 2026-12-19, D3: the directory was
+        packaged again when the controller came to it, and the word passed
+        to an archive nobody had seen)."""
+        from ..experiment import (evidence_archives, evidence_decision,
+                                  evidence_publication, evidence_readiness)
+        path = str(accepted.get("bundlePath") or "")
+        digest = accepted.get("bundleSha256")
+        real = os.path.realpath(packaged)
+        run_id = os.path.basename(real.rstrip(os.sep))
+        name = evidence_archives.evidence_archive_name(os.path.basename(path))
+        one = evidence_decision._Archive(path) if path else None
+        refused = None
+        if one is None or not digest:
+            refused = "the request names no archive"
+        elif (os.path.dirname(os.path.realpath(path)) != real or not name
+              or name["partial"] or name["runId"] != run_id):
+            refused = (f"{path} is not, by its name and its place, an "
+                       "archive of this run")
+        elif one.missing:
+            refused = f"the archive {path} is not there any more"
+        elif one.error is not None:
+            refused = f"the archive {path} cannot be read ({one.error})"
+        elif one.sha256 != digest:
+            refused = (f"the archive {path} does not have the digest the "
+                       "person was given for it")
+        elif not one.is_of(run_id) or (
+                accepted.get("runID") and accepted["runID"] != run_id):
+            refused = f"the archive {path} is not an archive of this run"
+        if refused is not None:
+            job.log(f"a person packaged {packaged} as it stands, and that "
+                    f"archive is not adopted: {refused}. The record is as it "
+                    "was, and no other archive is taken on that word. To "
+                    "decide again: steerlab-server bundle evidence "
+                    f"{packaged} --as-it-stands")
+            return None
+        reference = place.get(evidence_readiness.REFERENCE)
+        said = place.get(evidence_readiness.KEY)
+        took = said.get("acceptedAsItStands") if isinstance(said, dict) else None
+        if (isinstance(reference, dict) and isinstance(took, dict)
+                and os.path.realpath(str(reference.get("bundlePath")))
+                == os.path.realpath(path)
+                and reference.get("bundleSha256") == digest
+                and took.get("bundleSha256") == digest):
+            return None       # adopted already
+        members = evidence_decision.run_members(one.carried)
+        decision = evidence_decision.Decision(
+            state=evidence_readiness.READY, outcome="accepted",
+            evidence=evidence_publication._receipt_of(path, real), reused=True,
+            members=members, established=members,
+            basis=evidence_decision.ACCEPTED)
+        lost = evidence_decision.lost_from(
+            members, evidence_decision.directory_members(real))
+        if lost:
+            reasons, files = evidence_decision._sentences(lost, run_id)
+            decision.reasons, decision.affected_files = reasons, files
+            decision.discrepancy = {"reasons": reasons, "affectedFiles": files}
+        return self._name_as_evidence(
+            job, place, packaged, decision,
+            accepted={"decidedAt": accepted.get("requestedAt")})
 
     def _retry_unwritten_evidence(self) -> int:
         """Try again the archives that could not be written
@@ -5013,12 +5779,15 @@ class JobManager:
         return changed
 
     def _apply_evidence_check_requests(self) -> int:
-        """Hold the records that name a run to the archive the run has now,
-        for every run another process asked about
-        (``DurableJobStore.request_evidence_check``). Each request is
-        cleared once it is answered; one whose check could not be made is
-        kept for the next pass, ``EVIDENCE_CHECK_ATTEMPTS`` times over.
-        Nothing here stops the pass."""
+        """Answer what other processes asked of the evidence of a run
+        (``DurableJobStore.request_evidence_check``), oldest first, each
+        on its own: a plain request has the records that name the run
+        decided again by the rule; a person's "as it stands" has exactly
+        the archive it names adopted, or nothing. A request never lends
+        its word to another. Each is cleared once it is answered; one
+        whose check could not be made is kept for the next pass,
+        ``EVIDENCE_CHECK_ATTEMPTS`` times over. Nothing here stops the
+        pass."""
         try:
             requests = self.store.evidence_check_requests()
         except Exception as exc:  # noqa: BLE001 - the merge pass goes on
@@ -5026,17 +5795,34 @@ class JobManager:
                                f"{type(exc).__name__}: {exc}")
             return 0
         changed = 0
-        for directory, asked_at, as_it_stands in requests:
+        for request in requests:
+            directory, key = request["runDirectory"], request["id"]
+            accepted = None
+            if request.get("asItStands"):
+                if request.get("bundlePath") and request.get("bundleSha256"):
+                    accepted = request
+                else:
+                    self._monitor_note(
+                        f"a request to take {directory} as it stands names "
+                        "no archive, so it is no one's word for any: it is "
+                        "answered as a plain check. To decide: "
+                        f"steerlab-server bundle evidence {directory} "
+                        "--as-it-stands")
             try:
                 for job in self.jobs_naming_run(directory):
-                    if self._settle_evidence(job, as_it_stands=as_it_stands):
+                    if self._settle_evidence(job, accepted=accepted):
+                        changed += 1
+                # A job that did not succeed has no evidence to decide: what
+                # its record names in this run is brought to the bytes that
+                # are on disk, and is never given another job's archive.
+                for job in jobs_named_against_the_disk(directory, self.list()):
+                    if self._bring_record_to_the_disk(job, directory):
                         changed += 1
             except Exception as exc:  # noqa: BLE001 - one request, not the pass
                 # Not answered, so not cleared: it is made again by the
                 # next pass, a few times over.
-                failed = self._evidence_check_failures.get(
-                    (directory, asked_at), 0) + 1
-                self._evidence_check_failures[(directory, asked_at)] = failed
+                failed = self._evidence_check_failures.get(key, 0) + 1
+                self._evidence_check_failures[key] = failed
                 self._monitor_note(
                     f"the evidence check asked for {directory} could not be "
                     f"made (attempt {failed}): {type(exc).__name__}: {exc}")
@@ -5047,23 +5833,78 @@ class JobManager:
                     f"after {failed} attempts: the records that name the "
                     "run are as they were. Ask again with `steerlab-server "
                     f"bundle evidence {directory}`")
-            self._evidence_check_failures.pop((directory, asked_at), None)
+            self._evidence_check_failures.pop(key, None)
             try:
-                self.store.clear_evidence_check(directory, asked_at)
+                self.store.clear_evidence_check(key)
             except Exception as exc:  # noqa: BLE001
                 self._monitor_note(
                     f"the evidence check asked for {directory} could "
                     f"not be cleared: {type(exc).__name__}: {exc}")
         return changed
 
+    def _bring_record_to_the_disk(self, job: "Job", directory: str) -> bool:
+        """The record of a job that did not succeed names the archives in
+        ``directory`` as they are on disk, under one digest each
+        (``evidence_readiness.bring_to_the_disk``). Returns whether the
+        record was written."""
+        import copy
+        from ..experiment import bundles, evidence_readiness
+        result = copy.deepcopy(job.result) if isinstance(job.result, dict) else None
+        if result is None or not evidence_readiness.bring_to_the_disk(
+                result, within=directory, digest_of=bundles.sha256_file):
+            return False
+        job.result = result
+        job.log(
+            "this job did not succeed, and its record named an "
+            f"archive in {directory} under a digest the file there does not "
+            "have, or under two. The record now names what is on disk, "
+            "under one digest in every place, and what is no longer to be "
+            "had is listed under unavailableEvidenceBundles. No archive was "
+            "written or changed")
+        self.store.update(job)
+        return True
+
+    def _ask_about_records_in_doubt(self) -> bool:
+        """Once for a controller: every finished job whose record names
+        one archive path under two digests has its run's evidence checked,
+        as though asked (``request_evidence_check``). Nothing on such a
+        record says which bytes are meant, both clients refuse it, and
+        nobody should have to find the command first. Reading the records
+        is all this costs; no file is hashed here."""
+        if self._records_in_doubt_asked:
+            return False
+        self._records_in_doubt_asked = True
+        from ..experiment import evidence_readiness
+        asked: set[str] = set()
+        try:
+            for job in self.list():
+                if job.status not in TERMINAL:
+                    continue
+                doubted = evidence_readiness.conflicts(job.result)
+                if not doubted:
+                    continue
+                placed = (self._evidence_place(job.result or {})[1]
+                          if job.status == "succeeded" else None)
+                for directory in ([placed] if placed else sorted(
+                        {os.path.dirname(path) for path in doubted})):
+                    if directory not in asked:
+                        asked.add(directory)
+                        self.store.request_evidence_check(directory)
+        except Exception as exc:  # noqa: BLE001 - the pass goes on
+            self._monitor_note("records that name one archive under two "
+                               "digests could not be looked for: "
+                               f"{type(exc).__name__}: {exc}")
+        return bool(asked)
+
     def evidence_published(self, run_directory: str, *,
-                           as_it_stands: bool = False) -> None:
-        """An archive of ``run_directory`` was published in THIS process,
+                           as_it_stands: bool = False,
+                           receipt: dict | None = None) -> None:
+        """The evidence of ``run_directory`` was decided in THIS process,
         outside a pass (the route): the records that name the run are
         brought into line by the pass, now when no pass is running, else by
-        the next one."""
-        self.store.request_evidence_check(run_directory,
-                                          as_it_stands=as_it_stands)
+        the next one. ``receipt``: the archive that was answered."""
+        self.store.request_evidence_check(
+            run_directory, as_it_stands=as_it_stands, receipt=receipt)
         if self._merge_lock.acquire(blocking=False):
             try:
                 self._apply_evidence_check_requests()
@@ -5250,8 +6091,8 @@ class JobManager:
                     parent, result,
                     str(run_dir or self._packaged_directory(
                         result, str(merged or ""), merge_cfg)),
-                    compare_with=None,
-                    must_hold=[merged] if isinstance(merged, str) and merged else [])
+                    must_hold=[merged] if isinstance(merged, str) and merged else [],
+                    first_word=True)
             self.store.update(parent)
             return True
         if mapped != parent.status:
@@ -5330,8 +6171,11 @@ class JobManager:
                 # holds the run, and never written over. The run is merged
                 # either way; an archive that cannot be written is owed,
                 # said on the record, and tried again.
-                self._settle_place(parent, result, merged,
-                                   compare_with=None, must_hold=[])
+                # The run is what its parts just made: that is on record
+                # before its archive is attempted.
+                self._establish_from_parts(merged, merged)
+                self._settle_place(parent, result, merged, must_hold=[],
+                                   first_word=True)
             parent.status = "succeeded"
             parent.finished_at = time.time()
             parent.result = result
@@ -5705,12 +6549,18 @@ class JobManager:
         _dir, remaining = sharding.seed_pipeline_directory(
             name, target, merged, job_id=parent.id, log=parent.log,
             into=pipeline_dir)
+        if merge_cfg.get("packageEvidence", True) and self._evidence_baseline(
+                pipeline_dir) is None:
+            # The merged run is what its parts just made: on record before
+            # the later stages run, so the pipeline's archive is held to it
+            # when the chain ends.
+            self._establish_from_parts(pipeline_dir, merged)
         if not remaining:
             if merge_cfg.get("packageEvidence", True):
                 # The pipeline's archive holds its merged run, or it is not
                 # published (`_settle_place`).
                 self._settle_place(parent, result, pipeline_dir,
-                                   compare_with=None, must_hold=[merged])
+                                   must_hold=[merged], first_word=True)
             parent.status = "succeeded"
             parent.finished_at = time.time()
             result["runDirectory"] = pipeline_dir
@@ -8292,7 +9142,8 @@ class JobManager:
                     f"{type(exc).__name__}: {exc}")
         return total, visited
 
-    def reconcile(self, records_dir: str, *, force: bool = False) -> int:
+    def reconcile(self, records_dir: str, *, force: bool = False,
+                  only: set[str] | None = None) -> int:
         """Fold child-job JSON records into the single-writer store.
 
         Slurm child processes should write one JSON record per job into their
@@ -8313,6 +9164,10 @@ class JobManager:
             return 0
         for name in sorted(os.listdir(records_dir)):
             if not name.endswith(".json"):
+                continue
+            if only is not None and name not in only:
+                # A caller that waits for one job's record reads that file,
+                # and folds no other job's.
                 continue
             path = os.path.join(records_dir, name)
             try:
