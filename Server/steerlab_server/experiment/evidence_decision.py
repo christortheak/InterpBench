@@ -149,6 +149,9 @@ class Decision:
     discrepancy: dict | None = None
     #: Why the archive the record named is not the one kept.
     stale: list = field(default_factory=list)
+    #: Rule 2 only: the directory's own ledger makes no archive at all, so
+    #: no word can have it packaged as it stands; its files are put back.
+    no_word_packages: bool = False
     #: The pair the record named whose bytes are no longer at its path.
     unavailable: dict | None = None
 
@@ -250,9 +253,11 @@ def survey(packaged: str, *, baseline: Baseline | None = None,
     record says are not the run's evidence. ``as_it_stands``: a person's
     word: the directory is taken as it is, held to no baseline.
     ``first_word``: the run has only now ended, and its directory is the
-    first there is to go by. ``unsettled``: the record says the run's
-    evidence is unconfirmed by this rule, and names no archive since: the
-    one it named last is still the only earlier word there is."""
+    first there is to go by. ``unsettled``: the record names no archive
+    now, and the one it named last is still the earlier word there is: a
+    decision could not be made and is being retried (nothing was found
+    against the archive; a write failed), or the rule left the evidence
+    unconfirmed."""
     real = os.path.realpath(packaged)
     if not os.path.isdir(real):
         raise bundles.BundleError(f"run directory not found: {packaged}")
@@ -281,11 +286,17 @@ def survey(packaged: str, *, baseline: Baseline | None = None,
     if baseline is not None:
         found.established, found.basis = dict(baseline.members), baseline.basis
     speaks = named_is_current or unsettled
-    if (speaks and found.intact and theirs.is_of(run_id)
+    if (speaks and theirs is not None and theirs.error is None
+            and theirs.is_of(run_id)
             and found.basis not in (ARCHIVE, ACCEPTED)):
-        # A record from before there were baselines: the archive it names,
-        # bytes as recorded, is the one earlier word about what the run's
-        # evidence holds. What the parts proved since wins.
+        # A record from before there were baselines: the archive it names
+        # is the one earlier word about what the run's evidence holds.
+        # What the parts proved since wins. An archive of this run that is
+        # at the path under ANOTHER digest than recorded (compressed again
+        # in place, as packaging over the usual name left it) is that word
+        # too: passed over, nothing stood against the directory as it is
+        # now, and a run that had lost its weights was packaged beside the
+        # archive that held them (an independent review, 2026-12-19).
         for member, digest in run_members(theirs.carried).items():
             found.established.setdefault(member, digest)
         found.basis = found.basis or RECORDED
@@ -403,6 +414,7 @@ def decide(found: Survey, *, must_hold=(), must_be_complete: bool = False,
                      and recorded != one.sha256 else "keptAgainstTheRun"),
             evidence=receipt, reused=True, members=run_members(one.carried),
             reasons=reasons, affected_files=files,
+            no_word_packages=bool(ledger_says),
             discrepancy={"reasons": reasons, "affectedFiles": files,
                          "kinds": sorted(set(found.lost.values()))})
     # A file with other bytes is a person's to decide; but a directory
@@ -412,4 +424,4 @@ def decide(found: Survey, *, must_hold=(), must_be_complete: bool = False,
              if "changed" in found.lost.values() and not ledger_says
              else readiness.INCOMPLETE)
     return result(state=state, outcome=state, reasons=reasons,
-                  affected_files=files)
+                  affected_files=files, no_word_packages=bool(ledger_says))

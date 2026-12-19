@@ -729,7 +729,13 @@ def package_evidence(run_directory: str, *, output_path: str | None = None,
             else:
                 # Said before the first byte: from here the file is this
                 # call's own to remove if it is cut short.
-                evidence_archives.created_by_publisher(output_path, making)
+                try:
+                    evidence_archives.created_by_publisher(output_path, making)
+                except BaseException:
+                    landing.close()
+                    evidence_archives.end_publishing(
+                        output_path, making, whole=False, created=True)
+                    raise
                 break
         output_path = os.path.join(run_dir, evidence_archives.next_archive_name(
             run_id, [*os.listdir(run_dir), os.path.basename(output_path)]))
@@ -755,7 +761,8 @@ def package_evidence(run_directory: str, *, output_path: str | None = None,
             # The file is this call's own (it was created here, not
             # replaced): a part-written archive is not left under a name a
             # reader takes for the run's evidence.
-            evidence_archives.end_publishing(output_path, making, whole=whole)
+            evidence_archives.end_publishing(output_path, making, whole=whole,
+                                             created=True)
     # The RECEIPT, for this machine only: where the run and its bundle are on
     # disk here, and the failure as it was raised. It goes into the job record
     # and the server's log, where absolute paths are the useful spelling, and a

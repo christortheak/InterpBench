@@ -339,17 +339,21 @@ def test_where_hard_links_work_the_name_appears_whole_and_marked(
 def test_only_a_file_its_publisher_said_it_created_is_ever_removed(
         tmp_path, monkeypatch):
     """A publisher stopped after taking a name and before creating the
-    file: whatever is under the name is not its own. It is left exactly
-    as it is, and the name stays marked."""
+    file: whatever is under the name is not its own. The file is left
+    exactly as it is, and the name is released: it is as it would be had
+    that publisher never taken it."""
     from steerlab_server.experiment import evidence_archives
     root, run, first = _a_run_owed_a_second_archive(tmp_path, monkeypatch)
     second = os.path.join(run, os.path.basename(run) + ".repaired-1" + SUFFIX)
     shutil.copyfile(first["bundlePath"], second)
-    _marked(second, pid=_a_process_that_has_ended())
+    _marked(second, pid=_a_process_that_has_ended(), sha256="0" * 64)
+    assert bundles.run_evidence_archive(os.listdir(run)) == os.path.basename(
+        first["bundlePath"])
     assert evidence_archives.settle_interrupted(
-        run, digest_of=bundles.sha256_file) == []
+        run, digest_of=bundles.sha256_file) == [os.path.basename(second)]
     assert bundles.sha256_file(second) == first["bundleSha256"]
-    assert _in_the_making(run) == [os.path.basename(second) + MARKER]
+    assert _in_the_making(run) == []
+    assert bundles.run_evidence_archive(os.listdir(run)) == os.path.basename(second)
     # The same file, once its marker says the publisher created it, is
     # what a publication cut short left, and goes.
     _marked(second, created=True, pid=_a_process_that_has_ended())
@@ -357,6 +361,37 @@ def test_only_a_file_its_publisher_said_it_created_is_ever_removed(
         run, digest_of=bundles.sha256_file) == [os.path.basename(second)]
     assert not os.path.exists(second)
     assert bundles.sha256_file(first["bundlePath"]) == first["bundleSha256"]
+
+
+def test_an_empty_file_under_a_stopped_publishers_name_stays_nobodys(
+        tmp_path, monkeypatch):
+    """A publisher says it created the file before it writes a byte. One
+    stopped between the create and saying so leaves an empty file: it is
+    not removed (nothing says whose it is), and it is never evidence."""
+    from steerlab_server.experiment import evidence_archives
+    root, run, first = _a_run_owed_a_second_archive(tmp_path, monkeypatch)
+    second = os.path.join(run, os.path.basename(run) + ".repaired-1" + SUFFIX)
+    open(second, "wb").close()
+    _marked(second, pid=_a_process_that_has_ended())
+    assert evidence_archives.settle_interrupted(
+        run, digest_of=bundles.sha256_file) == []
+    assert os.path.getsize(second) == 0
+    assert _in_the_making(run) == [os.path.basename(second) + MARKER]
+    _the_first_is_the_runs_evidence(root, run, first)
+    evidence, reused = evidence_publication.publish(run)
+    assert os.path.basename(evidence["bundlePath"]) == (
+        os.path.basename(run) + ".repaired-2" + SUFFIX)
+
+
+def test_a_name_taken_and_never_used_is_released(tmp_path, monkeypatch):
+    from steerlab_server.experiment import evidence_archives
+    root, run, first = _a_run_owed_a_second_archive(tmp_path, monkeypatch)
+    second = os.path.join(run, os.path.basename(run) + ".repaired-1" + SUFFIX)
+    _marked(second, pid=_a_process_that_has_ended())
+    assert evidence_archives.settle_interrupted(run) == [os.path.basename(second)]
+    assert _in_the_making(run) == []
+    evidence, reused = evidence_publication.publish(run)
+    assert evidence["bundlePath"] == second and reused is False
 
 
 def test_a_name_that_was_begun_and_cut_short_is_never_begun_again(

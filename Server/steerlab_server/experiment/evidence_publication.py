@@ -244,7 +244,7 @@ def _name_never_replace(made: str, final: str) -> bool:
             final, sha256=bundles.sha256_file(made), bytes=os.path.getsize(made))
     except FileExistsError:
         return False
-    whole = False
+    whole = created = False
     try:
         try:
             os.link(made, final)
@@ -256,6 +256,7 @@ def _name_never_replace(made: str, final: str) -> bool:
                     final, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
             except FileExistsError:
                 return False
+            created = True
             try:
                 landing = os.fdopen(descriptor, "wb")
             except BaseException:
@@ -273,7 +274,8 @@ def _name_never_replace(made: str, final: str) -> bool:
     finally:
         # A file that was there first, or that this publication did not
         # say it created, is not removed by it: only its marker goes.
-        evidence_archives.end_publishing(final, token, whole=whole)
+        evidence_archives.end_publishing(final, token, whole=whole,
+                                         created=created)
     os.unlink(made)
     return True
 

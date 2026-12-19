@@ -4417,8 +4417,18 @@ def build_router(state: ServiceState) -> APIRouter:
         # ``reused``, and a new one is made beside it only when there is
         # none. This route used to write over the usual name, so a path a
         # job's record names with a digest came back with other bytes.
-        from .jobs import EvidenceOnDemandRefused, package_evidence_on_demand
+        from .jobs import (EvidenceOnDemandRefused, jobs_named_against_the_disk,
+                           package_evidence_on_demand)
         jobs = state.job_manager_or_none
+        if jobs is not None and output is None:
+            # A job that did not succeed is never given the archive made
+            # here: a record of one that names an archive in this run
+            # otherwise than it is on disk is brought to the bytes on disk.
+            try:
+                if jobs_named_against_the_disk(run_dir, jobs.list()):
+                    jobs.evidence_published(run_dir)
+            except Exception:  # noqa: BLE001 - the answer does not depend on it
+                pass
         def asked():
             return package_evidence_on_demand(
                 run_dir, jobs.list() if jobs is not None else [],

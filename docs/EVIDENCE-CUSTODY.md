@@ -186,7 +186,11 @@ settles what it left, by what the marker records and nothing else:
 - A file the marker says the publisher itself created is part-written. It is
   removed, and a whole archive is published under the next name. The marker
   stays, so the interrupted name is never used again.
-- Anything else is left exactly as it is.
+- A marker whose publisher had created nothing under the name is removed,
+  and no file is touched. Whatever is under the name is another writer's and
+  is read as it would be without the marker. The one exception is an empty
+  file, which is what a publisher stopped at the very start leaves: it stays
+  marked and is never evidence.
 
 A publisher that is still running on the same machine is left alone, and one
 on another machine is given six hours. No archive is ever replaced, and no
@@ -251,10 +255,21 @@ It comes from four places only:
 
 - an archive that was verified as the run's evidence (`archive`);
 - a merged run that was held to its retained parts (`parts`);
-- the archive a record written by an earlier release names, while it still
-  has the digest on record (`recorded`); and
+- the archive a record written by an earlier release names (`recorded`),
+  read as it is on disk, even where the file at that path has another digest
+  than the record gives (an archive that was compressed again in place still
+  says what the run held); and
 - an archive a person accepted as it stands (`accepted`), which is the only
   way a member is ever dropped or changed.
+
+The archive a record named last keeps speaking for the run while a decision
+is being retried. A `retrying` state means that a decision could not be made
+or an archive could not be written, not that anything was found against the
+archive, so a file the directory loses in the meantime is still in the run's
+evidence when the retry succeeds. If the job store cannot take the account
+(a locked database, for example), nothing fails over it: the run stays
+succeeded, the archive is named, and the account is read from the archive
+again the next time the evidence is decided.
 
 Every path that decides a run's evidence goes by that account
 (`experiment/evidence_decision.py`): a run that has just finished, the
@@ -273,7 +288,10 @@ and packaging on demand over HTTP and by the command.
   (`since`, `reason`, `reasons`, `affectedFiles`, and `repair`). The archive
   imports as it was verified. Where no archive holds it, the state is
   `incomplete` (files are only missing) or `unconfirmed` (a file has other
-  bytes), with the files named, and no archive is offered.
+  bytes), with the files named, and no archive is offered. The repair names
+  `--as-it-stands` only where that command would be accepted: a directory
+  whose ledger makes no archive at all cannot be packaged on anyone's word,
+  and the advice is then to put the files back.
 
 A split run whose parts are still on the server is held to them first when
 its evidence is decided again: a file the parts prove is added back, by the
@@ -290,7 +308,34 @@ digest that is on disk, and the pair it named before is listed under
 `result.unavailableEvidenceBundles` (`bundlePath`, `bundleSha256`, `since`,
 and `why`). That list is history: the bytes it names are not on the server
 and cannot be downloaded, and it is never mixed with
-`supersededEvidenceBundles`, whose files are all still there.
+`supersededEvidenceBundles`, whose files are all still there and are listed
+under the digest each has on disk. The list is kept when a record is read
+again from the file its job wrote, and a record never names as its archive a
+pair it lists there.
+
+A record can name its archive in three places (`result.evidenceBundle`,
+`result.runResult.evidenceBundle`, and `result.result.evidenceBundle`), and
+its readiness repeats the pair. A record is in line with an archive only when
+every one of them gives the same path and the same digest. A record that
+names one path under two digests says nothing about which bytes are meant,
+and both clients decline to import from it. `steerlab-server bundle evidence
+<run-dir>` repairs it: the engine decides the run's evidence again and writes
+one pair in every place. An engine that starts also looks for such records by
+itself, at the end of its first pass, so the command is rarely needed. The
+one record it leaves is a succeeded job's that names an archive kept outside
+the run it is of, which the engine has no run to decide for.
+
+A job that did not succeed has no verified evidence to decide. Its partial
+archive is a failure's record, and it is the one archive that is written
+again under the same path when the run fails again. Where such a job's record
+names an archive under a digest the file does not have, or under two, the
+engine brings the record to the bytes that are on disk, in every place, lists
+the pair that is gone under `result.unavailableEvidenceBundles`, and states
+no readiness. Where no file is at the path and the record gave two digests,
+the record names no archive, and both pairs are listed as gone. The command
+says which job's record this is, and that the archive it prints is made from
+the run's files and is not that job's. A job that is still running is left
+alone, because it writes its own record when it ends.
 
 What the engine decided about a run's evidence stays on the record when the
 record is read again from the file the job itself wrote, which happens after

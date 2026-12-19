@@ -263,18 +263,20 @@ def _marker(path: str) -> dict | None:
     return said
 
 
-def end_publishing(path: str, token: str, *, whole: bool) -> None:
+def end_publishing(path: str, token: str, *, whole: bool,
+                   created: bool = False) -> None:
     """The publication ``token`` began is over, and its marker goes.
     ``whole``: every byte of the archive is written and synced, and the
     name is an archive from here on. Otherwise a file this publication
-    created itself goes first, so the name is never left with part of an
-    archive and no marker; a file it did not create is not touched. Only
-    this publication's own marker is removed."""
+    created itself goes first (``created``: the caller's own exclusive
+    create succeeded; or the marker says so), so the name is never left
+    with part of an archive and no marker; a file it did not create is not
+    touched. Only this publication's own marker is removed."""
     said = _marker(path)
     if said is None or said.get("token") != token:
         return
     directory = os.path.dirname(path)
-    if not whole and said.get("created"):
+    if not whole and (created or said.get("created")):
         try:
             os.remove(path)
         except FileNotFoundError:
@@ -318,8 +320,12 @@ def settle_interrupted(directory: str, *, digest_of=None, log=None) -> list[str]
       and is removed. The marker stays for good, and with it the name is
       taken for good: a later archive is never under a name some other
       reader of this marker is about to remove.
-    * Otherwise nothing is removed. A file its publisher never said it
-      created is not this publication's to remove.
+    * Otherwise no file is removed: one its publisher never said it
+      created is not this publication's to remove. The marker goes, and
+      the name is as it would be had the publisher never taken it, unless
+      an EMPTY file is under it: that is what a publisher stopped between
+      its exclusive create and its saying so leaves (it says so before the
+      first byte), and it stays marked, nobody's evidence, for good.
 
     ``digest_of``: the SHA-256 of a file, by its path."""
     now, done = time.time(), []
@@ -353,8 +359,24 @@ def settle_interrupted(directory: str, *, digest_of=None, log=None) -> list[str]
                 _sync_directory(directory)
                 did = ("the part-written file was removed, and its name is "
                        "not used again. No archive was replaced")
-            else:
+            elif said.get("created") or (
+                    there and os.path.getsize(path) == 0):
                 continue
+            else:
+                # Its publisher took the name and created nothing under
+                # it. Whatever is there is another writer's, whole or not
+                # as that writer left it (one that holds no marker: an
+                # engine from before there were any), and no reader of
+                # this marker removes a file for it, now or later. The
+                # name is released (an independent review, 2026-12-19: a
+                # whole archive stayed marked, and nobody's, for good).
+                try:
+                    os.remove(path + PUBLISHING)
+                except FileNotFoundError:
+                    continue
+                _sync_directory(directory)
+                did = ("its publisher had created nothing under the name, "
+                       "which is released; no file was touched")
         except OSError as exc:
             if log is not None:
                 log(f"an interrupted publication of {path} could not be "
