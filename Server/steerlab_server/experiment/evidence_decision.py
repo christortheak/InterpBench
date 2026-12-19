@@ -17,11 +17,35 @@ job store, outside the run (``api.jobs.DurableJobStore.evidence_baseline``),
 and it grows from four places only:
 
 ``archive``   an archive was verified as the run's evidence: its members.
-``parts``     a merged run was held to its retained parts: its files.
-``recorded``  a record written before there were baselines names an
-              archive that still has its recorded digest: its members.
+``parts``     a merged run was held to its retained parts: the files the
+              parts prove byte for byte, and no other.
+``recorded``  the archive a record names, read as it is: its members.
 ``accepted``  a person packaged the run as it stands: that archive's
               members, exactly. Nothing else drops or changes a member.
+
+THE ACCOUNT AND THE RECORD. The account is kept beside the record, and
+the two are written one after the other, so one can be ahead of the other.
+The account says which archive it is of (``Baseline.bundle_path`` and
+``bundle_sha256``), and :func:`survey` holds it to the pair the record
+names:
+
+* It names that pair: it stands as it is.
+* It is of no archive (the parts alone): the archive the record names
+  speaks for every file the parts do not.
+* It is of an EARLIER archive than the record's (the store could not take
+  the account when the record's archive was named; the job ran on, and its
+  own record file names a later archive): the record's archive is the
+  later word, and is what the run is held to. Where that archive cannot
+  be read, nothing says what it verified beyond the earlier account, and
+  the directory as it is now is not packaged as the run.
+* It is of a LATER archive than the record's (an archive was answered on
+  demand, and the controller has not brought the record to it): it stands.
+
+Until 2026-12-19 an account of basis ``archive`` or ``accepted`` was the
+last word whichever archive it was of, so a run with an account that was
+behind was held to less than a run with none: what only the later archive
+held could be changed or lost, and a new archive of the damaged directory
+was published (an independent review of the controller, 2026-12-19).
 
 THE RULE. An archive, or the run directory, is *supported* only if it holds
 every member of the baseline with the baseline's hash.
@@ -89,6 +113,13 @@ class Survey:
     never: set
     as_it_stands: bool
     baseline_archive: str | None
+    #: Whether the record names ``named`` now (else: named it last).
+    current: bool = True
+    #: The archive what is established is the account of, as the store is
+    #: to keep it: the record's where its archive spoke, else the stored
+    #: account's.
+    of_path: str | None = None
+    of_sha256: str | None = None
     hashed: dict = field(default_factory=dict)
     read: dict = field(default_factory=dict)
     #: Set when nothing on record says what the run held: a sentence.
@@ -241,10 +272,56 @@ def _sentences(lost: dict, run_id: str) -> tuple[list[str], list[str]]:
     return reasons, files
 
 
+def _generation(path: str, run_id: str, directory: str) -> int | None:
+    """The generation of a complete archive of ``run_id`` kept in
+    ``directory``, by its name; None for any other path."""
+    said = evidence_archives.evidence_archive_name(os.path.basename(path))
+    if (said is None or said["partial"] or said["runId"] != run_id
+            or os.path.dirname(os.path.realpath(path)) != directory):
+        return None
+    return int(said["generation"])
+
+
+def _is_behind(baseline: Baseline, named: dict, theirs: "_Archive",
+               run_id: str, directory: str) -> bool:
+    """Whether the stored account is of an EARLIER archive than the one
+    the record names (the module's account). A new archive of a run is
+    always published one generation above every name taken there, so of
+    two archives in the run the later name is the later word."""
+    recorded = named.get("bundleSha256")
+    if os.path.realpath(str(baseline.bundle_path)) == os.path.realpath(theirs.path):
+        if (not recorded or not baseline.bundle_sha256
+                or recorded == baseline.bundle_sha256):
+            return False                         # the same pair
+        # One path, two digests: the later word is the one the bytes at
+        # the path have.
+        return theirs.sha256 == recorded
+    ours = _generation(str(baseline.bundle_path), run_id, directory)
+    record = _generation(theirs.path, run_id, directory)
+    if ours is not None and record is not None:
+        # Both are archives of this run, here: the later name is the
+        # later word, whatever each holds. A later archive that holds
+        # LESS is still the later word (a person took the run without a
+        # file; a job that ran on removed one), and the account of the
+        # earlier one does not speak against it (an independent review,
+        # 2026-12-19: an account that held all the later archive holds
+        # was taken for one that was not behind, and the accepted archive
+        # was given up for the one before it).
+        return record > ours
+    usable = theirs.error is None and theirs.is_of(run_id)
+    if usable and all(baseline.members.get(member) == digest for member, digest
+                      in run_members(theirs.carried).items()):
+        # The two cannot be told apart by name (one is kept elsewhere):
+        # an account that holds all the archive holds is not behind it.
+        return False
+    return True
+
+
 def survey(packaged: str, *, baseline: Baseline | None = None,
            named: dict | None = None, named_is_current: bool = True,
            withheld=(), as_it_stands: bool = False,
            first_word: bool = False, unsettled: bool = False,
+           on_a_word: bool = False,
            hashed: dict | None = None) -> Survey:
     """Read the run at ``packaged`` and what speaks for its evidence.
 
@@ -257,7 +334,8 @@ def survey(packaged: str, *, baseline: Baseline | None = None,
     now, and the one it named last is still the earlier word there is: a
     decision could not be made and is being retried (nothing was found
     against the archive; a write failed), or the rule left the evidence
-    unconfirmed."""
+    unconfirmed. ``on_a_word``: the record says a person took the run as
+    it stands in the archive it names."""
     real = os.path.realpath(packaged)
     if not os.path.isdir(real):
         raise bundles.BundleError(f"run directory not found: {packaged}")
@@ -269,7 +347,7 @@ def survey(packaged: str, *, baseline: Baseline | None = None,
                    unavailable=None, never=set(), as_it_stands=as_it_stands,
                    baseline_archive=(baseline.bundle_path
                                      if baseline is not None else None),
-                   hashed=hashed)
+                   current=named_is_current, hashed=hashed)
     recorded = (named or {}).get("bundleSha256")
     theirs = (found.archive(str(named["bundlePath"]))
               if (named or {}).get("bundlePath") else None)
@@ -285,22 +363,54 @@ def survey(packaged: str, *, baseline: Baseline | None = None,
         return found
     if baseline is not None:
         found.established, found.basis = dict(baseline.members), baseline.basis
-    speaks = named_is_current or unsettled
-    if (speaks and theirs is not None and theirs.error is None
-            and theirs.is_of(run_id)
-            and found.basis not in (ARCHIVE, ACCEPTED)):
-        # A record from before there were baselines: the archive it names
-        # is the one earlier word about what the run's evidence holds.
-        # What the parts proved since wins. An archive of this run that is
-        # at the path under ANOTHER digest than recorded (compressed again
-        # in place, as packaging over the usual name left it) is that word
-        # too: passed over, nothing stood against the directory as it is
-        # now, and a run that had lost its weights was packaged beside the
-        # archive that held them (an independent review, 2026-12-19).
+        found.of_path, found.of_sha256 = baseline.bundle_path, baseline.bundle_sha256
+    speaks = (named_is_current or unsettled) and theirs is not None
+    usable = speaks and theirs.error is None and theirs.is_of(run_id)
+    behind = (speaks and baseline is not None and bool(baseline.bundle_path)
+              and _is_behind(baseline, named, theirs, run_id, real))
+    unspoken: list[str] = []
+    if behind:
+        # The account is of an earlier archive than the record's: the
+        # record's is the later word, and all of what the run is held to.
+        # Where it cannot be read, nothing is: see below.
+        found.established = dict(run_members(theirs.carried)) if usable else {}
+        found.basis = ((ACCEPTED if on_a_word else RECORDED) if usable else None)
+        found.of_path, found.of_sha256 = theirs.path, (named or {}).get("bundleSha256")
+    elif usable and (baseline is None or not baseline.bundle_path):
+        # No account, or one of no archive (the parts alone): the archive
+        # the record names is the one earlier word about every file the
+        # parts do not prove, and what the parts proved wins. An archive of
+        # this run that is at the path under ANOTHER digest than recorded
+        # (compressed again in place, as packaging over the usual name
+        # left it) is that word too: passed over, nothing stood against
+        # the directory as it is now, and a run that had lost its weights
+        # was packaged beside the archive that held them (an independent
+        # review, 2026-12-19).
         for member, digest in run_members(theirs.carried).items():
             found.established.setdefault(member, digest)
-        found.basis = found.basis or RECORDED
+        found.basis = found.basis or (ACCEPTED if on_a_word else RECORDED)
+        found.of_path, found.of_sha256 = theirs.path, (named or {}).get("bundleSha256")
+    elif (speaks and not usable and not first_word and baseline is not None
+          and not baseline.bundle_path and baseline.basis == PARTS):
+        # Only the parts speak, and the record names an archive that
+        # cannot be consulted: no word is left for the files the parts do
+        # not prove.
+        unspoken = sorted(shown(member, run_id) for member in today
+                          if member not in found.established)
     found.lost = lost_from(found.established, today)
+    if unspoken or (behind and not usable and not first_word):
+        found.never = set()
+        found.nothing_to_go_by = (
+            f"the archive the record names ({theirs.path}) "
+            + ("is not there" if theirs.missing else "cannot be read")
+            + (", and the retained parts of the run do not say what "
+               + ", ".join(f"'{one}'" for one in unspoken[:5])
+               + (f", and {len(unspoken) - 5} more" if len(unspoken) > 5 else "")
+               + " held" if unspoken else
+               ", and what is on record of the run's evidence is an "
+               "earlier archive's: nothing says what this one verified "
+               "beyond it"))
+        return found
     if not found.established:
         # With nothing established, an archive the record withheld is not
         # returned to because the directory happens to match it again.
@@ -308,9 +418,7 @@ def survey(packaged: str, *, baseline: Baseline | None = None,
             (os.path.realpath(str(one["bundlePath"])), one.get("bundleSha256"))
             for one in withheld
             if isinstance(one, dict) and one.get("bundlePath")}
-        if (theirs is not None and speaks and not found.intact
-                and not first_word
-                and (theirs.error is not None or not theirs.is_of(run_id))):
+        if speaks and not found.intact and not first_word and not usable:
             # The record named an archive, its bytes cannot be read, and
             # nothing else says what the run held: the directory as it is
             # now is no comparison, and an archive of it would call
@@ -323,8 +431,10 @@ def survey(packaged: str, *, baseline: Baseline | None = None,
 
 
 def decide(found: Survey, *, must_hold=(), must_be_complete: bool = False,
-           log=None) -> Decision:
+           log=None, patience: float | None = None) -> Decision:
     """The evidence of the run ``found`` is a survey of, by the rule above.
+    ``patience``: how long a publication waits for another publisher of
+    the same run (``evidence_publication.publish``).
 
     Raises ``evidence_publication.EvidenceNotPublished`` when the
     directory is supported and its files still make no verified archive
@@ -337,7 +447,8 @@ def decide(found: Survey, *, must_hold=(), must_be_complete: bool = False,
     # whoever decides next: it is no file of the run, and was never
     # anybody's evidence.
     evidence_archives.settle_interrupted(
-        real, digest_of=bundles.sha256_file, log=log)
+        real, digest_of=bundles.sha256_file, log=log,
+        reads_whole=bundles.reads_whole)
 
     def result(**said) -> Decision:
         return Decision(established=found.established, basis=found.basis,
@@ -355,7 +466,10 @@ def decide(found: Survey, *, must_hold=(), must_be_complete: bool = False,
         evidence, reused = evidence_publication.publish(
             real, must_hold=must_hold, must_be_complete=must_be_complete,
             log=log, established=found.established, never=found.never,
-            hashed=found.hashed, seen=seen)
+            hashed=found.hashed, seen=seen,
+            prefer=(theirs.path if theirs is not None and found.current
+                    else None),
+            patience=patience)
         same_path = theirs is not None and os.path.realpath(
             str(evidence["bundlePath"])) == os.path.realpath(theirs.path)
         if same_path and (not recorded or recorded == evidence.get("bundleSha256")):
@@ -396,10 +510,12 @@ def decide(found: Survey, *, must_hold=(), must_be_complete: bool = False,
             candidates.append(str(path))
     for path in candidates:
         one = found.archive(path)
+        # (An archive the record withheld is a candidate like any other
+        # here: it was withheld because a decision was not ready, and one
+        # that holds everything established is the run's evidence. The
+        # list of archives never to return to is only kept where nothing
+        # is established, which is not this rule.)
         if (not one.is_of(run_id)
-                or any(os.path.realpath(one.path) == withheld
-                       and digest in (None, one.sha256)
-                       for withheld, digest in found.never)
                 or (must_be_complete
                     and not evidence_publication.content_complete(one.meta))
                 or any(one.carried.get(member) != digest

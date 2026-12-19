@@ -1064,9 +1064,18 @@ def merge_shard_runs(name: str, shard_dirs: list[str], *, root: str,
     return merged_dir
 
 
+class NotAsVerified(ShardMergeError):
+    """A merge completion would add a file whose rebuilt bytes are not the
+    ones the caller says were verified (``complete_merged_run``,
+    ``expected``). Nothing was added."""
+
+
 def complete_merged_run(name: str, merged_dir: str, shard_dirs: list[str], *,
                         root: str, shard_job_ids: list[str] | None = None,
-                        log=None, even_if_complete: bool = False) -> list[str]:
+                        log=None, even_if_complete: bool = False,
+                        proved: set | None = None,
+                        expected: dict | None = None,
+                        only: set | None = None) -> list[str]:
     """Finish a merged run directory that an interrupted merge left without
     ``report.json``, the completion marker, or that lost it afterwards.
 
@@ -1125,6 +1134,27 @@ def complete_merged_run(name: str, merged_dir: str, shard_dirs: list[str], *,
     same account, report included: for a run that an earlier repair marked
     finished, which may have been given its report without the rest
     (external review 2026-12-18, R3).
+
+    ``proved``: a set the caller passes to learn which files of the
+    directory this completion held to the shards BYTE FOR BYTE, by their
+    paths in the run: the record streams, and everything rebuilt and
+    compared or added. ``config.json`` and ``experiment.json`` are never in
+    it (they are held by what they state), nor is any file a merge does
+    not write. It is filled only when the completion succeeds.
+
+    ``expected``: SHA-256 by path in the run, for files that were verified
+    as the run's evidence. A file this completion would ADD is added only
+    when its rebuilt bytes have the digest given for it here; otherwise
+    :class:`NotAsVerified` is raised before anything is added. What a
+    person accepted in place of what the shards make is not put back from
+    the shards.
+
+    ``only``: paths in the run. A file this completion would add is added
+    only if it is one of them, and is otherwise left out without a
+    refusal: a person took the run as it stood WITHOUT that file, and the
+    shards' copy is not put where a person accepted there being none (an
+    independent review, 2026-12-19). A file that is left out is not in
+    ``proved``.
 
     Returns the paths added, relative to the directory (empty when it was
     already complete). Raises :class:`ShardMergeError` when it cannot be
@@ -1229,10 +1259,35 @@ def complete_merged_run(name: str, merged_dir: str, shard_dirs: list[str], *,
             _refuse_unless_as_rebuilt(merged_dir, staging, entry)
             if here:
                 held.add(entry)
+        if expected:
+            # Before anything is added: what would be added is what was
+            # verified, or nothing is.
+            other = sorted(
+                entry for entry in staged
+                if entry not in held and entry.replace(os.sep, "/") in expected
+                and _sha256_file(os.path.join(staging, entry))
+                != expected[entry.replace(os.sep, "/")])
+            if other:
+                refusal = NotAsVerified(
+                    f"merge completion refused: {merged_dir} lacks "
+                    + ", ".join(f"'{entry}'" for entry in other[:5])
+                    + (f", and {len(other) - 5} more" if len(other) > 5 else "")
+                    + ", and what the shard partials rebuild for "
+                    + ("it is" if len(other) == 1 else "them is")
+                    + " not what was verified as the run's evidence: "
+                    "nothing was added")
+                refusal.affected_files = tuple(other)
+                raise refusal
         # A long rebuild is still this repair's: the sweep goes by age.
         os.utime(own)
+        left_out: list[str] = []
         for entry in staged:
             if entry in held:
+                continue
+            if only is not None and entry.replace(os.sep, "/") not in only:
+                # Not among the files the run was taken with: it is not
+                # this repair's to add.
+                left_out.append(entry)
                 continue
             target = os.path.join(merged_dir, entry)
             try:
@@ -1254,8 +1309,16 @@ def complete_merged_run(name: str, merged_dir: str, shard_dirs: list[str], *,
                 _hold_experiment_to_shards(merged_dir, proven)
     finally:
         shutil.rmtree(own, ignore_errors=True)
+    if proved is not None:
+        proved.update(entry.replace(os.sep, "/") for entry in (*staged, *in_place)
+                      if entry != _EXPERIMENT_FILENAME and entry not in left_out)
     _log(f"merge completion: added {', '.join(added) or 'nothing'} to "
-         f"{merged_dir} (rebuilt from {proven.count} shard partial(s))")
+         f"{merged_dir} (rebuilt from {proven.count} shard partial(s))"
+         + (f"; not added, because the run was taken as it stood without "
+            f"{'it' if len(left_out) == 1 else 'them'}: "
+            + ", ".join(left_out[:5])
+            + (f", and {len(left_out) - 5} more" if len(left_out) > 5 else "")
+            if left_out else ""))
     return added
 
 

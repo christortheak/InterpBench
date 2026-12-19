@@ -3604,7 +3604,8 @@ def build_router(state: ServiceState) -> APIRouter:
         listed = [asdict(r) for r in catalog.list_runs()]
         jobs = state.job_manager_or_none
         withheld: dict[str, tuple[dict, set[str]]] = {}
-        for job in (jobs.list() if jobs is not None else []):
+        records = jobs.list() if jobs is not None else []
+        for job in records:
             said = evidence_readiness.not_ready(job.result)
             if said is None or job.status != "succeeded":
                 continue
@@ -3613,9 +3614,46 @@ def build_router(state: ServiceState) -> APIRouter:
                      in evidence_readiness.withheld_paths(job.result)
                      if os.path.dirname(path) == where}
             withheld[where] = (said, names | withheld.get(where, ({}, set()))[1])
+        # Where a succeeded job's record names an archive of a run, that is
+        # the run's evidence here, whatever the name rule would choose: a
+        # record does not always end on the highest generation, and a
+        # listing that offered another archive than the record names was
+        # read by the app's import (an independent review, 2026-12-19).
+        # The records are the ones already read above: no file is opened.
+        by_record = evidence_readiness.named_for_runs(records)
         for run in listed:
             found = withheld.get(os.path.realpath(run["path"]))
             if found is None:
+                named = by_record.get(os.path.realpath(run["path"]))
+                if named is None:
+                    continue
+                evidence, apart = evidence_archives.chosen(run["files"], named)
+                run["evidenceBundle"] = evidence
+                if evidence is None:
+                    # The record's archive is not in the run: no other
+                    # archive of the run is offered in its place, a
+                    # failure's partial archive included, and the listing
+                    # says which archive the record names. The record is
+                    # brought to what is there when the run's evidence is
+                    # next decided (a request, or the server starting).
+                    gone = {name for name in apart if (
+                        evidence_archives.evidence_archive_name(name) or {}
+                        ).get("runId") == (
+                            evidence_archives.evidence_archive_name(named) or {}
+                        ).get("runId")}
+                    run["evidenceBundleNotThere"] = named
+                    if gone:
+                        run["withheldFiles"] = sorted(gone)
+                        run["files"] = [name for name in run["files"]
+                                        if name not in gone]
+                else:
+                    run["files"] = catalog.evidence_first(run["files"], evidence)
+                if run.get("fileEntries") is not None:
+                    order = {name: at for at, name in enumerate(run["files"])}
+                    run["fileEntries"] = sorted(
+                        (entry for entry in run["fileEntries"]
+                         if entry["name"] in order),
+                        key=lambda entry: order[entry["name"]])
                 continue
             said, names = found
             # Every archive in the run, not only the one the record

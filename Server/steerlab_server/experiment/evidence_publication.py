@@ -31,6 +31,7 @@ import os
 import shutil
 import tarfile
 import tempfile
+import time
 
 from . import bundles, evidence_archives, sharding
 
@@ -224,11 +225,54 @@ def _refusal(run_id: str, said: list[tuple[str | None, str]], kept: str | None
         affected_files=sorted({file for file, _sentence in said if file}))
 
 
-def _name_never_replace(made: str, final: str) -> bool:
+class _AnotherIsThere(Exception):
+    """Raised through :func:`_name_never_replace` by its ``first``: another
+    publisher's archive holds the run, and this one is not named."""
+
+    def __init__(self, receipt: dict):
+        super().__init__(receipt.get("bundlePath"))
+        self.receipt = receipt
+
+
+#: How long a publisher that holds a name waits for one that took a lower
+#: name before it, to see whether theirs is the same archive. A name is
+#: held only while the archive is linked or copied under it.
+PUBLICATION_WAIT_SECONDS = 120.0
+
+#: How many names a publisher tries before it gives up: each collision is
+#: another publisher's archive, which is looked at, so more than a few
+#: means a name that can never be taken.
+PUBLICATION_NAME_ATTEMPTS = 50
+
+#: And for one that nothing here can show to be alive (its marker is from
+#: another machine): it may have been stopped an hour ago, and its marker
+#: says so only when it is six hours old. It is given the time a link
+#: takes, and no longer.
+PUBLICATION_WAIT_ELSEWHERE_SECONDS = 5.0
+
+
+def _wait_for(names, patience: float) -> None:
+    """Wait while ``names(here=...)`` still lists a publisher at work:
+    ``patience`` seconds at most for one known to be alive on this
+    machine, and the shorter of that and
+    :data:`PUBLICATION_WAIT_ELSEWHERE_SECONDS` for any other."""
+    began = time.monotonic()
+    while True:
+        waited = time.monotonic() - began
+        if not ((waited < patience and names(here=True))
+                or (waited < min(patience, PUBLICATION_WAIT_ELSEWHERE_SECONDS)
+                    and names(here=False))):
+            return
+        time.sleep(0.05)
+
+
+def _name_never_replace(made: str, final: str, *, first=None) -> bool:
     """Give the validated archive ``made`` the name ``final`` in its run,
     never replacing a file and never leaving a part-written file under a
     name a reader chooses by. Returns whether it was named: False means
-    the name is another's, which is left exactly as it is.
+    the name is another's, which is left exactly as it is. ``first``: run
+    once the name is held and before anything is created under it; what it
+    raises ends the publication with nothing created.
 
     The name's marker is held throughout (``evidence_archives``), so the
     name is nobody's evidence until the archive is whole and synced. A
@@ -246,6 +290,8 @@ def _name_never_replace(made: str, final: str) -> bool:
         return False
     whole = created = False
     try:
+        if first is not None:
+            first()
         try:
             os.link(made, final)
         except FileExistsError:
@@ -290,8 +336,9 @@ def _short_of(carried: dict, established: dict) -> list[tuple[str | None, str]]:
 
 def publish(directory: str, *, must_hold=(), must_be_complete: bool = False,
             log=None, established: dict | None = None, never=(),
-            hashed: dict | None = None, seen: dict | None = None
-            ) -> tuple[dict, bool]:
+            hashed: dict | None = None, seen: dict | None = None,
+            prefer: str | None = None,
+            patience: float | None = None) -> tuple[dict, bool]:
     """The verified evidence archive of ``directory``: the one that is
     there when it holds the run, else a new one beside it. Returns the
     packager's receipt for it (``bundlePath``, ``bundleSha256``, and the
@@ -304,7 +351,29 @@ def publish(directory: str, *, must_hold=(), must_be_complete: bool = False,
     are not to be reused whatever they hold (ones a record withheld; None
     is any bytes at that path). ``seen``: a
     dict the members of the archive returned are put in, under
-    ``"members"``.
+    ``"members"``. ``prefer``: the archive the run's record names. Where
+    the highest generation does not hold the run, it is looked at next,
+    and answered when it does: a later archive that is there and is not
+    the run's evidence
+    (one a person asked for and that was altered before it was adopted) is
+    no reason to make the record's archive a second time (an independent
+    review, 2026-12-19).
+
+    Two publishers at once name one archive between them. Each takes its
+    name before it creates anything under it, and a name is always above
+    every name taken, so the one with the higher name looks at what the
+    other made (waiting while it is still being named,
+    :data:`PUBLICATION_WAIT_SECONDS` at most) and answers with that
+    archive when it holds the run, naming nothing of its own.
+    ``patience``: a shorter wait, in seconds, for a caller that holds
+    something others need while it waits (the controller's pass). Only a
+    publisher that is known to be alive on this machine is waited for
+    that long: one that nothing here can show to be alive is given
+    :data:`PUBLICATION_WAIT_ELSEWHERE_SECONDS` (an independent review,
+    2026-12-19: a marker from another machine held the controller's pass
+    for the whole two minutes, each time the run was decided). When the
+    wait ends the publisher writes its own archive under its own name: a
+    duplicate, and never a replacement.
 
     Raises :class:`EvidenceNotPublished` when the run's files do not make
     a verified archive, and whatever the packager or the filesystem raised
@@ -321,10 +390,12 @@ def publish(directory: str, *, must_hold=(), must_be_complete: bool = False,
     # part-written file goes, and an archive that was whole is read below
     # like any other that is there.
     evidence_archives.settle_interrupted(
-        real, digest_of=bundles.sha256_file, log=log)
+        real, digest_of=bundles.sha256_file, log=log,
+        reads_whole=bundles.reads_whole)
 
-    def current() -> tuple[str | None, list, dict | None]:
-        name = evidence_archives.run_evidence_archive(os.listdir(real))
+    def current(name: str | None = None) -> tuple[str | None, list, dict | None]:
+        if name is None:
+            name = evidence_archives.run_evidence_archive(os.listdir(real))
         said = evidence_archives.evidence_archive_name(name) if name else None
         if not said or said["partial"]:
             return None, [], None
@@ -352,11 +423,25 @@ def publish(directory: str, *, must_hold=(), must_be_complete: bool = False,
     there, account, there_meta = current()
     if there is not None and not account:
         return _receipt_of(os.path.join(real, there), real), True
+    if prefer and os.path.dirname(os.path.realpath(prefer)) == real:
+        # The highest generation does not hold the run. The record's own
+        # archive, where it is a settled archive of this run, is answered
+        # as it is when it does.
+        theirs = os.path.basename(os.path.realpath(prefer))
+        if theirs != there and theirs in evidence_archives.settled(
+                os.listdir(real)) and (
+                evidence_archives.evidence_archive_name(theirs) or {}
+                ).get("runId") == run_id:
+            named, mine, _meta = current(theirs)
+            if named is not None and not mine:
+                return _receipt_of(os.path.join(real, named), real), True
     if there is not None:
         _log(f"the archive of run '{run_id}' that is there ({there}) does "
              "not hold the run as it is now ("
              + "; ".join(sentence for _file, sentence in account[:3])
              + ("; …" if len(account) > 3 else "") + "): making another")
+    patience = (PUBLICATION_WAIT_SECONDS if patience is None
+                else max(0.0, float(patience)))
     scratch_root = os.path.join(os.path.dirname(real),
                                 sharding.MERGE_STAGING_DIRNAME)
     os.makedirs(scratch_root, exist_ok=True)
@@ -385,15 +470,52 @@ def publish(directory: str, *, must_hold=(), must_be_complete: bool = False,
                                "incomplete archive never supersedes it")]
             if said:
                 raise _refusal(run_id, said, there)
+            def settled_below(final: str) -> None:
+                # This publisher holds ``final``. One that took a lower
+                # name did so before, and may be naming the same archive:
+                # it is waited for, and what it made is looked at.
+                _wait_for(lambda here: evidence_archives.being_published(
+                    real, below=os.path.basename(final), here=here), patience)
+                theirs, account, _meta = current()
+                if (theirs is not None and not account
+                        and theirs != os.path.basename(final)):
+                    raise _AnotherIsThere(
+                        _receipt_of(os.path.join(real, theirs), real))
+
+            tried: list[str] = []
             while True:
                 # Read again after a collision: the name is one above what
                 # is there NOW.
                 final = os.path.join(real, evidence_archives.next_archive_name(
                     run_id, os.listdir(real)))
-                if _name_never_replace(made, final):
-                    break
-                # Another publisher was first. Theirs is taken when it
-                # holds the run, and this candidate is dropped.
+                tried.append(os.path.basename(final))
+                if len(tried) > PUBLICATION_NAME_ATTEMPTS or tried.count(
+                        tried[-1]) > 3:
+                    # A name that is another's and is never counted as
+                    # taken (a file that differs from it only by case, on a
+                    # filesystem that folds case) would be chosen for ever.
+                    raise OSError(
+                        f"no name could be taken for a new archive of run "
+                        f"'{run_id}' in {real}: {tried[-1]} is another "
+                        "writer's and is not listed as an archive of the "
+                        f"run (tried {len(tried) - 1} time(s))")
+                try:
+                    if _name_never_replace(
+                            made, final, first=lambda: settled_below(final)):
+                        break
+                except _AnotherIsThere as other:
+                    # Theirs holds the run: this candidate is dropped, and
+                    # nothing was created under the name it had taken.
+                    _log(f"another publisher's archive of run '{run_id}' "
+                         f"holds the run ({os.path.basename(other.receipt['bundlePath'])}): "
+                         "it is the answer, and no second one is named")
+                    return other.receipt, True
+                # The name was another publisher's. It is waited for like
+                # one below, and taken when it holds the run.
+                _wait_for(lambda here: [
+                    name for name in evidence_archives.being_published(
+                        real, here=here) if name == os.path.basename(final)],
+                    patience)
                 theirs, account, _meta = current()
                 if theirs is not None and not account:
                     return _receipt_of(os.path.join(real, theirs), real), True

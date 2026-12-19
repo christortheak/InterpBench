@@ -512,6 +512,23 @@ def _evidence_before_what_it_supersedes(files: list[str],
     return rest[:first] + moved + rest[first:]
 
 
+def evidence_first(files: list[str], evidence: str | None) -> list[str]:
+    """``files`` with ``evidence`` standing where the first complete
+    archive stood and the other complete archives after it: for a listing
+    whose evidence is the one a record names, which need not be the
+    highest generation (``evidence_archives.chosen``). The app released
+    before the listing named the evidence takes the first archive it
+    sees."""
+    complete = [name for name in files if not (
+        evidence_archives.evidence_archive_name(name) or {"partial": True})["partial"]]
+    if evidence is None or evidence not in complete or len(complete) < 2:
+        return files
+    first = min(files.index(name) for name in complete)
+    rest = [name for name in files if name not in complete]
+    moved = [evidence, *(name for name in complete if name != evidence)]
+    return rest[:first] + moved + rest[first:]
+
+
 @dataclass
 class ConceptSummary:
     name: str

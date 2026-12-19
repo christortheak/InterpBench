@@ -22,8 +22,11 @@ written in place on every filesystem, holds the marker the same way.
 What a stopped publisher left is settled by the next decision in that run,
 by what the marker records and nothing else: an archive with the digest
 the marker gives was whole and is kept; a file the marker says its
-publisher created is removed, and that marker stays, so the name is never
-begun again; anything else is left exactly as it is.
+publisher created is removed, and the name is given up
+(``<archive>.withdrawn``), so it is never begun again; anything else is
+left exactly as it is. What a second independent review found in that
+settlement is held in
+``test_what_a_stopped_publisher_left_is_settled_once``.
 
 Nothing is replaced, by either path, whenever a file appears, and nothing
 is removed that the publisher did not say it created.
@@ -49,6 +52,8 @@ import test_sharding as fanout
 
 SUFFIX = ".evidence-bundle.tar.gz"
 MARKER = ".publishing"
+#: Beside a name that was taken and given up.
+GIVEN_UP = ".withdrawn"
 
 
 def _a_run_owed_a_second_archive(tmp_path, monkeypatch):
@@ -193,13 +198,14 @@ def test_the_earlier_archive_stays_the_choice_after_a_kill_mid_copy(
 
     # The next publication in the run settles what was left: the part
     # written file goes, and a whole archive is published under a name of
-    # its own. The interrupted one's marker stays, so its name is never
+    # its own. The interrupted one's name is given up, so it is never
     # used again by anyone.
     evidence, reused = evidence_publication.publish(run)
     assert reused is False
     assert bundles.sha256_file(evidence["bundlePath"]) == evidence["bundleSha256"]
     assert not os.path.exists(second)
-    assert _in_the_making(run) == [os.path.basename(second) + MARKER]
+    assert _in_the_making(run) == []
+    assert os.path.exists(second + GIVEN_UP)
     assert os.path.basename(evidence["bundlePath"]) == (
         os.path.basename(run) + ".repaired-2" + SUFFIX)
     assert archives._archives(run) == sorted(
@@ -219,6 +225,11 @@ def test_the_earlier_archive_stays_the_choice_after_a_kill_mid_copy(
         evidence["bundlePath"], evidence["bundleSha256"], True)
     assert "late.txt" in archives._imported(tmp_path, evidence, os.path.basename(run))
     assert bundles.sha256_file(first["bundlePath"]) == first["bundleSha256"]
+    # With a whole archive of a later generation there, nothing is kept
+    # off the name that was given up, and nothing of the publication is
+    # left in the run.
+    assert [name for name in os.listdir(run)
+            if name.endswith((MARKER, GIVEN_UP))] == []
 
 
 def _a_process_that_has_ended():
@@ -264,6 +275,9 @@ def test_a_publication_that_is_still_going_is_left_alone(tmp_path, monkeypatch):
     """A marker whose publisher is alive is not settled by anyone else:
     its name is passed over, and its bytes are not touched."""
     root, run, first = _a_run_owed_a_second_archive(tmp_path, monkeypatch)
+    # This publisher never finishes: the wait for it is cut short.
+    monkeypatch.setattr(evidence_publication, "PUBLICATION_WAIT_SECONDS", 0.2,
+                        raising=False)
     second = os.path.join(run, os.path.basename(run) + ".repaired-1" + SUFFIX)
     with open(second, "wb") as handle:
         handle.write(b"twelve bytes")
@@ -363,35 +377,48 @@ def test_only_a_file_its_publisher_said_it_created_is_ever_removed(
     assert bundles.sha256_file(first["bundlePath"]) == first["bundleSha256"]
 
 
-def test_an_empty_file_under_a_stopped_publishers_name_stays_nobodys(
+def test_an_empty_file_under_a_stopped_publishers_name_is_never_evidence(
         tmp_path, monkeypatch):
     """A publisher says it created the file before it writes a byte. One
-    stopped between the create and saying so leaves an empty file: it is
-    not removed (nothing says whose it is), and it is never evidence."""
+    stopped between the create and saying so leaves an empty file. It is
+    never evidence, and it does not stay for good either (changed
+    2026-12-19: it used to stay, marked, with nothing to end it): an
+    empty file holds nothing of anyone's, and is removed with the name
+    given up."""
     from steerlab_server.experiment import evidence_archives
     root, run, first = _a_run_owed_a_second_archive(tmp_path, monkeypatch)
     second = os.path.join(run, os.path.basename(run) + ".repaired-1" + SUFFIX)
     open(second, "wb").close()
+    os.utime(second, (5.0, 5.0))       # left long ago; one just opened is kept
     _marked(second, pid=_a_process_that_has_ended())
+    _the_first_is_the_runs_evidence(root, run, first)
     assert evidence_archives.settle_interrupted(
-        run, digest_of=bundles.sha256_file) == []
-    assert os.path.getsize(second) == 0
-    assert _in_the_making(run) == [os.path.basename(second) + MARKER]
+        run, digest_of=bundles.sha256_file) == [os.path.basename(second)]
+    assert not os.path.exists(second)
+    assert _in_the_making(run) == [] and os.path.exists(second + GIVEN_UP)
     _the_first_is_the_runs_evidence(root, run, first)
     evidence, reused = evidence_publication.publish(run)
     assert os.path.basename(evidence["bundlePath"]) == (
         os.path.basename(run) + ".repaired-2" + SUFFIX)
 
 
-def test_a_name_taken_and_never_used_is_released(tmp_path, monkeypatch):
+def test_a_name_taken_and_never_used_is_given_up(tmp_path, monkeypatch):
+    """Changed 2026-12-19: the name used to be released and taken again by
+    the next publication. A reader that settles the same marker late
+    would then find that publication's marker under it, so a name that
+    was taken is given up, and the next publication takes the next one."""
     from steerlab_server.experiment import evidence_archives
     root, run, first = _a_run_owed_a_second_archive(tmp_path, monkeypatch)
     second = os.path.join(run, os.path.basename(run) + ".repaired-1" + SUFFIX)
     _marked(second, pid=_a_process_that_has_ended())
     assert evidence_archives.settle_interrupted(run) == [os.path.basename(second)]
     assert _in_the_making(run) == []
+    with pytest.raises(FileExistsError):
+        evidence_archives.begin_publishing(second)
     evidence, reused = evidence_publication.publish(run)
-    assert evidence["bundlePath"] == second and reused is False
+    assert reused is False and os.path.basename(evidence["bundlePath"]) == (
+        os.path.basename(run) + ".repaired-2" + SUFFIX)
+    assert not os.path.exists(second)
 
 
 def test_a_name_that_was_begun_and_cut_short_is_never_begun_again(
@@ -424,7 +451,7 @@ def test_an_earlier_process_with_this_ones_id_is_not_taken_for_this_one(
         handle.write(b"twelve bytes")
     _marked(archive, created=True, pid=os.getpid(), process="an-earlier-one")
     assert evidence_archives.settle_interrupted(str(tmp_path)) == ["a-run" + SUFFIX]
-    assert sorted(os.listdir(tmp_path)) == ["a-run" + SUFFIX + MARKER]
+    assert sorted(os.listdir(tmp_path)) == ["a-run" + SUFFIX + GIVEN_UP]
 
 
 def test_the_packagers_own_first_write_is_not_the_runs_evidence_until_it_is_whole(
@@ -506,7 +533,7 @@ def test_a_publisher_elsewhere_is_given_time_before_its_marker_is_settled(
     _marked(archive, created=True, host="elsewhere", pid=1,
             startedAt=time.time() - evidence_archives.PUBLICATION_STALE_SECONDS - 1)
     assert evidence_archives.settle_interrupted(str(tmp_path)) == ["a-run" + SUFFIX]
-    assert os.listdir(tmp_path) == ["a-run" + SUFFIX + MARKER]
+    assert os.listdir(tmp_path) == ["a-run" + SUFFIX + GIVEN_UP]
 
 
 _PACKAGER_KILLED = textwrap.dedent("""

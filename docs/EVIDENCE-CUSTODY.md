@@ -133,14 +133,43 @@ A run directory on the engine can hold more than one evidence archive:
   It stays on disk as it is, and a corrected one is published beside it.
 - `<run>.partial.evidence-bundle.tar.gz` is what a failed stage leaves.
 
-One rule decides among them, and the engine and the app both follow it
-(`experiment/evidence_archives.py`, `EvidenceArchiveName.swift`): a run's
-evidence is its complete archive of the highest generation, where the
-packager's own archive is generation 0 and `repaired-<n>` is generation n. A
-complete archive of the same run and a lower generation is superseded, and is
-offered as the run's evidence nowhere. A partial archive is the run's evidence
-only where there is no complete one. Whatever its name, an archive is an
-archive of `<run>`: a run's id never carries `.repaired-<n>`.
+The record decides among them. Where a succeeded job's record names an
+archive of a run, that archive is the run's evidence, and every other
+complete archive of the same run is set apart, whatever its generation. The
+record usually ends on the highest generation, where the packager's own
+archive is generation 0 and `repaired-<n>` is generation n, because a new
+archive always takes a name one above every name that is taken. It does not
+always end there, and these are the cases where it does not:
+
+- A person asked for an archive of the run as it stands, and that archive
+  was deleted or altered before the engine adopted it. Nothing is adopted,
+  and the record stays on the archive it named.
+- The directory lost a verified file after a later archive was made from it
+  by something other than the engine's decision. The record keeps the
+  archive that holds what was verified.
+
+Where no record speaks for a directory (a run that no job on this server
+names, or a folder that was copied in), a rule over the names decides
+(`experiment/evidence_archives.py`, `EvidenceArchiveName.swift`): the run's
+evidence is its complete archive of the highest generation, and a complete
+archive of the same run and a lower generation is superseded. A partial
+archive is the run's evidence only where there is no complete one. Whatever
+its name, an archive is an archive of `<run>`: a run's id never carries
+`.repaired-<n>`.
+
+The listings read the records they already read to withhold an archive that
+is not ready, so following the record costs no further pass and opens no
+file. Where the record's archive is not in the run any more, no other
+archive of that run is offered in its place, and a failure's partial archive
+is not either. The run listing names none, gives the name the record has
+under `evidenceBundleNotThere`, and lists the others under `withheldFiles`.
+In the housekeeping status those archives are set apart with `supersededBy`
+null, because no file that is there supersedes them, and with `recordNames`.
+The record is brought to what is there when the run's evidence is next
+decided. A record never lists the archive it names under
+`supersededEvidenceBundles` or `unavailableEvidenceBundles`, under any
+digest: an entry at that path with another digest names bytes that are gone,
+and is listed as unavailable.
 
 Where each reader gets its answer:
 
@@ -154,13 +183,15 @@ Where each reader gets its answer:
   `incomplete`, `unconfirmed`, `notConfirmed`, `noArchive`, `notRequested`,
   or `packagedAfterRepair`.
 - **A run's listing** names the archive in `evidenceBundle`, and lists it
-  before the ones it supersedes in `files`. An app released before corrected
+  before the other complete archives in `files`. This is the archive the
+  record names, where a record names one. An app released before corrected
   archives existed takes the first archive in that list, so it also gets the
   right one from a current engine.
 - **The housekeeping status** lists only a run's evidence under
-  `evidence.bundles`, with `runId` the run's own id. Superseded archives are
-  under `evidence.superseded`, each with `supersededBy` (the later archive of
-  the same run, never another run's that happens to share the folder). The
+  `evidence.bundles`, with `runId` the run's own id. The archives that are
+  set apart are under `evidence.superseded`, each with `supersededBy` (the
+  archive the record names, or by the name rule the later archive of the
+  same run, and never another run's that happens to share the folder). The
   app does not show that second list yet. Archives that are still being
   written sit in a scratch folder under `runs/.merge-staging/`, which the
   status neither lists nor counts.
@@ -179,22 +210,104 @@ the run's evidence. Its name is still taken, so nothing else is published
 under it.
 
 If the process that was writing is stopped, the next decision about that run
-settles what it left, by what the marker records and nothing else:
+settles what it left, by what the marker records:
 
 - An archive that has the digest its marker records was whole. It is kept,
-  and the marker is removed.
-- A file the marker says the publisher itself created is part-written. It is
-  removed, and a whole archive is published under the next name. The marker
-  stays, so the interrupted name is never used again.
-- A marker whose publisher had created nothing under the name is removed,
-  and no file is touched. Whatever is under the name is another writer's and
-  is read as it would be without the marker. The one exception is an empty
-  file, which is what a publisher stopped at the very start leaves: it stays
-  marked and is never evidence.
+  and the marker is removed. A publisher that copies a finished archive
+  records the digest when it takes the name. A job that packages its own run
+  in place records it after its last byte, so an archive whose writer was
+  stopped between that and removing the marker is kept too. Where that
+  writer was stopped before it could record the digest, the file is read
+  from start to end, and one that reads as a whole archive is kept.
+- A file the marker says the publisher itself created is otherwise
+  part-written. The settlement first records in the marker the size and the
+  digest of the file it is about to remove. It then moves the file to a
+  scratch name of its own, checks it there, and removes it only if it is
+  exactly those bytes, so the file that is checked is the file that goes. A
+  file of another size is not moved, and one that turns out to be other
+  bytes is put back under the name, replacing nothing. The name is then
+  given up: the marker becomes `<archive>.withdrawn`, and a publisher that
+  finds that file does not take the name, so a whole archive is published
+  under the next one. A file that comes to be under the name afterwards
+  (written by an engine from before markers, restored from a backup, or
+  copied there by hand) is another writer's. It is not removed, and it is
+  read as it is.
+- A marker whose publisher had created nothing under the name is given up
+  the same way, and no file is touched. Whatever is under the name is read
+  as it would be without the marker. The one exception is an empty file,
+  which is what a publisher stopped at the very start leaves: it holds
+  nothing of anyone's, and it is removed once it is five minutes old. A
+  newer one may be a file that a writer which knows nothing of markers has
+  just opened, and is left alone.
+- A marker that cannot be read (an empty file, a line that was cut short, a
+  field with a value no publisher writes, or anything else a publisher does
+  not write) is left alone for five minutes, in
+  case its publisher is about to write it. After that nobody is writing it:
+  the name is given up, and no file is touched. An archive beside such a
+  marker is hidden for those five minutes and no longer.
 
-A publisher that is still running on the same machine is left alone, and one
-on another machine is given six hours. No archive is ever replaced, and no
-file is removed that its publisher did not record as its own.
+A name is given up, and not released, so that a reader that settles the same
+marker late does not find another publication's marker or file under it. A
+settlement also reads a marker again before it moves or removes it, and
+reads what it moved: a marker that turns out to be another publication's
+(its owner ended its publication, and another took the name) is put back at
+once. Once the run has a whole archive of that generation or a later one,
+the `.withdrawn` file is removed, the next time the run's evidence is
+decided or an archive of it is published. A first
+archive whose writer was stopped part-way is therefore followed by
+`repaired-1`, although nothing was repaired: `repaired-<n>` says only that
+the archive is the n-th name after the first.
+
+A publisher whose process is still running on the same machine, and one on
+another machine, are left alone for six hours, which is longer than any
+archive takes to write. After six hours the marker is settled even where a
+process with that id is running, because a process id is used again and a
+marker would otherwise hold its name for good. No archive is ever replaced.
+No file is removed that its publisher did not record as its own, with the
+one exception of the empty file above. A publisher that cannot write its
+marker removes what it wrote of it and takes no name, and a publisher that
+cannot read its own marker when it is done removes it all the same, so
+neither leaves a marker behind. A publisher writes nothing under a name
+until its marker says the file is its own: where that line cannot be added,
+the publication ends with an error and no byte under the name. A publisher
+that cannot find a name to take (each one it chooses is another writer's)
+ends with an error after fifty names.
+
+A failure's archive (`<run>.partial.evidence-bundle.tar.gz`) holds no marker,
+because it is the one archive that is written again under its own name when
+the run fails again. It is written under a scratch name beside it
+(`<archive>.<random>.writing`, one for each writer) and given its name in
+one step. While it is written, and after a writer is stopped in the middle,
+the name holds the earlier failure's archive whole, or no archive. Two
+failures of one run that are packaged at the same time each write their own
+file, and the name ends on the one that finished last. A scratch file a
+stopped writer left is removed once it is six hours old, the next time the
+run fails, its evidence is decided, or an archive of it is published. A
+later failure still replaces an earlier failure's archive, so the digest a
+record gives for a partial archive is true only until the run fails again.
+An archive of a failure that is written to a path the caller names is
+written in place, as before.
+
+None of these files is a file of the run or a member of an archive, and none
+appears in a run's listing or in the housekeeping status. An engine from
+before markers knows none of this: it takes a part-written file under an
+archive's name as the run's evidence, and it reads `.publishing`,
+`.withdrawn`, and `.writing` files as files of the run. The engine and every
+process that reads a run directory (a job that packages its own run, the
+command on the server, and a second server over the same `runs` directory)
+are therefore upgraded together.
+
+Two publishers that decide one change at the same moment publish one
+archive. A publisher that holds the marker for a name waits for every
+publisher that is still writing under a lower name of the same run, and if
+the archive that one finishes holds the run, it answers that archive and
+creates nothing. How long it waits depends on what can be known of the other
+publisher. One that is alive on the same machine is waited for up to two
+minutes by a request, and up to ten seconds inside the engine's own pass,
+which holds a lock other work needs. One on another machine cannot be asked
+after, and may have been stopped an hour ago: it is given five seconds. When
+the wait ends, the publisher writes its own archive under its own name,
+which is a duplicate and never a replacement.
 
 ## When a run's evidence is not ready
 
@@ -254,13 +367,38 @@ is in the store, outside the run, and nothing is written into `runs/` for it.
 It comes from four places only:
 
 - an archive that was verified as the run's evidence (`archive`);
-- a merged run that was held to its retained parts (`parts`);
-- the archive a record written by an earlier release names (`recorded`),
-  read as it is on disk, even where the file at that path has another digest
-  than the record gives (an archive that was compressed again in place still
-  says what the run held); and
+- a merged run that was held to its retained parts (`parts`), for the files
+  the parts prove byte for byte and for no others;
+- the archive a record names (`recorded`), read as it is on disk, even where
+  the file at that path has another digest than the record gives (an archive
+  that was compressed again in place still says what the run held); and
 - an archive a person accepted as it stands (`accepted`), which is the only
   way a member is ever dropped or changed.
+
+The parts prove the files a merge rebuilds and compares byte for byte: the
+records, the tables, the weights, and the report. They do not prove
+`config.json` (a merge holds it to three fields it states),
+`experiment.json` (held by a hash of its content), or a file no merge writes.
+For those, the archive the record names is the earlier word. Where that
+archive cannot be read and only the parts speak, the state is `unconfirmed`
+and those files are named: the directory as it is now is no comparison for
+them. This also holds for a split run whose record an earlier release wrote.
+
+The account and the record can come apart: the store could not take the
+account when the record was written, or a job ran on, packaged itself again,
+and its record followed its own later archive. An account that is of another
+archive than the record names is never the last word against the archive the
+record names. Of two archives of one run the later name is the later word.
+An account of a later archive than the record names stands (a request was
+answered before the engine brought the record along). An account of an
+earlier one is behind, and that also holds where the record's later archive
+holds fewer files, because a person took the run without a file or a job
+that ran on removed one. Where the two cannot be compared by name (one is
+kept outside the run), an account that holds everything the record's archive
+holds stands. For an account that is behind, the archive the record names is
+read, what it holds replaces the account, and the store is brought to it.
+Where that archive cannot be read, nothing says what it verified beyond the
+earlier account, and the state is `unconfirmed`.
 
 The archive a record named last keeps speaking for the run while a decision
 is being retried. A `retrying` state means that a decision could not be made
@@ -269,12 +407,14 @@ archive, so a file the directory loses in the meantime is still in the run's
 evidence when the retry succeeds. If the job store cannot take the account
 (a locked database, for example), nothing fails over it: the run stays
 succeeded, the archive is named, and the account is read from the archive
-again the next time the evidence is decided.
+the record names the next time the evidence is decided, whatever earlier
+account the store still holds.
 
 Every path that decides a run's evidence goes by that account
 (`experiment/evidence_decision.py`): a run that has just finished, the
 repair of an interrupted merge, a retry, a check another process asked for,
-and packaging on demand over HTTP and by the command.
+a pipeline that an earlier engine left between two stages and this one
+finishes in process, and packaging on demand over HTTP and by the command.
 
 - **The directory still holds everything that was verified.** It may have
   gained files. The run's archive is kept where it holds the directory, and
@@ -295,7 +435,22 @@ and packaging on demand over HTTP and by the command.
 
 A split run whose parts are still on the server is held to them first when
 its evidence is decided again: a file the parts prove is added back, by the
-repair that only adds, and a file the parts contradict is left as it is.
+repair that only adds, and a file the parts contradict is left as it is. A
+file is added back only where the parts rebuild exactly the bytes that were
+verified. Where a person accepted the run with a file that differs from what
+the parts make, and that file is lost, nothing is written into the run: the
+accepted archive stays the run's evidence, and `discrepancy` names the file.
+Where a person accepted the run without a file, that file is not added from
+the parts either: under a person's word the repair adds only files the run
+was taken with. A run whose evidence was decided and that then lost its
+report is treated the same way, as a run that lost a verified file. A report
+that an unfinished repair left is different: it certifies nothing until the
+run is held to its parts, and a run they contradict fails as before.
+
+While a record says `retrying`, a request for the run's archive that finds
+verified files missing is refused with the record's own account, and the
+refusal says that the server tries again on its own and that, for a split
+run, its retry first adds back what the retained parts prove.
 
 `evidenceReadiness.verified` summarizes the account on the record: `at`,
 `basis` (one of the four words above), `members` (how many), and
@@ -320,10 +475,22 @@ every one of them gives the same path and the same digest. A record that
 names one path under two digests says nothing about which bytes are meant,
 and both clients decline to import from it. `steerlab-server bundle evidence
 <run-dir>` repairs it: the engine decides the run's evidence again and writes
-one pair in every place. An engine that starts also looks for such records by
-itself, at the end of its first pass, so the command is rarely needed. The
-one record it leaves is a succeeded job's that names an archive kept outside
-the run it is of, which the engine has no run to decide for.
+one pair in every place. The pair that is not on disk is listed under
+`result.unavailableEvidenceBundles`, wherever in the record it was named,
+and also where the decision names no archive (the file at the path cannot be
+read): a pair is listed only when the file at its path does not have its
+digest. An
+engine that starts also looks for such records by itself, at the end of its
+first pass, so the command is rarely needed. The one record it leaves is a
+succeeded job's that names an archive kept outside the run it is of, which
+the engine has no run to decide for.
+
+A record that names one path under one digest, where the file at that path
+has other bytes, is not found when an engine starts. Finding it would mean
+hashing every archive of every job at each start, and a record alone does
+not show it. It is found when the run's evidence is next decided (a request
+for its archive, a check, or a retry), and an import by the record's receipt
+fails on the digest until then and never takes the other bytes.
 
 A job that did not succeed has no verified evidence to decide. Its partial
 archive is a failure's record, and it is the one archive that is written
@@ -416,7 +583,11 @@ one writer of a job's record, adopts exactly that archive or none: the record
 then names it, and `evidenceReadiness.acceptedAsItStands` carries `at`,
 `bundlePath`, and `bundleSha256`. If the directory changes again before the
 engine reads the request, the accepted archive is still the one adopted, and
-`discrepancy` says what differs now; a newer version is a new decision. If
+`discrepancy` says what differs now; a newer version is a new decision. A
+request without the flag that arrives before the engine has read the word is
+answered as the engine will answer the next one: with the accepted archive,
+and `discrepancy` where the directory has changed since. It makes no other
+archive. If
 the accepted archive has been deleted or altered by then, nothing is adopted,
 the record stays as it was, and the job's log says so. Each request is kept
 on its own, so a later request without the flag never inherits the word, and
@@ -477,10 +648,24 @@ record, because the judgments are written and a record that arrives merges
 them. A record that arrives and does not match the output refuses the merge,
 as above.
 
-A worker that release 0.9.26 or earlier submitted recorded no digest. Its
-output is checked for the model, the judges, the run, and the packets, and
-merged without a digest. The run's record lists those workers under
-`judgeFanout.mergedWithoutWorkerDigest`, and its log says so.
+A worker that release 0.9.26 or earlier submitted recorded its digest too.
+What that release lacked was this check, and the fields on the worker's
+entry. Its record is waited for and read in the same way, and where it names
+a digest the output is held to it. This covers a run that was judging when
+the engine was upgraded, and a worker an earlier engine submitted that this
+one found and named (`adopted`). Judgments are merged without a digest in
+two cases only, both for a worker an earlier release submitted: its record
+arrived and names no digest, or its job names no directory a worker's record
+is written to, so there is no record to wait for. The output is still
+checked for the model, the judges, the run, and the packets. The run's
+record lists those workers under `judgeFanout.mergedWithoutWorkerDigest`,
+and its log says which of the two cases each is.
+
+A record that is at its path and carries no result of the worker's (it is
+empty, or holds something else) names no digest. For a worker of this
+release the run waits, and says that the record is there and what it lacks:
+`awaitingRecord.present` is true. Put the worker's own record at that path
+and the run continues on its own, or cancel the run.
 
 A worker the scheduler will not take because the cluster's job limit is
 reached, or because its walltime crosses a maintenance window, is held and
