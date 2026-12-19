@@ -376,7 +376,24 @@ migration that rewrites frozen bytes.
       while an archive is waiting to be written is not dropped from it. A
       pipeline stage the ledger records as completed must name a run
       directory that holds something (promotion writes none). Nothing asks
-      you to run a study again.
+      you to run a study again. The account is held to the archive the
+      record names: one that is of an earlier archive than the record's is
+      not the last word, and the record's archive is read in its place.
+      For a run merged from parts, the parts speak only for the files they
+      prove byte for byte, and the record's archive speaks for the rest. A
+      file a person accepted with `--as-it-stands`, in place of the parts'
+      or as absent, is never put back from the parts.
+    - **The run listing and the housekeeping status offer the archive the
+      record names.** Both chose the highest-numbered archive in a run,
+      and a record does not always end on it. Where a succeeded job's
+      record names an archive of a run, that is the one offered, and every
+      other archive of the run is set apart. Where the record's archive is
+      not on disk, nothing of that run is offered: the run listing carries
+      `evidenceBundleNotThere` with the name the record has, and the
+      housekeeping entries carry `recordNames`. A run no job's record
+      names is listed by the name rule, as before. Two processes that
+      publish for one run at the same time now end with one archive where
+      they can: the second waits for the first and answers its archive.
     - **`--as-it-stands` is a word for one archive.** The command left a
       request that named the run directory and a flag, requests for one
       directory were combined, and the controller packaged whatever the
@@ -419,10 +436,13 @@ migration that rewrites frozen bytes.
       gives the two ways on: put the record back, or cancel the run. The
       run is not failed for a late record. A record that arrives and does
       not match the output refuses the merge and says which worker. A
-      worker of this release whose record names no digest is refused. One
-      that release 0.9.26 or earlier submitted recorded none: it is merged
-      after the other checks, and the run lists it under
-      `judgeFanout.mergedWithoutWorkerDigest`.
+      worker of this release whose record names no digest is refused.
+      Workers that release 0.9.26 or earlier submitted are held the same
+      way, since they recorded the digest too: each one's record is waited
+      for and read. Judgments are merged without a digest only where a
+      worker's record has arrived and names none, or its job names no
+      records directory; the run lists those workers under
+      `judgeFanout.mergedWithoutWorkerDigest`, and its log says which.
     - **An archive that is still being written is nobody's evidence.** On
       a filesystem that makes no hard links, a corrected archive is
       created under its final name and its bytes are copied in. For as
@@ -434,12 +454,20 @@ migration that rewrites frozen bytes.
       and synced. A marked archive is passed over everywhere, supersedes
       nothing, and appears in no listing, and the earlier verified archive
       stays the run's evidence. What a stopped writer left is settled by
-      the next decision about that run: an archive with the digest its
-      marker records is kept, and a file the marker says the writer itself
-      created is removed, with the name never used again. No archive is
-      replaced, and no file is removed that its writer did not record as
-      its own. A job's first archive of its own run is written the same
-      way.
+      the next decision about that run. An archive with the digest its
+      marker records, or one that reads whole from start to end, is kept.
+      A part-written file the marker says the writer itself created is
+      removed, and only as the bytes the settlement recorded for it. Its
+      name is then given up (`<archive>.withdrawn`) and the next archive
+      takes the next number; a file that appears under a given-up name
+      later is never removed. A marker nobody can read is settled after
+      five minutes, and no file is touched for it. No archive is replaced,
+      and no file is removed that its writer did not record as its own. A
+      job's first archive of its own run is written the same way. A failed
+      run's partial archive is written under a scratch name
+      (`<archive>.<random>.writing`) and renamed into place, so its name
+      holds a whole archive or none; a later failure of the same run still
+      replaces it.
   - **Before upgrading a cluster's engine, look at the scheduler for split
     pipelines in flight.** A controller of release 0.9.26 or earlier that
     stopped after the scheduler took a continuation and before it stored
@@ -451,6 +479,14 @@ migration that rewrites frozen bytes.
     submission (`squeue -u <account>`, or `sacct` from the submission's
     start) with the run's record, and cancel a continuation the record does
     not name, or wait for the pipeline to finish.
+  - **Upgrade the engine and everything that reads its run directories
+    together.** A run directory can now hold `<archive>.publishing`,
+    `<archive>.withdrawn`, and `<archive>.<random>.writing` beside its
+    archives. None is a file of the run, a member of an archive, or
+    listed. An engine of release 0.9.26 or earlier that reads the same
+    directory does not know them: it takes an archive that is still being
+    written for the run's evidence, and packs these files into its next
+    archive.
 
 - **A held merge no longer reads as a failed run** (Python client).
   `steerlab run … --parallel` answered `remoteJobFailed` (exit `70`) when

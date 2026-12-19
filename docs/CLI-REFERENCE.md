@@ -6222,7 +6222,9 @@ with `--as-it-stands`, with or without `--out`, and so is a run whose
 evidence is `unconfirmed`. That word is for the archive the command prints,
 with its digest, and for no other: the controller adopts exactly that archive
 on its next pass, or none if it has been deleted or altered by then, and the
-record carries `evidenceReadiness.acceptedAsItStands`. Where a job's record
+record carries `evidenceReadiness.acceptedAsItStands`. A plain request made
+before the controller has read that word is answered with the accepted
+archive. Where a job's record
 names this run, the command says on stderr that the controller brings the
 record into line on its next pass; that includes a record that names one
 archive under two digests. A job that did not succeed is never given the
