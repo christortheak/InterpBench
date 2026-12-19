@@ -216,7 +216,8 @@ migration that rewrites frozen bytes.
     `<run>.repaired-<n>.evidence-bundle.tar.gz`, and the record names the
     corrected one and lists the one it supersedes
     (`supersededEvidenceBundles`). If a corrected archive cannot be made,
-    the record says so (`evidenceIncomplete`) and names the repair. A run
+    the record names no archive and says why (`evidenceReadiness`, below),
+    with the repair. A run
     that an earlier release repaired is checked once, whether or not it has
     its report, and the check is noted on its record
     (`mergeRepaired.evidenceChecked`); a run that has been recorded
@@ -248,6 +249,81 @@ migration that rewrites frozen bytes.
     is created with
     `O_EXCL` and copied, where a rename could replace one that arrived in
     between.
+  - After a third review (findings C1 to C4 and C7):
+    - **Each judge worker is on the run's record before the scheduler is
+      asked for it.** A pipeline that stops at its judging step runs one
+      worker job per judge model. The workers were named on the run's
+      record once, after the last was submitted, so a controller that
+      stopped in between submitted them all again, and a cancel that
+      arrived in between left the submitted ones running. Each worker now
+      has a slot on the record first (`judgeFanout.workers`), with the id
+      its job will have and the name it is submitted under. After a stop
+      the controller asks the scheduler for that name before it submits
+      anything, and a cancel is read before each hand-over. A run is not
+      ended while a worker handed to the scheduler is still unknown by
+      name. No worker is submitted once the judging step can no longer
+      complete, for example after another judge has failed; the run says
+      which was not submitted. A worker the cluster's job limit or a
+      maintenance window turns away is held and handed over again, and the
+      run says so. A worker whose submission cannot be prepared for a
+      reason that can pass is held the same way and refused after a day;
+      one whose settings are at fault is refused at once. A scheduler that
+      cannot be reached is not a refusal, for a judge or for the step after
+      judging: a run whose judges had merged used to be failed on it. Before the
+      judgments are merged, each worker's output is checked as that
+      worker's. Workers that release 0.9.26 submitted and never named are
+      adopted; where two exist for one judge the run stops with
+      `judge_review` and names both.
+    - **A job's record says whether its evidence is ready
+      (`evidenceReadiness`).** How a run ended and whether a verified
+      archive of it is ready are two facts. The record names an archive
+      (`evidenceBundle`) only when a verified one is ready. Otherwise it
+      says `retrying`, `incomplete`, or `unconfirmed`, with the reason, the
+      files, and the repair, and lists the archive it named before under
+      `withheld`. An archive that could not be written for a reason that
+      can pass is tried again on its own, where one failed attempt used to
+      be noted as checked for good. The run listing, the housekeeping
+      status (`evidence.withheld`), the app's automatic import, a job's
+      Import button, and Results all decline a run that is not ready and
+      say why. The decision stays on the record when the job's own record
+      file is read again, after a restart or by `steerlab-server jobs
+      reconcile`, including for an archive that release 0.9.26 wrote over
+      in place: the record keeps the digest of the bytes that are there.
+      `result.evidenceIncomplete` is gone.
+    - **One rule publishes an archive, and nothing is written over.**
+      Packaging after a merge, a corrected archive after a repair, and
+      packaging on demand (`POST /api/bundles/evidence`, `steerlab-server
+      bundle evidence <run>`, and the app's import of an unfinished
+      pipeline) follow one rule. An archive that already holds the run is
+      the answer, with the same path and digest. Otherwise a candidate is
+      built in scratch and checked there, for a pipeline against its
+      ledger, every declared stage, and the merged run, and published under
+      a name of its own only if it passes. Packaging on demand used to
+      write over the archive a record named with a digest, and a
+      replacement for a pipeline was recorded as corrected without being
+      compared with the run. `--out` (`outputPath` over HTTP) refuses a
+      file that exists, and any path under the server's runs directory or
+      inside a run the archive holds, however the path is spelled or
+      linked: everything there is read as a run or as evidence. Over HTTP a
+      relative `outputPath` is resolved under the runs directory, so it is
+      always refused; no SteerLab client sends one. A run merged from parts that no longer is what its archive
+      holds, or whose evidence is `unconfirmed`, is packaged only on a
+      person's word (`--as-it-stands`), with or without `--out`. An
+      archive that says its own evidence is incomplete is never kept as
+      ready.
+    - **A partly written report certifies nothing.** On a filesystem
+      without hard links a repair copies `report.json` into place, so a
+      controller killed mid-copy left a report of a few bytes, and the next
+      one took the run for finished. A report is now taken for a run's only
+      where it was verified against the shards.
+    - **Scratch archives are not listed**, and a superseded archive names
+      the later archive of its own run. A workspace that imported a
+      superseded archive keeps that import; `docs/EVIDENCE-CUSTODY.md` says
+      how to verify the corrected one beside it.
+    - Left as they are: an archive of a failed run
+      (`<run>.partial.evidence-bundle.tar.gz`) is still written over by a
+      later failure of the same run, and the `merge_incomplete` failure
+      text still advises submitting again.
   - **Before upgrading a cluster's engine, look at the scheduler for split
     pipelines in flight.** A controller of release 0.9.26 or earlier that
     stopped after the scheduler took a continuation and before it stored

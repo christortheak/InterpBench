@@ -286,3 +286,30 @@ def test_runner_evidence_says_why_there_is_nothing_to_fetch(
     # The command it names is this command, as it was given.
     assert (f"steerlab runner evidence job-0001 --out <file.tar.gz> --runner {url}"
             in document["error"]["repairAction"])
+
+
+# --- one reading with the engine and the app -----------------------------------------
+
+def _shared_cases():
+    path = os.path.join(os.path.dirname(__file__), "..", "..", "Tests", "ExperimentKitTests",
+                        "Fixtures", "evidence-readiness", "what-a-record-says.json")
+    with open(path, encoding="utf-8") as handle:
+        return json.load(handle)["cases"]
+
+
+@pytest.mark.parametrize("case", _shared_cases(), ids=lambda case: case["case"])
+def test_the_client_reads_the_shared_cases_as_the_engine_does(case):
+    """The adapter transcribes the key and the places; it imports nothing of
+    the engine's. These are the cases the engine's tests and the app's are
+    held to, read here through both."""
+    from steerlab_server.experiment import evidence_readiness as engine
+    record = {"id": "job-0001", "status": "succeeded", "result": case["result"]}
+    assert runner_api.evidence_readiness(record) == engine.of(case["result"])
+    assert runner_api.evidence_not_ready(record) == engine.not_ready(case["result"])
+    assert (runner_api.evidence_readiness(record) or {}).get("state") == case["state"]
+    client = runner_api.RunnerClient(base_url="http://127.0.0.1:9")
+    reference = client.evidence_reference("job-0001", record=record)
+    assert (reference is not None) == case["offersItsArchive"]
+    assert runner_api.EVIDENCE_READINESS_KEY == engine.KEY
+    assert runner_api.EVIDENCE_READY_STATE == engine.READY
+    assert runner_api.EVIDENCE_RETRYING_STATE == engine.RETRYING

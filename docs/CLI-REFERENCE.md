@@ -6115,7 +6115,7 @@ job will run — the fix has to be `scancel` plus a fresh submission.
 
 ```
 steerlab-server bundle run      <experiment> [--out path]
-steerlab-server bundle evidence <run-dir>    [--out path]
+steerlab-server bundle evidence <run-dir>    [--out path] [--as-it-stands]
 steerlab-server bundle inspect  <bundle.tar.gz>
 steerlab-server bundle import   <bundle.tar.gz> [--target root] [--overwrite]
                                 [--sha256 <outer digest>]
@@ -6129,7 +6129,20 @@ steerlab-server bundle create|submit <bundle-dir> [--gres A100] [--walltime HH:M
 ```
 
 **`run`** packages a hash-pinned run bundle from a workspace experiment.
-**`evidence`** packages a completed run's evidence bundle. On a ledger-only
+**`evidence`** answers with a completed run's verified evidence bundle, by
+the one publication rule (`docs/EVIDENCE-CUSTODY.md`, "One rule for
+publishing an archive"): the archive that is there when it holds the run as
+it is now (`reused: true`, the same path and digest), and otherwise a new one
+beside it under a name of its own. No archive is written over. `--out` writes
+to a file you name, which is nobody's evidence by name, and the answer's
+`bundlePath` is the path that was written. It refuses a file that exists
+(exit `65`), and any path under the server's runs directory or inside a run
+the archive holds, where everything is read as a run or as evidence (exit
+`70`). A run that was merged from parts and
+no longer is what the archive on its record holds, or whose evidence is
+`unconfirmed`, is packaged only with `--as-it-stands`, with or without
+`--out`; without it nothing is published, the answer names the files that
+differ, and the exit is `65`. On a ledger-only
 pipeline failure record (a refused continuation: seed snapshot + `pipeline.json`,
 no `run-status.json`, no reachable stage outputs) it prints a structured skip
 (`{"skipped": true, "reason": …}`) instead of erroring — same contract as
