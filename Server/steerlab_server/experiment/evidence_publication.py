@@ -230,49 +230,50 @@ def _name_never_replace(made: str, final: str) -> bool:
     name a reader chooses by. Returns whether it was named: False means
     the name is another's, which is left exactly as it is.
 
-    A hard link fails where a file is, and the name appears with every
-    byte behind it. On a filesystem that makes none, the name is created
-    exclusively and the bytes copied into it, between a marker that is
-    there first and goes last (``evidence_archives``): for as long as the
-    copy takes, and after a kill in the middle of it, the name is nobody's
-    evidence (a fourth review of the controller, 2026-12-19, D6). A rename
-    that refuses to replace is not to be had everywhere, and not on the
-    cluster filesystem this runs on."""
+    The name's marker is held throughout (``evidence_archives``), so the
+    name is nobody's evidence until the archive is whole and synced. A
+    hard link fails where a file is, and the name appears with every byte
+    behind it. On a filesystem that makes none, the name is created
+    exclusively and the bytes copied into it: for as long as that takes,
+    and after a kill in the middle of it, the earlier archive is still
+    the run's evidence (a fourth review of the controller, 2026-12-19,
+    D6). A rename that refuses to replace is not to be had everywhere, and
+    not on the cluster filesystem this runs on."""
     try:
-        os.link(made, final)
+        token = evidence_archives.begin_publishing(
+            final, sha256=bundles.sha256_file(made), bytes=os.path.getsize(made))
     except FileExistsError:
         return False
-    except OSError:
+    whole = False
+    try:
         try:
-            token = evidence_archives.begin_publishing(
-                final, sha256=bundles.sha256_file(made),
-                bytes=os.path.getsize(made))
+            os.link(made, final)
         except FileExistsError:
             return False
-        try:
-            descriptor = os.open(final, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-        except FileExistsError:
-            # Another writer's file: it is not this publication's to
-            # remove. Only the marker goes.
-            evidence_archives.end_publishing(final, token, whole=True)
-            return False
-        except BaseException:
-            evidence_archives.end_publishing(final, token, whole=True)
-            raise
-        whole = False
-        try:
+        except OSError:
+            try:
+                descriptor = os.open(
+                    final, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            except FileExistsError:
+                return False
             try:
                 landing = os.fdopen(descriptor, "wb")
             except BaseException:
                 os.close(descriptor)
                 raise
-            with landing, open(made, "rb") as staged:
-                shutil.copyfileobj(staged, landing, 1024 * 1024)
+            with landing:
+                # Said before the first byte: from here the file is this
+                # publication's own to remove if it is cut short.
+                evidence_archives.created_by_publisher(final, token)
+                with open(made, "rb") as staged:
+                    shutil.copyfileobj(staged, landing, 1024 * 1024)
                 landing.flush()
                 os.fsync(landing.fileno())
-            whole = True
-        finally:
-            evidence_archives.end_publishing(final, token, whole=whole)
+        whole = True
+    finally:
+        # A file that was there first, or that this publication did not
+        # say it created, is not removed by it: only its marker goes.
+        evidence_archives.end_publishing(final, token, whole=whole)
     os.unlink(made)
     return True
 

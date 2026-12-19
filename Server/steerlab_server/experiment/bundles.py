@@ -493,7 +493,7 @@ def failure_record_skip(run_directory: str) -> dict | None:
         return None
     for dirpath, _dirs, filenames in os.walk(run_dir):
         for name in filenames:
-            if name.endswith(".evidence-bundle.tar.gz"):
+            if evidence_archives.is_archive_file(name):
                 continue  # a prior bundle is not evidence of this run
             if dirpath != run_dir or name not in _PIPELINE_SEED_FILES:
                 return None
@@ -708,10 +708,10 @@ def package_evidence(run_directory: str, *, output_path: str | None = None,
                            sort_keys=True).encode("utf-8")).hexdigest()
     landing = making = None
     while exclusive:
-        # The archive is written in place, under the run's own name. It
-        # says so first (``evidence_archives``): until it is whole and
-        # synced, the name is nobody's evidence, and a write that is cut
-        # short leaves nothing a reader would choose.
+        # The archive is written in place, under the run's own name. Its
+        # marker is held while it is (``evidence_archives``): until the
+        # archive is whole and synced the name is nobody's evidence, and a
+        # write that is cut short leaves nothing a reader would choose.
         try:
             making = evidence_archives.begin_publishing(output_path)
         except FileExistsError:
@@ -719,13 +719,18 @@ def package_evidence(run_directory: str, *, output_path: str | None = None,
         else:
             try:
                 landing = open(output_path, "xb")
-                break
             except FileExistsError:
                 # Another writer's file: only this call's marker goes.
-                evidence_archives.end_publishing(output_path, making, whole=True)
+                evidence_archives.end_publishing(output_path, making, whole=False)
+                making = None
             except BaseException:
-                evidence_archives.end_publishing(output_path, making, whole=True)
+                evidence_archives.end_publishing(output_path, making, whole=False)
                 raise
+            else:
+                # Said before the first byte: from here the file is this
+                # call's own to remove if it is cut short.
+                evidence_archives.created_by_publisher(output_path, making)
+                break
         output_path = os.path.join(run_dir, evidence_archives.next_archive_name(
             run_id, [*os.listdir(run_dir), os.path.basename(output_path)]))
     whole = False

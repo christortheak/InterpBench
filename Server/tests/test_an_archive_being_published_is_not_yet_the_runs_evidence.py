@@ -11,16 +11,22 @@ choice of the run's evidence, and the publication rule's own "current". A
 twelve-byte archive was the run's evidence, and the verified one beside it
 was called superseded (a fourth review of the controller, 2026-12-19, D6).
 
-A publication that cannot link now says so before the name exists: a
-marker, ``<archive>.publishing``, is created first and removed after the
-copy is complete and synced. An archive with its marker beside it is
-nobody's evidence, by the one name rule, so the earlier verified archive
-stays the choice throughout; its name is still taken, so no other
-publisher uses it; and the next publication in that run settles what an
-interrupted one left. The packager's own first write into a run, which is
-written in place on every filesystem, says so the same way.
+Whoever creates an archive's name in a run now holds its marker while it
+does: ``<archive>.publishing`` is created first, exclusively, and removed
+after the archive is whole and synced. An archive with its marker beside
+it is nobody's evidence, by the one name rule, so the earlier verified
+archive stays the choice throughout; its name is still taken, so no other
+publisher uses it. The packager's own first write into a run, which is
+written in place on every filesystem, holds the marker the same way.
 
-Nothing is replaced, by either path, whenever a file appears.
+What a stopped publisher left is settled by the next decision in that run,
+by what the marker records and nothing else: an archive with the digest
+the marker gives was whole and is kept; a file the marker says its
+publisher created is removed, and that marker stays, so the name is never
+begun again; anything else is left exactly as it is.
+
+Nothing is replaced, by either path, whenever a file appears, and nothing
+is removed that the publisher did not say it created.
 """
 import json
 import os
@@ -186,15 +192,31 @@ def test_the_earlier_archive_stays_the_choice_after_a_kill_mid_copy(
         os.path.basename(first["bundlePath"])]
 
     # The next publication in the run settles what was left: the part
-    # written file goes, and a whole archive is published.
+    # written file goes, and a whole archive is published under a name of
+    # its own. The interrupted one's marker stays, so its name is never
+    # used again by anyone.
     evidence, reused = evidence_publication.publish(run)
     assert reused is False
     assert bundles.sha256_file(evidence["bundlePath"]) == evidence["bundleSha256"]
-    assert _in_the_making(run) == []
-    assert all(os.path.getsize(os.path.join(run, name)) > 12
-               for name in os.listdir(run) if name.endswith(SUFFIX))
+    assert not os.path.exists(second)
+    assert _in_the_making(run) == [os.path.basename(second) + MARKER]
+    assert os.path.basename(evidence["bundlePath"]) == (
+        os.path.basename(run) + ".repaired-2" + SUFFIX)
+    assert archives._archives(run) == sorted(
+        os.path.basename(one) for one in (first["bundlePath"],
+                                          evidence["bundlePath"]))
     assert bundles.run_evidence_archive(os.listdir(run)) == os.path.basename(
         evidence["bundlePath"])
+    assert bundles.superseded_evidence_archives(os.listdir(run)) == [
+        os.path.basename(first["bundlePath"])]
+    [listed] = [one for one in catalog.list_runs(root)
+                if one.id == os.path.basename(run)]
+    assert listed.evidenceBundle == os.path.basename(evidence["bundlePath"])
+    assert not any(MARKER in name for name in listed.files)
+    # Asked again, the answer is the same archive, and nothing more is made.
+    again, reused = evidence_publication.publish(run)
+    assert (again["bundlePath"], again["bundleSha256"], reused) == (
+        evidence["bundlePath"], evidence["bundleSha256"], True)
     assert "late.txt" in archives._imported(tmp_path, evidence, os.path.basename(run))
     assert bundles.sha256_file(first["bundlePath"]) == first["bundleSha256"]
 
@@ -205,13 +227,16 @@ def _a_process_that_has_ended():
     return ended.pid
 
 
-def _marked(path, **said):
-    """A marker as a publisher on this machine writes it."""
+def _marked(path, created=False, **said):
+    """A marker as a publisher on this machine writes it. ``created``:
+    it went on to say that it created the file itself."""
     from steerlab_server.experiment import evidence_archives
+    said = {"archive": os.path.basename(path), "token": "a-token",
+            "host": evidence_archives._this_host(), "startedAt": 0.0, **said}
     with open(path + MARKER, "w", encoding="utf-8") as handle:
-        json.dump({"archive": os.path.basename(path),
-                   "host": evidence_archives._this_host(),
-                   "startedAt": 0.0, **said}, handle)
+        handle.write(json.dumps(said) + "\n")
+        if created:
+            handle.write(json.dumps({"created": said["token"]}) + "\n")
 
 
 def test_a_copy_that_finished_before_its_publisher_died_is_kept(
@@ -243,7 +268,9 @@ def test_a_publication_that_is_still_going_is_left_alone(tmp_path, monkeypatch):
     with open(second, "wb") as handle:
         handle.write(b"twelve bytes")
     import time
-    _marked(second, pid=os.getpid(), startedAt=time.time(), sha256="0" * 64)
+    from steerlab_server.experiment import evidence_archives
+    _marked(second, created=True, pid=os.getpid(), startedAt=time.time(),
+            process=evidence_archives._PROCESS, sha256="0" * 64)
 
     evidence, reused = evidence_publication.publish(run)
     assert reused is False
@@ -283,21 +310,86 @@ def test_a_name_that_appears_during_the_copy_is_never_replaced(
     assert _in_the_making(run) == []
 
 
-def test_where_hard_links_work_no_marker_is_ever_needed(tmp_path, monkeypatch):
+def test_where_hard_links_work_the_name_appears_whole_and_marked(
+        tmp_path, monkeypatch):
+    """A hard link gives the name every byte at once. The marker is held
+    around it all the same: whoever creates a name holds its marker, so a
+    marker never ends up beside another publisher's archive."""
     root, run, first = _a_run_owed_a_second_archive(tmp_path, monkeypatch)
     seen = []
     link = os.link
 
     def watched(source, target, *args, **kwargs):
-        seen.append(sorted(os.listdir(run)))
-        return link(source, target, *args, **kwargs)
+        before = sorted(os.listdir(run))
+        done = link(source, target, *args, **kwargs)
+        seen.append((before, os.path.getsize(target) == os.path.getsize(source),
+                     bundles.run_evidence_archive(os.listdir(run))))
+        return done
     monkeypatch.setattr(os, "link", watched)
     evidence, reused = evidence_publication.publish(run)
-    assert reused is False and seen
-    assert not any(name.endswith(MARKER) for names in seen for name in names)
+    assert reused is False
+    name = os.path.basename(evidence["bundlePath"])
+    [(before, whole, chosen)] = [one for one in seen if name + MARKER in one[0]]
+    assert name not in before and whole
+    assert chosen == os.path.basename(first["bundlePath"])
     assert _in_the_making(run) == []
-    assert bundles.run_evidence_archive(os.listdir(run)) == os.path.basename(
-        evidence["bundlePath"])
+    assert bundles.run_evidence_archive(os.listdir(run)) == name
+
+
+def test_only_a_file_its_publisher_said_it_created_is_ever_removed(
+        tmp_path, monkeypatch):
+    """A publisher stopped after taking a name and before creating the
+    file: whatever is under the name is not its own. It is left exactly
+    as it is, and the name stays marked."""
+    from steerlab_server.experiment import evidence_archives
+    root, run, first = _a_run_owed_a_second_archive(tmp_path, monkeypatch)
+    second = os.path.join(run, os.path.basename(run) + ".repaired-1" + SUFFIX)
+    shutil.copyfile(first["bundlePath"], second)
+    _marked(second, pid=_a_process_that_has_ended())
+    assert evidence_archives.settle_interrupted(
+        run, digest_of=bundles.sha256_file) == []
+    assert bundles.sha256_file(second) == first["bundleSha256"]
+    assert _in_the_making(run) == [os.path.basename(second) + MARKER]
+    # The same file, once its marker says the publisher created it, is
+    # what a publication cut short left, and goes.
+    _marked(second, created=True, pid=_a_process_that_has_ended())
+    assert evidence_archives.settle_interrupted(
+        run, digest_of=bundles.sha256_file) == [os.path.basename(second)]
+    assert not os.path.exists(second)
+    assert bundles.sha256_file(first["bundlePath"]) == first["bundleSha256"]
+
+
+def test_a_name_that_was_begun_and_cut_short_is_never_begun_again(
+        tmp_path, monkeypatch):
+    """Two readers can settle one interrupted publication. If the name
+    could be taken again in between, the slower one would remove a whole
+    archive under it. The marker stays, so the name cannot be."""
+    from steerlab_server.experiment import evidence_archives
+    root, run, first = _a_run_owed_a_second_archive(tmp_path, monkeypatch)
+    second = os.path.join(run, os.path.basename(run) + ".repaired-1" + SUFFIX)
+    with open(second, "wb") as handle:
+        handle.write(b"twelve bytes")
+    _marked(second, created=True, pid=_a_process_that_has_ended())
+    assert evidence_archives.settle_interrupted(run) == [os.path.basename(second)]
+    with pytest.raises(FileExistsError):
+        evidence_archives.begin_publishing(second)
+    assert bundles.next_archive_name(os.path.basename(run), os.listdir(run)) == (
+        os.path.basename(run) + ".repaired-2" + SUFFIX)
+    # Settled twice, nothing more happens.
+    assert evidence_archives.settle_interrupted(run) == []
+
+
+def test_an_earlier_process_with_this_ones_id_is_not_taken_for_this_one(
+        tmp_path, monkeypatch):
+    """Where a server always starts with the same process id, a marker its
+    last run left would read as its own, and never be settled."""
+    from steerlab_server.experiment import evidence_archives
+    archive = str(tmp_path / ("a-run" + SUFFIX))
+    with open(archive, "wb") as handle:
+        handle.write(b"twelve bytes")
+    _marked(archive, created=True, pid=os.getpid(), process="an-earlier-one")
+    assert evidence_archives.settle_interrupted(str(tmp_path)) == ["a-run" + SUFFIX]
+    assert sorted(os.listdir(tmp_path)) == ["a-run" + SUFFIX + MARKER]
 
 
 def test_the_packagers_own_first_write_is_not_the_runs_evidence_until_it_is_whole(
@@ -339,7 +431,9 @@ def test_a_part_written_archive_is_no_file_of_the_run(tmp_path, monkeypatch):
     with open(second, "wb") as handle:
         handle.write(b"twelve bytes")
     import time
-    _marked(second, pid=os.getpid(), startedAt=time.time())
+    from steerlab_server.experiment import evidence_archives
+    _marked(second, created=True, pid=os.getpid(), startedAt=time.time(),
+            process=evidence_archives._PROCESS)
     made = bundles.package_evidence(
         run, output_path=str(tmp_path / "made-apart" / "candidate.tar.gz"))
     _meta, carried = bundles.read_evidence_archive(made["bundlePath"])
@@ -371,14 +465,56 @@ def test_a_publisher_elsewhere_is_given_time_before_its_marker_is_settled(
     archive = str(tmp_path / ("a-run" + SUFFIX))
     with open(archive, "wb") as handle:
         handle.write(b"twelve bytes")
-    with open(archive + MARKER, "w", encoding="utf-8") as handle:
-        json.dump({"archive": "a-run" + SUFFIX, "host": "elsewhere", "pid": 1,
-                   "startedAt": time.time()}, handle)
+    _marked(archive, created=True, host="elsewhere", pid=1, startedAt=time.time())
     assert evidence_archives.settle_interrupted(str(tmp_path)) == []
     assert sorted(os.listdir(tmp_path)) == ["a-run" + SUFFIX, "a-run" + SUFFIX + MARKER]
-    with open(archive + MARKER, "w", encoding="utf-8") as handle:
-        json.dump({"archive": "a-run" + SUFFIX, "host": "elsewhere", "pid": 1,
-                   "startedAt": time.time()
-                   - evidence_archives.PUBLICATION_STALE_SECONDS - 1}, handle)
+    _marked(archive, created=True, host="elsewhere", pid=1,
+            startedAt=time.time() - evidence_archives.PUBLICATION_STALE_SECONDS - 1)
     assert evidence_archives.settle_interrupted(str(tmp_path)) == ["a-run" + SUFFIX]
-    assert os.listdir(tmp_path) == []
+    assert os.listdir(tmp_path) == ["a-run" + SUFFIX + MARKER]
+
+
+_PACKAGER_KILLED = textwrap.dedent("""
+    import os, sys
+    from steerlab_server.experiment import bundles
+    add = bundles._add_files
+    def killed(tar, files):
+        add(tar, files[:1])
+        tar.fileobj.flush()
+        os._exit(9)
+    bundles._add_files = killed
+    bundles.package_evidence(sys.argv[1])
+""")
+
+
+def test_a_packager_killed_in_its_first_write_leaves_no_evidence_and_is_settled(
+        tmp_path, monkeypatch):
+    """A job is killed while it packages its own run in place. What it
+    left under the run's name is nobody's evidence, and the next
+    publication removes it and publishes a whole archive beside the name
+    that was begun."""
+    root, _shards, run, whole = repaired._merged_study(tmp_path, monkeypatch)
+    engine = os.path.dirname(os.path.dirname(steerlab_server.__file__))
+    ended = subprocess.run([sys.executable, "-c", _PACKAGER_KILLED, run],
+                           cwd=engine, capture_output=True, text=True, timeout=120)
+    assert ended.returncode == 9, ended.stderr
+    begun = os.path.basename(run) + SUFFIX
+    assert os.path.exists(os.path.join(run, begun))
+    assert bundles.run_evidence_archive(os.listdir(run)) is None
+    [listed] = [one for one in catalog.list_runs(root)
+                if one.id == os.path.basename(run)]
+    assert listed.evidenceBundle is None
+    assert not any(SUFFIX in name for name in listed.files)
+    assert housekeeping.scan_evidence_bundles(roots=offered._roots(root)) == []
+
+    evidence, reused = evidence_publication.publish(run)
+    assert reused is False and not os.path.exists(os.path.join(run, begun))
+    assert os.path.basename(evidence["bundlePath"]) == (
+        os.path.basename(run) + ".repaired-1" + SUFFIX)
+    assert bundles.run_evidence_archive(os.listdir(run)) == os.path.basename(
+        evidence["bundlePath"])
+    assert archives._imported(tmp_path, evidence, os.path.basename(run)) == whole
+    # The run itself is as it was: nothing of the publication is a file
+    # of the run.
+    assert {name: held for name, held in repaired._tree(run).items()
+            if SUFFIX not in name} == whole
