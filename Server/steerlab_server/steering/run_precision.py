@@ -35,6 +35,26 @@ def stored_bytes(value) -> int | None:
     return BYTES.get(stored_name(value))
 
 
+def stored_names_of(document) -> list[str]:
+    """Every stored precision a model's configuration names, each once and
+    sorted: its language model's (``text_config``) and the whole model's,
+    each under either spelling (``dtype``, and the older ``torch_dtype``).
+
+    The parts are read apart, and neither spelling outranks the other. A
+    reader that flattened the two parts first and then preferred one spelling
+    let the whole model's ``torch_dtype`` beat the language model's
+    ``dtype``, so the same checkpoint was sized two ways (external review
+    2026-12-19, D7). More than one name is a checkpoint whose parts are
+    stored differently; how much of it is in each the configuration does not
+    say."""
+    document = document if isinstance(document, dict) else {}
+    text = document.get('text_config')
+    named = {stored_name(part.get(key))
+             for part in (text if isinstance(text, dict) else {}, document)
+             for key in ('torch_dtype', 'dtype')}
+    return sorted(name for name in named if name)
+
+
 #: Why a plan cannot name the precision of an ``auto`` request.
 NO_DEVICE = 'device'
 NO_PROBE = 'mpsBfloat16'

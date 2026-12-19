@@ -22,6 +22,15 @@ struct EvidenceReadinessTests {
             var state: String?
             var ready: Bool?
             var offersItsArchive: Bool
+            /// The archive a reader offers, path and digest together; nil
+            /// where it offers none.
+            var selects: Selected?
+            /// One path under two digests, with nothing to say which.
+            var conflict: Bool
+        }
+        struct Selected: Decodable, Equatable {
+            var bundlePath: String
+            var bundleSha256: String?
         }
         var cases: [Case]
     }
@@ -52,7 +61,65 @@ struct EvidenceReadinessTests {
     @Test func aRunWhoseEvidenceIsNotReadyOffersNoArchive() throws {
         for one in try cases() {
             let candidate = EvidenceAutoImportService.candidate(fromJob: job(one.result))
-            #expect((candidate != nil) == one.offersItsArchive, "\(one.case)")
+            // An archive is offered where the record names one, does not
+            // say it is not ready, and does not name one path under two
+            // digests.
+            #expect((candidate != nil) == (one.offersItsArchive && !one.conflict), "\(one.case)")
+        }
+    }
+
+    /// Which archive: the path and the digest are one fact, read together
+    /// from every place a record keeps a reference, as the Python client
+    /// reads them (external review 2026-12-19, D5). The automatic import
+    /// read each on its own from `runResult` or the outer level, so it
+    /// could take an older reference than the one a ready account names,
+    /// pair a path with another reference's digest, and miss a bundle job's
+    /// nested result.
+    @Test func theArchiveOfferedIsThePathAndTheDigestTogether() throws {
+        for one in try cases() {
+            let candidate = EvidenceAutoImportService.candidate(fromJob: job(one.result))
+            let chosen = candidate.map {
+                Cases.Selected(bundlePath: $0.bundlePath, bundleSha256: $0.sha256)
+            }
+            #expect(chosen == one.selects, "\(one.case)")
+        }
+    }
+
+    @Test func theOfferIsReadAsTheSharedCasesSay() throws {
+        for one in try cases() {
+            let offer = EvidenceReadiness.offer(jobResult: one.result)
+            switch offer {
+            case .archive(let path, let digest):
+                #expect(
+                    Cases.Selected(bundlePath: path, bundleSha256: digest) == one.selects,
+                    "\(one.case)")
+            case .conflict:
+                #expect(one.conflict, "\(one.case)")
+            case .notReady, .nothing:
+                #expect(one.selects == nil && !one.conflict, "\(one.case)")
+            }
+            #expect((offer == .nothing) == false || !one.offersItsArchive, "\(one.case)")
+        }
+    }
+
+    @Test func aConflictIsSaidWithThePathTheDigestsAndTheRepair() throws {
+        let conflicts = try cases().filter(\.conflict)
+        #expect(conflicts.count >= 2)
+        for one in conflicts {
+            guard case .conflict(let path, let digests) = EvidenceReadiness.offer(jobResult: one.result)
+            else {
+                Issue.record("\(one.case): not read as a conflict")
+                continue
+            }
+            #expect(digests.count == 2, "\(one.case)")
+            let sentence = EvidenceReadiness.conflictSentence(
+                run: "job job-1", bundlePath: path, digests: digests,
+                runDirectory: "/remote/runs/\(run)")
+            #expect(sentence.contains(path), "\(one.case)")
+            for digest in digests { #expect(sentence.contains(String(digest.prefix(12)))) }
+            #expect(sentence.contains("steerlab-server bundle evidence /remote/runs/\(run)"))
+            #expect(!sentence.lowercased().contains("resubmit"), "\(one.case)")
+            #expect(!sentence.lowercased().contains("submit the study"), "\(one.case)")
         }
     }
 

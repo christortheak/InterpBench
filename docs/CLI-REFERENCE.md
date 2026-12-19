@@ -492,7 +492,7 @@ is authoritative.
 | 4 | `upload` | streams the archive; the digest must agree across the socket | `uploadDigestMismatch` (65) |
 | 5 | `submit` | submits with `--verb` / `--executor` and the submit endpoint's pass-throughs, and a submission key | `submitOutcomeUnknown` (`pending`, 12) |
 | 6 | `wait` | polls `GET /api/jobs/{id}` to a terminal status | `waitDeadlineExceeded` (70) · `remoteJobFailed` (70) · `mergeNeedsAcceptance` (`needsApproval`, 11) |
-| 7 | `evidence` | downloads the job's bundle and verifies its outer digest | `evidenceNotPackaged` (65) · `evidenceNotReady` (65, or `pending`, 12, while the runner is trying again) · `evidenceDigestMismatch` (65) |
+| 7 | `evidence` | downloads the job's bundle and verifies its outer digest | `evidenceNotPackaged` (65) · `evidenceNotReady` (65, or `pending`, 12, while the runner is trying again) · `evidenceReferenceConflict` (65) · `evidenceDigestMismatch` (65) |
 | 8 | `import` | verify-and-extract into your workspace with the out-of-band pin | `bundleRefused` (65) |
 | 9 | `provenance` | stamps `runs/<runID>/remote-execution.json` | — |
 
@@ -632,6 +632,17 @@ Four traps specific to this verb:
   is not ready stays `remoteJobFailed` (70) and carries the same
   `result.evidenceReadiness`. A record from an engine that does not write
   `evidenceReadiness` is read as before.
+- **An archive is its path and its digest together.** A record can name its
+  archive in more than one place. Where it says the evidence is ready, the
+  archive fetched is the one that account names, held to the account's own
+  digest, whatever a reference left elsewhere on the record says. Where a
+  record names one path under two digests and nothing on it says which,
+  `run` and `runner evidence` fetch nothing and answer
+  `evidenceReferenceConflict` (65), with the path and the digests in
+  `result.evidenceConflict`. The repair is on the runner's machine:
+  `steerlab-server bundle evidence <run-dir>` checks the archive against
+  the run and brings the record into line with what is on disk. The run is
+  on the runner, and nothing calls for a new submission.
 
 **Do not carry a `~/.local/bin/steerlab` symlink or shim to the Swift CLI on a
 machine that has this client.** `AGENTS.md` step 1 now tells the installing

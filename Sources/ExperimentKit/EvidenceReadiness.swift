@@ -34,15 +34,22 @@ public struct EvidenceReadiness: Codable, Sendable, Equatable {
     public var repair: Repair?
     /// Relative to the run directory.
     public var affectedFiles: [String]?
+    /// The archive a `ready` account speaks for, and its digest. They are
+    /// one fact: `offer(jobResult:)` reads them together.
+    public var bundlePath: String?
+    public var bundleSha256: String?
 
     public init(
         state: String, reason: String? = nil, repair: Repair? = nil,
-        affectedFiles: [String]? = nil
+        affectedFiles: [String]? = nil, bundlePath: String? = nil,
+        bundleSha256: String? = nil
     ) {
         self.state = state
         self.reason = reason
         self.repair = repair
         self.affectedFiles = affectedFiles
+        self.bundlePath = bundlePath
+        self.bundleSha256 = bundleSha256
     }
 
     public var isReady: Bool { state == "ready" }
@@ -107,5 +114,95 @@ public struct EvidenceReadiness: Codable, Sendable, Equatable {
         if case .array(let files)? = said["affectedFiles"] {
             affectedFiles = files.compactMap { string($0) }
         }
+        bundlePath = string(said["bundlePath"])
+        bundleSha256 = string(said["bundleSha256"])
+    }
+
+    // MARK: Which archive a record offers
+
+    /// What a job's record offers a reader to import.
+    public enum Offer: Sendable, Equatable {
+        /// The record names no archive.
+        case nothing
+        /// The record says its evidence is not ready.
+        case notReady(EvidenceReadiness)
+        /// This archive, and the digest its bytes are held to (nil where the
+        /// record carries none).
+        case archive(bundlePath: String, bundleSha256: String?)
+        /// The record names one path under more than one digest, with
+        /// nothing to say which bytes are the run's evidence.
+        case conflict(bundlePath: String, digests: [String])
+    }
+
+    /// The archive a job's record offers, its path and its digest read
+    /// TOGETHER, from every place a record keeps a reference (`result`,
+    /// `result.runResult`, `result.result`, outermost first).
+    ///
+    /// The automatic import and the Import button each read the path and
+    /// then the digest on their own, from `runResult` or the outer level:
+    /// they could pair one reference's path with another's digest, prefer
+    /// an older reference to the one a `ready` account names, and miss a
+    /// bundle job's nested result (external review 2026-12-19, D5). The
+    /// rule is the Python client's (`client/runner.py`, `_evidence_choice`),
+    /// and both are held to the shared cases:
+    ///
+    /// - a record that says its evidence is not ready offers nothing;
+    /// - an account that says ready names the archive, and where it carries
+    ///   a digest that pair is the answer, whatever a reference left
+    ///   elsewhere on the record says of the same path;
+    /// - otherwise the path is the account's, or with no account the
+    ///   outermost reference's, and the digest is the one the references to
+    ///   that path carry;
+    /// - one path under two digests, with nothing to say which, is a
+    ///   conflict: nothing is offered, and the reader says so.
+    public static func offer(jobResult result: [String: JSONValue]?) -> Offer {
+        let said = of(jobResult: result)
+        if let said, !said.isReady { return .notReady(said) }
+        guard let result else { return .nothing }
+        func string(_ value: JSONValue?) -> String? {
+            if case .string(let string)? = value, !string.isEmpty { return string }
+            return nil
+        }
+        var named: [(path: String, digest: String?)] = []
+        for key in [nil, "runResult", "result"] as [String?] {
+            var place = result
+            if let key {
+                guard case .object(let inner)? = result[key] else { continue }
+                place = inner
+            }
+            guard case .object(let reference)? = place["evidenceBundle"],
+                let path = string(reference["bundlePath"])
+            else { continue }
+            named.append((path, string(reference["bundleSha256"])))
+        }
+        let accountPath = said?.bundlePath.flatMap { $0.isEmpty ? nil : $0 }
+        guard let path = accountPath ?? named.first?.path else { return .nothing }
+        if accountPath != nil, let stated = said?.bundleSha256, !stated.isEmpty {
+            return .archive(bundlePath: path, bundleSha256: stated)
+        }
+        var digests: [String] = []
+        for reference in named where reference.path == path {
+            guard let digest = reference.digest else { continue }
+            if !digests.contains(where: { $0.lowercased() == digest.lowercased() }) {
+                digests.append(digest)
+            }
+        }
+        if digests.count > 1 { return .conflict(bundlePath: path, digests: digests) }
+        return .archive(bundlePath: path, bundleSha256: digests.first)
+    }
+
+    /// What to tell the researcher about a record that names one archive
+    /// under more than one digest. Never a suggestion to submit the study
+    /// again: the run is on the server, and its record is what disagrees.
+    public static func conflictSentence(
+        run: String, bundlePath: String, digests: [String], runDirectory: String?
+    ) -> String {
+        let shown = digests.map { "\($0.prefix(12))…" }.joined(separator: ", ")
+        let command = "steerlab-server bundle evidence \(runDirectory ?? "<the run's directory>")"
+        return "The record of \(run) names one archive (\(bundlePath)) under "
+            + "\(digests.count) digests (\(shown)), and nothing on it says which bytes are "
+            + "the run's evidence. Have the archive checked against the run on the server, "
+            + "which brings the record into line with what is on disk (\(command)), then "
+            + "import it again."
     }
 }

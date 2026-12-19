@@ -599,6 +599,132 @@ def test_walltime_does_not_guess_a_stored_precision(monkeypatch):
     assert "baseParameters" not in (check.get("data") or {})
 
 
+def _two_parts(outer_key, outer, text_key, text):
+    """A configuration whose whole model names one stored precision and whose
+    language model names another, each under the spelling given."""
+    return {outer_key: outer,
+            "text_config": {"num_hidden_layers": 62, "hidden_size": 5376,
+                            text_key: text}}
+
+
+_SPELLINGS = [("torch_dtype", "dtype"), ("dtype", "torch_dtype"),
+              ("torch_dtype", "torch_dtype"), ("dtype", "dtype")]
+
+
+@pytest.mark.parametrize("outer, text", [("bfloat16", "float32"),
+                                         ("float32", "bfloat16")])
+def test_memory_fit_reads_two_parts_alike_under_either_spelling(monkeypatch, outer, text):
+    """The whole model names one stored precision and its language model
+    another. Which spelling each is under says nothing about the checkpoint,
+    and decided the answer: the outer ``torch_dtype`` beat the language
+    model's ``dtype``, and exchanging the two spellings halved the estimate
+    and turned a refusal into a pass (external review 2026-12-19, D7)."""
+    checks = []
+    for outer_key, text_key in _SPELLINGS:
+        _stored_as(monkeypatch, _two_parts(outer_key, outer, text_key, text))
+        checks.append(ft._check_lora_memory_fit(
+            _config(), dtype="bfloat16", revision=REVISION, resources=_resources()))
+    assert all(check == checks[0] for check in checks), [
+        (check["status"], check["message"]) for check in checks]
+    check = checks[0]
+    # 100 GiB on disk is 25 or 50 billion parameters, so 50 or 100 GiB at
+    # bfloat16: one holds on an 80 GB card and the other does not. The
+    # configuration does not say which, and neither does the check.
+    assert check["status"] == "warn", check["message"]
+    assert "float32" in check["message"] and "bfloat16" in check["message"]
+    assert "50.0 GB" in check["message"] and "100.0 GB" in check["message"]
+    data = check["data"]
+    assert data["storedPrecisions"] == ["bfloat16", "float32"]
+    assert data["baseParametersRange"] == [100 * 1024**3 // 4, 100 * 1024**3 // 2]
+    # What is certain is the least it can be.
+    assert data["baseParameters"] == 100 * 1024**3 // 4
+    assert data["weightsRuntimeBytes"] == 50 * 1024**3
+    assert data["estimateBytesRange"][0] == data["estimateBytes"]
+    assert data["estimateBytesRange"][0] < 80 * 1024**3 < data["estimateBytesRange"][1]
+
+
+def test_memory_fit_of_two_parts_is_certain_where_both_readings_agree(monkeypatch):
+    """Both readings fit, or neither does: then the answer is known, and the
+    message still says the size is a range."""
+    mixed = _two_parts("torch_dtype", "bfloat16", "dtype", "float32")
+    _stored_as(monkeypatch, mixed)
+    roomy = ft._check_lora_memory_fit(
+        _config(), dtype="bfloat16", revision=REVISION,
+        resources=_resources(gres="gpu:H200:1", gpu_vram_gb={"H200": 141}))
+    assert roomy["status"] == "ok", roomy["message"]
+    assert "50.0 GB" in roomy["message"] and "100.0 GB" in roomy["message"]
+    small = ft._check_lora_memory_fit(
+        _config(), dtype="bfloat16", revision=REVISION,
+        resources=_resources(gres="gpu:L4:1"))
+    assert small["status"] == "fail", small["message"]
+    assert "at least" in small["message"]
+
+
+def test_memory_fit_of_two_parts_that_agree_is_one_size(monkeypatch):
+    """Two parts that name the same precision, under different spellings and
+    with or without the library prefix, are one known size."""
+    _stored_as(monkeypatch, _two_parts("torch_dtype", "torch.float32", "dtype", "float32"))
+    check = ft._check_lora_memory_fit(_config(), dtype="bfloat16", revision=REVISION,
+                                      resources=_resources())
+    assert check["status"] == "ok", check["message"]
+    assert check["data"]["baseParameters"] == 100 * 1024**3 // 4
+    assert "baseParametersRange" not in check["data"]
+
+
+@pytest.mark.parametrize("outer_key, text_key", _SPELLINGS)
+def test_memory_fit_does_not_guess_where_one_part_is_not_known(monkeypatch, outer_key, text_key):
+    """One part names a precision this check does not know: the other part's
+    is not the checkpoint's, under either spelling."""
+    _stored_as(monkeypatch, _two_parts(outer_key, "bfloat16", text_key, "float8_e4m3fn"))
+    check = ft._check_lora_memory_fit(_config(), dtype="bfloat16", revision=REVISION,
+                                      resources=_resources())
+    assert check["status"] == "warn", check
+    assert "float8_e4m3fn" in check["message"]
+    assert "baseParameters" not in check["data"] and "estimateBytes" not in check["data"]
+
+
+@pytest.mark.parametrize("outer, text", [("bfloat16", "float32"),
+                                         ("float32", "bfloat16")])
+def test_walltime_reads_two_parts_alike_under_either_spelling(monkeypatch, outer, text):
+    """The step time goes by the parameter count, so the same exchange of
+    spellings doubled the walltime estimate (external review 2026-12-19,
+    D7)."""
+    checks = []
+    for outer_key, text_key in _SPELLINGS:
+        _stored_as(monkeypatch, _two_parts(outer_key, outer, text_key, text))
+        checks.append(ft._check_lora_walltime(
+            _config(), total_steps=1000, dtype="bfloat16", revision=REVISION,
+            resources=_resources(), profile=ServerProfile.from_env()))
+    assert all(check == checks[0] for check in checks), [
+        (check["status"], check["message"]) for check in checks]
+    data = checks[0]["data"]
+    assert data["baseParametersRange"] == [100 * 1024**3 // 4, 100 * 1024**3 // 2]
+    assert data["baseParameters"] == 100 * 1024**3 // 4
+    low, high = data["estimatedHoursRange"]
+    assert high == pytest.approx(2 * low, rel=0.01)
+    assert data["estimatedHours"] == low
+    assert "float32" in checks[0]["message"] and "bfloat16" in checks[0]["message"]
+
+
+def test_walltime_of_two_parts_warns_where_the_readings_disagree(monkeypatch):
+    """One reading finishes in the walltime asked for and the other does not:
+    that is said, and is not a refusal."""
+    _stored_as(monkeypatch, _two_parts("torch_dtype", "bfloat16", "dtype", "float32"))
+    sure = ft._check_lora_walltime(
+        _config(), total_steps=1000, dtype="bfloat16", revision=REVISION,
+        resources=_resources(walltime="24:00:00"), profile=ServerProfile.from_env())
+    low, high = sure["data"]["estimatedHoursRange"]
+    between = (low + high) / 2
+    hours, minutes = int(between), int((between - int(between)) * 60)
+    check = ft._check_lora_walltime(
+        _config(), total_steps=1000, dtype="bfloat16", revision=REVISION,
+        resources=_resources(walltime=f"{hours:02d}:{minutes:02d}:00"),
+        profile=ServerProfile.from_env())
+    assert low < check["data"]["requestedHours"] < high
+    assert check["status"] == "warn", check["message"]
+    assert "between" in check["message"]
+
+
 def test_memory_fit_degrades_when_the_model_is_not_cached(monkeypatch):
     from steerlab_server.api import housekeeping
     monkeypatch.setattr(housekeeping, "model_snapshot_info",
