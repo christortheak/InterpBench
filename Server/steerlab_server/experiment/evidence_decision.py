@@ -322,6 +322,11 @@ def decide(found: Survey, *, must_hold=(), must_be_complete: bool = False,
     the caller writes the decision."""
     real, run_id, theirs = found.packaged, found.run_id, found.theirs
     recorded = (found.named or {}).get("bundleSha256")
+    # What a publisher that was stopped left beside the run is settled by
+    # whoever decides next: it is no file of the run, and was never
+    # anybody's evidence.
+    evidence_archives.settle_interrupted(
+        real, digest_of=bundles.sha256_file, log=log)
 
     def result(**said) -> Decision:
         return Decision(established=found.established, basis=found.basis,

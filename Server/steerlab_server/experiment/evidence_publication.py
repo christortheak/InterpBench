@@ -224,6 +224,59 @@ def _refusal(run_id: str, said: list[tuple[str | None, str]], kept: str | None
         affected_files=sorted({file for file, _sentence in said if file}))
 
 
+def _name_never_replace(made: str, final: str) -> bool:
+    """Give the validated archive ``made`` the name ``final`` in its run,
+    never replacing a file and never leaving a part-written file under a
+    name a reader chooses by. Returns whether it was named: False means
+    the name is another's, which is left exactly as it is.
+
+    A hard link fails where a file is, and the name appears with every
+    byte behind it. On a filesystem that makes none, the name is created
+    exclusively and the bytes copied into it, between a marker that is
+    there first and goes last (``evidence_archives``): for as long as the
+    copy takes, and after a kill in the middle of it, the name is nobody's
+    evidence (a fourth review of the controller, 2026-12-19, D6). A rename
+    that refuses to replace is not to be had everywhere, and not on the
+    cluster filesystem this runs on."""
+    try:
+        os.link(made, final)
+    except FileExistsError:
+        return False
+    except OSError:
+        try:
+            token = evidence_archives.begin_publishing(
+                final, sha256=bundles.sha256_file(made),
+                bytes=os.path.getsize(made))
+        except FileExistsError:
+            return False
+        try:
+            descriptor = os.open(final, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        except FileExistsError:
+            # Another writer's file: it is not this publication's to
+            # remove. Only the marker goes.
+            evidence_archives.end_publishing(final, token, whole=True)
+            return False
+        except BaseException:
+            evidence_archives.end_publishing(final, token, whole=True)
+            raise
+        whole = False
+        try:
+            try:
+                landing = os.fdopen(descriptor, "wb")
+            except BaseException:
+                os.close(descriptor)
+                raise
+            with landing, open(made, "rb") as staged:
+                shutil.copyfileobj(staged, landing, 1024 * 1024)
+                landing.flush()
+                os.fsync(landing.fileno())
+            whole = True
+        finally:
+            evidence_archives.end_publishing(final, token, whole=whole)
+    os.unlink(made)
+    return True
+
+
 def _short_of(carried: dict, established: dict) -> list[tuple[str | None, str]]:
     """What ``carried`` (an archive's members) lacks of ``established``."""
     return [(None, f"the archive does not hold '{member}' as the run's "
@@ -261,6 +314,11 @@ def publish(directory: str, *, must_hold=(), must_be_complete: bool = False,
     run_id = os.path.basename(real.rstrip(os.sep))
 
     established = established or {}
+    # What a publisher that was stopped left here is settled first: a
+    # part-written file goes, and an archive that was whole is read below
+    # like any other that is there.
+    evidence_archives.settle_interrupted(
+        real, digest_of=bundles.sha256_file, log=log)
 
     def current() -> tuple[str | None, list, dict | None]:
         name = evidence_archives.run_evidence_archive(os.listdir(real))
@@ -329,7 +387,7 @@ def publish(directory: str, *, must_hold=(), must_be_complete: bool = False,
                 # is there NOW.
                 final = os.path.join(real, evidence_archives.next_archive_name(
                     run_id, os.listdir(real)))
-                if sharding.add_never_replace(made, final):
+                if _name_never_replace(made, final):
                     break
                 # Another publisher was first. Theirs is taken when it
                 # holds the run, and this candidate is dropped.

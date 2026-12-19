@@ -24,6 +24,21 @@ A new archive always takes a generation above every one present
 (:func:`next_archive_name`), so the highest is the newest and is the one
 the record names.
 
+AN ARCHIVE IN THE MAKING is none of these. A file is given an archive's
+name before all its bytes are there in two cases: the packager's own first
+write into a run, and a publication on a filesystem that makes no hard
+links, where the name is created and the bytes copied into it. Each says
+so first, with a marker beside the name, ``<archive>.publishing``, which
+is removed once the archive is whole and synced (:func:`begin_publishing`,
+:func:`end_publishing`). By the rule, an archive with its marker beside it
+is nobody's evidence, supersedes nothing, and is superseded by nothing;
+its name is still taken. Without the marker, a part-written file was the
+run's highest generation for as long as a copy took, and for good after a
+process was killed in the middle of one (a fourth review of the
+controller, 2026-12-19, D6). What an interrupted publication left is
+settled by the next one in that directory (:func:`settle_interrupted`).
+Neither the marker nor the archive it marks is shown in a listing.
+
 Everything that picks an archive by its name follows this: the housekeeping
 list of archives (``api.housekeeping``), a run's own file listing
 (``catalog.list_runs``), and the app's two readers, which hold the same
@@ -35,10 +50,22 @@ Standard library only: the run listing imports this, and stays light.
 """
 from __future__ import annotations
 
+import hashlib
+import json
+import os
 import re
+import socket
+import time
+import uuid
 from typing import Iterable
 
 SUFFIX = ".evidence-bundle.tar.gz"
+#: What follows an archive's name in the name of its marker.
+PUBLISHING = ".publishing"
+#: How long a marker whose publisher cannot be asked after (another host,
+#: or a process id that something else now has) is left alone. Longer than
+#: any archive takes to write.
+PUBLICATION_STALE_SECONDS = 6 * 3600.0
 _PARTIAL = ".partial"
 #: ``repaired-1`` and up, written without a leading zero: exactly what
 #: :func:`next_archive_name` writes, so no other name is read as one.
@@ -65,12 +92,35 @@ def is_archive_file(name: str) -> bool:
     """Whether a file in a run directory is an evidence archive, or belongs
     to the publication of one: no such file is a file of the run, and none
     is a member of the run's archive."""
-    return name.endswith(SUFFIX)
+    return name.endswith(SUFFIX) or name.endswith(SUFFIX + PUBLISHING)
 
 
-def _complete(names: Iterable[str]) -> list[tuple[int, str]]:
+def in_the_making(names: Iterable[str]) -> set[str]:
+    """The archive names in one directory that have a marker beside them,
+    whether or not a file is under the name yet."""
+    return {name[:-len(PUBLISHING)] for name in names
+            if name.endswith(SUFFIX + PUBLISHING)}
+
+
+def settled(names: Iterable[str]) -> list[str]:
+    """``names`` without the markers and the archives they mark: what a
+    listing shows, and what the rule chooses among."""
+    names = list(names)
+    making = in_the_making(names)
+    return [name for name in names
+            if name not in making and not name.endswith(SUFFIX + PUBLISHING)]
+
+
+def _complete(names: Iterable[str], *, taken: bool = False
+              ) -> list[tuple[int, str]]:
+    """The complete archives among ``names``, by generation. ``taken``:
+    with the ones in the making, whose names no other archive may have."""
+    names = list(names)
+    making = in_the_making(names)
     found = []
-    for name in names:
+    for name in {*names, *making} if taken else names:
+        if name in making and not taken:
+            continue
         said = evidence_archive_name(name)
         if said is not None and not said["partial"]:
             found.append((said["generation"], name))
@@ -80,7 +130,7 @@ def _complete(names: Iterable[str]) -> list[tuple[int, str]]:
 def run_evidence_archive(names: Iterable[str]) -> str | None:
     """Of the file names in ONE run directory, the archive that is the
     run's evidence, or None when it has none. See the rule above."""
-    names = list(names)
+    names = settled(names)
     complete = _complete(names)
     if complete:
         # The highest generation; of two with the same one (which the
@@ -99,7 +149,7 @@ def superseded_evidence_archives(names: Iterable[str]) -> list[str]:
     to share a directory say nothing about one another."""
     highest: dict[str, int] = {}
     complete = []
-    for name in names:
+    for name in settled(names):
         said = evidence_archive_name(name)
         if said is None or said["partial"]:
             continue
@@ -114,7 +164,158 @@ def next_archive_name(run_id: str, names: Iterable[str]) -> str:
     """The name for a new complete archive of ``run_id`` in a directory
     that holds ``names``: the packager's own where there is no complete
     archive, else one generation above the highest there."""
-    complete = _complete(names)
+    complete = _complete(names, taken=True)
     if not complete:
         return f"{run_id}{SUFFIX}"
     return f"{run_id}.repaired-{complete[-1][0] + 1}{SUFFIX}"
+
+
+def _sync_directory(directory: str) -> None:
+    try:
+        descriptor = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(descriptor)
+    except OSError:
+        pass                     # not every filesystem syncs a directory
+    finally:
+        os.close(descriptor)
+
+
+def _this_host() -> str:
+    """This machine, for telling a publisher here from one elsewhere. A
+    digest, never the name: a marker is a file in a run's directory."""
+    return hashlib.sha256(socket.gethostname().encode("utf-8")).hexdigest()[:16]
+
+
+def begin_publishing(path: str, **said) -> str:
+    """Say that the archive at ``path`` is about to be written in place:
+    its marker is created, never replaced, and is on the disk before the
+    name can exist. Returns the token to end with. Raises
+    ``FileExistsError`` where a marker is already there: that name is
+    another publisher's."""
+    token = uuid.uuid4().hex
+    descriptor = os.open(path + PUBLISHING,
+                         os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        json.dump({"archive": os.path.basename(path), "token": token,
+                   "pid": os.getpid(), "host": _this_host(),
+                   "startedAt": time.time(), **said}, handle, sort_keys=True)
+        handle.flush()
+        os.fsync(handle.fileno())
+    _sync_directory(os.path.dirname(path))
+    return token
+
+
+def _marker(path: str) -> dict | None:
+    try:
+        with open(path + PUBLISHING, encoding="utf-8") as handle:
+            said = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    return said if isinstance(said, dict) else None
+
+
+def end_publishing(path: str, token: str, *, whole: bool) -> None:
+    """The publication ``token`` began is over. ``whole``: every byte of
+    the archive is written and synced, and the marker goes: the name is an
+    archive from here on. Otherwise the part-written file goes first, then
+    the marker, so the name is never left without one. Only this
+    publication's own marker is touched."""
+    said = _marker(path)
+    if said is None or said.get("token") != token:
+        return
+    directory = os.path.dirname(path)
+    if not whole:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+    _sync_directory(directory)
+    try:
+        os.remove(path + PUBLISHING)
+    except FileNotFoundError:
+        pass
+    _sync_directory(directory)
+
+
+def _publisher_is_gone(said: dict, *, now: float) -> bool:
+    started = said.get("startedAt")
+    stale = (not isinstance(started, (int, float))
+             or now - float(started) > PUBLICATION_STALE_SECONDS)
+    pid = said.get("pid")
+    if said.get("host") != _this_host() or not isinstance(pid, int):
+        return stale
+    if pid == os.getpid():
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        pass                       # there, and another user's
+    return stale
+
+
+def settle_interrupted(directory: str, *, digest_of=None, log=None) -> list[str]:
+    """Settle the publications in ``directory`` whose publisher is gone (a
+    process that has ended on this host; elsewhere, a marker older than
+    :data:`PUBLICATION_STALE_SECONDS`). An archive that has the digest its
+    marker gives for it was whole when its publisher stopped: it is kept,
+    and its marker removed. Any other is part-written: it is removed, then
+    its marker. One that is still being published is left alone. Returns
+    the archive names that were settled.
+
+    ``digest_of``: the SHA-256 of a file, by its path."""
+    now, done = time.time(), []
+    try:
+        names = sorted(os.listdir(directory))
+    except OSError:
+        return done
+    for name in names:
+        if not name.endswith(SUFFIX + PUBLISHING):
+            continue
+        path = os.path.join(directory, name[:-len(PUBLISHING)])
+        said = _marker(path)
+        if said is None:
+            # A marker that was itself cut short: its publisher got no
+            # further than creating it, if it is old enough to be sure.
+            try:
+                age = now - os.stat(path + PUBLISHING).st_mtime
+            except OSError:
+                continue
+            if age <= PUBLICATION_STALE_SECONDS:
+                continue
+            said = {}
+        elif not _publisher_is_gone(said, now=now):
+            continue
+        whole = False
+        if said.get("sha256") and digest_of is not None and os.path.isfile(path):
+            try:
+                whole = digest_of(path) == said["sha256"]
+            except OSError:
+                whole = False
+        try:
+            if not whole:
+                try:
+                    os.remove(path)
+                except FileNotFoundError:
+                    pass
+            _sync_directory(directory)
+            os.remove(path + PUBLISHING)
+        except OSError as exc:
+            if log is not None:
+                log(f"an interrupted publication of {path} could not be "
+                    f"settled ({type(exc).__name__}: {exc}): it is still "
+                    "nobody's evidence, and is tried again")
+            continue
+        _sync_directory(directory)
+        done.append(os.path.basename(path))
+        if log is not None:
+            log(f"a publication of {path} was interrupted: "
+                + ("the archive was whole, by the digest its marker gives, "
+                   "and is kept" if whole else
+                   "the part-written file was removed. No archive was "
+                   "replaced"))
+    return done

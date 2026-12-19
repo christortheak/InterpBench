@@ -706,14 +706,29 @@ def package_evidence(run_directory: str, *, output_path: str | None = None,
             meta["pipelinePortableSha256"] = hashlib.sha256(
                 json.dumps(portable_ledger, indent=2,
                            sort_keys=True).encode("utf-8")).hexdigest()
-    landing = None
+    landing = making = None
     while exclusive:
+        # The archive is written in place, under the run's own name. It
+        # says so first (``evidence_archives``): until it is whole and
+        # synced, the name is nobody's evidence, and a write that is cut
+        # short leaves nothing a reader would choose.
         try:
-            landing = open(output_path, "xb")
-            break
+            making = evidence_archives.begin_publishing(output_path)
         except FileExistsError:
-            output_path = os.path.join(run_dir, evidence_archives.next_archive_name(
-                run_id, os.listdir(run_dir)))
+            making = None
+        else:
+            try:
+                landing = open(output_path, "xb")
+                break
+            except FileExistsError:
+                # Another writer's file: only this call's marker goes.
+                evidence_archives.end_publishing(output_path, making, whole=True)
+            except BaseException:
+                evidence_archives.end_publishing(output_path, making, whole=True)
+                raise
+        output_path = os.path.join(run_dir, evidence_archives.next_archive_name(
+            run_id, [*os.listdir(run_dir), os.path.basename(output_path)]))
+    whole = False
     try:
         with contextlib.ExitStack() as opened:
             if landing is not None:
@@ -725,14 +740,17 @@ def package_evidence(run_directory: str, *, output_path: str | None = None,
             if portable_ledger is not None:
                 _add_json(tar, "steerlab-pipeline.json", portable_ledger)
             _add_json(tar, "steerlab-evidence.json", meta)
-    except BaseException:
+            tar.close()
+            if landing is not None:
+                landing.flush()
+                os.fsync(landing.fileno())
+        whole = True
+    finally:
         if landing is not None:
             # The file is this call's own (it was created here, not
             # replaced): a part-written archive is not left under a name a
             # reader takes for the run's evidence.
-            with contextlib.suppress(OSError):
-                os.unlink(output_path)
-        raise
+            evidence_archives.end_publishing(output_path, making, whole=whole)
     # The RECEIPT, for this machine only: where the run and its bundle are on
     # disk here, and the failure as it was raised. It goes into the job record
     # and the server's log, where absolute paths are the useful spelling, and a

@@ -627,6 +627,9 @@ def _scan_evidence_archives(profile: ServerProfile | None = None,
                        if one != sharding.MERGE_STAGING_DIRNAME]
             # The rule is over ONE directory's archives: a run's evidence
             # and what it supersedes are siblings.
+            # An archive in the making is nobody's evidence and is not
+            # listed: its bytes are not all there.
+            making = evidence_archives.in_the_making(filenames)
             evidence = evidence_archives.run_evidence_archive(filenames)
             superseded = set(
                 evidence_archives.superseded_evidence_archives(filenames))
@@ -635,7 +638,7 @@ def _scan_evidence_archives(profile: ServerProfile | None = None,
                 scanned += 1
                 if scanned > cap:
                     break
-                if not name.endswith(EVIDENCE_SUFFIX):
+                if not name.endswith(EVIDENCE_SUFFIX) or name in making:
                     continue
                 path = os.path.join(dirpath, name)
                 real = os.path.realpath(path)
