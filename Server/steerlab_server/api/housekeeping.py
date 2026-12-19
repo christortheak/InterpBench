@@ -576,14 +576,28 @@ def scan_superseded_evidence_bundles(profile: ServerProfile | None = None,
     return _scan_evidence_archives(profile, jobs, roots)[1]
 
 
+def scan_withheld_evidence_bundles(profile: ServerProfile | None = None,
+                                   jobs=None,
+                                   roots: StorageRoots | None = None
+                                   ) -> list[dict]:
+    """The archives of runs whose record says the evidence is NOT ready
+    (``experiment.evidence_readiness``): on disk, untouched, kept for
+    diagnosis, and not offered as anybody's evidence. Each carries the
+    record's ``state`` and ``reason``."""
+    return _scan_evidence_archives(profile, jobs, roots)[2]
+
+
 def _scan_evidence_archives(profile: ServerProfile | None = None,
                             jobs=None, roots: StorageRoots | None = None
-                            ) -> tuple[list[dict], list[dict]]:
-    from ..experiment import evidence_archives
+                            ) -> tuple[list[dict], list[dict], list[dict]]:
+    from ..experiment import evidence_archives, evidence_readiness, sharding
     profile = profile or ServerProfile.from_env()
     roots = roots or StorageRoots.from_profile(profile)
     by_bundle_path: dict[str, str] = {}
     by_run_dir: dict[str, str] = {}
+    # A run whose record says its evidence is not ready: nothing in its
+    # directory is offered, whatever its archives are called.
+    not_ready: dict[str, tuple[str, dict]] = {}
     if jobs is not None:
         for job in jobs.list():
             result = job.result or {}
@@ -593,17 +607,30 @@ def _scan_evidence_archives(profile: ServerProfile | None = None,
             run_dir = result.get("runDirectory")
             if isinstance(run_dir, str) and run_dir:
                 by_run_dir[os.path.realpath(run_dir)] = job.id
+            said = evidence_readiness.not_ready(result)
+            if said is not None and getattr(job, "status", None) == "succeeded":
+                not_ready[os.path.realpath(
+                    str(said.get("runDirectory") or ""))] = (job.id, said)
     out: list[dict] = []
     apart: list[dict] = []
+    withheld: list[dict] = []
     cap = _env_int("STEERLAB_HOUSEKEEPING_SCAN_CAP", SCAN_FILE_CAP_DEFAULT)
     scanned = 0
     if os.path.isdir(roots.runs):
-        for dirpath, _dirs, filenames in os.walk(roots.runs):
+        for dirpath, dirs, filenames in os.walk(roots.runs):
+            # Scratch is nobody's evidence: an archive is made and
+            # validated under ``.merge-staging`` before it has a name in a
+            # run, and a merge is assembled there. What is in it goes away,
+            # so it is neither listed nor counted (external review
+            # 2026-12-18, C7).
+            dirs[:] = [one for one in dirs
+                       if one != sharding.MERGE_STAGING_DIRNAME]
             # The rule is over ONE directory's archives: a run's evidence
             # and what it supersedes are siblings.
             evidence = evidence_archives.run_evidence_archive(filenames)
             superseded = set(
                 evidence_archives.superseded_evidence_archives(filenames))
+            unready = not_ready.get(os.path.realpath(dirpath))
             for name in filenames:
                 scanned += 1
                 if scanned > cap:
@@ -631,15 +658,27 @@ def _scan_evidence_archives(profile: ServerProfile | None = None,
                     "sizeBytes": int(st.st_size),
                     "createdAt": _iso(st.st_mtime),
                 }
-                if name in superseded:
-                    apart.append({**entry, "supersededBy": evidence})
+                if unready is not None:
+                    withheld.append({**entry, "jobId": unready[0],
+                                     "state": unready[1].get("state"),
+                                     "reason": unready[1].get("reason")})
+                elif name in superseded:
+                    # By the archive of the SAME run that supersedes it:
+                    # a folder may hold the archives of more than one.
+                    apart.append({**entry, "supersededBy": (
+                        evidence_archives.run_evidence_archive(
+                            [other for other in filenames if (
+                                evidence_archives.evidence_archive_name(other)
+                                or {}).get("runId") == said.get("runId")])
+                        or evidence)})
                 else:
                     out.append(entry)
             if scanned > cap:
                 break
     out.sort(key=lambda item: item["createdAt"], reverse=True)
     apart.sort(key=lambda item: item["createdAt"], reverse=True)
-    return out, apart
+    withheld.sort(key=lambda item: item["createdAt"], reverse=True)
+    return out, apart, withheld
 
 
 # --- throughput table ------------------------------------------------------------
@@ -1084,7 +1123,7 @@ def refresh(jobs=None, profile: ServerProfile | None = None) -> dict:
         "purgeRisk": scan_purge_risk(profile, roots),
         "hfCache": scan_hf_cache(),
         "maintenance": maintenance_status(profile),
-        "evidence": dict(zip(("bundles", "superseded"),
+        "evidence": dict(zip(("bundles", "superseded", "withheld"),
                              _scan_evidence_archives(profile, jobs, roots))),
         "throughput": {"entries": read_throughput(profile)["entries"]},
     }

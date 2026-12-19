@@ -1312,11 +1312,14 @@ def _refuse_unless_as_rebuilt(merged_dir: str, staging: str, entry: str) -> None
         return
     if not os.path.isfile(target) or not _same_bytes(
             target, os.path.join(staging, entry)):
-        raise ShardMergeError(
+        refusal = ShardMergeError(
             f"merge completion refused: {merged_dir} already holds a "
             f"'{entry}' that differs from the one the shard partials "
             "rebuild — the directory is torn or foreign and cannot be "
             "completed in place; the shard partials are intact")
+        # Which file, for a record that names what a person looks at.
+        refusal.affected_files = (entry,)
+        raise refusal
 
 
 @contextlib.contextmanager
@@ -2314,7 +2317,14 @@ def _add_never_replace(source: str, target: str) -> bool:
     partial, for as long as the copy takes. A copy that fails takes the name
     back out. One whose process is killed leaves a short file, which the
     next repair refuses as not being what the shards rebuild: the run is
-    then not marked finished, and is never marked finished over it."""
+    then not marked finished, and is never marked finished over it.
+
+    That holds for the report too, which is the file that marks a run
+    finished, only because no caller takes a report on its presence where a
+    repair may have been writing it: a merge holds a directory with a
+    report to the shards before adopting it, and a repair is on the split
+    run's record before it can write one (``api.jobs``; external review
+    2026-12-18, C3). ``resume.is_complete`` alone says a name is there."""
     try:
         os.link(source, target)
     except FileExistsError:

@@ -496,7 +496,13 @@ def test_controller_fans_out_merges_and_submits_final_continuation(
     assert jobs._reconcile_shard_parents() == 1
     parent = jobs.get(parent.id)
     assert parent.status == "succeeded"
-    assert parent.result["evidenceBundle"]["bundlePath"] == "/x.tar.gz"
+    # The archive the continuation named is held to the pipeline before the
+    # record offers it (2026-12-18). This one is not there: the record
+    # offers none, and says what stands instead.
+    said = parent.result["evidenceReadiness"]
+    assert "/x.tar.gz" != (parent.result.get("evidenceBundle") or {}).get(
+        "bundlePath")
+    assert (said["state"] == "ready") == ("evidenceBundle" in parent.result)
 
 
 def test_merge_refusal_fails_parent_and_keeps_artifacts(

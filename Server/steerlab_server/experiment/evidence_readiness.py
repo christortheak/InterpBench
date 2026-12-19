@@ -95,11 +95,20 @@ def set_ready(place: dict, run_directory: str, evidence: dict, *,
     """``place`` names ``evidence`` as the run's verified archive. Whatever
     was withheld is no longer: the caller lists what the archive supersedes
     (``supersededEvidenceBundles``). ``said``: anything more to state."""
+    # What was said of this same archive when it was first named (that it
+    # corrects an earlier one; that a person took the run as it stands)
+    # stays said when a later check finds the archive still holds.
+    earlier = place.get(KEY)
+    kept = ({key: earlier[key] for key in ("correction", "acceptedAsItStands")
+             if key in earlier}
+            if is_ready(earlier) and earlier.get("bundlePath") == evidence.get(
+                "bundlePath") else {})
     place[REFERENCE] = evidence
     place[KEY] = {**_run(run_directory), "state": READY,
                   "checkedAt": time.time() if now is None else now,
                   "bundlePath": evidence.get("bundlePath"),
-                  "bundleSha256": evidence.get("bundleSha256"), **said}
+                  "bundleSha256": evidence.get("bundleSha256"),
+                  **kept, **said}
     return place[KEY]
 
 
@@ -135,6 +144,25 @@ def set_not_ready(place: dict, state: str, run_directory: str, *,
         account["retry"] = retry
     place[KEY] = account
     return account
+
+
+def align(result, place: dict) -> None:
+    """After a decision was written to ``place``: no other place of the
+    record names an archive that decision does not. A record can name one
+    archive in two places (a study run on the server names it in its
+    child's result, and its submission lifts the reference to the root),
+    and a reader released before readiness looks in all three: a reference
+    left one level down would still be fetched. Where the decision names
+    an archive, every place that named one names that one; where it names
+    none, none does."""
+    current = place.get(REFERENCE)
+    for other in places(result):
+        if other is place or REFERENCE not in other:
+            continue
+        if isinstance(current, dict):
+            other[REFERENCE] = dict(current)
+        else:
+            other.pop(REFERENCE)
 
 
 def last_named(place: dict) -> dict | None:

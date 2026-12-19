@@ -232,7 +232,8 @@ def test_startup_parks_a_healed_chain_whose_evidence_cannot_be_packaged(
     assert job.result["evidenceMissing"] is True
     assert job.result["parked"] is True
     assert job.result["runDirectory"] == run_dir
-    assert "BundleError" in job.result["evidencePackagingError"]
+    # The packager's own words, through the publication rule that asked.
+    assert "pipeline evidence incomplete" in job.result["evidencePackagingError"]
     assert "evidenceBundle" not in job.result
 
     # Durable and app-visible: the ledger carries the reason the awaiting-
@@ -296,9 +297,13 @@ def test_a_completed_reconcile_still_succeeds(tmp_path, monkeypatch):
     monkeypatch.setattr(tasks, "pipeline",
                         lambda name, *a, pipeline_run_directory, **k:
                         pipeline_run_directory)
-    from steerlab_server.experiment import bundles as bundles_mod
-    monkeypatch.setattr(bundles_mod, "package_evidence",
-                        lambda out: {"bundlePath": out + "/evidence.tar"})
+    # The chain's work is stood in for above, so there is no finished
+    # chain to validate an archive against: the publication is stood in
+    # for too (`test_one_publication_rule_for_a_runs_archive` holds it).
+    from steerlab_server.experiment import evidence_publication
+    monkeypatch.setattr(
+        evidence_publication, "publish",
+        lambda out, **kwargs: ({"bundlePath": out + "/evidence.tar"}, False))
 
     manager = _manager(tmp_path, reconcile_pipelines=True)
     (job,) = [j for j in manager.list()

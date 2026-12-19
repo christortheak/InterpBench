@@ -3593,7 +3593,47 @@ def build_router(state: ServiceState) -> APIRouter:
 
     @router.get("/api/runs")
     def runs():
-        return {"runs": [asdict(r) for r in catalog.list_runs()]}
+        # A run whose record says its evidence is not ready shows no
+        # archive here (`experiment.evidence_readiness`): the reference is
+        # null, the account is beside it, and the archive the record used
+        # to name is listed apart, under ``withheldFiles``. A reader that
+        # takes the first archive it sees in ``files`` (the app released
+        # before readiness existed) then sees none. The file itself is
+        # still served by name, for diagnosis.
+        from ..experiment import evidence_archives, evidence_readiness
+        listed = [asdict(r) for r in catalog.list_runs()]
+        jobs = state.job_manager_or_none
+        withheld: dict[str, tuple[dict, set[str]]] = {}
+        for job in (jobs.list() if jobs is not None else []):
+            said = evidence_readiness.not_ready(job.result)
+            if said is None or job.status != "succeeded":
+                continue
+            where = os.path.realpath(str(said.get("runDirectory") or ""))
+            names = {os.path.basename(path) for path
+                     in evidence_readiness.withheld_paths(job.result)
+                     if os.path.dirname(path) == where}
+            withheld[where] = (said, names | withheld.get(where, ({}, set()))[1])
+        for run in listed:
+            found = withheld.get(os.path.realpath(run["path"]))
+            if found is None:
+                continue
+            said, names = found
+            # Every archive in the run, not only the one the record
+            # withheld: an earlier, superseded one is no more its evidence,
+            # and a reader that takes the first archive it sees would take
+            # that (as the housekeeping listing withholds them all).
+            names = names | {
+                name for name in run["files"]
+                if evidence_archives.evidence_archive_name(name) is not None}
+            run["evidenceBundle"] = None
+            run["evidenceReadiness"] = evidence_readiness.for_listing(said)
+            run["withheldFiles"] = sorted(name for name in run["files"]
+                                          if name in names)
+            run["files"] = [name for name in run["files"] if name not in names]
+            if run.get("fileEntries") is not None:
+                run["fileEntries"] = [entry for entry in run["fileEntries"]
+                                      if entry["name"] not in names]
+        return {"runs": listed}
 
     # Server-side ceiling on a bounded run-file read (``head=`` below). The
     # remote Results browser previews with heads well under this; the cap
@@ -4371,10 +4411,30 @@ def build_router(state: ServiceState) -> APIRouter:
         skip = bundles.failure_record_skip(run_dir)
         if skip is not None:
             return skip
+        # One publication rule with the controller's own packaging
+        # (`experiment.evidence_publication`; external review 2026-12-18,
+        # C4): the run's verified archive is answered as it is, with
+        # ``reused``, and a new one is made beside it only when there is
+        # none. This route used to write over the usual name, so a path a
+        # job's record names with a digest came back with other bytes.
+        from .jobs import EvidenceOnDemandRefused, package_evidence_on_demand
+        jobs = state.job_manager_or_none
         try:
-            return bundles.package_evidence(run_dir, output_path=output)
+            answer, bring_into_line = package_evidence_on_demand(
+                run_dir, jobs.list() if jobs is not None else [],
+                output_path=output)
+        except EvidenceOnDemandRefused as exc:
+            # ``detail`` stays a sentence, as every reader of this server's
+            # refusals expects; the account is beside it.
+            return JSONResponse(status_code=409, content={
+                "detail": str(exc), "evidenceReadiness": exc.readiness})
+        except FileExistsError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
         except (OSError, bundles.BundleError) as exc:
             raise HTTPException(status_code=400, detail=str(exc))
+        if bring_into_line and jobs is not None:
+            jobs.evidence_published(run_dir)
+        return answer
 
     @router.post("/api/bundles/upload")
     async def upload_bundle(request: Request):
