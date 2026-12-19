@@ -205,6 +205,16 @@ import, a job's Import button, and Results all decline it and say why.
 A record with no `evidenceReadiness` has not been examined, and reads as it
 always did.
 
+What the engine decided about a run's evidence stays on the record when the
+record is read again from the file the job itself wrote, which happens after
+a restart and whenever an operator runs `steerlab-server jobs reconcile`.
+That file names the archive the job first made. The readiness, the archive
+the record names (or that it names none), and the list of superseded archives
+are carried over, in every place the record keeps them. The one exception is
+a file that names an archive the engine has not seen, because the job ran on
+and packaged itself again: the record then names that archive, as not yet
+examined, and lists the earlier ones as superseded.
+
 ### One rule for publishing an archive
 
 Automatic packaging after a merge, a corrected archive after a repair, and
@@ -237,9 +247,15 @@ outside this rule: it is a failure's record, it is never offered as the run's
 evidence, and a later failure of the same run writes over it.
 
 `steerlab-server bundle evidence <run> --out <file>` writes to a file you
-name and refuses to write over one that exists. Run the command under the
-server's own environment, so that it reads the server's job records; it says
-so when the job store it finds is empty.
+name and refuses to write over one that exists. A file with the ending
+`.evidence-bundle.tar.gz` anywhere under the server's `runs` directory is
+found by the listings and offered as evidence, so `--out` (and `outputPath`
+over HTTP) refuses such a name there, however the directory is spelled or
+linked. It also refuses any path inside the run itself, because a file added
+to a run changes the run. Name a path outside `runs`. A named file is
+nobody's evidence, and no record is changed for it. Run the command under the server's own environment, so that
+it reads the server's job records; it says so when the job store it finds is
+empty.
 
 Two cases need a person's word, given as `--as-it-stands`: a run whose state
 is `unconfirmed`, and a run that was merged from parts and no longer is what
@@ -247,7 +263,9 @@ the archive on its record holds. In both, the files on disk differ from what
 the parts made, and SteerLab does not decide which is right. Without the
 flag, nothing is published, the record's archive stays its evidence, and the
 answer names the files that differ. With it, the run is packaged as it
-stands, and the record carries `acceptedAsItStands` with the time.
+stands, and the record carries `acceptedAsItStands` with the time. Naming an
+output file does not stand in for the flag: `--out` without `--as-it-stands`
+is refused for the same two cases.
 
 ### Verifying a corrected archive beside an earlier import
 
@@ -294,8 +312,17 @@ reached, or because its walltime crosses a maintenance window, is held and
 handed over again after a pause, as a part of a split run is. The general
 accounting refusal that names no limit holds a worker for up to a day. A
 scheduler that could not be reached has said nothing about the job: the
-worker is looked for by name before it is handed over again. Any other
-refusal fails the run with the scheduler's words.
+worker is looked for by name before it is handed over again. The same holds
+for the job that runs the pipeline's remaining stages once the judgments are
+merged: an unreachable scheduler does not fail the run. A worker whose
+submission cannot be prepared because of the filesystem, for example a full
+disk, is held and tried again after a pause, and is refused when a day of
+that has passed. Each kind of wait counts its own day. Any other refusal
+fails the run with the scheduler's words.
+
+Once one judge has failed, been refused, or lost its record, the judging step
+cannot complete, and no further worker is handed over for it. A worker that
+was still waiting is withdrawn, and the run's error says so.
 
 A cancel that arrives while a worker is still to be handed over, or is on
 its way to the scheduler, is recorded and answered as pending. The run reads
