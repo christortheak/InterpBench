@@ -493,6 +493,17 @@ def cached_geometry(model_id, revision):
                 'storedDtype': (text.get('torch_dtype') or text.get('dtype') or document.get('torch_dtype')
                                 or document.get('dtype')),
                 'checkpointBytes': _checkpoint_bytes(model_id, revision)}
+    # The parts can name two precisions of different sizes, and the
+    # configuration does not say how much of the checkpoint is in each. The
+    # weights are part of what can refuse a plan, so they are counted at the
+    # least they can be: all of it at the wider precision, whichever part
+    # names it and under either spelling (external review 2026-12-19, D7).
+    from ..steering import run_precision
+    names = run_precision.stored_names_of(document)
+    sizes = {name: run_precision.BYTES.get(name) for name in names}
+    if None not in sizes.values() and len(set(sizes.values())) > 1:
+        geometry['storedDtype'] = max(names, key=lambda name: sizes[name])
+        geometry['storedDtypes'] = names
     return geometry
 
 
@@ -535,6 +546,15 @@ def _run_bytes(config, geometry, device=None):
 
 
 def memory_estimate(config, geometry, d_model, layers, longest, basis='exact', *, device=None):
+    """:func:`_memory_estimate`, saying so where the weights are counted at
+    the least they can be (a checkpoint whose parts name two stored
+    precisions: ``cached_geometry``)."""
+    from ..steering import run_precision
+    return run_precision.counted_at_least(
+        _memory_estimate(config, geometry, d_model, layers, longest, basis, device=device), geometry)
+
+
+def _memory_estimate(config, geometry, d_model, layers, longest, basis='exact', *, device=None):
     """Peak device memory, itemized: weights, Jacobians, activations, readout, headroom.
 
     Two figures with different standing. ``certainBytes`` is what will be
@@ -690,8 +710,13 @@ def walltime_estimate(config, prompts, layers, d_model, geometry, lens_bytes):
     # A checkpoint of unknown precision is counted at two bytes a parameter,
     # the narrowest this estimate knows: more parameters, so the longer
     # forward pass. An allowance, not a bound (a one-byte format holds more).
+    # One whose parts name two precisions is counted at the narrower, for
+    # the same reason: the memory review takes the least the weights can
+    # be, and an allowance takes the most.
     from ..steering import run_precision as _precision
-    parameters = (geometry.get('checkpointBytes') or 0) / (stored_bytes or min(_precision.BYTES.values()))
+    narrowest = min((_precision.BYTES[name] for name in geometry.get('storedDtypes') or []
+                     if name in _precision.BYTES), default=stored_bytes)
+    parameters = (geometry.get('checkpointBytes') or 0) / (narrowest or min(_precision.BYTES.values()))
     forward = sum(p['tokenCount'] for p in prompts) * 2 * parameters / ASSUMED_FLOPS
     seconds = (projections * head + transports * jacobian) / ASSUMED_BANDWIDTH + forward + 2 * lens_bytes / ASSUMED_DISK_RATE
     return {'seconds': int(math.ceil(seconds)), 'units': projections, 'unit': 'one full-vocabulary projection',

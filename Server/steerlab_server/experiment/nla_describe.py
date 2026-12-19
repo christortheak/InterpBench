@@ -390,6 +390,15 @@ def _zero_norm(reference, instrument):
 
 
 def memory_estimate(config, instrument, geometry, held, layouts=None, *, device=None):
+    """:func:`_memory_estimate`, saying so where the base model's weights
+    are counted at the least they can be (a checkpoint whose parts name two
+    stored precisions: ``jlens_probe_batch.cached_geometry``)."""
+    from ..steering import run_precision
+    return run_precision.counted_at_least(
+        _memory_estimate(config, instrument, geometry, held, layouts, device=device), geometry)
+
+
+def _memory_estimate(config, instrument, geometry, held, layouts=None, *, device=None):
     """Device memory that is resident whatever is described.
 
     Only what is known enters the certain part, because the certain part can

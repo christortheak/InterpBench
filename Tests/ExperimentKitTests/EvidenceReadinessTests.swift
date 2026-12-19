@@ -102,6 +102,26 @@ struct EvidenceReadinessTests {
         }
     }
 
+    /// One sentence for every Import button: why a record that speaks of an
+    /// archive offers none. Nil where an archive is offered or none is named.
+    @Test func everyRecordThatOffersNothingSaysWhy() throws {
+        for one in try cases() {
+            let why = EvidenceReadiness.whyNothingIsOffered(jobResult: one.result, run: "job job-1")
+            let silent = one.selects != nil || (one.ready != false && !one.conflict)
+            #expect((why == nil) == silent, "\(one.case)")
+            if let why {
+                #expect(why.contains("job job-1"), "\(one.case)")
+                #expect(!why.lowercased().contains("resubmit"), "\(one.case)")
+                if one.conflict {
+                    // The run directory is found wherever the record keeps it.
+                    #expect(
+                        why.contains("steerlab-server bundle evidence /remote/runs/\(run)"),
+                        "\(one.case)")
+                }
+            }
+        }
+    }
+
     @Test func aConflictIsSaidWithThePathTheDigestsAndTheRepair() throws {
         let conflicts = try cases().filter(\.conflict)
         #expect(conflicts.count >= 2)

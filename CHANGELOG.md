@@ -149,9 +149,16 @@ migration that rewrites frozen bytes.
       `loraWalltime` give the size as a range (`baseParametersRange`,
       `estimateBytesRange`, `estimatedHoursRange`, with the smaller reading
       in the fields that were there before). They pass where both readings
-      fit, refuse where neither does, and otherwise warn and show both. The
-      lens readout's estimate is unchanged: on such a model it goes by the
-      language model's precision.
+      fit, refuse where neither does, and otherwise warn and show both.
+    - **The lens readout's and the natural language autoencoder's estimates
+      count such a checkpoint at the least its weights can be.** They went
+      by the language model's precision, so where that was the narrower one
+      the weights were counted at their largest, in the part of the
+      estimate that can refuse a plan. The weights are now counted as if
+      all of the checkpoint were stored at the wider precision, the
+      estimate says so (`weightBytesAre: "lowerBound"`, `storedDtypes`),
+      and the walltime allowance goes by the narrower, so it still errs
+      long.
 
 - **Split runs on a cluster hold together when the controller stops or an
   acceptance arrives late** (Python engine; three defects from an external
@@ -390,9 +397,10 @@ migration that rewrites frozen bytes.
   record that names one path under two digests, with nothing to say which,
   offers nothing. `steerlab run` and `steerlab runner evidence` answer
   `evidenceReferenceConflict` (65) with the path and the digests, the app's
-  Import button says the same, the automatic import leaves the record
-  alone, and the repair is `steerlab-server bundle evidence <run-dir>` on
-  the server. For a record written before readiness that names two
+  Import buttons say the same (the one in Compute › Server Jobs now also
+  says why a run's evidence is not ready, where it said the job had no
+  packaged evidence), the automatic import leaves the record alone, and
+  the repair is `steerlab-server bundle evidence <run-dir>` on the server. For a record written before readiness that names two
   different archives, the app now takes the outer one, where it took the
   run's own.
 - **Every answer `steerlab run` gives says what became of the job** (Python

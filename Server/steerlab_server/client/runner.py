@@ -254,6 +254,16 @@ def _evidence_choice(record) -> tuple[dict | None, dict | None]:
     result = record.get("result") if isinstance(record, dict) else None
     if not isinstance(result, dict):
         return None, None
+    # A path or a digest is a non-empty string, as the app's reader takes
+    # it: anything else on a record is not one, and is not handed on.
+    def path_of(reference) -> str | None:
+        value = reference.get("bundlePath")
+        return value if isinstance(value, str) and value else None
+
+    def digest_of(reference) -> str | None:
+        value = reference.get("bundleSha256")
+        return value.lower() if isinstance(value, str) and value else None
+
     named = []
     for path in EVIDENCE_RESULT_PATHS:
         cursor = result
@@ -261,19 +271,15 @@ def _evidence_choice(record) -> tuple[dict | None, dict | None]:
             cursor = cursor.get(key) if isinstance(cursor, dict) else None
             if cursor is None:
                 break
-        if isinstance(cursor, dict) and cursor.get("bundlePath"):
+        if isinstance(cursor, dict) and path_of(cursor):
             named.append(cursor)
 
-    def digest_of(reference) -> str | None:
-        value = reference.get("bundleSha256")
-        return value.lower() if isinstance(value, str) and value else None
-
     account = said or {}
-    where = account.get("bundlePath") or (named[0]["bundlePath"] if named else None)
+    where = path_of(account) or (path_of(named[0]) if named else None)
     if not where:
         return None, None
     there = [reference for reference in named if reference.get("bundlePath") == where]
-    stated = digest_of(account) if account.get("bundlePath") else None
+    stated = digest_of(account) if path_of(account) else None
     if stated:
         for reference in there:
             if digest_of(reference) == stated:
@@ -289,7 +295,8 @@ def _evidence_choice(record) -> tuple[dict | None, dict | None]:
     for reference in there:
         if digests and digest_of(reference) == digests[0]:
             return reference, None
-    return (there[0] if there else {"bundlePath": where, "bundleSha256": None}), None
+    # No digest anywhere: the path alone, and nothing that is not a digest.
+    return {**(there[0] if there else {}), "bundlePath": where, "bundleSha256": None}, None
 
 
 def evidence_conflict(record) -> dict | None:

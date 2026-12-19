@@ -710,8 +710,8 @@ def _check_lora_memory_fit(config: lora_train.LoRAConfig, *, dtype: str,
         needs = (f", and training needs between ≈{_gb(low['estimateBytes']):.1f} GB "
                  f"and ≈{_gb(high['estimateBytes']):.1f} GB")
     return _either_reading(least, most, ranges=ranges, uncertain=(
-        "the model's cached configuration names two stored precisions for "
-        f"its parts ({' and '.join(names)}) and does not say how much of the "
+        f"the model's cached configuration names {len(names)} stored precisions for "
+        f"its parts ({run_precision.listed(names)}) and does not say how much of the "
         f"checkpoint is in each, so its {_gb(info['weightsBytes']):.1f} GB on "
         f"disk is between {_gb(low['weightsRuntimeBytes']):.1f} GB and "
         f"{_gb(high['weightsRuntimeBytes']):.1f} GB of weights at {dtype}"
@@ -898,8 +898,8 @@ def _check_lora_walltime(config: lora_train.LoRAConfig, *, total_steps: int,
         hours = (f", and the run is estimated at between ≈{low['estimatedHours']:.1f} h "
                  f"and ≈{high['estimatedHours']:.1f} h")
     return _either_reading(least, most, ranges=ranges, uncertain=(
-        "the model's cached configuration names two stored precisions for "
-        f"its parts ({' and '.join(names)}) and does not say how much of the "
+        f"the model's cached configuration names {len(names)} stored precisions for "
+        f"its parts ({run_precision.listed(names)}) and does not say how much of the "
         f"checkpoint is in each, so its {_gb(info['weightsBytes']):.1f} GB on "
         f"disk is between {low['baseParameters'] / 1e9:.1f} and "
         f"{high['baseParameters'] / 1e9:.1f} billion parameters" + hours))

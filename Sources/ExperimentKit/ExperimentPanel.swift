@@ -1901,28 +1901,15 @@ public final class ExperimentPanel {
             switch EvidenceReadiness.offer(jobResult: job.result) {
             case .archive(let path, let digest):
                 (bundlePath, expectedSHA) = (path, digest)
-            case .notReady(let readiness):
-                // The record says the run's evidence is not ready: nothing
-                // is imported, and the researcher is told why and what
-                // repairs it.
-                let notReady = readiness.notReadySentence(run: "job \(jobID)")
-                    + " Nothing was imported."
-                remoteJobs.remoteStatus = notReady
-                note(notReady, severity: .warning)
-                return
-            case .conflict(let path, let digests):
-                // One path under two digests: importing under either would
-                // be a guess.
-                let directory = job.result.flatMap { result in
-                    Self.findString(in: .object(result), keyPath: ["runDirectory"])
-                        ?? Self.findString(in: .object(result), keyPath: ["runResult", "runDirectory"])
-                        ?? Self.findString(in: .object(result), keyPath: ["result", "runDirectory"])
-                }
-                let conflict = EvidenceReadiness.conflictSentence(
-                    run: "job \(jobID)", bundlePath: path, digests: digests,
-                    runDirectory: directory) + " Nothing was imported."
-                remoteJobs.remoteStatus = conflict
-                note(conflict, severity: .warning)
+            case .notReady, .conflict:
+                // The record says the run's evidence is not ready, or names
+                // one path under two digests (importing under either would
+                // be a guess): nothing is imported, and the researcher is
+                // told why and what repairs it.
+                let why = (EvidenceReadiness.whyNothingIsOffered(
+                    jobResult: job.result, run: "job \(jobID)") ?? "") + " Nothing was imported."
+                remoteJobs.remoteStatus = why
+                note(why, severity: .warning)
                 return
             case .nothing:
                 let pendingMessage = "job \(jobID) has no evidence bundle yet"
@@ -1951,15 +1938,6 @@ public final class ExperimentPanel {
             noteRefusal("Couldn't import the evidence.", error)
             remoteJobs.remoteStatus = status
         }
-    }
-
-    private static func findString(in value: JSONValue, keyPath: [String]) -> String? {
-        guard let first = keyPath.first else {
-            if case .string(let value) = value { return value }
-            return nil
-        }
-        guard case .object(let object) = value, let child = object[first] else { return nil }
-        return findString(in: child, keyPath: Array(keyPath.dropFirst()))
     }
 
     /// The ONE place a draft's base model may change (open-issues §8,

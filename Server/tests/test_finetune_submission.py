@@ -723,6 +723,22 @@ def test_walltime_of_two_parts_warns_where_the_readings_disagree(monkeypatch):
     assert low < check["data"]["requestedHours"] < high
     assert check["status"] == "warn", check["message"]
     assert "between" in check["message"]
+    # Neither reading finishes: that is certain, and is the refusal it was.
+    short = ft._check_lora_walltime(
+        _config(), total_steps=1000, dtype="bfloat16", revision=REVISION,
+        resources=_resources(walltime="00:01:00"), profile=ServerProfile.from_env())
+    assert short["status"] == "fail", short["message"]
+    assert "at least" in short["message"]
+
+
+def test_three_stored_precisions_are_counted_and_listed(monkeypatch):
+    _stored_as(monkeypatch, {"torch_dtype": "bfloat16", "dtype": "float16",
+                             "text_config": {"num_hidden_layers": 62, "hidden_size": 5376,
+                                             "dtype": "float32"}})
+    check = ft._check_lora_memory_fit(_config(), dtype="bfloat16", revision=REVISION,
+                                      resources=_resources())
+    assert "names 3 stored precisions" in check["message"]
+    assert "bfloat16, float16, and float32" in check["message"]
 
 
 def test_memory_fit_degrades_when_the_model_is_not_cached(monkeypatch):

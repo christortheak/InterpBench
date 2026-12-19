@@ -55,6 +55,33 @@ def stored_names_of(document) -> list[str]:
     return sorted(name for name in named if name)
 
 
+def listed(names) -> str:
+    """``a``, ``a and b``, or ``a, b, and c``."""
+    names = [str(name) for name in names]
+    if len(names) < 3:
+        return ' and '.join(names)
+    return ', '.join(names[:-1]) + ', and ' + names[-1]
+
+
+def least_weights_sentence(names) -> str:
+    """What an estimate says when it counted a checkpoint whose parts name
+    more than one stored precision at the least its weights can be."""
+    return (f"The model's cached configuration names {len(names)} stored precisions for its parts "
+            f'({listed(names)}) and does not say how much of the checkpoint is in each, so the weights are '
+            'counted at the least they can be.')
+
+
+def counted_at_least(estimate: dict, geometry) -> dict:
+    """``estimate``, saying so where its weights are a lower bound: the
+    geometry lists more than one stored precision (``storedDtypes``) and the
+    estimate counted the weights."""
+    names = (geometry or {}).get('storedDtypes')
+    if not names or type(estimate.get('weightBytes')) is not int:
+        return estimate
+    return {**estimate, 'storedDtypes': list(names), 'weightBytesAre': 'lowerBound',
+            'summary': estimate['summary'] + ' ' + least_weights_sentence(names)}
+
+
 #: Why a plan cannot name the precision of an ``auto`` request.
 NO_DEVICE = 'device'
 NO_PROBE = 'mpsBfloat16'
