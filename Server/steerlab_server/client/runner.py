@@ -227,6 +227,80 @@ def evidence_not_ready(record) -> dict | None:
     return said
 
 
+def _evidence_choice(record) -> tuple[dict | None, dict | None]:
+    """The archive a job's record offers, and the conflict that stops it
+    offering one: ``(reference, conflict)``, at most one of them set.
+
+    The path and the digest are read TOGETHER. A record can name an archive
+    in three places, and a reader that took the path from one and the digest
+    from another, or the first reference at the path whatever digest it
+    carried, fetched bytes under a digest that was never theirs (external
+    review 2026-12-19, D5). The rule, which the app's reader shares
+    (``EvidenceReadiness.offer``) and the shared cases pin:
+
+    - a record that says its evidence is not ready offers nothing;
+    - an account that says ready names the archive, and where it carries a
+      digest that pair is the answer, whatever a reference left elsewhere
+      on the record says of the same path;
+    - otherwise the path is the account's, or with no account the outermost
+      reference's (as the engine reads a record), and the digest is the one
+      the references to that path carry;
+    - one path under two digests, with nothing to say which, is a conflict:
+      nothing is offered, and the caller says so before any bytes move.
+    """
+    said = evidence_readiness(record)
+    if said is not None and said.get("state") != EVIDENCE_READY_STATE:
+        return None, None
+    result = record.get("result") if isinstance(record, dict) else None
+    if not isinstance(result, dict):
+        return None, None
+    named = []
+    for path in EVIDENCE_RESULT_PATHS:
+        cursor = result
+        for key in path:
+            cursor = cursor.get(key) if isinstance(cursor, dict) else None
+            if cursor is None:
+                break
+        if isinstance(cursor, dict) and cursor.get("bundlePath"):
+            named.append(cursor)
+
+    def digest_of(reference) -> str | None:
+        value = reference.get("bundleSha256")
+        return value.lower() if isinstance(value, str) and value else None
+
+    account = said or {}
+    where = account.get("bundlePath") or (named[0]["bundlePath"] if named else None)
+    if not where:
+        return None, None
+    there = [reference for reference in named if reference.get("bundlePath") == where]
+    stated = digest_of(account) if account.get("bundlePath") else None
+    if stated:
+        for reference in there:
+            if digest_of(reference) == stated:
+                return reference, None
+        return {"bundlePath": where, "bundleSha256": account["bundleSha256"]}, None
+    digests: list[str] = []
+    for reference in there:
+        digest = digest_of(reference)
+        if digest and digest not in digests:
+            digests.append(digest)
+    if len(digests) > 1:
+        return None, {"bundlePath": where, "bundleSha256": digests}
+    for reference in there:
+        if digests and digest_of(reference) == digests[0]:
+            return reference, None
+    return (there[0] if there else {"bundlePath": where, "bundleSha256": None}), None
+
+
+def evidence_conflict(record) -> dict | None:
+    """``{"bundlePath", "bundleSha256": [digest, digest, …]}`` for a record
+    that names one archive path under more than one digest with nothing to
+    say which bytes are the run's evidence; ``None`` for every other record.
+    Such a record offers no archive (:meth:`RunnerClient.evidence_reference`
+    answers ``None`` for it), and this is why."""
+    return _evidence_choice(record)[1]
+
+
 # --- errors ---------------------------------------------------------------
 #
 # Three kinds, because they answer to three different envelope states and a
@@ -1858,33 +1932,12 @@ class RunnerClient:
         archive the engine has said is not the run's evidence is never
         handed to a download.
         A record that says its evidence is ready is read for the archive
-        its account names.
+        its account names, path and digest together, and ``None`` is the
+        answer too for a record that names one path under two digests
+        (:func:`evidence_conflict` says which): see :func:`_evidence_choice`.
         """
         job = record if record is not None else self.job(job_id)
-        said = evidence_readiness(job)
-        if said is not None and said.get("state") != EVIDENCE_READY_STATE:
-            return None
-        result = job.get("result")
-        if not isinstance(result, dict):
-            return None
-        named = []
-        for path in EVIDENCE_RESULT_PATHS:
-            cursor = result
-            for key in path:
-                cursor = cursor.get(key) if isinstance(cursor, dict) else None
-                if cursor is None:
-                    break
-            if isinstance(cursor, dict) and cursor.get("bundlePath"):
-                named.append(cursor)
-        if said is not None and said.get("bundlePath"):
-            # The account says WHICH archive is ready: that one, wherever
-            # the record names it, and never another the record also names.
-            for reference in named:
-                if reference.get("bundlePath") == said["bundlePath"]:
-                    return reference
-            return {"bundlePath": said["bundlePath"],
-                    "bundleSha256": said.get("bundleSha256")}
-        return named[0] if named else None
+        return _evidence_choice(job)[0]
 
     def download_bundle(self, *, remote_path: str, expected_sha256: str,
                         destination: str, temp_path: str | None = None,

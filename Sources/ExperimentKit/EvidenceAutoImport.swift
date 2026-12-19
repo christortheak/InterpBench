@@ -284,17 +284,14 @@ public final class EvidenceAutoImportService {
         guard let result = job.result else { return nil }
         // A record that says its evidence is not ready offers nothing,
         // whatever else it carries: an archive it still names is not one
-        // the engine verified against the run (`EvidenceReadiness`).
-        if let readiness = EvidenceReadiness.of(jobResult: result), !readiness.isReady {
-            return nil
-        }
-        let value = JSONValue.object(result)
+        // the engine verified against the run (`EvidenceReadiness`). Nor
+        // does one that names a path under two digests: nothing is brought
+        // home on a guess, and the Import button says why. The path and the
+        // digest are read together (`EvidenceReadiness.offer`).
         guard
-            let bundlePath = string(in: value, at: ["runResult", "evidenceBundle", "bundlePath"])
-                ?? string(in: value, at: ["evidenceBundle", "bundlePath"])
+            case .archive(let bundlePath, let sha) = EvidenceReadiness.offer(jobResult: result)
         else { return nil }
-        let sha = string(in: value, at: ["runResult", "evidenceBundle", "bundleSha256"])
-            ?? string(in: value, at: ["evidenceBundle", "bundleSha256"])
+        let value = JSONValue.object(result)
         let runDirectory = string(in: value, at: ["runResult", "runDirectory"])
             ?? string(in: value, at: ["runDirectory"])
         let runId = runDirectory.map { URL(filePath: $0).lastPathComponent }

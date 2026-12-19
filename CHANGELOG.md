@@ -135,6 +135,23 @@ migration that rewrites frozen bytes.
       size and failed a GPU that holds it. It now reads both keys. With no
       stored precision, or one it does not know, `loraMemoryFit` and
       `loraWalltime` are warnings that say so, where they were a guess.
+  - After a fourth review (finding D7):
+    - **The fine-tune checks read each part of a model for its own stored
+      precision.** A model with a language model inside it can name one
+      stored precision for the whole model and another for the language
+      model, each as `dtype` or as the older `torch_dtype`. The checks
+      flattened the two parts and then preferred one spelling, so the whole
+      model's `torch_dtype` beat the language model's `dtype`: exchanging
+      the two spellings on one checkpoint doubled the estimate and turned a
+      pass into a refusal. Each part is now read under either spelling.
+      Where the parts name two precisions, the configuration does not say
+      how much of the checkpoint is in each, so `loraMemoryFit` and
+      `loraWalltime` give the size as a range (`baseParametersRange`,
+      `estimateBytesRange`, `estimatedHoursRange`, with the smaller reading
+      in the fields that were there before). They pass where both readings
+      fit, refuse where neither does, and otherwise warn and show both. The
+      lens readout's estimate is unchanged: on such a model it goes by the
+      language model's precision.
 
 - **Split runs on a cluster hold together when the controller stops or an
   acceptance arrives late** (Python engine; three defects from an external
@@ -359,6 +376,25 @@ migration that rewrites frozen bytes.
   `remoteJobFailed`, and says so in place of "it packaged no evidence". A
   record that says its evidence is ready is read for the archive its
   account names.
+- **An archive is its path and its digest together** (Python client and
+  app; fourth review, finding D5). A record can name its archive in three
+  places. The Python client took the first reference at the path a ready
+  record names, whatever digest that reference carried. The app read the
+  path and then the digest on their own, preferred the run's own result to
+  the outer level, and did not look in a bundle job's nested result. Either
+  could fetch an archive under a digest that was never its own, or an older
+  archive than the one the record says is ready. Both now read one rule,
+  held to the same shared cases: a ready record names the archive, and its
+  own digest is the one the download is held to; with no such account the
+  outermost reference is the archive, as the engine reads a record. A
+  record that names one path under two digests, with nothing to say which,
+  offers nothing. `steerlab run` and `steerlab runner evidence` answer
+  `evidenceReferenceConflict` (65) with the path and the digests, the app's
+  Import button says the same, the automatic import leaves the record
+  alone, and the repair is `steerlab-server bundle evidence <run-dir>` on
+  the server. For a record written before readiness that names two
+  different archives, the app now takes the outer one, where it took the
+  run's own.
 - **Every answer `steerlab run` gives says what became of the job** (Python
   client). A refusal answered `changed: false` whatever the command had
   already done, so a held merge, met after the study was uploaded and its

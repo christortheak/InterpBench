@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from ..experiment import lora_data, lora_train, paths
+from ..steering import run_precision
 from . import housekeeping
 from .executors import SlurmExecutor, SlurmResources, _parse_walltime
 from .profile import ServerProfile
@@ -597,7 +598,9 @@ def _text_config(config: dict | None) -> dict:
     inner = cfg.get("text_config")
     if isinstance(inner, dict):
         merged = dict(inner)
-        for key in ("num_hidden_layers", "hidden_size", "torch_dtype", "dtype"):
+        # The geometry only. The stored precision is read from the two
+        # parts apart (``_stored_precisions``), never from this flattening.
+        for key in ("num_hidden_layers", "hidden_size"):
             if key not in merged and key in cfg:
                 merged[key] = cfg[key]
         cfg = merged
@@ -612,26 +615,59 @@ def _dtype_bytes(name: str | None, default: int | None = 2) -> int | None:
     return _DTYPE_BYTES.get(str(name or "").lower().replace("torch.", ""), default)
 
 
-def _stored_dtype_bytes(model_config: dict) -> int | None:
-    """Bytes per parameter in the checkpoint, from its configuration, or
-    None when it names no precision or one that is not known here.
+def _stored_precisions(config: dict | None) -> tuple[list[str], tuple[int, int] | None]:
+    """The stored precisions a checkpoint's configuration names, and the
+    fewest and most bytes a parameter takes among them; ``None`` for the
+    bytes when it names none, or one that is not known here.
 
     Newer configurations name the precision ``dtype``; older ones
-    ``torch_dtype``. None is "not known" and is never replaced by a guess: a
-    guessed two bytes counted a float32 checkpoint at twice its size in
-    memory, and a ``fail`` here blocks the submission (found beside external
-    review 2026-12-18, C6)."""
-    named = model_config.get("torch_dtype") or model_config.get("dtype")
-    return _dtype_bytes(named, default=None) if named else None
+    ``torch_dtype``; a model with several parts can name one for the whole
+    model and another for its language model. None is "not known" and is
+    never replaced by a guess: a guessed two bytes counted a float32
+    checkpoint at twice its size in memory, and a ``fail`` here blocks the
+    submission (found beside external review 2026-12-18, C6). Two different
+    sizes are a range and are kept as one: which spelling a part's precision
+    is under says nothing about the checkpoint (external review 2026-12-19,
+    D7)."""
+    names = run_precision.stored_names_of(config)
+    sizes = [_dtype_bytes(name, default=None) for name in names]
+    if not names or any(size is None for size in sizes):
+        return names, None
+    return names, (min(sizes), max(sizes))
 
 
-def _stored_precision_unknown(model_config: dict, weights_bytes: int) -> str:
-    named = model_config.get("torch_dtype") or model_config.get("dtype")
-    why = (f"names a stored precision this check does not know ('{named}')"
-           if named else "names no stored precision")
+def _stored_precision_unknown(config: dict | None, weights_bytes: int) -> str:
+    names, _sizes = _stored_precisions(config)
+    unknown = [name for name in names if _dtype_bytes(name, default=None) is None]
+    why = ("names a stored precision this check does not know ("
+           + ", ".join(f"'{name}'" for name in unknown) + ")"
+           if unknown else "names no stored precision")
     return (f"the model's cached configuration {why}, so the checkpoint's "
             f"{_gb(weights_bytes):.1f} GB on disk has no known parameter "
             "count or size in memory")
+
+
+def _either_reading(least: dict, most: dict, *, uncertain: str,
+                    ranges: dict) -> dict:
+    """One check from the two a checkpoint of two stored precisions gives:
+    ``least`` read all of it at the larger precision (the fewest parameters
+    it can hold) and ``most`` at the smaller. Where both say the same, that
+    is the answer; where they differ the check warns and says both, because
+    the configuration does not say how much of the checkpoint is in each."""
+    if least["status"] == most["status"] == "ok":
+        status, said = "ok", f"At the larger reading: {most['message']}"
+    elif least["status"] == most["status"] == "fail":
+        status, said = "fail", ("What is certain is that it is at least the "
+                                f"smaller reading: {least['message']}")
+    elif least["status"] == most["status"]:
+        status, said = least["status"], f"At the smaller reading: {least['message']}"
+    else:
+        status, said = "warn", (
+            "This check cannot say which holds, so compare the two with what "
+            "you asked for before you submit. At the smaller reading: "
+            f"{least['message']}. At the larger reading: {most['message']}")
+    return _check(least["id"], status, f"{uncertain}. {said}",
+                  {**(least.get("data") or {}), **ranges})
 
 
 def _check_lora_memory_fit(config: lora_train.LoRAConfig, *, dtype: str,
@@ -644,20 +680,53 @@ def _check_lora_memory_fit(config: lora_train.LoRAConfig, *, dtype: str,
                       f"{config.base_model_id} has no weights in the HF cache "
                       f"({housekeeping.hf_cache_root()}) — install the model "
                       "first; LoRA memory fit cannot be checked")
-    model_config = _text_config(info.get("config"))
-    layers = model_config.get("num_hidden_layers")
-    hidden = model_config.get("hidden_size")
-    stored_bytes = _stored_dtype_bytes(model_config)
-    runtime_bytes = _dtype_bytes(dtype)
-    if stored_bytes is None:
+    names, sizes = _stored_precisions(info.get("config"))
+    if sizes is None:
         return _check(check_id, "warn",
-                      _stored_precision_unknown(model_config, info["weightsBytes"])
+                      _stored_precision_unknown(info.get("config"), info["weightsBytes"])
                       + " — LoRA memory fit cannot be checked; compare the "
                       "model with the GPU yourself before you submit",
                       {"modelId": config.base_model_id,
                        "snapshotRevision": info.get("revision"),
                        "weightsBytes": info["weightsBytes"],
                        "trainingDtype": dtype})
+    fewest, most_bytes = sizes
+    # The fewest parameters the checkpoint can hold: all of it at the
+    # larger stored precision. With one precision named that is the count.
+    least = _lora_memory_fit_at(config, check_id, dtype=dtype, info=info,
+                                resources=resources, stored_bytes=most_bytes)
+    if fewest == most_bytes:
+        return least
+    most = _lora_memory_fit_at(config, check_id, dtype=dtype, info=info,
+                               resources=resources, stored_bytes=fewest)
+    low, high = least["data"], most["data"]
+    ranges = {"storedPrecisions": names,
+              "baseParametersRange": [low["baseParameters"], high["baseParameters"]],
+              "weightsRuntimeBytesRange": [low["weightsRuntimeBytes"],
+                                           high["weightsRuntimeBytes"]]}
+    needs = ""
+    if "estimateBytes" in low and "estimateBytes" in high:
+        ranges["estimateBytesRange"] = [low["estimateBytes"], high["estimateBytes"]]
+        needs = (f", and training needs between ≈{_gb(low['estimateBytes']):.1f} GB "
+                 f"and ≈{_gb(high['estimateBytes']):.1f} GB")
+    return _either_reading(least, most, ranges=ranges, uncertain=(
+        "the model's cached configuration names two stored precisions for "
+        f"its parts ({' and '.join(names)}) and does not say how much of the "
+        f"checkpoint is in each, so its {_gb(info['weightsBytes']):.1f} GB on "
+        f"disk is between {_gb(low['weightsRuntimeBytes']):.1f} GB and "
+        f"{_gb(high['weightsRuntimeBytes']):.1f} GB of weights at {dtype}"
+        + needs))
+
+
+def _lora_memory_fit_at(config: lora_train.LoRAConfig, check_id: str, *,
+                        dtype: str, info: dict, resources: SlurmResources,
+                        stored_bytes: int) -> dict:
+    """The memory-fit check for a checkpoint stored at ``stored_bytes`` a
+    parameter."""
+    model_config = _text_config(info.get("config"))
+    layers = model_config.get("num_hidden_layers")
+    hidden = model_config.get("hidden_size")
+    runtime_bytes = _dtype_bytes(dtype)
     params = info["weightsBytes"] / stored_bytes
     weights = params * runtime_bytes
     data: dict[str, Any] = {
@@ -769,8 +838,6 @@ def _check_lora_walltime(config: lora_train.LoRAConfig, *, total_steps: int,
         "tokensPerStep": tokens_per_step,
         "gpuType": gpu_type,
     }
-    seconds_per_step: float | None = None
-    basis = None
     observed = None
     try:
         observed = housekeeping.throughput_lookup(config.base_model_id,
@@ -779,36 +846,69 @@ def _check_lora_walltime(config: lora_train.LoRAConfig, *, total_steps: int,
         observed = None
     steps_per_hour = float((observed or {}).get("stepsPerHour") or 0)
     if steps_per_hour > 0:
-        seconds_per_step = 3600.0 / steps_per_hour
-        basis = "observed"
         data["stepsPerHour"] = steps_per_hour
-    else:
-        tflops = LORA_TRAINING_TFLOPS.get(gpu_type or "")
-        info = housekeeping.model_snapshot_info(config.base_model_id, revision)
-        if info is None or info["weightsBytes"] <= 0:
-            return _check(check_id, "warn",
-                          f"{config.base_model_id} is not in the HF cache — "
-                          "the step-time estimate needs the model's parameter "
-                          "count; walltime cannot be estimated", data)
-        stored_config = _text_config(info.get("config"))
-        stored_bytes = _stored_dtype_bytes(stored_config)
-        if stored_bytes is None:
-            return _check(check_id, "warn",
-                          _stored_precision_unknown(stored_config, info["weightsBytes"])
-                          + " — walltime cannot be estimated", data)
+        return _lora_walltime_verdict(
+            check_id, data, total_steps=total_steps,
+            seconds_per_step=3600.0 / steps_per_hour, basis="observed",
+            resources=resources)
+    tflops = LORA_TRAINING_TFLOPS.get(gpu_type or "")
+    info = housekeeping.model_snapshot_info(config.base_model_id, revision)
+    if info is None or info["weightsBytes"] <= 0:
+        return _check(check_id, "warn",
+                      f"{config.base_model_id} is not in the HF cache — "
+                      "the step-time estimate needs the model's parameter "
+                      "count; walltime cannot be estimated", data)
+    names, sizes = _stored_precisions(info.get("config"))
+    if sizes is None:
+        return _check(check_id, "warn",
+                      _stored_precision_unknown(info.get("config"), info["weightsBytes"])
+                      + " — walltime cannot be estimated", data)
+
+    def at(stored_bytes: int) -> dict:
+        own = dict(data)
         params = info["weightsBytes"] / stored_bytes
-        data["baseParameters"] = int(params)
+        own["baseParameters"] = int(params)
         if not tflops:
             return _check(check_id, "warn",
                           f"no training-throughput constant for GPU type "
                           f"{gpu_type or '(unset gres)'} — walltime cannot be "
                           "estimated; request a known GPU type "
                           f"({', '.join(sorted(LORA_TRAINING_TFLOPS))}) or "
-                          "raise the walltime deliberately", data)
-        seconds_per_step = (LORA_FLOPS_PER_PARAM_TOKEN * params
-                            * tokens_per_step) / (tflops * 1e12)
-        basis = "declaredThroughput"
-        data["achievedTFLOPs"] = tflops
+                          "raise the walltime deliberately", own)
+        own["achievedTFLOPs"] = tflops
+        return _lora_walltime_verdict(
+            check_id, own, total_steps=total_steps,
+            seconds_per_step=(LORA_FLOPS_PER_PARAM_TOKEN * params
+                              * tokens_per_step) / (tflops * 1e12),
+            basis="declaredThroughput", resources=resources)
+
+    fewest, most_bytes = sizes
+    # The fewest parameters the checkpoint can hold: all of it at the
+    # larger stored precision. With one precision named that is the count.
+    least = at(most_bytes)
+    if fewest == most_bytes:
+        return least
+    most = at(fewest)
+    low, high = least["data"], most["data"]
+    ranges = {"storedPrecisions": names,
+              "baseParametersRange": [low["baseParameters"], high["baseParameters"]]}
+    hours = ""
+    if "estimatedHours" in low and "estimatedHours" in high:
+        ranges["estimatedHoursRange"] = [low["estimatedHours"], high["estimatedHours"]]
+        hours = (f", and the run is estimated at between ≈{low['estimatedHours']:.1f} h "
+                 f"and ≈{high['estimatedHours']:.1f} h")
+    return _either_reading(least, most, ranges=ranges, uncertain=(
+        "the model's cached configuration names two stored precisions for "
+        f"its parts ({' and '.join(names)}) and does not say how much of the "
+        f"checkpoint is in each, so its {_gb(info['weightsBytes']):.1f} GB on "
+        f"disk is between {low['baseParameters'] / 1e9:.1f} and "
+        f"{high['baseParameters'] / 1e9:.1f} billion parameters" + hours))
+
+
+def _lora_walltime_verdict(check_id: str, data: dict, *, total_steps: int,
+                           seconds_per_step: float, basis: str,
+                           resources: SlurmResources) -> dict:
+    """The walltime check for a step that takes ``seconds_per_step``."""
     data["secondsPerStep"] = round(seconds_per_step, 3)
     data["basis"] = basis
     estimated_hours = (total_steps * seconds_per_step / 3600.0

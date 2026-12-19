@@ -866,6 +866,11 @@ NO_EVIDENCE_CODE = "evidenceNotPackaged"
 #: there is none to fetch. ``pending`` while the server is trying again on
 #: its own; a refusal a person acts on otherwise.
 EVIDENCE_NOT_READY_CODE = "evidenceNotReady"
+#: A finished job whose record names one archive path under two digests,
+#: with nothing to say which bytes are the run's evidence (external review
+#: 2026-12-19, D5). Nothing is fetched: a download held to either digest
+#: would be a guess. A refusal, with the path and the digests.
+EVIDENCE_CONFLICT_CODE = "evidenceReferenceConflict"
 #: ``runner serve`` was pointed at the workspace it would have to stay out of
 #: (Phase 3, the two-roles rule). A refusal, and one that names the rule: a
 #: managed runner with a client workspace for a root is not a runner, it is
@@ -3977,6 +3982,14 @@ def _runner_verb(client, invocation: Invocation, common: dict) -> CLIResult:
                 reason=answer["reason"], repair_action=answer["repair"],
                 payload={**common, "jobId": job_id,
                          "status": record.get("status"), **answer["facts"]})
+        conflict = runner_api.evidence_conflict(record)
+        if conflict is not None:
+            answer = _evidence_conflict(conflict, job_id=job_id, record=record)
+            raise ClientRefusal(
+                code=EVIDENCE_CONFLICT_CODE, state=answer["state"],
+                reason=answer["reason"], repair_action=answer["repair"],
+                payload={**common, "jobId": job_id,
+                         "status": record.get("status"), **answer["facts"]})
         reference = client.evidence_reference(job_id, record=record)
         if reference is None:
             raise ClientRefusal(
@@ -4141,6 +4154,39 @@ def _evidence_not_ready(said: dict, *, job_id: str, status,
         "repair": ((said_repair + " ") if said_repair else "")
                   + rest[:1].upper() + rest[1:],
         "facts": {"evidenceReadiness": account},
+    }
+
+
+def _evidence_conflict(conflict: dict, *, job_id: str, record: dict) -> dict:
+    """How this client answers a job whose record names one archive path
+    under two digests: the same shape as :func:`_evidence_not_ready`, always
+    a refusal. Nothing is fetched, and no answer says to submit the study
+    again: the run is on the runner, and its record is what disagrees."""
+    result = record.get("result") if isinstance(record.get("result"), dict) else {}
+    directory = next((place["runDirectory"] for place in (
+        result, result.get("runResult"), result.get("result"))
+        if isinstance(place, dict) and isinstance(place.get("runDirectory"), str)
+        and place["runDirectory"]), None)
+    digests = [str(digest) for digest in conflict.get("bundleSha256") or []]
+    return {
+        "state": "refused",
+        "why": "its record names one archive under two digests",
+        "reason": (f"job {job_id} [{record.get('status')}]: its record names "
+                   f"one archive ({conflict.get('bundlePath')}) under "
+                   f"{len(digests)} digests ("
+                   + ", ".join(f"{digest[:12]}…" for digest in digests)
+                   + "), and nothing on it says which bytes are the run's "
+                     "evidence. Nothing was fetched"),
+        "repair": ("The run is on the runner, and nothing here calls for a "
+                   "new submission. Have the archive checked against the "
+                   "run where it is, which brings the record into line "
+                   "with what is on disk, then fetch it again. On the "
+                   "runner's machine: "
+                   + (f"steerlab-server bundle evidence {directory}"
+                      if directory else
+                      "steerlab-server bundle evidence <the run's directory>")),
+        "facts": {"evidenceConflict": {"bundlePath": conflict.get("bundlePath"),
+                                       "bundleSha256": digests}},
     }
 
 
@@ -5490,35 +5536,49 @@ def _run_wire(client, invocation: Invocation, *, stages: dict, common: dict,
             _record(stages, stage, STAGE_SKIPPED, reason=no_evidence_reason)
     else:
         not_ready = runner_api.evidence_not_ready(record)
-        reference = (None if not_ready is not None
+        conflict = (None if not_ready is not None
+                    else runner_api.evidence_conflict(record))
+        reference = (None if not_ready is not None or conflict is not None
                      else client.evidence_reference(job_id, record=record))
-        if not_ready is not None:
+        if not_ready is not None or conflict is not None:
             # The record says the run's evidence is not ready: nothing is
             # fetched, the archive it used to name included, and this is not
-            # "the job packaged none" (review C2).
-            evidence_not_ready = _evidence_not_ready(
-                not_ready, job_id=job_id, status=status,
-                fetch_command=follow_ups[1])
+            # "the job packaged none" (review C2). Or it names one archive
+            # under two digests, and a fetch held to either would be a
+            # guess (review D5).
+            if not_ready is not None:
+                evidence_not_ready = _evidence_not_ready(
+                    not_ready, job_id=job_id, status=status,
+                    fetch_command=follow_ups[1])
+                evidence_not_ready["why"] = ("its evidence is not ready: "
+                                             + str(not_ready.get("reason")))
+                held_code, held_outcome = EVIDENCE_NOT_READY_CODE, "evidenceNotReady"
+                held_facts = {"readiness": not_ready.get("state")}
+                _note("evidence", f"not ready: {not_ready.get('reason')}")
+            else:
+                evidence_not_ready = _evidence_conflict(
+                    conflict, job_id=job_id, record=record)
+                held_code, held_outcome = EVIDENCE_CONFLICT_CODE, "evidenceReferenceConflict"
+                held_facts = {}
+                _note("evidence", "the record names one archive under two "
+                                  "digests: nothing fetched")
             _record(stages, "evidence", STAGE_REFUSED, jobId=job_id,
-                    status=status, code=EVIDENCE_NOT_READY_CODE,
-                    readiness=not_ready.get("state"))
+                    status=status, code=held_code, **held_facts)
             for stage in ("import", "provenance"):
                 _record(stages, stage, STAGE_NOT_REACHED)
-            _note("evidence", f"not ready: {not_ready.get('reason')}")
             if succeeded:
                 raise _die(
-                    stages, "evidence", code=EVIDENCE_NOT_READY_CODE,
+                    stages, "evidence", code=held_code,
                     state=evidence_not_ready["state"],
                     reason=evidence_not_ready["reason"],
                     repair=evidence_not_ready["repair"], common=common,
                     facts={"job": job_facts, "runner": runner_facts,
                            "runBundle": bundle_facts, "imported": False,
-                           "outcome": "evidenceNotReady",
+                           "outcome": held_outcome,
                            "followUps": follow_ups,
                            **evidence_not_ready["facts"]},
                     stage_facts={"jobId": job_id, "status": status,
-                                 "code": EVIDENCE_NOT_READY_CODE,
-                                 "readiness": not_ready.get("state")})
+                                 "code": held_code, **held_facts})
         elif reference is None:
             _record(stages, "evidence", STAGE_REFUSED, jobId=job_id,
                     status=status, code=NO_EVIDENCE_CODE)
@@ -5656,9 +5716,7 @@ def _run_wire(client, invocation: Invocation, *, stages: dict, common: dict,
             reason=(f"job {job_id} finished {status!r} — "
                     + (f"its evidence was fetched and imported into "
                        f"{run_directory}" if imported is not None
-                       else "its evidence is not ready: "
-                            + str(evidence_not_ready["facts"]
-                                  ["evidenceReadiness"].get("reason"))
+                       else evidence_not_ready["why"]
                        if evidence_not_ready is not None
                        else "it packaged no evidence")
                     + (f"; the runner reported: {record.get('error')}"

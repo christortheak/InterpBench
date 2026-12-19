@@ -309,7 +309,68 @@ def test_the_client_reads_the_shared_cases_as_the_engine_does(case):
     assert (runner_api.evidence_readiness(record) or {}).get("state") == case["state"]
     client = runner_api.RunnerClient(base_url="http://127.0.0.1:9")
     reference = client.evidence_reference("job-0001", record=record)
-    assert (reference is not None) == case["offersItsArchive"]
+    # A reader offers the archive where the record names one, does not say
+    # it is not ready, and does not name one path under two digests.
+    assert (reference is not None) == (case["offersItsArchive"] and not case["conflict"])
+    # Which archive: the path and the digest are read together (review D5).
+    chosen = (None if reference is None else
+              {"bundlePath": reference["bundlePath"], "bundleSha256": reference.get("bundleSha256")})
+    assert chosen == case["selects"]
+    assert (runner_api.evidence_conflict(record) is not None) == case["conflict"]
     assert runner_api.EVIDENCE_READINESS_KEY == engine.KEY
     assert runner_api.EVIDENCE_READY_STATE == engine.READY
     assert runner_api.EVIDENCE_RETRYING_STATE == engine.RETRYING
+
+
+# --- one path under two digests is said, and nothing is fetched (review D5) ----------
+
+OTHER = "cd" * 32
+
+
+def _two_digests():
+    """A record that names one archive path under two digests, with nothing
+    to say which bytes are the run's evidence."""
+    return {"id": "job-0001", "kind": "experiment:run", "status": "succeeded",
+            "result": {"experiment": STUDY, "verb": "run", "runDirectory": RUN,
+                       "evidenceBundle": dict(OLD),
+                       "runResult": {"runDirectory": RUN,
+                                     "evidenceBundle": {**OLD, "bundleSha256": OTHER}}}}
+
+
+def test_a_conflict_names_the_path_and_both_digests():
+    conflict = runner_api.evidence_conflict(_two_digests())
+    assert conflict == {"bundlePath": OLD["bundlePath"],
+                        "bundleSha256": [OLD["bundleSha256"], OTHER]}
+    client = runner_api.RunnerClient(base_url="http://127.0.0.1:9")
+    assert client.evidence_reference("job-0001", record=_two_digests()) is None
+
+
+def test_runner_evidence_refuses_one_path_under_two_digests(not_ready_runner, capsys, tmp_path):
+    handler, url = not_ready_runner
+    handler.record = _two_digests()
+    destination = tmp_path / "home.tar.gz"
+    exit_code = client_cli.main(["runner", "evidence", "job-0001", "--runner", url,
+                                 "--out", str(destination), "--root", str(tmp_path), "--json"])
+    document = json.loads(capsys.readouterr().out)
+    assert exit_code == 65 and document["state"] == "refused", document
+    assert document["error"]["code"] == client_cli.EVIDENCE_CONFLICT_CODE
+    assert OLD["bundleSha256"][:12] in document["error"]["reason"]
+    assert OTHER[:12] in document["error"]["reason"]
+    assert document["result"]["evidenceConflict"] == {
+        "bundlePath": OLD["bundlePath"], "bundleSha256": [OLD["bundleSha256"], OTHER]}
+    assert f"steerlab-server bundle evidence {RUN}" in document["error"]["repairAction"]
+    assert "submit" not in document["error"]["repairAction"].lower()
+    assert handler.downloads == [] and not destination.exists()
+
+
+def test_run_refuses_one_path_under_two_digests(workspace, script, capsys, monkeypatch):
+    """The composite run fetches nothing for it either, and says the run
+    itself succeeded."""
+    _run_against(monkeypatch, script, _two_digests())
+    code, document, _ = machine._run([STUDY, "--runner", RUNNER_URL], capsys, root=workspace)
+    assert code == 65 and document["state"] == "refused", document
+    assert document["error"]["code"] == client_cli.EVIDENCE_CONFLICT_CODE
+    assert document["result"]["imported"] is False
+    assert document["result"]["evidenceConflict"]["bundleSha256"] == [OLD["bundleSha256"], OTHER]
+    assert document["result"]["submission"] == {"state": "submitted", "jobId": "job-0001"}
+    assert script.downloads == []

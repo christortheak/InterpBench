@@ -1,8 +1,9 @@
 {
-  "about": "What a job record's evidenceReadiness says, and whether a reader may offer the archive the record names. Read by the engine's tests and by the app's (EvidenceReadinessTests).",
+  "about": "What a job record's evidenceReadiness says, whether a reader may offer the archive the record names, and which archive that is: `selects` is the path and the digest together (null where nothing is offered), and `conflict` is a record that names one path under two digests with nothing to say which, so that a reader offers nothing and says so. `offersItsArchive` is the engine's reading (an archive is named, and the record does not say it is not ready); a reader offers one where that holds and there is no conflict. Read by the engine's tests, the Python client's, and the app's (EvidenceReadinessTests).",
   "cases": [
     {
       "case": "a record nothing has examined reads as it always did",
+      "conflict": false,
       "offersItsArchive": true,
       "ready": null,
       "result": {
@@ -14,10 +15,15 @@
           "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run"
         }
       },
+      "selects": {
+        "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+        "bundleSha256": "abababababababababababababababababababababababababababababababab"
+      },
       "state": null
     },
     {
       "case": "ready, beside the archive it speaks for",
+      "conflict": false,
       "offersItsArchive": true,
       "ready": true,
       "result": {
@@ -36,10 +42,15 @@
         },
         "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run"
       },
+      "selects": {
+        "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+        "bundleSha256": "abababababababababababababababababababababababababababababababab"
+      },
       "state": "ready"
     },
     {
       "case": "retrying: no archive is named, and the old one is kept apart",
+      "conflict": false,
       "offersItsArchive": false,
       "ready": false,
       "result": {
@@ -78,10 +89,12 @@
         },
         "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run"
       },
+      "selects": null,
       "state": "retrying"
     },
     {
       "case": "incomplete, where a study run keeps its result",
+      "conflict": false,
       "offersItsArchive": false,
       "ready": false,
       "result": {
@@ -116,10 +129,12 @@
           "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run"
         }
       },
+      "selects": null,
       "state": "incomplete"
     },
     {
       "case": "unconfirmed, where a bundle job keeps its result",
+      "conflict": false,
       "offersItsArchive": false,
       "ready": false,
       "result": {
@@ -154,10 +169,12 @@
           "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run"
         }
       },
+      "selects": null,
       "state": "unconfirmed"
     },
     {
       "case": "a state this reader does not know is not ready",
+      "conflict": false,
       "offersItsArchive": false,
       "ready": false,
       "result": {
@@ -174,10 +191,12 @@
         },
         "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run"
       },
+      "selects": null,
       "state": "quarantined"
     },
     {
       "case": "not ready, with an archive still named: the archive is not offered",
+      "conflict": false,
       "offersItsArchive": false,
       "ready": false,
       "result": {
@@ -216,7 +235,358 @@
           "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run"
         }
       },
+      "selects": null,
       "state": "incomplete"
+    },
+    {
+      "case": "ready below, and the root names the same path under an older digest: the account's pair",
+      "conflict": false,
+      "offersItsArchive": true,
+      "ready": true,
+      "result": {
+        "evidenceBundle": {
+          "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+          "bundleSha256": "abababababababababababababababababababababababababababababababab"
+        },
+        "result": {
+          "evidenceBundle": {
+            "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+            "bundleSha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+          },
+          "evidenceReadiness": {
+            "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+            "bundleSha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+            "checkedAt": 1797000000.0,
+            "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run",
+            "runId": "20260707T000000000-exp-demo-run",
+            "schema": 1,
+            "state": "ready"
+          },
+          "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run"
+        },
+        "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run"
+      },
+      "selects": {
+        "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+        "bundleSha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+      },
+      "state": "ready"
+    },
+    {
+      "case": "ready, and the only reference names the path with no digest: the account's digest",
+      "conflict": false,
+      "offersItsArchive": true,
+      "ready": true,
+      "result": {
+        "evidenceReadiness": {
+          "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+          "bundleSha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+          "checkedAt": 1797000000.0,
+          "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run",
+          "runId": "20260707T000000000-exp-demo-run",
+          "schema": 1,
+          "state": "ready"
+        },
+        "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run",
+        "runResult": {
+          "evidenceBundle": {
+            "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz"
+          },
+          "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run"
+        }
+      },
+      "selects": {
+        "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+        "bundleSha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+      },
+      "state": "ready"
+    },
+    {
+      "case": "ready, naming a later archive than a reference left one level down: the account's archive",
+      "conflict": false,
+      "offersItsArchive": true,
+      "ready": true,
+      "result": {
+        "evidenceBundle": {
+          "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.repaired-1.evidence-bundle.tar.gz",
+          "bundleSha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+        },
+        "evidenceReadiness": {
+          "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.repaired-1.evidence-bundle.tar.gz",
+          "bundleSha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+          "checkedAt": 1797000000.0,
+          "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run",
+          "runId": "20260707T000000000-exp-demo-run",
+          "schema": 1,
+          "state": "ready"
+        },
+        "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run",
+        "runResult": {
+          "evidenceBundle": {
+            "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+            "bundleSha256": "abababababababababababababababababababababababababababababababab"
+          },
+          "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run"
+        }
+      },
+      "selects": {
+        "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.repaired-1.evidence-bundle.tar.gz",
+        "bundleSha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+      },
+      "state": "ready"
+    },
+    {
+      "case": "ready, where a bundle job keeps its result",
+      "conflict": false,
+      "offersItsArchive": true,
+      "ready": true,
+      "result": {
+        "result": {
+          "evidenceBundle": {
+            "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+            "bundleSha256": "abababababababababababababababababababababababababababababababab"
+          },
+          "evidenceReadiness": {
+            "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+            "bundleSha256": "abababababababababababababababababababababababababababababababab",
+            "checkedAt": 1797000000.0,
+            "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run",
+            "runId": "20260707T000000000-exp-demo-run",
+            "schema": 1,
+            "state": "ready"
+          },
+          "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run"
+        }
+      },
+      "selects": {
+        "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+        "bundleSha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "state": "ready"
+    },
+    {
+      "case": "ready with no digest of its own, and one reference to its path carries one: that digest",
+      "conflict": false,
+      "offersItsArchive": true,
+      "ready": true,
+      "result": {
+        "evidenceBundle": {
+          "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz"
+        },
+        "evidenceReadiness": {
+          "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+          "checkedAt": 1797000000.0,
+          "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run",
+          "runId": "20260707T000000000-exp-demo-run",
+          "schema": 1,
+          "state": "ready"
+        },
+        "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run",
+        "runResult": {
+          "evidenceBundle": {
+            "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+            "bundleSha256": "abababababababababababababababababababababababababababababababab"
+          },
+          "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run"
+        }
+      },
+      "selects": {
+        "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+        "bundleSha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "state": "ready"
+    },
+    {
+      "case": "ready with no digest of its own, and its path is named under two: a conflict",
+      "conflict": true,
+      "offersItsArchive": true,
+      "ready": true,
+      "result": {
+        "evidenceBundle": {
+          "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+          "bundleSha256": "abababababababababababababababababababababababababababababababab"
+        },
+        "evidenceReadiness": {
+          "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+          "checkedAt": 1797000000.0,
+          "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run",
+          "runId": "20260707T000000000-exp-demo-run",
+          "schema": 1,
+          "state": "ready"
+        },
+        "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run",
+        "runResult": {
+          "evidenceBundle": {
+            "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+            "bundleSha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+          },
+          "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run"
+        }
+      },
+      "selects": null,
+      "state": "ready"
+    },
+    {
+      "case": "nothing examined, and the digest is beside another place's copy of the path",
+      "conflict": false,
+      "offersItsArchive": true,
+      "ready": null,
+      "result": {
+        "evidenceBundle": {
+          "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz"
+        },
+        "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run",
+        "runResult": {
+          "evidenceBundle": {
+            "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+            "bundleSha256": "abababababababababababababababababababababababababababababababab"
+          },
+          "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run"
+        }
+      },
+      "selects": {
+        "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+        "bundleSha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "state": null
+    },
+    {
+      "case": "nothing examined, and one path is named under two digests: a conflict",
+      "conflict": true,
+      "offersItsArchive": true,
+      "ready": null,
+      "result": {
+        "evidenceBundle": {
+          "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+          "bundleSha256": "abababababababababababababababababababababababababababababababab"
+        },
+        "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run",
+        "runResult": {
+          "evidenceBundle": {
+            "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+            "bundleSha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+          },
+          "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run"
+        }
+      },
+      "selects": null,
+      "state": null
+    },
+    {
+      "case": "nothing examined, and two places name different archives: the outermost, as the engine reads a record",
+      "conflict": false,
+      "offersItsArchive": true,
+      "ready": null,
+      "result": {
+        "evidenceBundle": {
+          "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.repaired-1.evidence-bundle.tar.gz",
+          "bundleSha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+        },
+        "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run",
+        "runResult": {
+          "evidenceBundle": {
+            "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+            "bundleSha256": "abababababababababababababababababababababababababababababababab"
+          },
+          "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run"
+        }
+      },
+      "selects": {
+        "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.repaired-1.evidence-bundle.tar.gz",
+        "bundleSha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+      },
+      "state": null
+    },
+    {
+      "case": "ready below, and the root still names an older archive: the account's archive",
+      "conflict": false,
+      "offersItsArchive": true,
+      "ready": true,
+      "result": {
+        "evidenceBundle": {
+          "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+          "bundleSha256": "abababababababababababababababababababababababababababababababab"
+        },
+        "result": {
+          "evidenceBundle": {
+            "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.repaired-1.evidence-bundle.tar.gz",
+            "bundleSha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+          },
+          "evidenceReadiness": {
+            "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.repaired-1.evidence-bundle.tar.gz",
+            "bundleSha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+            "checkedAt": 1797000000.0,
+            "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run",
+            "runId": "20260707T000000000-exp-demo-run",
+            "schema": 1,
+            "state": "ready"
+          },
+          "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run"
+        },
+        "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run"
+      },
+      "selects": {
+        "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.repaired-1.evidence-bundle.tar.gz",
+        "bundleSha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+      },
+      "state": "ready"
+    },
+    {
+      "case": "ready, and the only reference is to another archive: the account's archive",
+      "conflict": false,
+      "offersItsArchive": true,
+      "ready": true,
+      "result": {
+        "evidenceReadiness": {
+          "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.repaired-1.evidence-bundle.tar.gz",
+          "bundleSha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+          "checkedAt": 1797000000.0,
+          "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run",
+          "runId": "20260707T000000000-exp-demo-run",
+          "schema": 1,
+          "state": "ready"
+        },
+        "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run",
+        "runResult": {
+          "evidenceBundle": {
+            "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+            "bundleSha256": "abababababababababababababababababababababababababababababababab"
+          },
+          "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run"
+        }
+      },
+      "selects": {
+        "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.repaired-1.evidence-bundle.tar.gz",
+        "bundleSha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+      },
+      "state": "ready"
+    },
+    {
+      "case": "ready beside a reference to another archive: the account's archive",
+      "conflict": false,
+      "offersItsArchive": true,
+      "ready": true,
+      "result": {
+        "evidenceBundle": {
+          "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+          "bundleSha256": "abababababababababababababababababababababababababababababababab"
+        },
+        "evidenceReadiness": {
+          "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.repaired-1.evidence-bundle.tar.gz",
+          "bundleSha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+          "checkedAt": 1797000000.0,
+          "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run",
+          "runId": "20260707T000000000-exp-demo-run",
+          "schema": 1,
+          "state": "ready"
+        },
+        "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run"
+      },
+      "selects": {
+        "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.repaired-1.evidence-bundle.tar.gz",
+        "bundleSha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+      },
+      "state": "ready"
     }
   ]
 }

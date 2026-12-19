@@ -1893,29 +1893,43 @@ public final class ExperimentPanel {
             let remoteClient = try remoteJobs.clientForJob(jobID, connected: remoteClient)
             let workspaceRoot = try remoteJobs.origin(for: jobID).workspaceRoot
             let job = try await remoteClient.job(jobID)
-            // The record says the run's evidence is not ready: nothing is
-            // imported, and the researcher is told why and what repairs it.
-            if let readiness = EvidenceReadiness.of(jobResult: job.result), !readiness.isReady {
+            // The archive the record offers, its path and its digest read
+            // together (`EvidenceReadiness.offer`). The download is
+            // cross-checked against that digest when the record carries one.
+            let bundlePath: String
+            let expectedSHA: String?
+            switch EvidenceReadiness.offer(jobResult: job.result) {
+            case .archive(let path, let digest):
+                (bundlePath, expectedSHA) = (path, digest)
+            case .notReady(let readiness):
+                // The record says the run's evidence is not ready: nothing
+                // is imported, and the researcher is told why and what
+                // repairs it.
                 let notReady = readiness.notReadySentence(run: "job \(jobID)")
                     + " Nothing was imported."
                 remoteJobs.remoteStatus = notReady
                 note(notReady, severity: .warning)
                 return
-            }
-            guard let result = job.result,
-                let bundlePath = Self.findString(
-                    in: .object(result), keyPath: ["runResult", "evidenceBundle", "bundlePath"])
-                    ?? Self.findString(in: .object(result), keyPath: ["evidenceBundle", "bundlePath"])
-            else {
+            case .conflict(let path, let digests):
+                // One path under two digests: importing under either would
+                // be a guess.
+                let directory = job.result.flatMap { result in
+                    Self.findString(in: .object(result), keyPath: ["runDirectory"])
+                        ?? Self.findString(in: .object(result), keyPath: ["runResult", "runDirectory"])
+                        ?? Self.findString(in: .object(result), keyPath: ["result", "runDirectory"])
+                }
+                let conflict = EvidenceReadiness.conflictSentence(
+                    run: "job \(jobID)", bundlePath: path, digests: digests,
+                    runDirectory: directory) + " Nothing was imported."
+                remoteJobs.remoteStatus = conflict
+                note(conflict, severity: .warning)
+                return
+            case .nothing:
                 let pendingMessage = "job \(jobID) has no evidence bundle yet"
                 remoteJobs.remoteStatus = pendingMessage
                 note(pendingMessage, severity: .info)
                 return
             }
-            // Cross-check the download against the server-stamped bundle hash when present.
-            let expectedSHA = Self.findString(
-                in: .object(result), keyPath: ["runResult", "evidenceBundle", "bundleSha256"])
-                ?? Self.findString(in: .object(result), keyPath: ["evidenceBundle", "bundleSha256"])
             remoteJobs.remoteStatus = "downloading evidence..."
             let downloads = workspaceRoot.appending(components: ".steerlab", "downloads", UUID().uuidString)
             let localBundle = try await remoteClient.downloadArtifact(path: bundlePath, to: downloads)
