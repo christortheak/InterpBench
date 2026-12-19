@@ -500,8 +500,8 @@ def package_evidence_on_demand(run_directory: str, records, *,
         # After the records were read: a path of the caller's own is not
         # a way to have an unconfirmed run packaged without the word.
         return {**evidence_publication.publish_at(
-            run_directory, output_path, listed_under=listed_under),
-            "reused": False}, False
+            run_directory, output_path, listed_under=listed_under,
+            must_hold=must_hold), "reused": False}, False
     try:
         evidence, reused = evidence_publication.publish(
             real, must_hold=must_hold, must_be_complete=bool(naming))
@@ -3527,13 +3527,19 @@ class JobManager:
         record is gone, or a judge was refused or withdrawn. A judge
         submitted for such a fan-out would run under a run that is marked
         failed in the same pass, and is not looked at again."""
+        withdrawn = None
         for slot in self._judge_slots(parent):
             state, model = self._judge_slot_state(slot), slot.get("model")
             if state == "refused":
                 return ("the scheduler refused the judge worker for model "
                         f"'{model}'")
-            if state == "withdrawn":
-                return f"the judge worker for model '{model}' was not submitted"
+            if state == "withdrawn" and withdrawn is None:
+                # Said last: the judge that ended the fan-out is the
+                # reason, where there is one, and a judge withdrawn for it
+                # carries that reason.
+                withdrawn = str(slot.get("withdrawnBecause") or (
+                    f"the judge worker for model '{model}' was not "
+                    "submitted"))
             if state != "recorded":
                 continue
             record = self.get(str(slot.get("jobId")))
@@ -3543,7 +3549,7 @@ class JobManager:
             if self._shard_effective(record)[0] in ("failed", "cancelled"):
                 return (f"judge worker {record.id} for model '{model}' "
                         "ended without success")
-        return None
+        return withdrawn
 
     def _judge_slots(self, parent: "Job") -> list[dict]:
         fanout = (parent.requested_resources or {}).get("judgeFanout")
@@ -3738,7 +3744,7 @@ class JobManager:
             fanout = (parent.requested_resources or {}).get("judgeFanout") or {}
             stored = self.get(str(slot.get("jobId")))
             if stored is not None:
-                self._judge_slot_set(parent, key, recorded=True)
+                self._judge_slot_set(parent, key, recorded=True, held=None)
                 parent.log(f"judge worker {stored.id} for model '{model}' "
                            f"({self._scheduler_job_words(stored)}) was "
                            "submitted before the controller stopped; it is "
@@ -3755,7 +3761,7 @@ class JobManager:
                 if where == "found":
                     worker = self._record_judge_worker(
                         parent, fanout, slot, str(value), adopted=True)
-                    self._judge_slot_set(parent, key, recorded=True)
+                    self._judge_slot_set(parent, key, recorded=True, held=None)
                     parent.log(f"judge worker {worker.id} for model "
                                f"'{model}' found already submitted, by its "
                                f"submission name, as Slurm job {value}; "
@@ -3817,11 +3823,16 @@ class JobManager:
         change, 2026-12-18: its first failure of another kind refused
         it)."""
         held = slot.get("held") if isinstance(slot.get("held"), dict) else {}
-        same = held.get("kind") == kind
+        kinds = held.get("kinds") if isinstance(held.get("kinds"), dict) else {}
+        mine = kinds.get(kind) if isinstance(kinds.get(kind), dict) else {}
         now = time.time()
-        return {"kind": kind,
-                "since": (held.get("since") if same else None) or now,
-                "attempts": (int(held.get("attempts") or 0) if same else 0) + 1,
+        mine = {"since": mine.get("since") or now,
+                "attempts": int(mine.get("attempts") or 0) + 1}
+        # ``kinds`` keeps each kind's first time and count while the judge
+        # waits, whatever else is said in between (a reading of this
+        # change, 2026-12-19: a change of kind started the day again, so a
+        # refusal that never cleared was never a day old).
+        return {"kind": kind, **mine, "kinds": {**kinds, kind: mine},
                 "lastAttemptAt": now,
                 "notBefore": now + self.JUDGE_HOLD_SECONDS,
                 "lastRefusal": message[:300]}
@@ -3829,9 +3840,11 @@ class JobManager:
     def _judge_held_for(self, slot: dict, kind: str) -> float:
         """Seconds this slot has been held for ``kind``; 0 when it is not."""
         held = slot.get("held") if isinstance(slot.get("held"), dict) else {}
-        if held.get("kind") != kind or not held.get("since"):
+        kinds = held.get("kinds") if isinstance(held.get("kinds"), dict) else {}
+        mine = kinds.get(kind) if isinstance(kinds.get(kind), dict) else {}
+        if not mine.get("since"):
             return 0.0
-        return time.time() - float(held["since"])
+        return time.time() - float(mine["since"])
 
     def _hand_over_judge_worker(self, parent: "Job", fanout: dict,
                                 slot: dict) -> bool:
@@ -8348,14 +8361,24 @@ class JobManager:
             job.status = data.get("status", job.status)
             job.executor = data.get("executor", job.executor)
             job.executor_job_id = data.get("executorJobID", job.executor_job_id)
+            from ..experiment import evidence_readiness
             decided = job.result
-            job.result = data.get("result", job.result)
+            written = data.get("result", job.result)
+            if written is not None and not isinstance(written, dict):
+                # Not an object: no result. A string here used to raise
+                # out of the pass that polls the scheduler.
+                written = None
+            if written is None and evidence_readiness.of(decided) is not None:
+                # A file with no result says nothing about the run's
+                # evidence: what the controller decided stays, with the
+                # result it is in.
+                written = decided
+            job.result = written
             if job.result is not decided:
                 # What the controller decided about the run's evidence is
                 # not in the file the job wrote (a third review of this
                 # change, 2026-12-18: a fold put back an archive that was
                 # superseded, or withheld, and dropped the readiness).
-                from ..experiment import evidence_readiness
                 evidence_readiness.carry_through_fold(decided, job.result)
             # The scheduler's word for how a run ended belongs to the state
             # it was recorded with. A record that folds in a DIFFERENT status

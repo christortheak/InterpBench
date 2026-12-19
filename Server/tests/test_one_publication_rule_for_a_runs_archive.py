@@ -909,21 +909,24 @@ def test_a_named_output_is_refused_under_every_directory_the_listings_read(
     _pairs_hold(made)
 
 
-def test_a_named_output_under_another_name_is_made_and_is_nobodys_evidence(
+def test_a_named_output_outside_the_runs_directory_is_made_and_is_nobodys_evidence(
         tmp_path, monkeypatch):
     jobs, root, merged, whole, stale, corrected = offered._corrected(
         tmp_path, monkeypatch)
     run = os.path.basename(merged)
     client = _client(monkeypatch, root, jobs)
     before = _everything_offered(jobs, root)
+    listed = sorted(one["id"] for one in client.get("/api/runs").json()["runs"])
+    target = str(tmp_path / "copies" / "a-copy.evidence-bundle.tar.gz")
     answer = client.post("/api/bundles/evidence", json={
-        "runDirectory": run, "outputPath": "copies/a-copy.tar.gz"})
+        "runDirectory": run, "outputPath": target})
     assert answer.status_code == 200, answer.json()
-    assert os.path.isfile(os.path.join(os.path.dirname(merged), "copies",
-                                       "a-copy.tar.gz"))
+    assert answer.json()["bundlePath"] == target and os.path.isfile(target)
     assert _everything_offered(jobs, root) == before
     assert _listed(client, run)["evidenceBundle"] == os.path.basename(
         corrected["bundlePath"])
+    assert sorted(one["id"] for one in
+                  client.get("/api/runs").json()["runs"]) == listed
 
 
 def test_a_named_output_is_no_way_round_a_run_that_is_unconfirmed(
@@ -1077,6 +1080,37 @@ def test_a_run_reached_through_a_link_takes_no_named_output_by_its_real_path(
     assert not os.path.lexists(target)
 
 
+def test_a_link_into_the_runs_directory_is_no_way_to_put_a_named_output_there(
+        tmp_path, monkeypatch):
+    """A path outside the runs directory whose folder is a link to a folder
+    inside it lands inside it. The refusal walked the path as it was
+    written, found no ancestor that was the runs directory, and wrote the
+    file where housekeeping offers it (found on reading the fixes above)."""
+    from steerlab_server.experiment import evidence_publication
+    jobs, root, merged, whole, stale, corrected = offered._corrected(
+        tmp_path, monkeypatch)
+    runs, run = os.path.dirname(merged), os.path.basename(merged)
+    copies = os.path.join(runs, "copies")
+    os.mkdir(copies)
+    outside = tmp_path / "somewhere-else"
+    outside.mkdir()
+    os.symlink(copies, str(outside / "a-link"))
+    before = _everything_offered(jobs, root)
+    for through in ("a-link", os.path.join("a-link", "deeper")):
+        target = str(outside / through / f"{run}.evidence-bundle.tar.gz")
+        with pytest.raises(bundles.BundleError, match="where the listings look"):
+            evidence_publication.publish_at(merged, target, listed_under=[runs])
+    assert os.listdir(copies) == []
+    assert _everything_offered(jobs, root) == before
+    # A link to the run itself, under any name: the file would be in the run.
+    os.symlink(merged, str(outside / "the-run"))
+    with pytest.raises(bundles.BundleError, match="inside the run"):
+        evidence_publication.publish_at(
+            merged, str(outside / "the-run" / "sub" / "a-copy.tar.gz"),
+            listed_under=[runs])
+    assert not os.path.lexists(os.path.join(merged, "sub"))
+
+
 def test_a_named_output_is_never_put_inside_the_run_it_is_of(tmp_path, monkeypatch):
     """Whatever its ending: a file added to the run changes the run. The
     run's verified archive would no longer hold it, and the next request
@@ -1094,3 +1128,148 @@ def test_a_named_output_is_never_put_inside_the_run_it_is_of(tmp_path, monkeypat
     again = client.post("/api/bundles/evidence", json={"runDirectory": run})
     assert again.status_code == 200 and again.json()["reused"] is True
     assert again.json()["bundlePath"] == corrected["bundlePath"]
+
+
+# --- what a reading of those last fixes found (2026-12-19) ------------------------------
+
+def test_nothing_a_caller_names_is_put_under_the_runs_directory(tmp_path, monkeypatch):
+    """Everything under the runs directory is read as a run or as evidence.
+    A named output in another run's folder changed that run (its next check
+    published an archive holding the stray copy); one in a new folder made
+    a folder the listing shows as a run, with the packager's scratch in it
+    for good if the write was cut short."""
+    from steerlab_server.experiment import evidence_publication
+    jobs, root, merged, whole, stale, corrected = offered._corrected(
+        tmp_path, monkeypatch)
+    runs, run = os.path.dirname(merged), os.path.basename(merged)
+    other = os.path.join(runs, "another-run")
+    os.mkdir(other)
+    client = _client(monkeypatch, root, jobs)
+    listed = sorted(one["id"] for one in client.get("/api/runs").json()["runs"])
+    for where in ("another-run/a-copy.tar.gz", "copies/a-copy.tar.gz",
+                  "a-copy.tar.gz"):
+        answer = client.post("/api/bundles/evidence", json={
+            "runDirectory": run, "outputPath": where})
+        assert answer.status_code == 400, (where, answer.json())
+        assert "runs directory" in answer.json()["detail"]
+        with pytest.raises(bundles.BundleError):
+            evidence_publication.publish_at(
+                merged, os.path.join(runs, where), listed_under=[runs])
+    assert os.listdir(other) == [] and not os.path.lexists(
+        os.path.join(runs, "copies"))
+    assert sorted(one["id"] for one in
+                  client.get("/api/runs").json()["runs"]) == listed
+
+
+def test_a_named_output_goes_into_no_directory_the_archive_is_held_to(
+        tmp_path, monkeypatch):
+    """A pipeline's archive holds the pipeline's directory and every run
+    its ledger names, which are beside it, and whatever its record says it
+    must hold. A named output in any of them changes what the archive is
+    of; only the pipeline's own directory was refused."""
+    from steerlab_server.experiment import evidence_publication
+    jobs, parent_id, merged, pipeline, whole, made = _a_continuation_has_ended(
+        tmp_path, monkeypatch, later_stage="whole")
+    jobs._reconcile_shard_parents()
+    assert jobs.get(parent_id).result["evidenceReadiness"]["state"] == "ready"
+    [later] = [os.path.join(os.path.dirname(merged), name)
+               for name in os.listdir(os.path.dirname(merged))
+               if name.endswith("-analyze")]
+    held = {one: _tree(one) for one in (pipeline, merged, later)}
+    # No listing is named here: it is the archive's own directories that refuse.
+    for inside in (later, merged, os.path.join(later, "tables")):
+        with pytest.raises(bundles.BundleError, match="inside"):
+            evidence_publication.publish_at(
+                pipeline, os.path.join(inside, "a-copy.tar.gz"))
+    apart = tmp_path / "held-as-well"
+    apart.mkdir()
+    with pytest.raises(bundles.BundleError, match="inside"):
+        evidence_publication.publish_at(
+            pipeline, str(apart / "a-copy.tar.gz"), must_hold=[str(apart)])
+    assert {one: _tree(one) for one in held} == held and os.listdir(apart) == []
+    again, reused = evidence_publication.publish(
+        pipeline, must_hold=[merged], must_be_complete=True)
+    assert reused and again["bundlePath"] == made["bundlePath"]
+
+
+def test_a_run_linked_into_the_runs_directory_takes_no_named_output_where_it_really_is(
+        tmp_path, monkeypatch):
+    """``runs/big-run`` is a link to a folder elsewhere, and is listed as a
+    run. A named output put in that folder by its real path would be given
+    as that run's evidence."""
+    from steerlab_server.experiment import evidence_publication
+    root, shards, merged, whole = repaired._merged_study(tmp_path, monkeypatch)
+    runs = os.path.dirname(merged)
+    elsewhere = tmp_path / "scratch" / "big-run"
+    elsewhere.mkdir(parents=True)
+    os.symlink(str(elsewhere), os.path.join(runs, "big-run"))
+    name = os.path.basename(merged) + SUFFIX
+    for target in (str(elsewhere / name), str(elsewhere / "deep" / name)):
+        with pytest.raises(bundles.BundleError):
+            evidence_publication.publish_at(merged, target, listed_under=[runs])
+    assert os.listdir(elsewhere) == []
+
+
+def test_the_receipt_names_the_path_that_was_written(tmp_path, monkeypatch):
+    """``link/..`` is read by the filesystem as the folder above what the
+    link points at, and by the packager as the folder the link is in. The
+    file is written at the second; the receipt named the path as given,
+    which the filesystem takes to the first."""
+    from steerlab_server.experiment import evidence_publication
+    root, shards, merged, whole = repaired._merged_study(tmp_path, monkeypatch)
+    runs = os.path.dirname(merged)
+    os.mkdir(os.path.join(runs, "copies"))
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    os.symlink(os.path.join(runs, "copies"), str(outside / "link"))
+    there = sorted(os.listdir(runs))
+    given = os.path.join(str(outside), "link", "..", "mine.evidence-bundle.tar.gz")
+    made = evidence_publication.publish_at(merged, given, listed_under=[runs])
+    assert made["bundlePath"] == str(outside / "mine.evidence-bundle.tar.gz")
+    _pairs_hold(made)
+    assert sorted(os.listdir(runs)) == there
+
+
+def test_the_runs_directory_is_the_same_one_however_the_setting_spells_it(
+        tmp_path, monkeypatch):
+    """The setting can hold a variable or ``~``; the listings read the
+    directory it comes to. And a runs directory that is not there yet has
+    only its spelling, which is compared without regard to case."""
+    from steerlab_server.experiment import evidence_publication
+    root, shards, merged, whole = repaired._merged_study(tmp_path, monkeypatch)
+    listed = tmp_path / "also-listed"
+    listed.mkdir()
+    monkeypatch.setenv("SL_TEST_PARENT_OF_THE_LISTED", str(tmp_path))
+    spelled = os.path.join("$SL_TEST_PARENT_OF_THE_LISTED", "also-listed")
+    with pytest.raises(bundles.BundleError):
+        evidence_publication.publish_at(
+            merged, str(listed / "a-copy.evidence-bundle.tar.gz"),
+            listed_under=[spelled])
+    to_come = str(tmp_path / "not-there-yet")
+    with pytest.raises(bundles.BundleError):
+        evidence_publication.publish_at(
+            merged, str(tmp_path / "NOT-THERE-YET" / "a.evidence-bundle.tar.gz"),
+            listed_under=[to_come])
+    assert os.listdir(listed) == [] and not os.path.lexists(to_come)
+
+
+def test_a_run_outside_the_runs_directory_does_not_make_its_folder_one(
+        tmp_path, monkeypatch):
+    """Where the caller names the directories the listings read, the folder
+    a run happens to be in is not one of them: a run kept in a home folder
+    used to refuse every evidence-named output anywhere under that folder."""
+    from steerlab_server.experiment import evidence_publication
+    root, shards, merged, whole = repaired._merged_study(tmp_path, monkeypatch)
+    home = tmp_path / "home"
+    home.mkdir()
+    mine = str(home / "my-run")
+    os.rename(merged, mine)
+    target = str(home / "Desktop" / "a-copy.evidence-bundle.tar.gz")
+    made = evidence_publication.publish_at(
+        mine, target, listed_under=[os.path.dirname(merged)])
+    assert made["bundlePath"] == target
+    _pairs_hold(made)
+    # Beside the run and named as its evidence, with no listing named: refused.
+    with pytest.raises(bundles.BundleError, match="where the listings look"):
+        evidence_publication.publish_at(
+            mine, str(home / ("my-run" + SUFFIX)))

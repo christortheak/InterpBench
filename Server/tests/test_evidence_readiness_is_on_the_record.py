@@ -694,20 +694,101 @@ def test_what_was_said_of_one_archive_is_not_said_of_another():
     assert moved["bundlePath"] == other["bundlePath"]
 
 
-def test_a_fold_never_lists_the_archive_it_names_as_superseded():
-    """The file names the decision's own path with another digest (an
-    archive written over in place, which the packager no longer does).
-    The record names it, and does not also list that path as superseded."""
+@pytest.mark.parametrize("on_disk", ["what the file names", "what the decision names"])
+def test_a_fold_of_one_path_under_two_digests_goes_by_the_bytes_that_are_there(
+        tmp_path, on_disk):
+    """The job's file and the decision name the same path with different
+    digests (an archive written over in place, as release 0.9.26 did on
+    demand). Whichever names the bytes that are there is the newer word:
+    the file's reference stands only when it does, and is then not also
+    listed as superseded."""
+    import hashlib
     from steerlab_server.experiment import evidence_readiness
-    path = "/runs/r/r.repaired-1.evidence-bundle.tar.gz"
-    older = {"bundlePath": "/runs/r/r.evidence-bundle.tar.gz", "bundleSha256": "a" * 64}
-    before = {"runDirectory": "/runs/r",
+    path = str(tmp_path / "r.repaired-1.evidence-bundle.tar.gz")
+    with open(path, "wb") as handle:
+        handle.write(b"the bytes that are there")
+    there = hashlib.sha256(b"the bytes that are there").hexdigest()
+    gone = "b" * 64
+    files, decisions = ((there, gone) if on_disk == "what the file names"
+                        else (gone, there))
+    older = {"bundlePath": str(tmp_path / "r.evidence-bundle.tar.gz"),
+             "bundleSha256": "a" * 64}
+    before = {"runDirectory": str(tmp_path),
               "supersededEvidenceBundles": [dict(older)]}
-    evidence_readiness.set_ready(before, "/runs/r", {
-        "bundlePath": path, "bundleSha256": "b" * 64})
-    after = {"runDirectory": "/runs/r",
-             "evidenceBundle": {"bundlePath": path, "bundleSha256": "c" * 64}}
+    decided = evidence_readiness.set_ready(before, str(tmp_path), {
+        "bundlePath": path, "bundleSha256": decisions})
+    after = {"runDirectory": str(tmp_path),
+             "evidenceBundle": {"bundlePath": path, "bundleSha256": files}}
     evidence_readiness.carry_through_fold(before, after)
-    assert after["evidenceBundle"]["bundleSha256"] == "c" * 64
-    assert "evidenceReadiness" not in after
     assert after["supersededEvidenceBundles"] == [older]
+    if on_disk == "what the file names":
+        assert after["evidenceBundle"]["bundleSha256"] == there
+        assert "evidenceReadiness" not in after
+    else:
+        assert after["evidenceBundle"]["bundleSha256"] == there
+        assert after["evidenceReadiness"] == decided
+
+
+def test_an_archive_written_over_in_place_keeps_its_decision_through_a_restart(
+        tmp_path, monkeypatch):
+    """Through the real fold. The job's file names the archive with the
+    digest it had; an earlier release then wrote the run's archive over
+    that name. The check names the path with the digest on disk, ready. A
+    new controller folds the unchanged file, and used to put the old
+    digest back with no readiness, at every restart."""
+    root, records, _path, job_id, merged, first = _a_job_with_a_record_file(
+        tmp_path, monkeypatch)
+    bundles.package_evidence(merged, output_path=first["bundlePath"])
+    on_disk = bundles.sha256_file(first["bundlePath"])
+    assert on_disk != first["bundleSha256"]
+    jobs = _controller(tmp_path)
+    jobs.store.request_evidence_check(merged)
+    jobs._reconcile_shard_parents()
+    decided = jobs.get(job_id).result
+    assert decided["evidenceReadiness"]["state"] == "ready"
+    assert decided["evidenceBundle"]["bundleSha256"] == on_disk
+
+    jobs = _controller(tmp_path)
+    assert jobs.reconcile(records) == 1
+    after = jobs.get(job_id).result
+    assert after["evidenceBundle"] == decided["evidenceBundle"]
+    assert after["evidenceReadiness"] == decided["evidenceReadiness"]
+
+
+@pytest.mark.parametrize("written", [None, [], "text", 7])
+def test_a_record_file_with_no_result_takes_no_decision_away(
+        tmp_path, monkeypatch, written):
+    """The file's ``result`` is null, or not an object at all. The fold
+    used to replace the record's result with it, decision and all, and a
+    string raised out of the pass that polls the scheduler."""
+    root, records, path, job_id, merged, first = _a_job_with_a_record_file(
+        tmp_path, monkeypatch)
+    jobs = _controller(tmp_path)
+    with monkeypatch.context() as patched:
+        patched.setattr(bundles, "package_evidence", _no_room)
+        jobs.store.request_evidence_check(merged)
+        jobs._reconcile_shard_parents()
+    before = jobs.get(job_id).result
+    assert before["evidenceReadiness"]["state"] == "retrying"
+    with open(path, encoding="utf-8") as handle:
+        on_file = json.load(handle)
+    on_file["result"] = written
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(on_file, handle)
+    jobs.reconcile(records)
+    after = jobs.get(job_id).result
+    assert after["evidenceReadiness"] == before["evidenceReadiness"]
+    assert "evidenceBundle" not in after and _offered(jobs, root) == []
+
+
+def test_a_decision_one_level_down_is_carried_to_a_file_that_is_flat():
+    from steerlab_server.experiment import evidence_readiness
+    named = {"bundlePath": "/runs/r/r.evidence-bundle.tar.gz", "bundleSha256": "a" * 64}
+    inner = {"runDirectory": "/runs/r", "evidenceBundle": dict(named)}
+    said = evidence_readiness.set_not_ready(
+        inner, "incomplete", "/runs/r", reason="the ledger is cut short",
+        reasons=["the ledger is cut short"], affected_files=["pipeline.json"],
+        repair={"action": "inspectFiles", "message": "put it back"})
+    after = {"runDirectory": "/runs/r", "evidenceBundle": dict(named)}
+    evidence_readiness.carry_through_fold({"runResult": inner}, after)
+    assert after["evidenceReadiness"] == said and "evidenceBundle" not in after

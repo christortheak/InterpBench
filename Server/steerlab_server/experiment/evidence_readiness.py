@@ -24,6 +24,7 @@ the engine writes it only through the functions here.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import time
 
@@ -187,6 +188,18 @@ def _same_archive(one, other) -> bool:
     return not all(digests) or digests[0] == digests[1]
 
 
+def _is_on_disk(reference) -> bool:
+    """Whether the bytes at a reference's path have the digest it names."""
+    try:
+        digest = hashlib.sha256()
+        with open(str(reference["bundlePath"]), "rb") as handle:
+            for chunk in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(chunk)
+    except (OSError, KeyError, TypeError):
+        return False
+    return digest.hexdigest() == reference.get("bundleSha256")
+
+
 def carry_through_fold(before, after) -> None:
     """A record's result (``before``) is being replaced by the one its own
     job wrote to its record file (``after``, changed in place). What the
@@ -204,12 +217,22 @@ def carry_through_fold(before, after) -> None:
     One case is the job's to say: its file names an archive the decision
     never saw (the job ran on and packaged itself again). That reference
     stands, nothing has examined it, and what the record named or
-    withheld before is listed as superseded, so no listing offers it."""
+    withheld before is listed as superseded, so no listing offers it.
+    A path the decision knows under another digest is such news only when
+    the bytes there have the digest the file names: an archive written
+    over in place after the job ended (release 0.9.26 did so on demand) is
+    named by the file with the digest it used to have, and that is the
+    older word, at every restart.
+
+    A decision one level down goes to the result itself where the file's
+    result has no such level."""
     was, now = _positions(before), _positions(after)
     for position, earlier in was.items():
         said = earlier.get(KEY)
-        place = now.get(position)
-        if not isinstance(said, dict) or place is None:
+        place = now.get(position, now.get(""))
+        if not isinstance(said, dict) or place is None or (
+                place is not now.get(position) and isinstance(
+                    (was.get("") or {}).get(KEY), dict)):
             continue
         directories = (earlier.get("runDirectory"), place.get("runDirectory"))
         if all(isinstance(one, str) and one for one in directories) and (
@@ -220,8 +243,14 @@ def carry_through_fold(before, after) -> None:
         incoming = next((one.get(REFERENCE) for one in now.values()
                          if isinstance(one.get(REFERENCE), dict)
                          and one[REFERENCE].get("bundlePath")), None)
-        if incoming is not None and not any(
-                _same_archive(incoming, one) for one in seen):
+        known = any(_same_archive(incoming, one) for one in seen)
+        if incoming is not None and not known and any(
+                isinstance(one, dict) and one.get("bundlePath")
+                and os.path.realpath(str(one["bundlePath"])) == os.path.realpath(
+                    str(incoming["bundlePath"])) for one in seen):
+            # The same path, under another digest than the decision's.
+            known = not _is_on_disk(incoming)
+        if incoming is not None and not known:
             # The archive the file names is the record's: it is not also
             # listed as superseded, whatever was at that path before.
             aside = [one for one in (earlier.get(SUPERSEDED) or [])
