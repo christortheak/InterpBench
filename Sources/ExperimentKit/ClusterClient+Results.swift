@@ -43,6 +43,13 @@ public struct RemoteStampedRunRecord: Codable, Sendable, Identifiable, Equatable
     /// archive (`catalog.list_runs`); nil from an engine that does not say,
     /// and for a run with no archive.
     public var evidenceBundle: String?
+    /// Why the run has no evidence archive to offer, when its record says
+    /// its evidence is not ready (`EvidenceReadiness`); nil from an engine
+    /// that does not say, and for a run that was never examined.
+    public var evidenceReadiness: EvidenceReadiness?
+    /// The archives the server keeps apart for this run and does not offer
+    /// as its evidence: left out of `files`, named here.
+    public var withheldFiles: [String]?
 
     public init(
         id: String, path: String, task: String? = nil,
@@ -52,12 +59,15 @@ public struct RemoteStampedRunRecord: Codable, Sendable, Identifiable, Equatable
         runType: String? = nil, createdAt: String? = nil,
         modelID: String? = nil, revision: String? = nil,
         experiment: String? = nil, substrate: String? = nil,
-        appVersion: String? = nil, evidenceBundle: String? = nil
+        appVersion: String? = nil, evidenceBundle: String? = nil,
+        evidenceReadiness: EvidenceReadiness? = nil, withheldFiles: [String]? = nil
     ) {
         self.id = id
         self.path = path
         self.task = task
         self.evidenceBundle = evidenceBundle
+        self.evidenceReadiness = evidenceReadiness
+        self.withheldFiles = withheldFiles
         self.hasReport = hasReport
         self.hasGenerations = hasGenerations
         self.hasCosineMatrix = hasCosineMatrix

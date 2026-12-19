@@ -282,6 +282,12 @@ public final class EvidenceAutoImportService {
             return nil
         }
         guard let result = job.result else { return nil }
+        // A record that says its evidence is not ready offers nothing,
+        // whatever else it carries: an archive it still names is not one
+        // the engine verified against the run (`EvidenceReadiness`).
+        if let readiness = EvidenceReadiness.of(jobResult: result), !readiness.isReady {
+            return nil
+        }
         let value = JSONValue.object(result)
         guard
             let bundlePath = string(in: value, at: ["runResult", "evidenceBundle", "bundlePath"])
@@ -382,12 +388,20 @@ public final class EvidenceAutoImportService {
         }.compactMap(\.runId))
     }
 
+    /// `withheld` is the server's list of archives it keeps and does not
+    /// offer (those of a run whose evidence is not ready,
+    /// `EvidenceReadiness`). The engine's `bundles` already leaves them
+    /// out; an archive named in both is not a candidate.
     public func pendingCandidates(
-        fromHousekeepingBundles bundles: [HousekeepingEvidenceBundle], origin: EvidenceImportOrigin
+        fromHousekeepingBundles bundles: [HousekeepingEvidenceBundle],
+        withheld: [HousekeepingEvidenceBundle] = [], origin: EvidenceImportOrigin
     ) -> [EvidenceCandidate] {
-        Self.candidates(fromHousekeepingBundles: bundles)
+        let apart = Set(withheld.compactMap(\.path))
+        return Self.candidates(fromHousekeepingBundles: bundles)
+            .filter { !apart.contains($0.bundlePath) }
             .filter { !isImported(candidate: $0, origin: origin) }
     }
+
 
     public func failure(for candidate: EvidenceCandidate, origin: EvidenceImportOrigin) -> FailureRecord? {
         failures[EvidenceImportKey(candidate: candidate, origin: origin)]
