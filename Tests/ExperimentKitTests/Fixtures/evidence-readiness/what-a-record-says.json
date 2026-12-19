@@ -1,0 +1,222 @@
+{
+  "about": "What a job record's evidenceReadiness says, and whether a reader may offer the archive the record names. Read by the engine's tests and by the app's (EvidenceReadinessTests).",
+  "cases": [
+    {
+      "case": "a record nothing has examined reads as it always did",
+      "offersItsArchive": true,
+      "ready": null,
+      "result": {
+        "runResult": {
+          "evidenceBundle": {
+            "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+            "bundleSha256": "abababababababababababababababababababababababababababababababab"
+          },
+          "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run"
+        }
+      },
+      "state": null
+    },
+    {
+      "case": "ready, beside the archive it speaks for",
+      "offersItsArchive": true,
+      "ready": true,
+      "result": {
+        "evidenceBundle": {
+          "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+          "bundleSha256": "abababababababababababababababababababababababababababababababab"
+        },
+        "evidenceReadiness": {
+          "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+          "bundleSha256": "abababababababababababababababababababababababababababababababab",
+          "checkedAt": 1797000000.0,
+          "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run",
+          "runId": "20260707T000000000-exp-demo-run",
+          "schema": 1,
+          "state": "ready"
+        },
+        "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run"
+      },
+      "state": "ready"
+    },
+    {
+      "case": "retrying: no archive is named, and the old one is kept apart",
+      "offersItsArchive": false,
+      "ready": false,
+      "result": {
+        "evidenceReadiness": {
+          "affectedFiles": [
+            "rep-weights.json"
+          ],
+          "checkedAt": 1797000000.0,
+          "reason": "the corrected archive could not be written: [Errno 28] No space left on device",
+          "reasons": [
+            "the corrected archive could not be written: [Errno 28] No space left on device"
+          ],
+          "repair": {
+            "action": "wait",
+            "command": null,
+            "message": "SteerLab tries again on its own. Nothing needs to be submitted again."
+          },
+          "retry": {
+            "attempts": 1,
+            "automatic": true,
+            "lastAttemptAt": 1797000000.0,
+            "nextAttemptAfter": 1797000060.0
+          },
+          "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run",
+          "runId": "20260707T000000000-exp-demo-run",
+          "schema": 1,
+          "state": "retrying",
+          "withheld": [
+            {
+              "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+              "bundleSha256": "abababababababababababababababababababababababababababababababab",
+              "since": 1797000000.0,
+              "why": "it does not hold the run as repaired"
+            }
+          ]
+        },
+        "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run"
+      },
+      "state": "retrying"
+    },
+    {
+      "case": "incomplete, where a study run keeps its result",
+      "offersItsArchive": false,
+      "ready": false,
+      "result": {
+        "runResult": {
+          "evidenceReadiness": {
+            "affectedFiles": [
+              "rep-weights.json"
+            ],
+            "checkedAt": 1797000000.0,
+            "reason": "the corrected archive could not be written: [Errno 28] No space left on device",
+            "reasons": [
+              "the corrected archive could not be written: [Errno 28] No space left on device"
+            ],
+            "repair": {
+              "action": "packageOnServer",
+              "command": "steerlab-server bundle evidence /remote/runs/20260707T000000000-exp-demo-run",
+              "message": "Put the pipeline's ledger back, then package the run on the server."
+            },
+            "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run",
+            "runId": "20260707T000000000-exp-demo-run",
+            "schema": 1,
+            "state": "incomplete",
+            "withheld": [
+              {
+                "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+                "bundleSha256": "abababababababababababababababababababababababababababababababab",
+                "since": 1797000000.0,
+                "why": "it does not hold the run as repaired"
+              }
+            ]
+          },
+          "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run"
+        }
+      },
+      "state": "incomplete"
+    },
+    {
+      "case": "unconfirmed, where a bundle job keeps its result",
+      "offersItsArchive": false,
+      "ready": false,
+      "result": {
+        "result": {
+          "evidenceReadiness": {
+            "affectedFiles": [
+              "rep-weights.json"
+            ],
+            "checkedAt": 1797000000.0,
+            "reason": "the corrected archive could not be written: [Errno 28] No space left on device",
+            "reasons": [
+              "the corrected archive could not be written: [Errno 28] No space left on device"
+            ],
+            "repair": {
+              "action": "inspectFiles",
+              "command": "steerlab-server bundle evidence /remote/runs/20260707T000000000-exp-demo-run --as-it-stands",
+              "message": "Compare the named files with the retained parts before anything is packaged."
+            },
+            "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run",
+            "runId": "20260707T000000000-exp-demo-run",
+            "schema": 1,
+            "state": "unconfirmed",
+            "withheld": [
+              {
+                "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+                "bundleSha256": "abababababababababababababababababababababababababababababababab",
+                "since": 1797000000.0,
+                "why": "it does not hold the run as repaired"
+              }
+            ]
+          },
+          "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run"
+        }
+      },
+      "state": "unconfirmed"
+    },
+    {
+      "case": "a state this reader does not know is not ready",
+      "offersItsArchive": false,
+      "ready": false,
+      "result": {
+        "evidenceBundle": {
+          "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+          "bundleSha256": "abababababababababababababababababababababababababababababababab"
+        },
+        "evidenceReadiness": {
+          "checkedAt": 1797000000.0,
+          "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run",
+          "runId": "20260707T000000000-exp-demo-run",
+          "schema": 1,
+          "state": "quarantined"
+        },
+        "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run"
+      },
+      "state": "quarantined"
+    },
+    {
+      "case": "not ready, with an archive still named: the archive is not offered",
+      "offersItsArchive": false,
+      "ready": false,
+      "result": {
+        "runResult": {
+          "evidenceBundle": {
+            "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+            "bundleSha256": "abababababababababababababababababababababababababababababababab"
+          },
+          "evidenceReadiness": {
+            "affectedFiles": [
+              "rep-weights.json"
+            ],
+            "checkedAt": 1797000000.0,
+            "reason": "the corrected archive could not be written: [Errno 28] No space left on device",
+            "reasons": [
+              "the corrected archive could not be written: [Errno 28] No space left on device"
+            ],
+            "repair": {
+              "action": "wait",
+              "command": null,
+              "message": "SteerLab tries again on its own. Nothing needs to be submitted again."
+            },
+            "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run",
+            "runId": "20260707T000000000-exp-demo-run",
+            "schema": 1,
+            "state": "incomplete",
+            "withheld": [
+              {
+                "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+                "bundleSha256": "abababababababababababababababababababababababababababababababab",
+                "since": 1797000000.0,
+                "why": "it does not hold the run as repaired"
+              }
+            ]
+          },
+          "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run"
+        }
+      },
+      "state": "incomplete"
+    }
+  ]
+}
