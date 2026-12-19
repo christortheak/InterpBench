@@ -729,11 +729,20 @@ extension ModelVariantArtifact {
     /// is not checked here; a legacy agent with no declared effort is not
     /// judged anew. Server twin: `agent_identity.variant_effort_violations`.
     public func effortViolations(capabilities: ModelCapabilities? = nil) -> [String] {
-        guard let declared = reasoningEffort.flatMap(ReasoningEffort.init(rawValue:)),
-            declared.isOn
+        guard let declared = reasoningEffort.flatMap(ReasoningEffort.init(rawValue:))
         else { return [] }
         let record = PromptRendering.capabilities(for: baseModelID, explicit: capabilities)
-        guard record.hasThinkingSwitch else {
+        guard declared.isOn else {
+            // A DECLARED off on a template that cannot render off (it takes
+            // a level and has no switch) is refused like a study's. An agent
+            // in raw completion renders no template, so its off is true.
+            return record.isEffortOnly
+                && promptMode != ExperimentManifest.PromptMode.rawCompletion.rawValue
+                ? [ReasoningEffort.effortOffUnavailableReason(
+                    modelID: baseModelID, capabilities: record)]
+                : []
+        }
+        guard record.hasReasoningMode else {
             return [ReasoningEffort.effortWithoutThinkingModeReason(declared, modelID: baseModelID)]
         }
         guard declared.isLevel else { return [] }
@@ -751,9 +760,11 @@ extension ModelVariantArtifact {
         capabilities: ModelCapabilities, current: ReasoningEffort,
         currentDeclared: Bool = true
     ) -> [ReasoningEffort] {
-        var offered: Set<ReasoningEffort> = [.off]
+        // A template that takes a level and has no switch cannot render off,
+        // so off is not offered for it (an older file's reading still is).
+        var offered: Set<ReasoningEffort> = capabilities.isEffortOnly ? [] : [.off]
         if !currentDeclared { offered.insert(current) }
-        if capabilities.hasThinkingSwitch {
+        if capabilities.hasReasoningMode {
             offered.insert(.on)
             for level in ReasoningEffort.levels {
                 switch capabilities.effortVerdict(level.rawValue) {
@@ -1010,6 +1021,18 @@ extension ModelVariantArtifact {
         promptMode: ExperimentManifest.PromptMode, capabilities: ModelCapabilities? = nil
     ) -> ReasoningEffort {
         let record = PromptRendering.capabilities(for: modelID, explicit: capabilities)
+        if record.isEffortOnly {
+            // A template that takes a level and has no switch. Raw
+            // completion renders no template, so nothing is said there;
+            // under the template, off is rendered at its lowest level and
+            // on at its default.
+            if promptMode == .rawCompletion { return .off }
+            guard effort.isOn else {
+                return record.lowestAcceptedEffort.flatMap(ReasoningEffort.init(rawValue:)) ?? .off
+            }
+            if effort.isLevel, record.effortVerdict(effort.rawValue) == .rejected { return .on }
+            return effort
+        }
         guard record.hasThinkingSwitch, effort.isOn else { return .off }
         if promptMode == .rawCompletion { return .on }
         guard effort.isLevel else { return effort }

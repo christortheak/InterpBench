@@ -44,6 +44,12 @@ public struct ModelCapabilities: Sendable, Equatable {
     /// Probe texts: single ASCII words no template transforms.
     public static let probeUserText = "steerlab-probe-user"
     public static let probeSystemText = "steerlab-probe-system"
+    public static let probeReasoningText = "steerlab-probe-reasoning"
+    public static let probeAnswerText = "steerlab-probe-answer"
+    /// The template variable a chat template reads today's date from when it
+    /// reads one at all, and the value no template writes on its own.
+    public static let clockVariableName = "current_date"
+    public static let clockProbeValue = "steerlab-probe-date"
     public static let thinkOpenToken = "<think>"
     public static let thinkCloseToken = "</think>"
 
@@ -116,6 +122,120 @@ public struct ModelCapabilities: Sendable, Equatable {
         }
     }
 
+    /// How a template separates an assistant turn's reasoning from its answer
+    /// when it writes them as SEPARATE MESSAGES rather than inside `<think>`
+    /// tags (Muse Glimmer 1.5): the three marker tokens, the two message
+    /// headers, and the markers' single-token ids. The Mac only carries this
+    /// (parse, re-emit, display): the decode that reads it is the Python
+    /// engine's `reasoning_channel`, because the Mac has no implementation
+    /// of such a model. Server twin: the record's `reasoningChannel` block.
+    public struct ReasoningChannel: Sendable, Equatable {
+        public var start: String
+        public var message: String
+        public var endOfMessage: String
+        public var reasoningHeader: String
+        public var answerHeader: String
+        public var startTokenID: Int?
+        public var messageTokenID: Int?
+        public var endOfMessageTokenID: Int?
+
+        public init(
+            start: String, message: String, endOfMessage: String,
+            reasoningHeader: String, answerHeader: String, startTokenID: Int? = nil,
+            messageTokenID: Int? = nil, endOfMessageTokenID: Int? = nil
+        ) {
+            self.start = start
+            self.message = message
+            self.endOfMessage = endOfMessage
+            self.reasoningHeader = reasoningHeader
+            self.answerHeader = answerHeader
+            self.startTokenID = startTokenID
+            self.messageTokenID = messageTokenID
+            self.endOfMessageTokenID = endOfMessageTokenID
+        }
+
+        public var jsonObject: [String: Any] {
+            [
+                "start": start,
+                "message": message,
+                "endOfMessage": endOfMessage,
+                "reasoningHeader": reasoningHeader,
+                "answerHeader": answerHeader,
+                "tokenIDs": [
+                    "start": startTokenID ?? NSNull(),
+                    "message": messageTokenID ?? NSNull(),
+                    "endOfMessage": endOfMessageTokenID ?? NSNull(),
+                ] as [String: Any],
+            ]
+        }
+
+        static func parse(_ raw: Any) throws -> ReasoningChannel {
+            guard let object = raw as? [String: Any] else {
+                throw RecordError("detected.reasoningChannel must be an object")
+            }
+            func text(_ key: String) throws -> String {
+                guard let value = object[key] as? String, !value.isEmpty else {
+                    throw RecordError(
+                        "detected.reasoningChannel.\(key) must be a non-empty string")
+                }
+                return value
+            }
+            guard let ids = object["tokenIDs"] as? [String: Any] else {
+                throw RecordError(
+                    "detected.reasoningChannel.tokenIDs must hold an integer or null "
+                        + "for start, message and endOfMessage")
+            }
+            func id(_ key: String) throws -> Int? {
+                guard let value = ids[key], !(value is NSNull) else { return nil }
+                guard let number = value as? NSNumber,
+                    CFGetTypeID(number) != CFBooleanGetTypeID(),
+                    let integer = value as? Int
+                else {
+                    throw RecordError(
+                        "detected.reasoningChannel.tokenIDs must hold an integer or "
+                            + "null for start, message and endOfMessage")
+                }
+                return integer
+            }
+            return ReasoningChannel(
+                start: try text("start"), message: try text("message"),
+                endOfMessage: try text("endOfMessage"),
+                reasoningHeader: try text("reasoningHeader"),
+                answerHeader: try text("answerHeader"), startTokenID: try id("start"),
+                messageTokenID: try id("message"),
+                endOfMessageTokenID: try id("endOfMessage"))
+        }
+    }
+
+    /// The clock a template reads: the variable's name, and whether rendering
+    /// it empty writes no date. Server twin: the record's `clockVariable`.
+    public struct ClockVariable: Sendable, Equatable {
+        public var name: String
+        public var emptyOmits: Bool
+
+        public init(name: String, emptyOmits: Bool) {
+            self.name = name
+            self.emptyOmits = emptyOmits
+        }
+
+        public var jsonObject: [String: Any] {
+            ["name": name, "emptyOmits": emptyOmits]
+        }
+
+        static func parse(_ raw: Any) throws -> ClockVariable {
+            guard let object = raw as? [String: Any],
+                let name = object["name"] as? String, !name.isEmpty,
+                let flag = object["emptyOmits"] as? NSNumber,
+                CFGetTypeID(flag) == CFBooleanGetTypeID()
+            else {
+                throw RecordError(
+                    "detected.clockVariable must be an object with a name and a "
+                        + "boolean emptyOmits")
+            }
+            return ClockVariable(name: name, emptyOmits: flag.boolValue)
+        }
+    }
+
     public struct Architecture: Sendable, Equatable {
         public var layerCount: Int?
         public var hiddenSize: Int?
@@ -139,6 +259,10 @@ public struct ModelCapabilities: Sendable, Equatable {
         public var effortLevels: [String: EffortVerdict]?
         public var thinkTokens: ThinkTokens
         public var architecture: Architecture?
+        /// Optional record keys (2026-12-18): written only when the probe
+        /// found them, so every record without them keeps its bytes and hash.
+        public var reasoningChannel: ReasoningChannel?
+        public var clockVariable: ClockVariable?
 
         public init(
             systemRole: SystemRole, systemRoleDetail: String? = nil,
@@ -146,8 +270,12 @@ public struct ModelCapabilities: Sendable, Equatable {
             thinkOpenInPrompt: Bool? = nil, effortVariableRead: Bool? = nil,
             effortLevels: [String: EffortVerdict]? = nil,
             thinkTokens: ThinkTokens = .init(open: nil, close: nil),
-            architecture: Architecture? = nil
+            architecture: Architecture? = nil,
+            reasoningChannel: ReasoningChannel? = nil,
+            clockVariable: ClockVariable? = nil
         ) {
+            self.reasoningChannel = reasoningChannel
+            self.clockVariable = clockVariable
             self.systemRole = systemRole
             self.systemRoleDetail = systemRoleDetail
             self.foldSeparator = foldSeparator
@@ -172,7 +300,7 @@ public struct ModelCapabilities: Sendable, Equatable {
                     "layerTypes": architecture.layerTypes ?? NSNull(),
                 ] as [String: Any]
             }
-            return [
+            var object: [String: Any] = [
                 "systemRole": systemRole.rawValue,
                 "systemRoleDetail": systemRoleDetail ?? NSNull(),
                 "foldSeparator": foldSeparator ?? NSNull(),
@@ -186,6 +314,11 @@ public struct ModelCapabilities: Sendable, Equatable {
                 ] as [String: Any],
                 "architecture": architectureObject,
             ]
+            // Absent, never null: a null would change the canonical bytes of
+            // every record that has neither.
+            if let reasoningChannel { object["reasoningChannel"] = reasoningChannel.jsonObject }
+            if let clockVariable { object["clockVariable"] = clockVariable.jsonObject }
+            return object
         }
 
         public static func parse(_ object: [String: Any]) throws -> Detected {
@@ -236,7 +369,9 @@ public struct ModelCapabilities: Sendable, Equatable {
                 effortLevels: levels,
                 thinkTokens: ThinkTokens(
                     open: tokens["open"] as? Int, close: tokens["close"] as? Int),
-                architecture: architecture)
+                architecture: architecture,
+                reasoningChannel: try object["reasoningChannel"].map(ReasoningChannel.parse),
+                clockVariable: try object["clockVariable"].map(ClockVariable.parse))
         }
     }
 
@@ -437,7 +572,9 @@ public struct ModelCapabilities: Sendable, Equatable {
                 templateSha256: template?.sha256,
                 tokenizerConfigSha256: template?.tokenizerConfigSha256,
                 overrides: overrides, advisories: advisories,
-                recordHash: recordHash, path: path)
+                recordHash: recordHash, path: path,
+                reasoningChannel: detected.reasoningChannel,
+                clockVariable: detected.clockVariable)
         }
     }
 
@@ -461,6 +598,11 @@ public struct ModelCapabilities: Sendable, Equatable {
     public let recordHash: String?
     /// Workspace-relative record path when the view came from a file.
     public let path: String?
+    /// How the template separates reasoning from the answer when it does not
+    /// use `<think>` tags (the record's `reasoningChannel`), or nil.
+    public let reasoningChannel: ReasoningChannel?
+    /// The clock variable the template reads (the record's `clockVariable`).
+    public let clockVariable: ClockVariable?
 
     public init(
         modelID: String, revision: String?, source: Source, systemRole: SystemRole,
@@ -468,8 +610,11 @@ public struct ModelCapabilities: Sendable, Equatable {
         effortVariableRead: Bool?, effortLevels: [String: EffortVerdict]?,
         thinkTokens: ThinkTokens, architecture: Architecture?, templateSha256: String?,
         tokenizerConfigSha256: String?, overrides: [String: Override] = [:],
-        advisories: [String] = [], recordHash: String? = nil, path: String? = nil
+        advisories: [String] = [], recordHash: String? = nil, path: String? = nil,
+        reasoningChannel: ReasoningChannel? = nil, clockVariable: ClockVariable? = nil
     ) {
+        self.reasoningChannel = reasoningChannel
+        self.clockVariable = clockVariable
         self.modelID = modelID
         self.revision = revision
         self.source = source
@@ -498,6 +643,44 @@ public struct ModelCapabilities: Sendable, Equatable {
         ModelCapabilities.effortCandidates.filter { effortLevels?[$0] == .accepted }
     }
 
+    /// The template takes a reasoning-effort LEVEL and has no thinking
+    /// switch: it reads `reasoning_effort` while `enable_thinking` changes
+    /// nothing it renders, so there is no render that says "off". A level
+    /// counts when the probe saw the template accept it, or when the id
+    /// heuristic assumes it. A record whose `thinkingSwitch` a person
+    /// overrode is never read this way: the override keeps the meaning it
+    /// had before this fact existed. Server twin: `Capabilities.effort_only`.
+    public var isEffortOnly: Bool {
+        thinkingSwitch != .supported && overrides["thinkingSwitch"] == nil
+            && effortVariableRead == true && !usableEfforts.isEmpty
+    }
+
+    /// The levels a declaration may name: accepted by the probed template,
+    /// or assumed by the id heuristic. Server twin:
+    /// `Capabilities.usable_efforts`.
+    public var usableEfforts: [String] {
+        ModelCapabilities.effortCandidates.filter {
+            effortLevels?[$0] == .accepted || effortLevels?[$0] == .assumed
+        }
+    }
+
+    /// Whether a non-off effort reaches this template at all: through a
+    /// thinking switch, or as a level on a template that has none. Server
+    /// twin: `Capabilities.has_reasoning_mode`.
+    public var hasReasoningMode: Bool { hasThinkingSwitch || isEffortOnly }
+
+    /// The least effort the template accepts, in the candidates' fixed
+    /// order: what an `off` render becomes on an effort-only template.
+    public var lowestAcceptedEffort: String? { usableEfforts.first }
+
+    /// The template variables that keep a render from reading the clock: the
+    /// clock variable set empty, when the probe saw that an empty value
+    /// writes no date. Server twin: `Capabilities.clock_pin`.
+    public var clockPin: [String: String] {
+        guard let clockVariable, clockVariable.emptyOmits else { return [:] }
+        return [clockVariable.name: ""]
+    }
+
     /// The verdict on one level, or nil when this record never judged it.
     public func effortVerdict(_ effort: String) -> EffortVerdict? {
         effortLevels?[effort]
@@ -511,7 +694,7 @@ public struct ModelCapabilities: Sendable, Equatable {
             effortLevels: effortLevels, thinkTokens: thinkTokens, architecture: architecture,
             templateSha256: templateSha256, tokenizerConfigSha256: tokenizerConfigSha256,
             overrides: overrides, advisories: advisories + [note], recordHash: recordHash,
-            path: path)
+            path: path, reasoningChannel: reasoningChannel, clockVariable: clockVariable)
     }
 
     /// The compact provenance a run's `config.json` carries under
@@ -559,7 +742,35 @@ public struct ModelCapabilities: Sendable, Equatable {
             first, role, thinking,
             "- **Reasoning effort levels:** " + (effortText.isEmpty ? "none" : effortText),
             "- **Capability overrides:** " + (overrideText.isEmpty ? "none" : overrideText),
-        ]
+        ] + optionalSummaryLines
+    }
+
+    /// The lines only a template with these facts gets, so every summary
+    /// printed before they existed is unchanged. Server twin:
+    /// `Capabilities._optional_summary_lines`.
+    private var optionalSummaryLines: [String] {
+        var lines: [String] = []
+        if isEffortOnly {
+            lines.append(
+                "- **Reasoning without a switch:** the template takes an effort level "
+                    + "and has no off; an off render uses \(lowestAcceptedEffort ?? "")")
+        }
+        if let reasoningChannel {
+            lines.append(
+                "- **Reasoning channel:** separate messages "
+                    + "(`\(reasoningChannel.reasoningHeader)` then "
+                    + "`\(reasoningChannel.answerHeader)`), recorded as a `<think>` "
+                    + "block before the answer")
+        }
+        if let clockVariable {
+            lines.append(
+                "- **Template clock:** reads `\(clockVariable.name)`; "
+                    + (clockVariable.emptyOmits
+                        ? "rendered empty, so the prompt carries no date"
+                        : "an empty value does not remove the date, so the prompt "
+                            + "changes with the day"))
+        }
+        return lines
     }
 
     // MARK: - The heuristic fallback
@@ -574,6 +785,11 @@ public struct ModelCapabilities: Sendable, Equatable {
             + "<modelID> --probe"
     }
 
+    /// Model-id fragments (lower case) of the families the id heuristic
+    /// takes to have an effort level and no thinking switch. Server twin:
+    /// `model_capabilities.EFFORT_ONLY_FAMILIES`.
+    public static let effortOnlyFamilies = ["muse-glimmer"]
+
     /// Today's id heuristics, as a record that SAYS it is one — the
     /// pre-record rules exactly, so a consumer with no tokenizer behaves as
     /// it always did. Server twin: `model_capabilities.heuristic`.
@@ -581,6 +797,16 @@ public struct ModelCapabilities: Sendable, Equatable {
         let lowered = modelID.lowercased()
         let isQwen = lowered.contains("qwen")
         let isGemma = lowered.contains("gemma")
+        // A family whose template takes an effort level and has no switch.
+        // A frozen study is checked against this heuristic, so it has to
+        // know the family; every other id gets the record it always got.
+        let isEffortOnly = effortOnlyFamilies.contains { lowered.contains($0) }
+        let assumedLevels: [String: EffortVerdict]? =
+            isQwen
+            ? ["low": .assumed, "medium": .assumed, "xhigh": .assumed]
+            : isEffortOnly
+                ? Dictionary(uniqueKeysWithValues: effortCandidates.map { ($0, .assumed) })
+                : nil
         return Record(
             modelID: modelID, revision: revision, source: .heuristic,
             probedBy: nil, template: nil,
@@ -589,9 +815,8 @@ public struct ModelCapabilities: Sendable, Equatable {
                 systemRoleDetail: "assumed from the model id",
                 foldSeparator: isGemma ? "\n\n" : nil,
                 thinkingSwitch: isQwen ? .supported : .unsupported,
-                thinkOpenInPrompt: nil, effortVariableRead: nil,
-                effortLevels: isQwen
-                    ? ["low": .assumed, "medium": .assumed, "xhigh": .assumed] : nil,
+                thinkOpenInPrompt: nil, effortVariableRead: isEffortOnly ? true : nil,
+                effortLevels: assumedLevels,
                 thinkTokens: .init(open: nil, close: nil), architecture: nil),
             overrides: [:], advisories: [heuristicAdvisory(modelID: modelID)])
     }
@@ -851,6 +1076,53 @@ public enum ModelCapabilitiesProbe {
             }
             effortVariableRead = read
             levels = verdicts
+        } else {
+            // No switch. Ask whether the template reads the effort on its
+            // own: the same bogus-value test, with no enable_thinking beside
+            // it. Only a template that READS it gets levels; every other
+            // switch-less template keeps the nils it has always recorded.
+            let read: Bool
+            switch attempt(user, ["reasoning_effort": ModelCapabilities.effortProbeValue]) {
+            case .failure: read = true
+            case .success(let rendered): read = rendered != plain
+            }
+            if read {
+                var verdicts: [String: ModelCapabilities.EffortVerdict] = [:]
+                for candidate in ModelCapabilities.effortCandidates {
+                    switch attempt(user, ["reasoning_effort": candidate]) {
+                    case .failure: verdicts[candidate] = .rejected
+                    case .success: verdicts[candidate] = .accepted
+                    }
+                }
+                effortVariableRead = true
+                levels = verdicts
+            }
+        }
+
+        // -- reasoningChannel, clockVariable (optional keys): recorded only
+        // when found, so a template with neither keeps its record bytes.
+        var channel: ModelCapabilities.ReasoningChannel?
+        if case .success(let spoken) = attempt(user + [[
+            "role": "assistant", "content": ModelCapabilities.probeAnswerText,
+            "reasoning_content": ModelCapabilities.probeReasoningText,
+        ]]) {
+            channel = reasoningChannel(in: spoken, tokenID: thinkTokenID)
+        }
+        var clock: ModelCapabilities.ClockVariable?
+        if case .success(let dated) = attempt(
+            user, [ModelCapabilities.clockVariableName: ModelCapabilities.clockProbeValue]),
+            firstIndex(
+                of: Array(ModelCapabilities.clockProbeValue.unicodeScalars),
+                in: Array(dated.unicodeScalars)) != nil
+        {
+            var omits = false
+            if case .success(let undated) = attempt(
+                user, [ModelCapabilities.clockVariableName: ""])
+            {
+                omits = isDeletion(
+                    full: dated, part: undated, needle: ModelCapabilities.clockProbeValue)
+            }
+            clock = .init(name: ModelCapabilities.clockVariableName, emptyOmits: omits)
         }
 
         let detected = ModelCapabilities.Detected(
@@ -860,12 +1132,189 @@ public enum ModelCapabilitiesProbe {
             thinkTokens: .init(
                 open: thinkTokenID?(ModelCapabilities.thinkOpenToken),
                 close: thinkTokenID?(ModelCapabilities.thinkCloseToken)),
-            architecture: architecture)
+            architecture: architecture, reasoningChannel: channel, clockVariable: clock)
         return ModelCapabilities.Record(
             modelID: modelID, revision: revision, source: .probe,
             probedBy: .init(engine: engine, version: engineVersion, at: probedAt),
             template: .init(sha256: templateSha256, tokenizerConfigSha256: tokenizerConfigSha256),
             detected: detected)
+    }
+
+    // MARK: The probe's text rules (code points, as the server counts them)
+
+    /// Every special-token-shaped span of `text` as `[start, end)` offsets in
+    /// Unicode scalars: a `<`, then one or more scalars that are neither
+    /// `<`, `>` nor whitespace, then `>`. Scanned left to right, never
+    /// overlapping. Server twin: `model_capabilities.marker_spans`.
+    public static func markerSpans(_ text: String) -> [(start: Int, end: Int)] {
+        markerSpans(Array(text.unicodeScalars))
+    }
+
+    static func markerSpans(_ scalars: [Unicode.Scalar]) -> [(start: Int, end: Int)] {
+        var spans: [(start: Int, end: Int)] = []
+        func nextOpen(from index: Int) -> Int? {
+            var cursor = index
+            while cursor < scalars.count {
+                if scalars[cursor] == "<" { return cursor }
+                cursor += 1
+            }
+            return nil
+        }
+        var index = nextOpen(from: 0)
+        while let open = index {
+            var end = open + 1
+            while end < scalars.count, scalars[end] != "<", scalars[end] != ">",
+                !scalars[end].properties.isWhitespace
+            {
+                end += 1
+            }
+            if end < scalars.count, scalars[end] == ">", end > open + 1 {
+                spans.append((open, end + 1))
+                index = nextOpen(from: end + 1)
+            } else {
+                index = nextOpen(from: open + 1)
+            }
+        }
+        return spans
+    }
+
+    private static func text(_ scalars: ArraySlice<Unicode.Scalar>) -> String {
+        var view = String.UnicodeScalarView()
+        view.append(contentsOf: scalars)
+        return String(view)
+    }
+
+    /// The first offset at which `needle` occurs in `haystack`, by scalars.
+    private static func firstIndex(
+        of needle: [Unicode.Scalar], in haystack: [Unicode.Scalar]
+    ) -> Int? {
+        guard !needle.isEmpty, haystack.count >= needle.count else { return nil }
+        for start in 0 ... (haystack.count - needle.count)
+        where haystack[start] == needle[0]
+            && Array(haystack[start ..< start + needle.count]) == needle
+        {
+            return start
+        }
+        return nil
+    }
+
+    private static func lastIndex(
+        of needle: [Unicode.Scalar], in haystack: ArraySlice<Unicode.Scalar>
+    ) -> Int? {
+        guard !needle.isEmpty, haystack.count >= needle.count else { return nil }
+        var start = haystack.endIndex - needle.count
+        while start >= haystack.startIndex {
+            if Array(haystack[start ..< start + needle.count]) == needle { return start }
+            start -= 1
+        }
+        return nil
+    }
+
+    private static func asciiLowered(_ scalars: [Unicode.Scalar]) -> [Unicode.Scalar] {
+        scalars.map { scalar in
+            scalar.value >= 0x41 && scalar.value <= 0x5A
+                ? Unicode.Scalar(scalar.value + 32)! : scalar
+        }
+    }
+
+    /// The message-channel convention a rendered assistant turn shows, or
+    /// nil. `text` is the render of `[user, assistant]` where the assistant
+    /// turn carries the probe's reasoning as `reasoning_content` and the
+    /// probe's answer as `content`. Recognised when the reasoning is written
+    /// before the answer, no `<think>` tag stands between or before them,
+    /// and the text between the two is exactly `END START header MESSAGE`
+    /// (three marker spans around a plain header) while the reasoning itself
+    /// is preceded by `START other-header MESSAGE`; the two headers must end
+    /// differently. Server twin: `model_capabilities.reasoning_channel_of`.
+    public static func reasoningChannel(
+        in rendered: String, tokenID: ((String) -> Int?)? = nil
+    ) -> ModelCapabilities.ReasoningChannel? {
+        let scalars = Array(rendered.unicodeScalars)
+        let reasoning = Array(ModelCapabilities.probeReasoningText.unicodeScalars)
+        let answer = Array(ModelCapabilities.probeAnswerText.unicodeScalars)
+        guard let reasoningAt = firstIndex(of: reasoning, in: scalars),
+            let answerAt = firstIndex(of: answer, in: scalars),
+            answerAt >= reasoningAt + reasoning.count
+        else { return nil }
+        let before = Array(scalars[..<reasoningAt])
+        let handoff = Array(scalars[(reasoningAt + reasoning.count) ..< answerAt])
+        let folded = asciiLowered(before + handoff)
+        if firstIndex(of: Array("<think".unicodeScalars), in: folded) != nil
+            || firstIndex(of: Array("</think".unicodeScalars), in: folded) != nil
+        {
+            return nil
+        }
+        let spans = markerSpans(handoff)
+        guard spans.count == 3, spans[0].start == 0, spans[1].start == spans[0].end,
+            spans[2].end == handoff.count
+        else { return nil }
+        let endOfMessage = Array(handoff[spans[0].start ..< spans[0].end])
+        let start = Array(handoff[spans[1].start ..< spans[1].end])
+        let answerHeader = Array(handoff[spans[1].end ..< spans[2].start])
+        let message = Array(handoff[spans[2].start ..< spans[2].end])
+        guard !answerHeader.isEmpty, !answerHeader.contains("<"), !answerHeader.contains(">")
+        else { return nil }
+        guard before.count >= message.count,
+            Array(before[(before.count - message.count)...]) == message
+        else { return nil }
+        let opened = before[..<(before.count - message.count)]
+        guard let startAt = lastIndex(of: start, in: opened) else { return nil }
+        let reasoningHeader = Array(opened[(startAt + start.count)...])
+        guard !reasoningHeader.isEmpty, !reasoningHeader.contains("<"),
+            !reasoningHeader.contains(">")
+        else { return nil }
+        let reasoningHeaderText = text(reasoningHeader[...])
+        let answerHeaderText = text(answerHeader[...])
+        guard channelMarks(reasoningHeader: reasoningHeaderText, answerHeader: answerHeaderText)
+            != nil
+        else { return nil }
+        let startText = text(start[...])
+        let messageText = text(message[...])
+        let endText = text(endOfMessage[...])
+        return ModelCapabilities.ReasoningChannel(
+            start: startText, message: messageText, endOfMessage: endText,
+            reasoningHeader: reasoningHeaderText, answerHeader: answerHeaderText,
+            startTokenID: tokenID?(startText), messageTokenID: tokenID?(messageText),
+            endOfMessageTokenID: tokenID?(endText))
+    }
+
+    /// What is left of each header after their common prefix (`assistant
+    /// to=self` / `assistant to=user` → `self` / `user`), or nil when either
+    /// remainder is empty. A generated header is a REASONING header exactly
+    /// when it ends with the first mark. Server twin:
+    /// `model_capabilities.channel_marks`.
+    public static func channelMarks(
+        reasoningHeader: String, answerHeader: String
+    ) -> (reasoning: String, answer: String)? {
+        let first = Array(reasoningHeader.unicodeScalars)
+        let second = Array(answerHeader.unicodeScalars)
+        var shared = 0
+        while shared < min(first.count, second.count), first[shared] == second[shared] {
+            shared += 1
+        }
+        guard shared < first.count, shared < second.count else { return nil }
+        return (text(first[shared...]), text(second[shared...]))
+    }
+
+    /// Whether `part` is `full` with ONE contiguous span removed, and that
+    /// span holds `needle`, counted in Unicode scalars. The test for "an
+    /// empty value removes the date, and nothing else moves". Server twin:
+    /// `model_capabilities.is_deletion_of`.
+    public static func isDeletion(full: String, part: String, needle: String) -> Bool {
+        let whole = Array(full.unicodeScalars)
+        let rest = Array(part.unicodeScalars)
+        guard rest.count < whole.count else { return false }
+        var prefix = 0
+        while prefix < rest.count, whole[prefix] == rest[prefix] { prefix += 1 }
+        var suffix = 0
+        while suffix < rest.count - prefix,
+            whole[whole.count - 1 - suffix] == rest[rest.count - 1 - suffix]
+        {
+            suffix += 1
+        }
+        guard prefix + suffix == rest.count else { return false }
+        let removed = Array(whole[prefix ..< (whole.count - suffix)])
+        return firstIndex(of: Array(needle.unicodeScalars), in: removed) != nil
     }
 
     static func trailingTrimmed(_ text: String) -> String {

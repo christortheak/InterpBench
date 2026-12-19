@@ -430,7 +430,7 @@ private struct ModelCapabilitiesRow: View {
             "thinking switch \(shown("thinkingSwitch", record.thinkingSwitch.rawValue))",
         ]
         let accepted = record.acceptedEfforts
-        if record.hasThinkingSwitch {
+        if record.hasReasoningMode {
             parts.append(
                 accepted.isEmpty
                     ? "effort levels: none accepted"

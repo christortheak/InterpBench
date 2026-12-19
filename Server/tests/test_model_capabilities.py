@@ -300,10 +300,14 @@ def test_overrides_apply_to_the_effective_view_and_never_the_detected_block(fixt
 def test_the_fixture_summary_lines_gates_and_kwargs_are_current(fixture):
     by_label = {r["label"]: mc.effective(r["record"]) for r in fixture["records"]}
     by_label["heuristic"] = mc.effective(mc.heuristic(QWEN))
+    by_label["effort-only-heuristic"] = mc.effective(
+        mc.heuristic("meta-models/Muse-Glimmer-1.5-30B"))
     for case in fixture["gates"]:
         assert prompt_render.reasoning_protocol_violations(
-            effort=case["effort"], reasoning_max_tokens=64,
-            model_id=case["modelID"], capabilities=by_label[case["record"]]
+            effort=case["effort"],
+            reasoning_max_tokens=case.get("reasoningMaxTokens", 64),
+            model_id=case["modelID"], capabilities=by_label[case["record"]],
+            raw_completion=case.get("rawCompletion", False)
         ) == case["violations"], f"{case['label']}: {REGENERATE}"
     for case in fixture["templateKwargs"]:
         assert prompt_render.thinking_template_kwargs(

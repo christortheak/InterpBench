@@ -285,15 +285,19 @@ public enum ExperimentTasks {
     ) -> [String] {
         var lines: [String] = []
         let effort = experiment.resolvedReasoningEffort
+        if !effort.isOn, capabilities.isEffortOnly, experiment.promptMode != .rawCompletion {
+            lines.append(ReasoningEffort.effortOffUnavailableReason(
+                modelID: experiment.modelID, capabilities: capabilities))
+        }
         if effort.isLevel {
-            if capabilities.hasThinkingSwitch {
+            if capabilities.hasReasoningMode {
                 lines += ReasoningEffort.effortLevelViolations(
                     effort, modelID: experiment.modelID, capabilities: capabilities)
             } else {
                 lines.append(ReasoningEffort.effortWithoutThinkingModeReason(
                     effort, modelID: experiment.modelID))
             }
-        } else if effort == .on, !capabilities.hasThinkingSwitch {
+        } else if effort == .on, !capabilities.hasReasoningMode {
             lines.append(ReasoningEffort.effortWithoutThinkingModeReason(
                 effort, modelID: experiment.modelID))
         }

@@ -161,6 +161,12 @@ A non-off effort is gated on the model's chat-template capability record
 `on` needs only a thinking switch, a level needs the template to accept it
 (Qwen3-14B/-32B ignore `reasoning_effort` and take `on`; Qwen3.8 accepts
 low/medium/xhigh), and the run stamps the record it rendered under.
+A model whose template takes a level and has no switch (Muse Glimmer 1.5)
+always reasons: `off` is refused on it by name, and so is a study that
+declares no effort, so declare a level and a reasoning budget. The
+log-probability instruments are refused on it; use sampled answers. Its
+reasoning arrives as a separate message, which the engine records as a
+leading `<think>` block (CLI-REFERENCE §4.4).
 A study that DOES reason declares the reasoning block's own cap beside the
 effort (`--reasoning-max-tokens`); `--max-tokens` is then the answer budget,
 and a generation that spends the reasoning cap without ever closing its block

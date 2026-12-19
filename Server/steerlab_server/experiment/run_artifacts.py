@@ -196,8 +196,12 @@ def _advise_capabilities(manifest: Manifest, capabilities, run_directory: str,
     _log = log or print
     effort = manifest.reasoning_effort
     lines: list[str] = []
+    if (effort == prompt_render.REASONING_OFF and capabilities.effort_only
+            and manifest.prompt_mode != prompt_render.RAW_COMPLETION):
+        lines.append(prompt_render.effort_off_unavailable_reason(
+            manifest.model_id, capabilities))
     if effort not in (prompt_render.REASONING_OFF, prompt_render.REASONING_ON):
-        if capabilities.has_thinking_switch:
+        if capabilities.has_reasoning_mode:
             lines += prompt_render.effort_level_violations(
                 effort, manifest.model_id, capabilities)
         else:

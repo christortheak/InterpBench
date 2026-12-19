@@ -342,6 +342,19 @@ def score_options(model: SteeredModel, prompt: str, options: list[str], *,
     if len(options) < 2:
         raise ValueError("answer-token logprob instrument needs at least 2 options")
     mid = model_id or model.model_id
+    # A model whose template always reasons writes its reasoning, not its
+    # answer, at the first position after the prompt: a score read there
+    # would be a number about the wrong thing. Refused here, where every
+    # caller (a study's instrument, a battery, a sweep's objective, a
+    # trained vector's evaluation) comes through.
+    if (prompt_mode != prompt_render.RAW_COMPLETION
+            and prompt_render.template_always_reasons(model)):
+        raise prompt_render.AnswerTokenUnscorable(
+            f"{mid} cannot be scored by its answer token under its chat "
+            "template: the template takes a reasoning-effort level and has "
+            "no thinking switch, so the first position after the prompt "
+            "opens the model's reasoning, not its answer. Use sampled "
+            "answers; an answer-token score for this model is not built.")
     if transcript is not None:
         rendered = prompt_render.render_transcript(
             model.tokenizer, transcript, model_id=mid, prompt_mode=prompt_mode,

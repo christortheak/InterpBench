@@ -2250,9 +2250,12 @@ def capability_advisories(d: dict, root: str | None = None) -> list[str]:
     if (d.get("systemPrompt") or "").strip() and effort == prompt_render.REASONING_OFF:
         notes += [a for a in record.advisories if a not in notes]
     if d.get("status") != "draft":
-        if effort != prompt_render.REASONING_OFF and record.has_thinking_switch \
+        if effort != prompt_render.REASONING_OFF and record.has_reasoning_mode \
                 and effort != prompt_render.REASONING_ON:
             notes += prompt_render.effort_level_violations(effort, model_id, record)
+        if (effort == prompt_render.REASONING_OFF and record.effort_only
+                and d.get("promptMode") != prompt_render.RAW_COMPLETION):
+            notes.append(prompt_render.effort_off_unavailable_reason(model_id, record))
         notes += prompt_render.system_prompt_violations(
             system_prompt=d.get("systemPrompt"), model_id=model_id,
             prompt_mode=str(d.get("promptMode") or prompt_render.CHAT_ASSISTANT),

@@ -478,7 +478,7 @@ def thinking_mode_problem(rendering: "ExtractionRendering | None",
         return None
     from ..experiment import prompt_render
     record = prompt_render.capabilities_for(model_id, capabilities=capabilities)
-    if not record.has_thinking_switch:
+    if not record.has_reasoning_mode:
         return effort_without_thinking_mode_reason(effort, model_id)
     if effort == REASONING_ON:
         return None

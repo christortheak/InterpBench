@@ -420,11 +420,16 @@ public enum MultiAgentRunner {
                 // the answer, which is what was routed (issue #15).
                 // Whether this turn's own rendered prompt opened the
                 // reasoning block, read from that prompt's tail (R2).
-                let opensInPrompt = effort.isOn
+                // A seat on a template that always reasons is split even
+                // when it declares off (server twin: `thinking` in
+                // `multi_agent.run_scenario`).
+                let thinking = effort.isOn
+                    || templateAlwaysReasons(modelID: modelID, promptMode: promptMode)
+                let opensInPrompt = thinking
                     ? measured.promptTail.map(ReasoningSplit.opensReasoning) : nil
                 let outcome = playTurn(
                     scenario: scenario, turn: turn, index: index, text: measured.text,
-                    thinking: effort.isOn, finishReason: measured.finishReason,
+                    thinking: thinking, finishReason: measured.finishReason,
                     opensInPrompt: opensInPrompt)
                 apply(outcome)
                 let said = outcome.said
@@ -472,7 +477,7 @@ public enum MultiAgentRunner {
                 result.withheldText = said.withheldText
                 // What the split used: the prompt tail's answer, or "opened"
                 // when the tail could not be read.
-                result.reasoningOpenedInPrompt = effort.isOn ? (opensInPrompt ?? true) : nil
+                result.reasoningOpenedInPrompt = thinking ? (opensInPrompt ?? true) : nil
                 result.temperatureSource = temperatureSource
                 results.append(result)
                 // Flush BEFORE the next turn starts: an unflushed transcript
@@ -1595,6 +1600,18 @@ public enum MultiAgentRunner {
     /// `runtimeSettings` resolved it for the generation. Server twin: the
     /// reasoning lines of `multi_agent.run_scenario`, which stamp
     /// `rendered_effort`.
+    /// Whether the template a seat's turn renders through reasons whatever
+    /// the seat declares: it takes an effort level and has no switch, by a
+    /// probed record. Such a seat's turn is split like any thinking seat's,
+    /// so its reasoning is never passed on. Server twin:
+    /// `prompt_render.template_always_reasons`.
+    static func templateAlwaysReasons(
+        modelID: String, promptMode: ExperimentManifest.PromptMode
+    ) -> Bool {
+        let record = PromptRendering.capabilities(for: modelID)
+        return promptMode != .rawCompletion && record.isProbed && record.isEffortOnly
+    }
+
     static func turnReasoning(
         for agent: MultiAgentScenario.Agent, modelID: String, revision: String?,
         promptMode: ExperimentManifest.PromptMode,
@@ -1602,7 +1619,11 @@ public enum MultiAgentRunner {
     ) throws -> (effort: ReasoningEffort, budget: Int?, recorded: ReasoningEffort) {
         var (effort, budget) = try seatReasoning(
             for: agent, studyEffort: studyEffort, studyBudget: studyBudget)
-        if !templateThinks(modelID: modelID, revision: revision) {
+        // A template that takes an effort level and has no switch reasons
+        // whatever the seat declares, so the seat keeps its level and budget
+        // (server twin: `prompt_render.template_always_reasons`).
+        let alwaysReasons = templateAlwaysReasons(modelID: modelID, promptMode: promptMode)
+        if !templateThinks(modelID: modelID, revision: revision) && !alwaysReasons {
             (effort, budget) = (.off, nil)
         }
         // Read through the record the renderer itself reads

@@ -154,6 +154,7 @@ import Testing
                 entry["record"] as! [String: Any]).effective()
         }
         views["heuristic"] = ModelCapabilities.heuristicView(modelID: Self.qwen)
+        views["effort-only-heuristic"] = ModelCapabilities.heuristicView(modelID: Self.muse)
         for entry in try #require(fixture["summaryLines"] as? [[String: Any]]) {
             let label = entry["label"] as! String
             let view: ModelCapabilities
@@ -167,10 +168,15 @@ import Testing
             #expect(view.summaryLines == entry["lines"] as? [String], "\(label)")
         }
         for entry in try #require(fixture["gates"] as? [[String: Any]]) {
+            // The budget is 64 unless the case names one; a case that
+            // declares none writes JSON null.
+            let budget: Int? = entry.keys.contains("reasoningMaxTokens")
+                ? entry["reasoningMaxTokens"] as? Int : 64
             let violations = ReasoningEffort.protocolViolations(
-                effort: entry["effort"] as? String, reasoningMaxTokens: 64,
+                effort: entry["effort"] as? String, reasoningMaxTokens: budget,
                 modelID: entry["modelID"] as! String,
-                capabilities: views[entry["record"] as! String]!)
+                capabilities: views[entry["record"] as! String]!,
+                rawCompletion: entry["rawCompletion"] as? Bool ?? false)
             #expect(violations == entry["violations"] as? [String], "\(entry["label"] ?? "")")
         }
         for entry in try #require(fixture["templateKwargs"] as? [[String: Any]]) {
@@ -199,6 +205,142 @@ import Testing
         #expect(ReasoningEffort.vocabulary == fixture["reasoningEfforts"] as? [String])
         #expect(ModelCapabilities.effortCandidates == fixture["effortCandidates"] as? [String])
         #expect(ModelCapabilities.directory == fixture["directory"] as? String)
+    }
+
+    // MARK: - 2b. a level without a switch, the reasoning channel, the clock
+
+    static let muse = "meta-models/Muse-Glimmer-1.5-30B"
+
+    @Test func aTemplateThatTakesALevelWithoutASwitchIsReadAsSuch() throws {
+        let fixture = try Self.load()
+        let record = try Self.probe(try Self.family(fixture, "message-channel"))
+        let detected = record.detected
+        #expect(detected.thinkingSwitch == .unsupported && detected.effortVariableRead == true)
+        #expect(detected.effortLevels == ["low": .accepted, "medium": .accepted, "high": .accepted, "xhigh": .accepted])
+        #expect(detected.thinkTokens == .init(open: nil, close: nil))
+        #expect(detected.reasoningChannel == .init(
+            start: "<|start|>", message: "<|message|>", endOfMessage: "<|eom|>",
+            reasoningHeader: "assistant to=self", answerHeader: "assistant to=user",
+            startTokenID: 21, messageTokenID: 22, endOfMessageTokenID: 23))
+        #expect(detected.clockVariable == .init(name: "current_date", emptyOmits: true))
+        let view = record.effective()
+        #expect(view.isEffortOnly && view.hasReasoningMode && !view.hasThinkingSwitch)
+        #expect(view.lowestAcceptedEffort == "low" && view.clockPin == ["current_date": ""])
+        // Every other family records neither optional key, so its bytes hold.
+        for family in try #require(fixture["families"] as? [[String: Any]])
+        where family["label"] as? String != "message-channel" {
+            let other = try Self.probe(family).detected
+            #expect(other.reasoningChannel == nil && other.clockVariable == nil)
+            #expect(other.jsonObject["reasoningChannel"] == nil && other.jsonObject["clockVariable"] == nil)
+            if other.thinkingSwitch == .unsupported {
+                #expect(other.effortVariableRead == nil && other.effortLevels == nil)
+            }
+        }
+    }
+
+    @Test func theEffortFactsNotesAndRenderedEffortsAreThePythonEngines() throws {
+        let fixture = try Self.load()
+        var views: [String: ModelCapabilities] = [:]
+        for entry in try #require(fixture["records"] as? [[String: Any]]) {
+            views[entry["label"] as! String] = try ModelCapabilities.Record.parse(
+                entry["record"] as! [String: Any]).effective()
+        }
+        views["heuristic"] = ModelCapabilities.heuristicView(modelID: Self.qwen)
+        views["effort-only-heuristic"] = ModelCapabilities.heuristicView(modelID: Self.muse)
+        for entry in try #require(fixture["effortFacts"] as? [[String: Any]]) {
+            let label = entry["label"] as! String
+            let view = try #require(views[label])
+            #expect(view.isEffortOnly == entry["effortOnly"] as? Bool, "\(label)")
+            #expect(view.hasReasoningMode == entry["hasReasoningMode"] as? Bool, "\(label)")
+            #expect(view.lowestAcceptedEffort == entry["lowestAcceptedEffort"] as? String, "\(label)")
+            #expect(view.clockPin == entry["clockPin"] as? [String: String], "\(label)")
+        }
+        let models = ["message-channel": Self.muse, "chatml-effort": Self.qwen38, "gemma-fold": Self.gemma]
+        for entry in try #require(fixture["renderNotes"] as? [[String: Any]]) {
+            let label = entry["label"] as! String
+            #expect(ReasoningEffort.recordRenderNotes(
+                modelID: models[label]!, capabilities: views[label]!) == entry["notes"] as? [String], "\(label)")
+        }
+        for entry in try #require(fixture["renderedEfforts"] as? [[String: Any]]) {
+            let effort = ReasoningEffort(rawValue: entry["effort"] as! String)!
+            let mode = ExperimentManifest.PromptMode(rawValue: entry["promptMode"] as! String)!
+            let rendered = ModelVariantArtifact.renderedReasoningEffort(
+                effort, modelID: "fixture", promptMode: mode,
+                capabilities: views[entry["record"] as! String]!)
+            #expect(rendered.rawValue == entry["rendered"] as? String, "\(entry["label"] ?? "")")
+        }
+        let channel = try #require(views["message-channel"])
+        let refusals = try #require(fixture["refusals"] as? [String: String])
+        #expect(ReasoningEffort.effortOffUnavailableReason(modelID: Self.muse, capabilities: channel)
+            == refusals["effortOffUnavailable"])
+        #expect(StudyAgentCreation.effortRepair(channel) == refusals["effortOnlyRepair"])
+        #expect(StudyAgentCreation.effortRepair(views["effort-only-heuristic"]!)
+            == refusals["effortOnlyHeuristicRepair"])
+        #expect(ReasoningEffort.alwaysReasonsInstrumentReason(modelID: Self.muse)
+            == refusals["alwaysReasonsInstrument"])
+        // The advisories lead with the record's render notes, off included.
+        let notes = ReasoningEffort.recordRenderNotes(modelID: Self.muse, capabilities: channel)
+        #expect(notes.count == 2)
+        #expect(ReasoningEffort.protocolAdvisories(effort: .off, modelID: Self.muse, capabilities: channel) == notes)
+        #expect(ReasoningEffort.protocolAdvisories(effort: .low, modelID: Self.muse, capabilities: channel) == notes)
+        // An agent that declares off is refused; one that declares a level is not.
+        #expect(ModelVariantArtifact.offeredReasoningEfforts(capabilities: channel, current: .low)
+            == [.on, .low, .medium, .high, .xhigh])
+        #expect(ModelCapabilities.probeReasoningText == fixture["probeReasoningText"] as? String)
+        #expect(ModelCapabilities.probeAnswerText == fixture["probeAnswerText"] as? String)
+        #expect(ModelCapabilities.clockVariableName == fixture["clockVariable"] as? String)
+        #expect(ModelCapabilities.clockProbeValue == fixture["clockProbeValue"] as? String)
+    }
+
+    @Test func theProbesTextRulesAreThePythonEngines() throws {
+        let fixture = try Self.load()
+        for entry in try #require(fixture["markerSpans"] as? [[String: Any]]) {
+            let text = entry["text"] as! String
+            let spans = ModelCapabilitiesProbe.markerSpans(text).map { [$0.start, $0.end] }
+            #expect(spans == entry["spans"] as? [[Int]], "\(text)")
+        }
+        for entry in try #require(fixture["deletions"] as? [[String: Any]]) {
+            #expect(ModelCapabilitiesProbe.isDeletion(
+                full: entry["full"] as! String, part: entry["part"] as! String,
+                needle: entry["needle"] as! String) == entry["isDeletion"] as? Bool, "\(entry)")
+        }
+        for entry in try #require(fixture["channelMarks"] as? [[String: Any]]) {
+            let marks = ModelCapabilitiesProbe.channelMarks(
+                reasoningHeader: entry["reasoningHeader"] as! String,
+                answerHeader: entry["answerHeader"] as! String)
+            #expect(marks.map { [$0.reasoning, $0.answer] } == entry["marks"] as? [String], "\(entry)")
+        }
+        // A think-tag render, and one with the answer first, are no channel.
+        let reasoning = ModelCapabilities.probeReasoningText
+        let answer = ModelCapabilities.probeAnswerText
+        #expect(ModelCapabilitiesProbe.reasoningChannel(in: "<think>\(reasoning)</think>\(answer)") == nil)
+        #expect(ModelCapabilitiesProbe.reasoningChannel(in: "<s>a<m>\(answer)<e><s>b<m>\(reasoning)") == nil)
+        #expect(ModelCapabilitiesProbe.reasoningChannel(in: "<s>assistant<m>\(reasoning)<e><s>assistant<m>\(answer)") == nil)
+        #expect(ModelCapabilitiesProbe.reasoningChannel(
+            in: "<s>a to=self<m>\(reasoning)<e><s>a to=user<m>\(answer)<e>")?.reasoningHeader == "a to=self")
+    }
+
+    @Test func aRecordWithAMalformedChannelOrClockIsRefusedByName() throws {
+        let fixture = try Self.load()
+        let records = try #require(fixture["records"] as? [[String: Any]])
+        let entry = try #require(records.first { $0["label"] as? String == "message-channel" })
+        var object = try #require(entry["record"] as? [String: Any])
+        object["recordHash"] = nil
+        var detected = try #require(object["detected"] as? [String: Any])
+        var channel = try #require(detected["reasoningChannel"] as? [String: Any])
+        channel["start"] = ""
+        detected["reasoningChannel"] = channel
+        object["detected"] = detected
+        #expect(throws: ModelCapabilities.RecordError.self) {
+            try ModelCapabilities.Record.parse(object)
+        }
+        detected["reasoningChannel"] = entry["record"].flatMap { ($0 as? [String: Any])?["detected"] }
+            .flatMap { ($0 as? [String: Any])?["reasoningChannel"] }
+        detected["clockVariable"] = ["name": "current_date"]
+        object["detected"] = detected
+        #expect(throws: ModelCapabilities.RecordError.self) {
+            try ModelCapabilities.Record.parse(object)
+        }
     }
 
     @Test func recordFilesRoundTripAndLookUpByRevision() async throws {

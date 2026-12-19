@@ -1090,6 +1090,67 @@ def not_cached_sentence(model_id: str, revision: str | None) -> str:
             "and nothing was loaded")
 
 
+def _cached_model_type(model_id: str, revision: str | None,
+                       cache_dir: str | None) -> str | None:
+    """The ``model_type`` the repo's ``config.json`` names, read from the
+    cache (or a local directory) and never from the hub."""
+    path = os.path.join(model_id, "config.json")
+    if not os.path.isfile(path):
+        try:
+            from huggingface_hub import try_to_load_from_cache
+            kwargs: dict = {"revision": revision} if revision else {}
+            if cache_dir:
+                kwargs["cache_dir"] = cache_dir
+            found = try_to_load_from_cache(model_id, "config.json", **kwargs)
+        except Exception:  # noqa: BLE001 - a cache lookup never sinks a load
+            return None
+        if not isinstance(found, str) or not os.path.isfile(found):
+            return None
+        path = found
+    try:
+        with open(path, encoding="utf-8") as handle:
+            config = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    model_type = config.get("model_type") if isinstance(config, dict) else None
+    return model_type if isinstance(model_type, str) and model_type else None
+
+
+def _model_factory(model_id: str, revision: str | None = None,
+                   cache_dir: str | None = None):
+    """The transformers auto class this checkpoint loads through.
+
+    ``AutoModelForCausalLM`` for every architecture it knows, which is every
+    model this engine loaded before 2026-12-18 — their call is unchanged. An
+    architecture transformers registers ONLY as an image-text-to-text model
+    (Muse Glimmer: one ``ForConditionalGeneration`` class, no text-only twin)
+    has no causal-LM entry, so ``AutoModelForCausalLM`` raises on its config;
+    such a checkpoint loads through ``AutoModelForImageTextToText``, which
+    yields the same decoder with its language-model head (the vision tower
+    loads too and is never called by a text prompt). Anything unreadable
+    falls back to the causal-LM class, whose own error then names the
+    problem.
+    """
+    model_type = _cached_model_type(model_id, revision, cache_dir)
+    if model_type is None:
+        return AutoModelForCausalLM
+    try:
+        from transformers import AutoModelForImageTextToText
+        from transformers.models.auto.configuration_auto import CONFIG_MAPPING
+        from transformers.models.auto.modeling_auto import (
+            MODEL_FOR_CAUSAL_LM_MAPPING_NAMES,
+            MODEL_FOR_IMAGE_TEXT_TO_TEXT_MAPPING_NAMES)
+    except ImportError:
+        return AutoModelForCausalLM
+    if model_type not in CONFIG_MAPPING:
+        return AutoModelForCausalLM
+    if model_type in MODEL_FOR_CAUSAL_LM_MAPPING_NAMES:
+        return AutoModelForCausalLM
+    if model_type in MODEL_FOR_IMAGE_TEXT_TO_TEXT_MAPPING_NAMES:
+        return AutoModelForImageTextToText
+    return AutoModelForCausalLM
+
+
 def load(model_id: str, revision: str | None = None, *,
          dtype: str | None = None, device: str | None = None,
          device_map: str | None = None) -> SteeredModel:
@@ -1212,17 +1273,20 @@ def load(model_id: str, revision: str | None = None, *,
         # byte-for-byte the call they were before this existed.
         attn = attention_implementation(dev)
         attn_kwargs = {"attn_implementation": attn} if attn else {}
+        # The auto class: causal-LM for every architecture that has one, the
+        # image-text-to-text class for one that does not (see _model_factory).
+        factory = _model_factory(model_id, revision, staged_hub)
         _log(f"loading '{model_id}' (dtype {dtype}, target {dev}"
              + (f", attention {attn}" if attn else "") + ")")
         phase = time.monotonic()
         if dev.startswith("cuda") and device_map is not None:
-            model = AutoModelForCausalLM.from_pretrained(
+            model = factory.from_pretrained(
                 model_id, revision=revision, device_map=device_map,
                 **hf_dtype_kwargs(resolved_dtype), **cache_kwargs)
             _log(f"weights materialized (device_map={device_map}) in "
                  f"{time.monotonic() - phase:.1f}s")
         else:
-            model = AutoModelForCausalLM.from_pretrained(
+            model = factory.from_pretrained(
                 model_id, revision=revision, **hf_dtype_kwargs(resolved_dtype),
                 **attn_kwargs, **cache_kwargs)
             gib = sum(p.numel() * p.element_size()

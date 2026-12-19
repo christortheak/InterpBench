@@ -1376,7 +1376,7 @@ only the flags given move, `""` clears `--prompt-mode`/`--seed-policy`, and
 | `--samples-per-item <n>` | Responses per item under `derivedSHA256`, at any count including 1. Under the fixed seed list each item runs once per listed seed instead. |
 | `--seed-policy <manifestSeeds\|derivedSHA256>` | How each record's seed is chosen above temperature 0: `derivedSHA256` derives one seed per (condition, prompt ID, sample index); `manifestSeeds`, the default, reuses the fixed list for every item and arm. Closed vocabulary, same reason. |
 | `--seeds <n>[,<n>…]` | The fixed seed list, replacing the study's: comma-separated whole numbers, order kept, each seed once (the app's seed row keeps the same rules). Under the fixed list each item runs once per seed. At temperature 0 every seed gives the same response, so a study lists one. |
-| `--reasoning-effort <off\|on\|low\|medium\|high\|xhigh>` | The reasoning protocol (2026-09-03; `on` and `high` since 2026-09-05). `off` renders `enable_thinking=false`, byte for byte what every study always rendered; `on` is thinking at the template's default with no effort variable; a LEVEL is refused unless the model's capability record (§3.14, §4.4) says the pinned template accepts it — Qwen3-14B/-32B read the switch and IGNORE the level (declare `on`), Qwen3.8 accepts low/medium/xhigh and raises on high. A non-off effort needs `--reasoning-max-tokens`. |
+| `--reasoning-effort <off\|on\|low\|medium\|high\|xhigh>` | The reasoning protocol (2026-09-03; `on` and `high` since 2026-09-05). `off` renders `enable_thinking=false`, byte for byte what every study always rendered; `on` is thinking at the template's default with no effort variable; a LEVEL is refused unless the model's capability record (§3.14, §4.4) says the pinned template accepts it — Qwen3-14B/-32B read the switch and IGNORE the level (declare `on`), Qwen3.8 accepts low/medium/xhigh and raises on high. A template that takes a level and has NO switch (Muse Glimmer 1.5: low/medium/high/xhigh) cannot render `off`, so `off` is refused on it by name and a level is declared instead. A non-off effort needs `--reasoning-max-tokens`. |
 
 The **joint** stochastic rules — `samplesPerItem > 1` requires
 `temperature > 0` and `seedPolicy derivedSHA256` — stay `verify()` violations
@@ -5778,8 +5778,69 @@ regex over the template source:
 | `systemRole` | render `[user]` vs `[system, user]` | `systemTurn` (system text lands outside the user turn), `foldedIntoUser` (the second render is the first with the system text prepended inside the user turn — Gemma 3, with `foldSeparator` recorded, `"\n\n"`), `unsupported` (the template raises on, or silently drops, the turn) |
 | `thinkingSwitch` | render with `enable_thinking=true` vs `false` | `supported` iff the renders differ; `thinkOpenInPrompt` says whether the thinking-on generation prompt ends with an opening `<think>` (Qwen3.8: yes; Qwen3: no — the model writes it) |
 | `effortLevels` | thinking-on renders with `reasoning_effort=low\|medium\|high\|xhigh`, after a bogus value settles whether the variable is read at all | per level `accepted` / `rejected` (the template raises) / `ignored` (the variable is never read); a heuristic record says `assumed` |
+| `effortLevels` without a switch | when `enable_thinking` changes nothing, the same bogus-value test with no `enable_thinking` beside it | when the template reads the effort, `effortVariableRead` is `true` and each level is `accepted` or `rejected`: the template takes a level and has no way to say off (Muse Glimmer 1.5). When it does not, both stay null, as before |
+| `reasoningChannel` (optional key) | render an assistant turn that carries `reasoning_content` beside its `content` | present only when the template writes the two as separate messages instead of inside `<think>` tags: the three marker tokens (`start`, `message`, `endOfMessage`), the two message headers (`reasoningHeader`, `answerHeader`), and the markers' single-token ids |
+| `clockVariable` (optional key) | render with `current_date` set to a marker, then empty | present only when the template reads the variable: its `name`, and `emptyOmits` (whether an empty value writes no date and moves nothing else) |
 | `thinkTokens` | the tokenizer | single-token ids of `<think>` / `</think>`, or null |
 | `architecture` | the repo config | layer count, hidden size, per-layer attention types (`layer_types`, `text_config`-nested where the repo nests it) |
+
+**A template with no off, and reasoning in its own message (since
+2026-12-18).** Muse Glimmer 1.5's template reads `reasoning_effort`
+(`low`, `medium`, `high`, `xhigh`), ignores `enable_thinking`, and reasons
+at `xhigh` when it is given nothing. On such a record a level renders as
+`reasoning_effort` alone, and `on` renders no variable (the template's
+default). `off` is refused with the levels it could be, and so is a study
+that declares no effort at all, because the study would reason anyway. An
+answer-token instrument (`answerTokenLogprob`, `choiceProbability`,
+`ordinalScale`) is refused at any effort: it reads the first position after
+the prompt, where this model writes its reasoning. Use sampled answers. The
+scorer itself refuses the same way, so a capability battery, a sweep
+objective, or a trained vector's evaluation that scores answer tokens stops
+with that sentence instead of recording a number. A raw-completion study
+renders no template, so none of these rules apply to it.
+
+The id heuristic knows this family by name (`muse-glimmer` in the model id),
+so the same rules hold in a workspace that has no probed record yet, and a
+study frozen with a level still verifies after the freeze. Any other
+template the probe finds to take a level without a switch gets the same
+rules for a draft; a study on it that was frozen with `off` before the probe
+could tell keeps verifying, and `verify` and the run say what it renders.
+A record whose `thinkingSwitch` a person overrode is never read this way.
+
+A render that no gate checks (a chat turn, an extraction read) passes the
+template's lowest accepted level in place of `off`, and the rendered-effort
+stamp says that level.
+
+Two things the Muse Glimmer template does to a system prompt are worth
+knowing. It rewrites the words "Reasoning effort" to "Reasoning strength",
+and when the system prompt already contains "reasoning strength:" it leaves
+out its own strength line, so the declared level would not be written.
+Keep both phrases out of a study's system prompt.
+
+The model writes its reasoning as a separate message
+(`<|start|>assistant to=self<|message|>…<|eom|>`) and its answer as another
+(`<|start|>assistant to=user<|message|>…`). The Python engine reads those
+messages by token id and records the generation as a leading
+`<think>…</think>` block followed by the answer, which is the form every
+reader on both engines already splits; the sampled token ids are kept beside
+it wherever they were kept before. `--reasoning-max-tokens` caps everything
+up to the token that opens the answer message (the few header tokens before
+it included), and `--max-tokens` caps the answer after it. Only an answer
+message closes the block: a generation that ends before one opens is
+recorded with the block open, which every reader takes as no answer. If the
+model writes the text `</think>` inside its reasoning, the split lands
+there, and a panel withholds that turn as it does for any model. The Mac carries the record's `reasoningChannel` block
+(reads it, re-writes it, shows it) and never decodes with it, because the Mac
+has no implementation of such a model.
+
+The same template writes today's date into the system block unless
+`current_date` is given. When the record says an empty value removes the
+date (`clockVariable.emptyOmits`), both engines render it empty on every
+prompt, so a study's prompt bytes do not change with the day. A study that
+wants the model to know a date writes it into its own system prompt.
+
+The optional keys are written only when found. A record probed before they
+existed is byte for byte what it was, with the same `recordHash`.
 
 The record also carries the template's sha256 and the `tokenizer_config.json`
 sha256, which engine probed and when, an optional `overrides` block

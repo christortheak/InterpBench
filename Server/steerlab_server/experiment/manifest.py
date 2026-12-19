@@ -1429,7 +1429,21 @@ class Manifest:
         # instrument (conditional on NO reasoning prefix) is only valid with
         # thinking off. Thinking-mode arms must use sampled answers over
         # samplesPerItem instead.
-        if model_output and self.qwen_thinking_enabled and (
+        #
+        # A model whose template always reasons (it takes an effort level
+        # and has no thinking switch) cannot be read this way at any
+        # declaration: there is no off to declare. It gets its own sentence,
+        # whose repair is true of it, in place of the one below. A
+        # raw-completion study renders no template and is not such a study.
+        answer_token = bool(set(self.outcome_instruments)
+                            & {"answerTokenLogprob", "choiceProbability", "ordinalScale"})
+        always_reasons = (
+            self.prompt_mode != prompt_render.RAW_COMPLETION
+            and self._capabilities_for_gates(root).effort_only)
+        if model_output and always_reasons and answer_token:
+            violations.append(
+                prompt_render.always_reasons_instrument_reason(self.model_id))
+        elif model_output and self.qwen_thinking_enabled and (
                 set(self.outcome_instruments)
                 & {"answerTokenLogprob", "choiceProbability", "ordinalScale"}):
             violations.append(
@@ -1469,7 +1483,9 @@ class Manifest:
                     effort=self.raw.get(prompt_render.REASONING_EFFORT_KEY),
                     reasoning_max_tokens=self.raw.get(
                         prompt_render.REASONING_MAX_TOKENS_KEY),
-                    model_id=self.model_id, capabilities=record)
+                    model_id=self.model_id, capabilities=record,
+                    raw_completion=(
+                        self.prompt_mode == prompt_render.RAW_COMPLETION))
                 if not (budget_for_agents
                         and v == prompt_render.BUDGET_WITHOUT_EFFORT_REASON)]
         elif (self.raw.get(prompt_render.REASONING_MAX_TOKENS_KEY) is not None
@@ -1477,6 +1493,12 @@ class Manifest:
             # A budget beside no effort at all: meaningless unless the legacy
             # boolean already says the study reasons (then the run honours it).
             violations.append(prompt_render.BUDGET_WITHOUT_EFFORT_REASON)
+        elif model_output and always_reasons and not self.qwen_thinking_enabled:
+            # No effort spelled at all is off, and this template has no off:
+            # the study would reason, at the template's lowest level and
+            # with no reasoning budget, under a manifest that says nothing.
+            violations.append(
+                prompt_render.effort_off_unavailable_reason(self.model_id, record))
         violations += prompt_render.system_prompt_violations(
             system_prompt=self.system_prompt, model_id=self.model_id,
             prompt_mode=self.prompt_mode, capabilities=record)

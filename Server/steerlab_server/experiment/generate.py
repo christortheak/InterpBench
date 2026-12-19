@@ -19,7 +19,7 @@ import torch
 from ..steering import plan
 from ..steering.injector import VectorInjector
 from ..steering.model_loader import SteeredModel
-from . import prompt_reading, prompt_render, truncation_gate
+from . import prompt_reading, prompt_render, reasoning_channel, truncation_gate
 # How a prompt is read (single pass or chunked), with the per-device
 # defaults and the resolution order, lives in the torch-free
 # ``prompt_reading`` so the shard merge and the clients can read it too. The
@@ -467,20 +467,39 @@ def _stream_rendered(model: SteeredModel, rendered: prompt_render.RenderedPrompt
     """
     from transformers import LogitsProcessorList, TextIteratorStreamer
 
+    # A model that writes its reasoning as a separate MESSAGE (Muse Glimmer)
+    # is decoded through its message grammar, so the text this yields carries
+    # that reasoning as the ``<think>`` block every reader expects, and the
+    # reasoning budget ends where the first visible message opens. None for
+    # every other model, whose decode below is the one it always had.
+    channel = reasoning_channel.for_model(model, rendered.input_ids)
+
     budget = None
     if reasoning_max_tokens:
-        close_id = truncation_gate.think_close_token_id(model.tokenizer)
-        if close_id is not None:
+        if channel is not None:
+            parser = reasoning_channel.ChannelParser(
+                channel, reasoning_channel._decoder(model.tokenizer))
+            parser.prime(rendered.input_ids)
             budget = truncation_gate.ReasoningBudget(
                 reasoning_max_tokens=int(reasoning_max_tokens),
-                max_tokens=int(max_tokens), close_id=close_id)
+                max_tokens=int(max_tokens),
+                boundary=reasoning_channel.ChannelBoundary(parser))
+        else:
+            close_id = truncation_gate.think_close_token_id(model.tokenizer)
+            if close_id is not None:
+                budget = truncation_gate.ReasoningBudget(
+                    reasoning_max_tokens=int(reasoning_max_tokens),
+                    max_tokens=int(max_tokens), close_id=close_id)
     outer_bound = budget.outer_bound if budget is not None else max_tokens
 
     check_context_budget(model, rendered.prompt_token_count, outer_bound)
 
     input_ids = torch.tensor([rendered.input_ids], device=model.device)
-    streamer = TextIteratorStreamer(model.tokenizer, skip_prompt=True,
-                                    skip_special_tokens=True)
+    if channel is not None:
+        streamer = reasoning_channel.ChannelTextStreamer(model.tokenizer, channel)
+    else:
+        streamer = TextIteratorStreamer(model.tokenizer, skip_prompt=True,
+                                        skip_special_tokens=True)
     kwargs = _generation_kwargs(input_ids, outer_bound, temperature,
                                 model.tokenizer, model)
     kwargs["streamer"] = streamer

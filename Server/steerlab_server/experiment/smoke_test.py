@@ -68,6 +68,15 @@ def _generate(model: model_loader.SteeredModel, input_ids: torch.Tensor,
             use_cache=True,
             pad_token_id=(model.tokenizer.pad_token_id or model.tokenizer.eos_token_id))
     new_tokens = out[0, input_ids.shape[1]:]
+    # A model that writes its reasoning as a separate message is read through
+    # its message grammar (``reasoning_channel``); every other model's decode
+    # is the one it always was.
+    from . import reasoning_channel
+    channel = reasoning_channel.for_model(model, input_ids[0].tolist())
+    if channel is not None:
+        return reasoning_channel.render_ids(
+            channel, model.tokenizer, new_tokens.tolist(),
+            prompt_ids=input_ids[0].tolist())
     return model.tokenizer.decode(new_tokens, skip_special_tokens=True)
 
 

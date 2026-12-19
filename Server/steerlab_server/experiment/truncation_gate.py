@@ -127,16 +127,33 @@ class ReasoningBudget:
     Swift/MLX token loop apply, and it is deliberately free of any framework
     type so a test can drive it with plain integers. Swift twin:
     ``ExperimentTasks.ReasoningBudget``.
+
+    WHERE THE REASONING ENDS is the ``</think>`` id for a tag family
+    (``close_id``). A model that writes its reasoning as a separate message
+    has no such token; it passes a ``boundary`` instead
+    (:class:`reasoning_channel.ChannelBoundary`): an object whose
+    ``observe(token_id)`` is True on the token that ends the reasoning, and
+    whose ``closed`` says whether the generation started past it. Everything
+    else about the rule is the same. (No Swift twin for the boundary: the Mac
+    has no implementation of such a model.)
     """
 
     def __init__(self, *, reasoning_max_tokens: int, max_tokens: int,
-                 close_id: int):
+                 close_id: int | None = None, boundary=None):
+        if close_id is None and boundary is None:
+            raise ValueError("a reasoning budget needs a close_id or a boundary")
         self.reasoning_max_tokens = int(reasoning_max_tokens)
         self.max_tokens = int(max_tokens)
-        self.close_id = int(close_id)
-        self.closed = False
+        self.close_id = int(close_id) if close_id is not None else None
+        self.boundary = boundary
+        self.closed = bool(boundary is not None and boundary.closed)
         self.reasoning_tokens = 0
         self.answer_tokens = 0
+
+    def _closes(self, token_id: int) -> bool:
+        if self.boundary is not None:
+            return bool(self.boundary.observe(int(token_id)))
+        return int(token_id) == self.close_id
 
     @property
     def outer_bound(self) -> int:
@@ -148,7 +165,7 @@ class ReasoningBudget:
     def observe(self, token_id: int) -> str | None:
         if not self.closed:
             self.reasoning_tokens += 1
-            if int(token_id) == self.close_id:
+            if self._closes(token_id):
                 self.closed = True
                 return None
             if self.reasoning_tokens >= self.reasoning_max_tokens:
@@ -197,7 +214,8 @@ def stop_token_ids(model) -> frozenset[int]:
 
 def finish_reason(token_ids, *, max_tokens: int,
                   stop_ids=(), reasoning_max_tokens: int | None = None,
-                  think_close_id: int | None = None) -> str:
+                  think_close_id: int | None = None,
+                  reasoning_boundary=None) -> str:
     """Why this generation ended, from the sampled ids alone.
 
     Fewer ids than the budget can only mean the generation ended itself. At
@@ -220,11 +238,22 @@ def finish_reason(token_ids, *, max_tokens: int,
     ``lengthInReasoning`` if it filled that budget and ``stop`` otherwise (the
     model ended itself mid-reasoning — rare, and honestly not a cap); one that
     did close it is judged on its ANSWER ids alone, by the rule above.
+
+    ``reasoning_boundary`` is the same split for a model with no close token:
+    a callable returning a fresh boundary (``observe(token_id)`` True on the
+    token that ends the reasoning — see :class:`ReasoningBudget`). It wins
+    over ``think_close_id`` when both are given.
     """
     ids = list(token_ids or ())
-    if reasoning_max_tokens is not None and think_close_id is not None:
-        close = int(think_close_id)
-        split = next((i for i, t in enumerate(ids) if int(t) == close), None)
+    if reasoning_max_tokens is not None and (
+            reasoning_boundary is not None or think_close_id is not None):
+        if reasoning_boundary is not None:
+            boundary = reasoning_boundary()
+            split = (-1 if boundary.closed else next(
+                (i for i, t in enumerate(ids) if boundary.observe(int(t))), None))
+        else:
+            close = int(think_close_id)
+            split = next((i for i, t in enumerate(ids) if int(t) == close), None)
         if split is None:
             if ids and len(ids) >= int(reasoning_max_tokens):
                 return FINISH_LENGTH_IN_REASONING

@@ -260,7 +260,8 @@ def apply_protocol(name: str, d: dict, fields: dict, *, capabilities=None,
         problems = prompt_render.reasoning_protocol_violations(
             effort=merged_effort, reasoning_max_tokens=merged_budget,
             model_id=str(d.get("modelID") or ""),
-            capabilities=capabilities)
+            capabilities=capabilities,
+            raw_completion=(d.get("promptMode") == prompt_render.RAW_COMPLETION))
         # An off study may declare a budget when the ONE predicate permits
         # it: an attached agent arm thinks, or a panel seat is cast with an
         # agent that thinks (ruling 2026-11-08). Swift twin:

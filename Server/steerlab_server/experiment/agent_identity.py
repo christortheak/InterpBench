@@ -141,11 +141,19 @@ def variant_effort_violations(variant: ModelVariant, capabilities=None) -> list[
     no declared effort is not judged anew: it runs as it always has.
     Swift twin: ``ModelVariantArtifact.effortViolations``."""
     effort = variant.reasoning_effort
-    if effort is None or effort == prompt_render.REASONING_OFF:
+    if effort is None:
         return []
     record = prompt_render.capabilities_for(variant.base_model_id,
                                             capabilities=capabilities)
-    if not record.has_thinking_switch:
+    if effort == prompt_render.REASONING_OFF:
+        # A DECLARED off on a template that cannot render off (it takes a
+        # level and has no switch) is refused like a study's. An agent in
+        # raw completion renders no template, so its off is true.
+        if record.effort_only and variant.prompt_mode != prompt_render.RAW_COMPLETION:
+            return [prompt_render.effort_off_unavailable_reason(
+                variant.base_model_id, record)]
+        return []
+    if not record.has_reasoning_mode:
         return [prompt_render.effort_without_thinking_mode_reason(
             effort, variant.base_model_id)]
     if effort == prompt_render.REASONING_ON:
@@ -159,6 +167,11 @@ def effort_repair(capabilities) -> str:
     model id (a heuristic record), listed apart. Swift twin:
     ``StudyAgentCreation.effortRepair``."""
     from . import model_capabilities as mc
+    if capabilities.effort_only:
+        return ("Choose a level with --reasoning-effort (levels its chat "
+                "template accepts: " + ", ".join(capabilities.usable_efforts)
+                + "), or use on (thinking at the template's default). This "
+                "model's chat template has no off.")
     if not capabilities.has_thinking_switch:
         return ("Use --reasoning-effort off: this model's chat template has no "
                 "thinking switch.")
@@ -326,6 +339,15 @@ def rendered_effort(effort: str, model_id: str, capabilities=None, *,
     Swift twin: ``ModelVariantArtifact.renderedReasoningEffort``."""
     from . import model_capabilities as mc
     record = prompt_render.capabilities_for(model_id, capabilities=capabilities)
+    if record.effort_only:
+        # A template that takes a level and has no switch. Raw completion
+        # renders no template, so nothing is said there; under the template,
+        # ``off`` is rendered at its lowest level and ``on`` at its default.
+        if prompt_mode == prompt_render.RAW_COMPLETION:
+            return prompt_render.REASONING_OFF
+        if effort == prompt_render.REASONING_OFF:
+            return record.lowest_accepted_effort or prompt_render.REASONING_OFF
+        return effort
     if not record.has_thinking_switch or effort == prompt_render.REASONING_OFF:
         return prompt_render.REASONING_OFF
     if prompt_mode == prompt_render.RAW_COMPLETION:

@@ -146,7 +146,8 @@ enum ManifestDraftEdits {
             let problems = ReasoningEffort.protocolViolations(
                 effort: mergedEffort, reasoningMaxTokens: mergedBudget,
                 modelID: manifest.modelID,
-                capabilities: capabilities
+                capabilities: capabilities,
+                rawCompletion: manifest.promptMode == .rawCompletion
             ).filter { !(budgetForAgents && $0 == ReasoningEffort.budgetWithoutEffortReason) }
             guard problems.isEmpty else {
                 throw ExperimentError.malformed(
