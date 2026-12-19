@@ -1,10 +1,177 @@
 {
+  "channelMarks": [
+    {
+      "answerHeader": "assistant to=user",
+      "marks": [
+        "self",
+        "user"
+      ],
+      "reasoningHeader": "assistant to=self"
+    },
+    {
+      "answerHeader": "assistant to=self",
+      "marks": null,
+      "reasoningHeader": "assistant to=self"
+    },
+    {
+      "answerHeader": "final",
+      "marks": [
+        "analysis",
+        "final"
+      ],
+      "reasoningHeader": "analysis"
+    },
+    {
+      "answerHeader": "assistant to=user",
+      "marks": null,
+      "reasoningHeader": "assistant"
+    },
+    {
+      "answerHeader": "assistant",
+      "marks": null,
+      "reasoningHeader": "assistant to=self"
+    },
+    {
+      "answerHeader": "x",
+      "marks": null,
+      "reasoningHeader": ""
+    }
+  ],
+  "clockProbeValue": "steerlab-probe-date",
+  "clockVariable": "current_date",
+  "deletions": [
+    {
+      "full": "a\n\nDate: X.\n\nb",
+      "isDeletion": true,
+      "needle": "X",
+      "part": "a\n\nb"
+    },
+    {
+      "full": "a Date: X. b",
+      "isDeletion": true,
+      "needle": "X",
+      "part": "a b"
+    },
+    {
+      "full": "aXb",
+      "isDeletion": true,
+      "needle": "X",
+      "part": "ab"
+    },
+    {
+      "full": "aXb",
+      "isDeletion": false,
+      "needle": "X",
+      "part": "aXb"
+    },
+    {
+      "full": "aXb",
+      "isDeletion": false,
+      "needle": "X",
+      "part": "aYb"
+    },
+    {
+      "full": "aXbXc",
+      "isDeletion": true,
+      "needle": "X",
+      "part": "ac"
+    },
+    {
+      "full": "abXcb",
+      "isDeletion": true,
+      "needle": "X",
+      "part": "ab"
+    },
+    {
+      "full": "Xab",
+      "isDeletion": true,
+      "needle": "X",
+      "part": "ab"
+    },
+    {
+      "full": "abX",
+      "isDeletion": true,
+      "needle": "X",
+      "part": "ab"
+    },
+    {
+      "full": "ab",
+      "isDeletion": false,
+      "needle": "X",
+      "part": "abX"
+    },
+    {
+      "full": "aXb",
+      "isDeletion": false,
+      "needle": "X",
+      "part": "a-b"
+    },
+    {
+      "full": "a\n\nX\n\nb",
+      "isDeletion": false,
+      "needle": "X",
+      "part": "a\n\nb\n\n"
+    }
+  ],
   "directory": "prompts/models",
   "effortCandidates": [
     "low",
     "medium",
     "high",
     "xhigh"
+  ],
+  "effortFacts": [
+    {
+      "clockPin": {
+        "current_date": ""
+      },
+      "effortOnly": true,
+      "hasReasoningMode": true,
+      "label": "message-channel",
+      "lowestAcceptedEffort": "low"
+    },
+    {
+      "clockPin": {},
+      "effortOnly": false,
+      "hasReasoningMode": true,
+      "label": "chatml-effort",
+      "lowestAcceptedEffort": "low"
+    },
+    {
+      "clockPin": {},
+      "effortOnly": false,
+      "hasReasoningMode": true,
+      "label": "chatml-switch",
+      "lowestAcceptedEffort": null
+    },
+    {
+      "clockPin": {},
+      "effortOnly": false,
+      "hasReasoningMode": false,
+      "label": "gemma-fold",
+      "lowestAcceptedEffort": null
+    },
+    {
+      "clockPin": {},
+      "effortOnly": false,
+      "hasReasoningMode": true,
+      "label": "heuristic",
+      "lowestAcceptedEffort": "low"
+    },
+    {
+      "clockPin": {},
+      "effortOnly": true,
+      "hasReasoningMode": true,
+      "label": "effort-only-heuristic",
+      "lowestAcceptedEffort": "low"
+    },
+    {
+      "clockPin": {},
+      "effortOnly": false,
+      "hasReasoningMode": false,
+      "label": "chatml-effort-switch-off",
+      "lowestAcceptedEffort": "low"
+    }
   ],
   "effortProbeValue": "steerlab-probe-effort",
   "families": [
@@ -147,6 +314,63 @@
       },
       "template": "{{ bos_token }}{% for message in messages %}{% if message['role'] == 'system' %}{{ raise_exception('System role not supported') }}{% endif %}{{ '<start_of_turn>' + message['role'] + '\n' }}{{ message['content'] | trim }}<end_of_turn>\n{% endfor %}{% if add_generation_prompt %}<start_of_turn>model\n{% endif %}",
       "thinkTokenIDs": {}
+    },
+    {
+      "detected": {
+        "architecture": {
+          "hiddenSize": 8,
+          "layerCount": 4,
+          "layerTypes": [
+            "full_attention",
+            "full_attention",
+            "full_attention",
+            "full_attention"
+          ]
+        },
+        "clockVariable": {
+          "emptyOmits": true,
+          "name": "current_date"
+        },
+        "effortLevels": {
+          "high": "accepted",
+          "low": "accepted",
+          "medium": "accepted",
+          "xhigh": "accepted"
+        },
+        "effortVariableRead": true,
+        "foldSeparator": null,
+        "reasoningChannel": {
+          "answerHeader": "assistant to=user",
+          "endOfMessage": "<|eom|>",
+          "message": "<|message|>",
+          "reasoningHeader": "assistant to=self",
+          "start": "<|start|>",
+          "tokenIDs": {
+            "endOfMessage": 23,
+            "message": 22,
+            "start": 21
+          }
+        },
+        "systemRole": "systemTurn",
+        "systemRoleDetail": null,
+        "thinkOpenInPrompt": null,
+        "thinkTokens": {
+          "close": null,
+          "open": null
+        },
+        "thinkingSwitch": "unsupported"
+      },
+      "label": "message-channel",
+      "like": "meta-models/Muse-Glimmer-1.5-30B",
+      "specialTokens": {
+        "bos_token": "<|begin_of_text|>"
+      },
+      "template": "{% set reasoning_effort = reasoning_effort | default('xhigh', true) %}{% set current_date = current_date | default(strftime_now('%Y-%m-%d')) %}{% set strengths = {'low': 8, 'medium': 32, 'high': 256, 'xhigh': 512} %}{% if not (reasoning_effort is string and reasoning_effort in strengths) %}{{ raise_exception('Unsupported reasoning_effort: ' ~ reasoning_effort) }}{% endif %}{{ bos_token }}<|start|>system<|message|>You are a fixture.{% if current_date %}\n\nCurrent date: {{ current_date }}.{% endif %}{% if messages[0]['role'] == 'system' %}\n\n{{ messages[0]['content'] }}{% endif %}\n\nReasoning strength: {{ strengths[reasoning_effort] }}.<|eot|>{% for message in messages %}{% if message['role'] == 'user' %}<|start|>user<|message|>{{ message['content'] }}<|eot|>{% elif message['role'] == 'assistant' %}{% set reasoning = message.get('reasoning_content') %}{% if reasoning %}<|start|>assistant to=self<|message|>{{ reasoning }}<|eom|>{% endif %}<|start|>assistant to=user<|message|>{{ message['content'] }}<|eot|>{% endif %}{% endfor %}{% if add_generation_prompt %}<|start|>assistant{% endif %}",
+      "thinkTokenIDs": {
+        "<|eom|>": 23,
+        "<|message|>": 22,
+        "<|start|>": 21
+      }
     }
   ],
   "gates": [
@@ -212,6 +436,80 @@
       "record": "heuristic",
       "violations": [
         "reasoningEffort 'high' is not known to be accepted by the chat template of Qwen/Qwen3-14B (record source heuristic; accepted levels: none) \u2014 probe the template (model capabilities --probe) or declare a level it accepts"
+      ]
+    },
+    {
+      "effort": "low",
+      "label": "effort-only-level",
+      "modelID": "meta-models/Muse-Glimmer-1.5-30B",
+      "record": "message-channel",
+      "violations": []
+    },
+    {
+      "effort": "on",
+      "label": "effort-only-on",
+      "modelID": "meta-models/Muse-Glimmer-1.5-30B",
+      "record": "message-channel",
+      "violations": []
+    },
+    {
+      "effort": "off",
+      "label": "effort-only-off",
+      "modelID": "meta-models/Muse-Glimmer-1.5-30B",
+      "record": "message-channel",
+      "violations": [
+        "reasoningMaxTokens is declared but reasoningEffort is off \u2014 the model generates no reasoning block to cap; declare a non-off reasoningEffort or drop the budget",
+        "reasoningEffort 'off' declared for meta-models/Muse-Glimmer-1.5-30B, whose chat template takes a reasoning-effort level and has no thinking switch (nothing it renders turns reasoning off) \u2014 the study would reason at the template's lowest level while its manifest asserts off; declare a level it accepts: low, medium, high, xhigh"
+      ]
+    },
+    {
+      "effort": "low",
+      "label": "effort-only-heuristic-level",
+      "modelID": "meta-models/Muse-Glimmer-1.5-30B",
+      "record": "effort-only-heuristic",
+      "violations": []
+    },
+    {
+      "effort": "on",
+      "label": "effort-only-heuristic-on",
+      "modelID": "meta-models/Muse-Glimmer-1.5-30B",
+      "record": "effort-only-heuristic",
+      "violations": []
+    },
+    {
+      "effort": "off",
+      "label": "effort-only-heuristic-off",
+      "modelID": "meta-models/Muse-Glimmer-1.5-30B",
+      "reasoningMaxTokens": null,
+      "record": "effort-only-heuristic",
+      "violations": [
+        "reasoningEffort 'off' declared for meta-models/Muse-Glimmer-1.5-30B, whose chat template takes a reasoning-effort level and has no thinking switch (nothing it renders turns reasoning off) \u2014 the study would reason at the template's lowest level while its manifest asserts off; declare a level it accepts: low, medium, high, xhigh"
+      ]
+    },
+    {
+      "effort": "off",
+      "label": "effort-only-off-in-raw-completion",
+      "modelID": "meta-models/Muse-Glimmer-1.5-30B",
+      "rawCompletion": true,
+      "reasoningMaxTokens": null,
+      "record": "message-channel",
+      "violations": []
+    },
+    {
+      "effort": "off",
+      "label": "switch-overridden-off-stays-legal",
+      "modelID": "Qwen/Qwen3.8-27B",
+      "reasoningMaxTokens": null,
+      "record": "chatml-effort-switch-off",
+      "violations": []
+    },
+    {
+      "effort": "low",
+      "label": "switch-overridden-level-stays-refused",
+      "modelID": "Qwen/Qwen3.8-27B",
+      "record": "chatml-effort-switch-off",
+      "violations": [
+        "reasoningEffort 'low' declared for Qwen/Qwen3.8-27B, whose chat template has no thinking switch (enable_thinking changes nothing it renders) \u2014 the template would ignore it and the study would look as if it reasoned when it did not; declare reasoningEffort off"
       ]
     }
   ],
@@ -312,9 +610,135 @@
         "template": null
       },
       "recordHash": "96ad0388d4a132f840231f9bbac4aa317fb5970714b72ad8858d13b990707087"
+    },
+    {
+      "modelID": "meta-models/Muse-Glimmer-1.5-30B",
+      "record": {
+        "advisories": [
+          "model capabilities for meta-models/Muse-Glimmer-1.5-30B derive from the model id, not from its chat template \u2014 no probed record under prompts/models/; the declaration was gated on the old family rule (qwen \u2192 thinking switch + effort levels assumed, gemma \u2192 system text folded into the first user turn). Probe the pinned template: steerlab-server model capabilities <modelID> --probe, or on the Mac steerlab-cli model capabilities <modelID> --probe"
+        ],
+        "detected": {
+          "architecture": null,
+          "effortLevels": {
+            "high": "assumed",
+            "low": "assumed",
+            "medium": "assumed",
+            "xhigh": "assumed"
+          },
+          "effortVariableRead": true,
+          "foldSeparator": null,
+          "systemRole": "systemTurn",
+          "systemRoleDetail": "assumed from the model id",
+          "thinkOpenInPrompt": null,
+          "thinkTokens": {
+            "close": null,
+            "open": null
+          },
+          "thinkingSwitch": "unsupported"
+        },
+        "modelID": "meta-models/Muse-Glimmer-1.5-30B",
+        "overrides": {},
+        "probedBy": null,
+        "recordHash": "58432b1efa27e8b7488890545e621fd9237cba2b2a7aa30bce72cc9d2bc52e11",
+        "revision": null,
+        "schemaVersion": 1,
+        "source": "heuristic",
+        "template": null
+      },
+      "recordHash": "58432b1efa27e8b7488890545e621fd9237cba2b2a7aa30bce72cc9d2bc52e11"
+    }
+  ],
+  "markerSpans": [
+    {
+      "spans": [
+        [
+          0,
+          7
+        ],
+        [
+          7,
+          16
+        ],
+        [
+          33,
+          44
+        ]
+      ],
+      "text": "<|eom|><|start|>assistant to=user<|message|>"
+    },
+    {
+      "spans": [
+        [
+          0,
+          8
+        ]
+      ],
+      "text": "</think>\n\n"
+    },
+    {
+      "spans": [
+        [
+          10,
+          13
+        ]
+      ],
+      "text": "a < b > c <d>"
+    },
+    {
+      "spans": [
+        [
+          1,
+          4
+        ]
+      ],
+      "text": "<<x>>"
+    },
+    {
+      "spans": [],
+      "text": "<>"
+    },
+    {
+      "spans": [],
+      "text": "< x >"
+    },
+    {
+      "spans": [],
+      "text": "<a\tb>"
+    },
+    {
+      "spans": [
+        [
+          0,
+          9
+        ],
+        [
+          18,
+          29
+        ],
+        [
+          34,
+          45
+        ]
+      ],
+      "text": "<|start|>assistant<|channel|>final<|message|>"
+    },
+    {
+      "spans": [],
+      "text": "no markers"
+    },
+    {
+      "spans": [
+        [
+          0,
+          3
+        ]
+      ],
+      "text": "<\u00e9>"
     }
   ],
   "note": "Produced by the Python engine; asserted by the Swift one. Each family's template renders through the engine's own Jinja (jinja2 here, swift-jinja there); the probe verdicts, the record hashes, the heuristic fallback, the gate sentences and the template variables each effort becomes must agree byte for byte.",
+  "probeAnswerText": "steerlab-probe-answer",
+  "probeReasoningText": "steerlab-probe-reasoning",
   "probeSystemText": "steerlab-probe-system",
   "probeUserText": "steerlab-probe-user",
   "reasoningEfforts": [
@@ -535,6 +959,72 @@
       "recordHash": "9713af28fdb400700cd60786b979c98e302faab8682fa2671a95f9e48e1d7e26"
     },
     {
+      "label": "message-channel",
+      "record": {
+        "advisories": [],
+        "detected": {
+          "architecture": {
+            "hiddenSize": 8,
+            "layerCount": 4,
+            "layerTypes": [
+              "full_attention",
+              "full_attention",
+              "full_attention",
+              "full_attention"
+            ]
+          },
+          "clockVariable": {
+            "emptyOmits": true,
+            "name": "current_date"
+          },
+          "effortLevels": {
+            "high": "accepted",
+            "low": "accepted",
+            "medium": "accepted",
+            "xhigh": "accepted"
+          },
+          "effortVariableRead": true,
+          "foldSeparator": null,
+          "reasoningChannel": {
+            "answerHeader": "assistant to=user",
+            "endOfMessage": "<|eom|>",
+            "message": "<|message|>",
+            "reasoningHeader": "assistant to=self",
+            "start": "<|start|>",
+            "tokenIDs": {
+              "endOfMessage": 23,
+              "message": 22,
+              "start": 21
+            }
+          },
+          "systemRole": "systemTurn",
+          "systemRoleDetail": null,
+          "thinkOpenInPrompt": null,
+          "thinkTokens": {
+            "close": null,
+            "open": null
+          },
+          "thinkingSwitch": "unsupported"
+        },
+        "modelID": "fixture/message-channel",
+        "overrides": {},
+        "probedBy": {
+          "at": "2026-09-05T00:00:00Z",
+          "engine": "python-hf-transformers",
+          "version": "fixture"
+        },
+        "recordHash": "fb114b62e56fe7c4567b48749bbd886af90125c813f8c74664566cd61ba370c6",
+        "revision": "0000000000000000000000000000000000000000",
+        "schemaVersion": 1,
+        "source": "probe",
+        "template": {
+          "sha256": "010d4cbd038bafc66bb9667820f325d8d95af48b22d670dd26e63e7e9526cabb",
+          "tokenizerConfigSha256": null
+        }
+      },
+      "recordHash": "fb114b62e56fe7c4567b48749bbd886af90125c813f8c74664566cd61ba370c6"
+    },
+    {
       "label": "chatml-switch-overridden",
       "record": {
         "advisories": [],
@@ -589,11 +1079,71 @@
         }
       },
       "recordHash": "44042c52803e005276aac6e5ef7e4a3a84d320b1b257603ca1a438d5a0525b08"
+    },
+    {
+      "label": "chatml-effort-switch-off",
+      "record": {
+        "advisories": [],
+        "detected": {
+          "architecture": {
+            "hiddenSize": 8,
+            "layerCount": 4,
+            "layerTypes": [
+              "full_attention",
+              "full_attention",
+              "full_attention",
+              "full_attention"
+            ]
+          },
+          "effortLevels": {
+            "high": "rejected",
+            "low": "accepted",
+            "medium": "accepted",
+            "xhigh": "accepted"
+          },
+          "effortVariableRead": true,
+          "foldSeparator": null,
+          "systemRole": "systemTurn",
+          "systemRoleDetail": null,
+          "thinkOpenInPrompt": true,
+          "thinkTokens": {
+            "close": 12,
+            "open": 11
+          },
+          "thinkingSwitch": "supported"
+        },
+        "modelID": "fixture/chatml-effort",
+        "overrides": {
+          "thinkingSwitch": {
+            "reason": "run this model without its thinking mode",
+            "setAt": "2026-09-05T00:00:00Z",
+            "value": "unsupported"
+          }
+        },
+        "probedBy": {
+          "at": "2026-09-05T00:00:00Z",
+          "engine": "python-hf-transformers",
+          "version": "fixture"
+        },
+        "recordHash": "96b60a60a64ff1ca5ec363cb183555beec5fd1685369aa91bf35ecb98440c770",
+        "revision": "0000000000000000000000000000000000000000",
+        "schemaVersion": 1,
+        "source": "probe",
+        "template": {
+          "sha256": "c803afd987b9546f1c786c87669b8c21c98a0864d30acb9d10b5c3b5581ff98a",
+          "tokenizerConfigSha256": null
+        }
+      },
+      "recordHash": "96b60a60a64ff1ca5ec363cb183555beec5fd1685369aa91bf35ecb98440c770"
     }
   ],
   "refusals": {
+    "alwaysReasonsInstrument": "outcomeInstruments includes an answer-token instrument but the chat template of meta-models/Muse-Glimmer-1.5-30B takes a reasoning-effort level and has no thinking switch, so the model always reasons before it answers \u2014 an answer-token instrument reads the first position after the prompt, where this model writes its reasoning, not its answer; use sampled answers",
     "effortAssumedAdvisory": "reasoningEffort 'medium' on Qwen/Qwen3-14B is ASSUMED accepted from the model id \u2014 no probed capability record; a template that ignores reasoning_effort would run at its default effort. Probe it: model capabilities --probe",
     "effortIgnored": "reasoningEffort 'medium' declared for Qwen/Qwen3-14B, whose chat template reads enable_thinking but ignores reasoning_effort \u2014 the study would run at the template's default effort while its manifest asserts medium; declare reasoningEffort on (thinking at the template's default), or pin a model whose template reads the effort",
+    "effortOffUnavailable": "reasoningEffort 'off' declared for meta-models/Muse-Glimmer-1.5-30B, whose chat template takes a reasoning-effort level and has no thinking switch (nothing it renders turns reasoning off) \u2014 the study would reason at the template's lowest level while its manifest asserts off; declare a level it accepts: low, medium, high, xhigh",
+    "effortOnlyHeuristicRepair": "Choose a level with --reasoning-effort (levels its chat template accepts: low, medium, high, xhigh), or use on (thinking at the template's default). This model's chat template has no off.",
+    "effortOnlyRepair": "Choose a level with --reasoning-effort (levels its chat template accepts: low, medium, high, xhigh), or use on (thinking at the template's default). This model's chat template has no off.",
     "effortRejected": "reasoningEffort 'high' is rejected by the chat template of Qwen/Qwen3.8-27B (the template raises on it) \u2014 accepted levels: low, medium, xhigh; or declare reasoningEffort on",
     "effortUnprobed": "reasoningEffort 'high' is not known to be accepted by the chat template of Qwen/Qwen3-14B (record source heuristic; accepted levels: none) \u2014 probe the template (model capabilities --probe) or declare a level it accepts",
     "effortWithoutThinkingMode": "reasoningEffort 'low' declared for google/gemma-3-27b-it, whose chat template has no thinking switch (enable_thinking changes nothing it renders) \u2014 the template would ignore it and the study would look as if it reasoned when it did not; declare reasoningEffort off",
@@ -602,6 +1152,235 @@
     "heuristicAdvisory": "model capabilities for Qwen/Qwen3-14B derive from the model id, not from its chat template \u2014 no probed record under prompts/models/; the declaration was gated on the old family rule (qwen \u2192 thinking switch + effort levels assumed, gemma \u2192 system text folded into the first user turn). Probe the pinned template: steerlab-server model capabilities <modelID> --probe, or on the Mac steerlab-cli model capabilities <modelID> --probe",
     "systemPromptUnsupported": "a system prompt is declared for fixture/system-refused, whose chat template has no way to deliver system text (it raises on, or drops, a system turn) \u2014 drop the system prompt, or write the frame into the task prompts yourself and say so in METHODS"
   },
+  "renderNotes": [
+    {
+      "label": "message-channel",
+      "notes": [
+        "the chat template of meta-models/Muse-Glimmer-1.5-30B writes today's date into the prompt unless current_date is given \u2014 it is rendered empty, so the prompt carries no date and its bytes do not change with the day",
+        "meta-models/Muse-Glimmer-1.5-30B writes its reasoning as a separate message (assistant to=self) before its answer (assistant to=user), not inside <think> tags \u2014 the generation record carries that reasoning as a leading <think>\u2026</think> block, so the answer is read the same way as any other reasoning model's"
+      ]
+    },
+    {
+      "label": "chatml-effort",
+      "notes": []
+    },
+    {
+      "label": "gemma-fold",
+      "notes": []
+    }
+  ],
+  "renderedEfforts": [
+    {
+      "effort": "off",
+      "label": "message-channel/off/chatAssistant",
+      "promptMode": "chatAssistant",
+      "record": "message-channel",
+      "rendered": "low"
+    },
+    {
+      "effort": "off",
+      "label": "message-channel/off/rawCompletion",
+      "promptMode": "rawCompletion",
+      "record": "message-channel",
+      "rendered": "off"
+    },
+    {
+      "effort": "on",
+      "label": "message-channel/on/chatAssistant",
+      "promptMode": "chatAssistant",
+      "record": "message-channel",
+      "rendered": "on"
+    },
+    {
+      "effort": "on",
+      "label": "message-channel/on/rawCompletion",
+      "promptMode": "rawCompletion",
+      "record": "message-channel",
+      "rendered": "off"
+    },
+    {
+      "effort": "medium",
+      "label": "message-channel/medium/chatAssistant",
+      "promptMode": "chatAssistant",
+      "record": "message-channel",
+      "rendered": "medium"
+    },
+    {
+      "effort": "medium",
+      "label": "message-channel/medium/rawCompletion",
+      "promptMode": "rawCompletion",
+      "record": "message-channel",
+      "rendered": "off"
+    },
+    {
+      "effort": "off",
+      "label": "chatml-effort/off/chatAssistant",
+      "promptMode": "chatAssistant",
+      "record": "chatml-effort",
+      "rendered": "off"
+    },
+    {
+      "effort": "off",
+      "label": "chatml-effort/off/rawCompletion",
+      "promptMode": "rawCompletion",
+      "record": "chatml-effort",
+      "rendered": "off"
+    },
+    {
+      "effort": "on",
+      "label": "chatml-effort/on/chatAssistant",
+      "promptMode": "chatAssistant",
+      "record": "chatml-effort",
+      "rendered": "on"
+    },
+    {
+      "effort": "on",
+      "label": "chatml-effort/on/rawCompletion",
+      "promptMode": "rawCompletion",
+      "record": "chatml-effort",
+      "rendered": "on"
+    },
+    {
+      "effort": "medium",
+      "label": "chatml-effort/medium/chatAssistant",
+      "promptMode": "chatAssistant",
+      "record": "chatml-effort",
+      "rendered": "medium"
+    },
+    {
+      "effort": "medium",
+      "label": "chatml-effort/medium/rawCompletion",
+      "promptMode": "rawCompletion",
+      "record": "chatml-effort",
+      "rendered": "on"
+    },
+    {
+      "effort": "off",
+      "label": "gemma-fold/off/chatAssistant",
+      "promptMode": "chatAssistant",
+      "record": "gemma-fold",
+      "rendered": "off"
+    },
+    {
+      "effort": "off",
+      "label": "gemma-fold/off/rawCompletion",
+      "promptMode": "rawCompletion",
+      "record": "gemma-fold",
+      "rendered": "off"
+    },
+    {
+      "effort": "on",
+      "label": "gemma-fold/on/chatAssistant",
+      "promptMode": "chatAssistant",
+      "record": "gemma-fold",
+      "rendered": "off"
+    },
+    {
+      "effort": "on",
+      "label": "gemma-fold/on/rawCompletion",
+      "promptMode": "rawCompletion",
+      "record": "gemma-fold",
+      "rendered": "off"
+    },
+    {
+      "effort": "medium",
+      "label": "gemma-fold/medium/chatAssistant",
+      "promptMode": "chatAssistant",
+      "record": "gemma-fold",
+      "rendered": "off"
+    },
+    {
+      "effort": "medium",
+      "label": "gemma-fold/medium/rawCompletion",
+      "promptMode": "rawCompletion",
+      "record": "gemma-fold",
+      "rendered": "off"
+    },
+    {
+      "effort": "off",
+      "label": "effort-only-heuristic/off/chatAssistant",
+      "promptMode": "chatAssistant",
+      "record": "effort-only-heuristic",
+      "rendered": "low"
+    },
+    {
+      "effort": "off",
+      "label": "effort-only-heuristic/off/rawCompletion",
+      "promptMode": "rawCompletion",
+      "record": "effort-only-heuristic",
+      "rendered": "off"
+    },
+    {
+      "effort": "on",
+      "label": "effort-only-heuristic/on/chatAssistant",
+      "promptMode": "chatAssistant",
+      "record": "effort-only-heuristic",
+      "rendered": "on"
+    },
+    {
+      "effort": "on",
+      "label": "effort-only-heuristic/on/rawCompletion",
+      "promptMode": "rawCompletion",
+      "record": "effort-only-heuristic",
+      "rendered": "off"
+    },
+    {
+      "effort": "medium",
+      "label": "effort-only-heuristic/medium/chatAssistant",
+      "promptMode": "chatAssistant",
+      "record": "effort-only-heuristic",
+      "rendered": "medium"
+    },
+    {
+      "effort": "medium",
+      "label": "effort-only-heuristic/medium/rawCompletion",
+      "promptMode": "rawCompletion",
+      "record": "effort-only-heuristic",
+      "rendered": "off"
+    },
+    {
+      "effort": "off",
+      "label": "chatml-effort-switch-off/off/chatAssistant",
+      "promptMode": "chatAssistant",
+      "record": "chatml-effort-switch-off",
+      "rendered": "off"
+    },
+    {
+      "effort": "off",
+      "label": "chatml-effort-switch-off/off/rawCompletion",
+      "promptMode": "rawCompletion",
+      "record": "chatml-effort-switch-off",
+      "rendered": "off"
+    },
+    {
+      "effort": "on",
+      "label": "chatml-effort-switch-off/on/chatAssistant",
+      "promptMode": "chatAssistant",
+      "record": "chatml-effort-switch-off",
+      "rendered": "off"
+    },
+    {
+      "effort": "on",
+      "label": "chatml-effort-switch-off/on/rawCompletion",
+      "promptMode": "rawCompletion",
+      "record": "chatml-effort-switch-off",
+      "rendered": "off"
+    },
+    {
+      "effort": "medium",
+      "label": "chatml-effort-switch-off/medium/chatAssistant",
+      "promptMode": "chatAssistant",
+      "record": "chatml-effort-switch-off",
+      "rendered": "off"
+    },
+    {
+      "effort": "medium",
+      "label": "chatml-effort-switch-off/medium/rawCompletion",
+      "promptMode": "rawCompletion",
+      "record": "chatml-effort-switch-off",
+      "rendered": "off"
+    }
+  ],
   "schemaVersion": 1,
   "summaryLines": [
     {
@@ -642,6 +1421,19 @@
         "- **Thinking switch:** supported, opening tag in prompt true",
         "- **Reasoning effort levels:** low ignored, medium ignored, high ignored, xhigh ignored",
         "- **Capability overrides:** thinkOpenInPrompt=True (the model always opens with <think> on its own)"
+      ]
+    },
+    {
+      "label": "message-channel",
+      "lines": [
+        "- **Model capabilities:** source probe (hash `fb114b62e56fe7c4567b48749bbd886af90125c813f8c74664566cd61ba370c6`)",
+        "- **System role:** systemTurn",
+        "- **Thinking switch:** unsupported",
+        "- **Reasoning effort levels:** low accepted, medium accepted, high accepted, xhigh accepted",
+        "- **Capability overrides:** none",
+        "- **Reasoning without a switch:** the template takes an effort level and has no off; an off render uses low",
+        "- **Reasoning channel:** separate messages (`assistant to=self` then `assistant to=user`), recorded as a `<think>` block before the answer",
+        "- **Template clock:** reads `current_date`; rendered empty, so the prompt carries no date"
       ]
     }
   ],
@@ -701,6 +1493,54 @@
       },
       "label": "heuristic-level",
       "record": "heuristic"
+    },
+    {
+      "effort": "off",
+      "kwargs": {
+        "current_date": "",
+        "reasoning_effort": "low"
+      },
+      "label": "effort-only-off-renders-lowest",
+      "record": "message-channel"
+    },
+    {
+      "effort": "on",
+      "kwargs": {
+        "current_date": ""
+      },
+      "label": "effort-only-on-is-the-default",
+      "record": "message-channel"
+    },
+    {
+      "effort": "high",
+      "kwargs": {
+        "current_date": "",
+        "reasoning_effort": "high"
+      },
+      "label": "effort-only-level",
+      "record": "message-channel"
+    },
+    {
+      "effort": "off",
+      "kwargs": {
+        "reasoning_effort": "low"
+      },
+      "label": "effort-only-heuristic-off-renders-lowest",
+      "record": "effort-only-heuristic"
+    },
+    {
+      "effort": "medium",
+      "kwargs": {
+        "reasoning_effort": "medium"
+      },
+      "label": "effort-only-heuristic-level",
+      "record": "effort-only-heuristic"
+    },
+    {
+      "effort": "off",
+      "kwargs": {},
+      "label": "switch-overridden-off-renders-nothing",
+      "record": "chatml-effort-switch-off"
     }
   ]
 }

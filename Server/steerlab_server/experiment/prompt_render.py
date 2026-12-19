@@ -101,12 +101,13 @@ def capabilities_for(model_id: str, tokenizer=None, capabilities=None,
 
 
 def has_thinking_mode(model_id: str, capabilities=None) -> bool:
-    """Whether the pinned chat template HAS a thinking switch to declare an
-    effort for — the record's ``thinkingSwitch`` (Qwen3/Qwen3.8 do; Gemma 3
-    does not — a non-off effort on it would reach nothing, so the declaration
+    """Whether a non-off effort REACHES the pinned chat template — through a
+    thinking switch (the record's ``thinkingSwitch``: Qwen3/Qwen3.8), or as a
+    level on a template that has no switch (Muse Glimmer 1.5). Gemma 3 has
+    neither — a non-off effort on it would reach nothing, so the declaration
     gates refuse it by name rather than letting a study look as if it
-    reasoned). Swift twin: ``PromptRendering.hasThinkingMode``."""
-    return capabilities_for(model_id, capabilities=capabilities).has_thinking_switch
+    reasoned. Swift twin: ``PromptRendering.hasThinkingMode``."""
+    return capabilities_for(model_id, capabilities=capabilities).has_reasoning_mode
 
 
 def resolve_reasoning_effort(reasoning_effort: str | None,
@@ -142,9 +143,37 @@ def thinking_template_kwargs(model_id: str, effort: str, capabilities=None) -> d
     produced, and the gates refuse declaring it anew), a level the template
     REJECTS raises :class:`EffortUnrenderable`. A heuristic record keeps the
     pre-record behaviour: every assumed level is passed through.
+
+    AN EFFORT-ONLY TEMPLATE (2026-12-18: it reads ``reasoning_effort`` and
+    has no switch) gets the level alone, never ``enable_thinking``. ``on`` is
+    no variable at all — the template's own default. ``off`` has no render on
+    such a template, so it becomes the LOWEST level the template accepts: the
+    declaration gates refuse ``off`` on it for exactly that reason
+    (:func:`effort_off_unavailable_reason`), and this is what an ungated
+    caller (a chat turn, an extraction read) gets instead of the template's
+    silent default.
+
+    THE CLOCK. A template that reads ``current_date`` gets it empty, when the
+    probe saw that an empty value writes no date (``Capabilities.clock_pin``),
+    on every render and whatever the effort — otherwise the same manifest
+    would render different prompt bytes each day.
     Swift twin: ``PromptRendering.thinkingContext``.
     """
     record = capabilities_for(model_id, capabilities=capabilities)
+    return {**_effort_template_kwargs(model_id, effort, record),
+            **record.clock_pin}
+
+
+def _effort_template_kwargs(model_id: str, effort: str, record) -> dict:
+    from . import model_capabilities as mc
+    if record.effort_only:
+        if effort == REASONING_ON:
+            return {}
+        if effort == REASONING_OFF:
+            return {"reasoning_effort": record.lowest_accepted_effort}
+        if record.effort_verdict(effort) == mc.REJECTED:
+            raise EffortUnrenderable(effort_rejected_reason(effort, model_id, record))
+        return {"reasoning_effort": effort}
     if not record.has_thinking_switch:
         return {}
     if effort == REASONING_OFF:
@@ -152,7 +181,6 @@ def thinking_template_kwargs(model_id: str, effort: str, capabilities=None) -> d
     if effort == REASONING_ON:
         return {"enable_thinking": True}
     verdict = record.effort_verdict(effort)
-    from . import model_capabilities as mc
     if verdict == mc.REJECTED:
         raise EffortUnrenderable(effort_rejected_reason(effort, model_id, record))
     if verdict == mc.IGNORED or (verdict is None and record.effort_variable_read is False):
@@ -238,6 +266,18 @@ def effort_without_thinking_mode_reason(effort: str, model_id: str) -> str:
             f"{REASONING_EFFORT_KEY} off")
 
 
+def effort_off_unavailable_reason(model_id: str, capabilities) -> str:
+    """``off`` on a template that takes an effort level and has no switch:
+    nothing it renders means "do not reason"."""
+    accepted = ", ".join(capabilities.usable_efforts) or "none"
+    return (f"{REASONING_EFFORT_KEY} '{REASONING_OFF}' declared for {model_id}, "
+            "whose chat template takes a reasoning-effort level and has no "
+            "thinking switch (nothing it renders turns reasoning off) — the "
+            "study would reason at the template's lowest level while its "
+            f"manifest asserts {REASONING_OFF}; declare a level it accepts: "
+            f"{accepted}")
+
+
 def effort_ignored_reason(effort: str, model_id: str) -> str:
     """A level on a template that has the switch but never reads
     ``reasoning_effort`` (Qwen3-14B/-32B): the study would run at the
@@ -290,14 +330,35 @@ def malformed_budget_reason(value) -> str:
             f"{value!r}")
 
 
+def always_reasons_instrument_reason(model_id: str) -> str:
+    """An answer-token instrument on a template that always reasons. Swift
+    twin: ``ReasoningEffort.alwaysReasonsInstrumentReason``."""
+    return ("outcomeInstruments includes an answer-token instrument but the "
+            f"chat template of {model_id} takes a reasoning-effort level and "
+            "has no thinking switch, so the model always reasons before it "
+            "answers — an answer-token instrument reads the first position "
+            "after the prompt, where this model writes its reasoning, not "
+            "its answer; use sampled answers")
+
+
+class AnswerTokenUnscorable(ValueError):
+    """An answer-token score was asked of a model whose template always
+    reasons, under that template."""
+
+
 def reasoning_protocol_violations(*, effort, reasoning_max_tokens,
-                                  model_id: str, capabilities=None) -> list[str]:
+                                  model_id: str, capabilities=None,
+                                  raw_completion: bool = False) -> list[str]:
     """Every rule a declared reasoning protocol must satisfy, as the
     sentences both engines refuse with. ``effort`` and
     ``reasoning_max_tokens`` are the RAW declared values (None = absent).
 
     - the effort is in the closed vocabulary;
-    - a non-off effort names a template with a thinking switch;
+    - a non-off effort names a template with a thinking switch, or one that
+      takes a level without a switch;
+    - ``off`` names a template that can render off (an effort-only template
+      cannot; a raw-completion study renders no template, so ``off`` is true
+      of it and is not refused — ``raw_completion``);
     - a LEVEL names one the template accepts (``on`` needs only the switch;
       an ignored level is refused, a rejected one is refused, an assumed one
       — heuristic record — passes and is advised on elsewhere);
@@ -316,12 +377,14 @@ def reasoning_protocol_violations(*, effort, reasoning_max_tokens,
             or reasoning_max_tokens < 1):
         problems.append(malformed_budget_reason(reasoning_max_tokens))
         return problems
+    record = capabilities_for(model_id, capabilities=capabilities)
     if effort == REASONING_OFF:
         if reasoning_max_tokens is not None:
             problems.append(BUDGET_WITHOUT_EFFORT_REASON)
+        if record.effort_only and not raw_completion:
+            problems.append(effort_off_unavailable_reason(model_id, record))
         return problems
-    record = capabilities_for(model_id, capabilities=capabilities)
-    if not record.has_thinking_switch:
+    if not record.has_reasoning_mode:
         problems.append(effort_without_thinking_mode_reason(effort, model_id))
     elif effort != REASONING_ON:
         problems += effort_level_violations(effort, model_id, record)
@@ -352,7 +415,13 @@ def reasoning_protocol_advisories(*, effort, model_id: str,
     not at all is not nagged about a record it never read."""
     record = capabilities_for(model_id, capabilities=capabilities)
     notes: list[str] = []
-    if not isinstance(effort, str) or effort == REASONING_OFF:
+    if not isinstance(effort, str):
+        return notes
+    # What a template with these facts does to EVERY render, said once
+    # beside any declaration on it — off included, because the clock and the
+    # reasoning channel do not depend on the effort.
+    notes += record_render_notes(model_id, record)
+    if effort == REASONING_OFF:
         return notes
     if effort in REASONING_LEVELS:
         from . import model_capabilities as mc
@@ -360,6 +429,58 @@ def reasoning_protocol_advisories(*, effort, model_id: str,
             notes.append(effort_assumed_advisory(effort, model_id))
     notes += [a for a in record.advisories if a not in notes]
     return notes
+
+
+def record_render_notes(model_id: str, capabilities) -> list[str]:
+    """The notes a template's optional facts earn (none for a template
+    without them): the clock it would read, and the reasoning messages the
+    decode rewrites. Swift twin: ``ReasoningEffort.recordRenderNotes``."""
+    notes: list[str] = []
+    clock = capabilities.clock_variable
+    if clock:
+        if clock.get("emptyOmits") is True:
+            notes.append(
+                f"the chat template of {model_id} writes today's date into "
+                f"the prompt unless {clock.get('name')} is given — it is "
+                "rendered empty, so the prompt carries no date and its bytes "
+                "do not change with the day")
+        else:
+            notes.append(
+                f"the chat template of {model_id} writes today's date into "
+                f"the prompt, and an empty {clock.get('name')} does not "
+                "remove it — the rendered prompt changes with the day; write "
+                "the date you mean into the system prompt and say so in "
+                "METHODS")
+    channel = capabilities.reasoning_channel
+    if channel:
+        notes.append(
+            f"{model_id} writes its reasoning as a separate message "
+            f"({channel.get('reasoningHeader')}) before its answer "
+            f"({channel.get('answerHeader')}), not inside <think> tags — the "
+            "generation record carries that reasoning as a leading "
+            "<think>…</think> block, so the answer is read the same way as "
+            "any other reasoning model's")
+    return notes
+
+
+def template_always_reasons(model) -> bool:
+    """Whether this LOADED model's template reasons whatever is declared: it
+    takes an effort level and has no switch, so an ``off`` render still
+    reasons (at the template's lowest level). Read from the loaded
+    tokenizer's own template, probed; False when there is none to probe. The
+    panel runner asks, so that such a seat's turn is split like any thinking
+    seat's and its reasoning is never passed on. Swift twin: the
+    ``alwaysReasons`` line of ``MultiAgentRunner.turnReasoning``."""
+    tokenizer = getattr(model, "tokenizer", None)
+    if tokenizer is None:
+        return False
+    try:
+        record = capabilities_for(
+            getattr(model, "model_id", "") or "", tokenizer=tokenizer,
+            revision=getattr(model, "revision", None))
+    except Exception:  # noqa: BLE001 - unprobeable here
+        return False
+    return bool(record.is_probed and record.effort_only)
 
 
 def has_system_role(model_id: str, capabilities=None) -> bool:

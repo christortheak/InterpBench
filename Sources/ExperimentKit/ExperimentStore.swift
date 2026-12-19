@@ -1473,9 +1473,13 @@ public enum ExperimentStore {
             for note in record.advisories where !notes.contains(note) { notes.append(note) }
         }
         if manifest.status != .draft {
-            if effort.isLevel, record.hasThinkingSwitch {
+            if effort.isLevel, record.hasReasoningMode {
                 notes += ReasoningEffort.effortLevelViolations(
                     effort, modelID: manifest.modelID, capabilities: record)
+            }
+            if !effort.isOn, record.isEffortOnly, manifest.promptMode != .rawCompletion {
+                notes.append(ReasoningEffort.effortOffUnavailableReason(
+                    modelID: manifest.modelID, capabilities: record))
             }
             notes += PromptRendering.systemPromptViolations(
                 systemPrompt: manifest.systemPrompt, modelID: manifest.modelID,
@@ -4992,7 +4996,20 @@ public enum ExperimentStore {
         // marginal over sampled reasoning paths, so the answer-token logprob
         // instrument (conditional on NO reasoning prefix) is only valid with
         // thinking off. Thinking-mode arms must use sampled answers instead.
-        if manifest.thinkingEnabled,
+        //
+        // A model whose template always reasons (it takes an effort level
+        // and has no thinking switch) cannot be read this way at any
+        // declaration: there is no off to declare. It gets its own sentence,
+        // whose repair is true of it, in place of the one below. A
+        // raw-completion study renders no template and is not such a study.
+        let answerToken = !Set(manifest.outcomeInstruments ?? []).isDisjoint(
+            with: ["answerTokenLogprob", "choiceProbability", "ordinalScale"])
+        if answerToken, manifest.promptMode != .rawCompletion,
+            capabilitiesForGates(manifest).isEffortOnly
+        {
+            violations.append(
+                ReasoningEffort.alwaysReasonsInstrumentReason(modelID: manifest.modelID))
+        } else if manifest.thinkingEnabled,
             let instruments = manifest.outcomeInstruments,
             !Set(instruments).isDisjoint(
                 with: ["answerTokenLogprob", "choiceProbability", "ordinalScale"])

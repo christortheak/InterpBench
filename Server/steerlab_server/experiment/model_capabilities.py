@@ -38,6 +38,25 @@ template source:
   change" comparison would have misfiled as ignored.
 - **thinkTokens** — the single-token ids of ``</think>`` and ``<think>`` in
   the tokenizer, or null when the vocabulary has no single token for one.
+- **effort without a switch** (2026-12-18) — a template whose renders do not
+  move with ``enable_thinking`` is asked whether it reads ``reasoning_effort``
+  on its own. When it does, ``effortVariableRead`` is true and
+  ``effortLevels`` judges each candidate rendered WITHOUT ``enable_thinking``:
+  the template takes a level and has no way to say "off" (Muse Glimmer 1.5).
+  When it does not, both stay null, so the record of every template probed
+  before this existed keeps its bytes.
+- **reasoningChannel** (optional key, 2026-12-18) — render an assistant turn
+  that carries ``reasoning_content`` beside its ``content``. A template that
+  writes the two as SEPARATE MESSAGES rather than inside ``<think>`` tags
+  (``<|start|>assistant to=self<|message|>…<|eom|><|start|>assistant
+  to=user<|message|>…``) is recorded with its three marker tokens and the two
+  message headers, which is what lets the decode tell the model's reasoning
+  from its answer (:mod:`.reasoning_channel`). Absent for a tag template and
+  for one that renders no reasoning at all.
+- **clockVariable** (optional key, 2026-12-18) — whether the template reads
+  ``current_date``, and whether an empty value makes it write no date at all.
+  A template that reads the clock renders different prompt bytes every day;
+  the renderers pass the empty value so a frozen study's prompt cannot move.
 - **architecture** — layer count, hidden size and per-layer attention types
   from the repo config (``text_config``-nested for the multimodal Gemma 3s).
 
@@ -70,6 +89,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from . import paths
+from .reasoning_split import is_space
 
 SCHEMA_VERSION = 1
 
@@ -119,6 +139,21 @@ OVERRIDABLE_FIELDS: dict[str, tuple | None] = {
 #: other and from anything a template emits on its own.
 PROBE_USER_TEXT = "steerlab-probe-user"
 PROBE_SYSTEM_TEXT = "steerlab-probe-system"
+PROBE_REASONING_TEXT = "steerlab-probe-reasoning"
+PROBE_ANSWER_TEXT = "steerlab-probe-answer"
+#: The template variable a chat template reads today's date from when it
+#: reads one at all, and the value no template writes on its own.
+CLOCK_VARIABLE = "current_date"
+CLOCK_PROBE_VALUE = "steerlab-probe-date"
+#: Model-id fragments (lower case) of the families the id heuristic takes to
+#: have an effort level and no thinking switch. Swift twin:
+#: ``ModelCapabilities.effortOnlyFamilies``.
+EFFORT_ONLY_FAMILIES = ("muse-glimmer",)
+
+#: The keys of a ``reasoningChannel`` block, and of its ``tokenIDs``.
+CHANNEL_TEXT_KEYS = ("start", "message", "endOfMessage",
+                     "reasoningHeader", "answerHeader")
+CHANNEL_TOKEN_KEYS = ("start", "message", "endOfMessage")
 THINK_OPEN_TOKEN = "<think>"
 THINK_CLOSE_TOKEN = "</think>"
 
@@ -185,10 +220,62 @@ class Capabilities:
     record_hash: str | None = None
     #: Workspace-relative record path when the view came from a file.
     path: str | None = None
+    #: How the template separates reasoning from the answer when it does not
+    #: use ``<think>`` tags (the record's ``reasoningChannel``), or None.
+    reasoning_channel: dict | None = None
+    #: The clock variable the template reads (the record's ``clockVariable``),
+    #: or None.
+    clock_variable: dict | None = None
 
     @property
     def is_probed(self) -> bool:
         return self.source == SOURCE_PROBE
+
+    @property
+    def effort_only(self) -> bool:
+        """The template takes a reasoning-effort LEVEL and has no thinking
+        switch: it reads ``reasoning_effort`` while ``enable_thinking``
+        changes nothing it renders, so there is no render that says "off".
+        A level counts when the probe saw the template accept it, or when
+        the id heuristic assumes it. A record whose ``thinkingSwitch`` a
+        person overrode is never read this way: the override keeps the
+        meaning it had before this fact existed.
+        Swift twin: ``ModelCapabilities.isEffortOnly``."""
+        return (self.thinking_switch != SUPPORTED
+                and "thinkingSwitch" not in self.overrides
+                and self.effort_variable_read is True
+                and bool(self.usable_efforts))
+
+    @property
+    def usable_efforts(self) -> list[str]:
+        """The levels a declaration may name: accepted by the probed
+        template, or assumed by the id heuristic. In the candidates' order."""
+        levels = self.effort_levels or {}
+        return [v for v in EFFORT_CANDIDATES if levels.get(v) in (ACCEPTED, ASSUMED)]
+
+    @property
+    def has_reasoning_mode(self) -> bool:
+        """Whether a non-off effort reaches this template at all: through a
+        thinking switch, or as a level on a template that has none. Swift
+        twin: ``ModelCapabilities.hasReasoningMode``."""
+        return self.has_thinking_switch or self.effort_only
+
+    @property
+    def lowest_accepted_effort(self) -> str | None:
+        """The least effort the template accepts, in the candidates' fixed
+        order — what an ``off`` render becomes on an effort-only template."""
+        usable = self.usable_efforts
+        return usable[0] if usable else None
+
+    @property
+    def clock_pin(self) -> dict:
+        """The template variables that keep a render from reading the clock:
+        the clock variable set empty, when the probe saw that an empty value
+        writes no date. Empty for every other template."""
+        clock = self.clock_variable or {}
+        if clock.get("name") and clock.get("emptyOmits") is True:
+            return {str(clock["name"]): ""}
+        return {}
 
     @property
     def has_system_role(self) -> bool:
@@ -252,7 +339,33 @@ class Capabilities:
                and self.think_open_in_prompt is not None else ""),
             f"- **Reasoning effort levels:** {effort_text}",
             f"- **Capability overrides:** {override_text}",
-        ]
+        ] + self._optional_summary_lines()
+
+    def _optional_summary_lines(self) -> list[str]:
+        """The lines only a template with these facts gets, so every summary
+        printed before they existed is unchanged."""
+        lines: list[str] = []
+        if self.effort_only:
+            lines.append(
+                "- **Reasoning without a switch:** the template takes an "
+                "effort level and has no off; an off render uses "
+                f"{self.lowest_accepted_effort}")
+        channel = self.reasoning_channel
+        if channel:
+            lines.append(
+                "- **Reasoning channel:** separate messages "
+                f"(`{channel.get('reasoningHeader')}` then "
+                f"`{channel.get('answerHeader')}`), recorded as a "
+                "`<think>` block before the answer")
+        clock = self.clock_variable
+        if clock:
+            lines.append(
+                f"- **Template clock:** reads `{clock.get('name')}`; "
+                + ("rendered empty, so the prompt carries no date"
+                   if clock.get("emptyOmits") is True else
+                   "an empty value does not remove the date, so the prompt "
+                   "changes with the day"))
+        return lines
 
 
 def effective(record: dict, *, path: str | None = None) -> Capabilities:
@@ -282,7 +395,13 @@ def effective(record: dict, *, path: str | None = None) -> Capabilities:
         overrides=overrides,
         advisories=tuple(record.get("advisories") or ()),
         record_hash=record.get("recordHash"),
-        path=path)
+        path=path,
+        reasoning_channel=(dict(detected["reasoningChannel"])
+                           if isinstance(detected.get("reasoningChannel"), dict)
+                           else None),
+        clock_variable=(dict(detected["clockVariable"])
+                        if isinstance(detected.get("clockVariable"), dict)
+                        else None))
 
 
 def validate_record(record: dict) -> list[str]:
@@ -315,6 +434,32 @@ def validate_record(record: dict) -> list[str]:
                     problems.append(
                         f"detected.effortLevels.{key}={value!r} is not a probe "
                         "candidate with a known verdict")
+    if "reasoningChannel" in detected:
+        channel = detected["reasoningChannel"]
+        if not isinstance(channel, dict):
+            problems.append("detected.reasoningChannel must be an object")
+        else:
+            for key in CHANNEL_TEXT_KEYS:
+                if not isinstance(channel.get(key), str) or not channel[key]:
+                    problems.append(
+                        f"detected.reasoningChannel.{key} must be a non-empty string")
+            ids = channel.get("tokenIDs")
+            if not isinstance(ids, dict) or any(
+                    ids.get(key) is not None and (
+                        isinstance(ids.get(key), bool)
+                        or not isinstance(ids.get(key), int))
+                    for key in CHANNEL_TOKEN_KEYS):
+                problems.append(
+                    "detected.reasoningChannel.tokenIDs must hold an integer "
+                    "or null for start, message and endOfMessage")
+    if "clockVariable" in detected:
+        clock = detected["clockVariable"]
+        if (not isinstance(clock, dict) or not isinstance(clock.get("name"), str)
+                or not clock.get("name")
+                or not isinstance(clock.get("emptyOmits"), bool)):
+            problems.append(
+                "detected.clockVariable must be an object with a name and a "
+                "boolean emptyOmits")
     for key, entry in (record.get("overrides") or {}).items():
         if key not in OVERRIDABLE_FIELDS:
             problems.append(f"overrides.{key} is not an overridable field")
@@ -437,8 +582,22 @@ def probe(render, *, model_id: str, revision: str | None = None,
         detected["effortVariableRead"] = variable_read
         detected["effortLevels"] = levels
     else:
-        detected["effortVariableRead"] = None
-        detected["effortLevels"] = None
+        # No switch. Ask whether the template reads the effort on its own:
+        # the same bogus-value test, with no enable_thinking beside it. Only
+        # a template that READS it gets levels; every other switch-less
+        # template keeps the nulls it has always recorded.
+        bogus = _render_or_raised(render, user, reasoning_effort=EFFORT_PROBE_VALUE)
+        variable_read = isinstance(bogus, _Raised) or bogus != plain
+        if variable_read:
+            levels = {}
+            for candidate in EFFORT_CANDIDATES:
+                rendered = _render_or_raised(render, user, reasoning_effort=candidate)
+                levels[candidate] = REJECTED if isinstance(rendered, _Raised) else ACCEPTED
+            detected["effortVariableRead"] = True
+            detected["effortLevels"] = levels
+        else:
+            detected["effortVariableRead"] = None
+            detected["effortLevels"] = None
 
     # -- thinkTokens ------------------------------------------------------
     detected["thinkTokens"] = {
@@ -446,6 +605,25 @@ def probe(render, *, model_id: str, revision: str | None = None,
         "close": think_token_id(THINK_CLOSE_TOKEN) if think_token_id else None,
     }
     detected["architecture"] = _architecture_block(architecture)
+
+    # -- reasoningChannel, clockVariable (optional keys) --------------------
+    # Written only when found, so a template with neither keeps the record
+    # bytes (and the hash) it had before these probes existed.
+    spoken = _render_or_raised(render, user + [{
+        "role": "assistant", "content": PROBE_ANSWER_TEXT,
+        "reasoning_content": PROBE_REASONING_TEXT}])
+    channel = (reasoning_channel_of(spoken, think_token_id)
+               if isinstance(spoken, str) else None)
+    if channel is not None:
+        detected["reasoningChannel"] = channel
+    dated = _render_or_raised(render, user, **{CLOCK_VARIABLE: CLOCK_PROBE_VALUE})
+    if isinstance(dated, str) and CLOCK_PROBE_VALUE in dated:
+        undated = _render_or_raised(render, user, **{CLOCK_VARIABLE: ""})
+        detected["clockVariable"] = {
+            "name": CLOCK_VARIABLE,
+            "emptyOmits": (isinstance(undated, str)
+                           and is_deletion_of(dated, undated, CLOCK_PROBE_VALUE)),
+        }
 
     record = {
         "schemaVersion": SCHEMA_VERSION,
@@ -467,6 +645,125 @@ def probe(render, *, model_id: str, revision: str | None = None,
     }
     record["recordHash"] = record_hash(record)
     return record
+
+
+def _ascii_lower(text: str) -> str:
+    return "".join(chr(ord(c) + 32) if "A" <= c <= "Z" else c for c in text)
+
+
+def marker_spans(text: str) -> list[tuple[int, int]]:
+    """Every special-token-shaped span of ``text`` as ``(start, end)``: a
+    ``<``, then one or more characters that are neither ``<``, ``>`` nor
+    whitespace, then ``>``. Scanned left to right, never overlapping. Swift
+    twin: ``ModelCapabilitiesProbe.markerSpans``."""
+    spans: list[tuple[int, int]] = []
+    index = text.find("<")
+    while index >= 0:
+        end = index + 1
+        while end < len(text) and text[end] not in "<>" and not is_space(text[end]):
+            end += 1
+        if end < len(text) and text[end] == ">" and end > index + 1:
+            spans.append((index, end + 1))
+            index = text.find("<", end + 1)
+        else:
+            index = text.find("<", index + 1)
+    return spans
+
+
+def reasoning_channel_of(text: str, think_token_id=None) -> dict | None:
+    """The message-channel convention a rendered assistant turn shows, or
+    None. ``text`` is the render of ``[user, assistant]`` where the assistant
+    turn carries :data:`PROBE_REASONING_TEXT` as ``reasoning_content`` and
+    :data:`PROBE_ANSWER_TEXT` as ``content``.
+
+    The convention is recognised when the reasoning is written before the
+    answer, no ``<think>`` tag stands between or before them, and the text
+    between the two is exactly ``END START header MESSAGE`` — three
+    special-token-shaped markers (:func:`marker_spans`) around a plain header
+    — while the reasoning itself is preceded by ``START other-header
+    MESSAGE``. The two headers must end differently, because that ending is
+    what tells a reasoning message from an answer when the model writes one.
+    Swift twin: ``ModelCapabilitiesProbe.reasoningChannel``."""
+    reasoning_at = text.find(PROBE_REASONING_TEXT)
+    answer_at = text.find(PROBE_ANSWER_TEXT)
+    if reasoning_at < 0 or answer_at < reasoning_at + len(PROBE_REASONING_TEXT):
+        return None
+    before = text[:reasoning_at]
+    handoff = text[reasoning_at + len(PROBE_REASONING_TEXT):answer_at]
+    folded = _ascii_lower(before + handoff)
+    if "<think" in folded or "</think" in folded:
+        return None
+    spans = marker_spans(handoff)
+    if len(spans) != 3 or spans[0][0] != 0 or spans[1][0] != spans[0][1] \
+            or spans[2][1] != len(handoff):
+        return None
+    end_of_message = handoff[spans[0][0]:spans[0][1]]
+    start = handoff[spans[1][0]:spans[1][1]]
+    answer_header = handoff[spans[1][1]:spans[2][0]]
+    message = handoff[spans[2][0]:spans[2][1]]
+    if not answer_header or "<" in answer_header or ">" in answer_header:
+        return None
+    if not before.endswith(message):
+        return None
+    opened = before[:len(before) - len(message)]
+    start_at = opened.rfind(start)
+    if start_at < 0:
+        return None
+    reasoning_header = opened[start_at + len(start):]
+    if not reasoning_header or "<" in reasoning_header or ">" in reasoning_header:
+        return None
+    if channel_marks(reasoning_header, answer_header) is None:
+        return None
+
+    def token(text_: str):
+        return think_token_id(text_) if think_token_id else None
+
+    return {
+        "start": start,
+        "message": message,
+        "endOfMessage": end_of_message,
+        "reasoningHeader": reasoning_header,
+        "answerHeader": answer_header,
+        "tokenIDs": {"start": token(start), "message": token(message),
+                     "endOfMessage": token(end_of_message)},
+    }
+
+
+def channel_marks(reasoning_header: str, answer_header: str) -> tuple[str, str] | None:
+    """What is left of each header after their common prefix
+    (``assistant to=self`` / ``assistant to=user`` → ``self`` / ``user``), or
+    None when either remainder is empty — then nothing a model writes could
+    tell the two apart. A generated header is a REASONING header exactly when
+    it ends with the first mark. Swift twin:
+    ``ModelCapabilitiesProbe.channelMarks``."""
+    shared = 0
+    limit = min(len(reasoning_header), len(answer_header))
+    while shared < limit and reasoning_header[shared] == answer_header[shared]:
+        shared += 1
+    reasoning_mark = reasoning_header[shared:]
+    answer_mark = answer_header[shared:]
+    if not reasoning_mark or not answer_mark:
+        return None
+    return reasoning_mark, answer_mark
+
+
+def is_deletion_of(full: str, part: str, needle: str) -> bool:
+    """Whether ``part`` is ``full`` with ONE contiguous span removed, and that
+    span holds ``needle`` — counted in code points. The test for "an empty
+    value removes the date, and nothing else moves". Swift twin:
+    ``ModelCapabilitiesProbe.isDeletion``."""
+    if len(part) >= len(full):
+        return False
+    prefix = 0
+    while prefix < len(part) and full[prefix] == part[prefix]:
+        prefix += 1
+    suffix = 0
+    while (suffix < len(part) - prefix
+           and full[len(full) - 1 - suffix] == part[len(part) - 1 - suffix]):
+        suffix += 1
+    if prefix + suffix != len(part):
+        return False
+    return needle in full[prefix:len(full) - suffix]
 
 
 def _architecture_block(architecture: dict | None) -> dict | None:
@@ -519,6 +816,12 @@ def heuristic(model_id: str, revision: str | None = None) -> dict:
     lowered = (model_id or "").lower()
     is_qwen = "qwen" in lowered
     is_gemma = "gemma" in lowered
+    # A family whose template takes an effort level and has no switch
+    # (2026-12-18). A study on it is frozen under a declared level, and a
+    # frozen study is checked against this heuristic, so the heuristic has
+    # to know the family or no such study could run. Every other id gets the
+    # record it always got, byte for byte.
+    is_effort_only = any(name in lowered for name in EFFORT_ONLY_FAMILIES)
     record = {
         "schemaVersion": SCHEMA_VERSION,
         "modelID": model_id,
@@ -532,9 +835,11 @@ def heuristic(model_id: str, revision: str | None = None) -> dict:
             "foldSeparator": "\n\n" if is_gemma else None,
             "thinkingSwitch": SUPPORTED if is_qwen else UNSUPPORTED,
             "thinkOpenInPrompt": None,
-            "effortVariableRead": None,
+            "effortVariableRead": True if is_effort_only else None,
             "effortLevels": ({"low": ASSUMED, "medium": ASSUMED, "xhigh": ASSUMED}
-                             if is_qwen else None),
+                             if is_qwen else
+                             {level: ASSUMED for level in EFFORT_CANDIDATES}
+                             if is_effort_only else None),
             "thinkTokens": {"open": None, "close": None},
             "architecture": None,
         },

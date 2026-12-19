@@ -136,6 +136,67 @@ public enum ReasoningEffort: String, CaseIterable, Codable, Sendable, Hashable {
             + "look as if it reasoned when it did not; declare \(effortKey) off"
     }
 
+    /// An answer-token instrument on a template that always reasons. Server
+    /// twin: `prompt_render.always_reasons_instrument_reason`.
+    public static func alwaysReasonsInstrumentReason(modelID: String) -> String {
+        "outcomeInstruments includes an answer-token instrument but the "
+            + "chat template of \(modelID) takes a reasoning-effort level and "
+            + "has no thinking switch, so the model always reasons before it "
+            + "answers — an answer-token instrument reads the first position "
+            + "after the prompt, where this model writes its reasoning, not "
+            + "its answer; use sampled answers"
+    }
+
+    /// `off` on a template that takes an effort level and has no switch:
+    /// nothing it renders means "do not reason". Server twin:
+    /// `prompt_render.effort_off_unavailable_reason`.
+    public static func effortOffUnavailableReason(
+        modelID: String, capabilities: ModelCapabilities
+    ) -> String {
+        let accepted = capabilities.usableEfforts.joined(separator: ", ")
+        return "\(effortKey) '\(ReasoningEffort.off.rawValue)' declared for \(modelID), "
+            + "whose chat template takes a reasoning-effort level and has no "
+            + "thinking switch (nothing it renders turns reasoning off) — the "
+            + "study would reason at the template's lowest level while its "
+            + "manifest asserts \(ReasoningEffort.off.rawValue); declare a level it "
+            + "accepts: " + (accepted.isEmpty ? "none" : accepted)
+    }
+
+    /// The notes a template's optional facts earn (none for a template
+    /// without them): the clock it would read, and the reasoning messages
+    /// the decode rewrites. Server twin: `prompt_render.record_render_notes`.
+    public static func recordRenderNotes(
+        modelID: String, capabilities: ModelCapabilities
+    ) -> [String] {
+        var notes: [String] = []
+        if let clock = capabilities.clockVariable {
+            if clock.emptyOmits {
+                notes.append(
+                    "the chat template of \(modelID) writes today's date into the "
+                        + "prompt unless \(clock.name) is given — it is rendered "
+                        + "empty, so the prompt carries no date and its bytes do "
+                        + "not change with the day")
+            } else {
+                notes.append(
+                    "the chat template of \(modelID) writes today's date into the "
+                        + "prompt, and an empty \(clock.name) does not remove it — "
+                        + "the rendered prompt changes with the day; write the "
+                        + "date you mean into the system prompt and say so in "
+                        + "METHODS")
+            }
+        }
+        if let channel = capabilities.reasoningChannel {
+            notes.append(
+                "\(modelID) writes its reasoning as a separate message "
+                    + "(\(channel.reasoningHeader)) before its answer "
+                    + "(\(channel.answerHeader)), not inside <think> tags — the "
+                    + "generation record carries that reasoning as a leading "
+                    + "<think>…</think> block, so the answer is read the same way "
+                    + "as any other reasoning model's")
+        }
+        return notes
+    }
+
     /// A level on a template that has the switch but never reads
     /// `reasoning_effort` (Qwen3-14B/-32B): the study would run at the
     /// template's default while its manifest asserted the level.
@@ -212,11 +273,14 @@ public enum ReasoningEffort: String, CaseIterable, Codable, Sendable, Hashable {
     public static func protocolAdvisories(
         effort: ReasoningEffort, modelID: String, capabilities: ModelCapabilities
     ) -> [String] {
-        // Only where the record DECIDED something — a non-off effort. A
-        // study that reasons not at all is not nagged about a record it
-        // never read.
-        guard effort.isOn else { return [] }
-        var notes: [String] = []
+        // What a template with these facts does to EVERY render, said once
+        // beside any declaration on it, off included: the clock and the
+        // reasoning channel do not depend on the effort.
+        var notes = recordRenderNotes(modelID: modelID, capabilities: capabilities)
+        // The rest only where the record DECIDED something — a non-off
+        // effort. A study that reasons not at all is not nagged about a
+        // record it never read.
+        guard effort.isOn else { return notes }
         if effort.isLevel, capabilities.effortVerdict(effort.rawValue) == .assumed {
             notes.append(effortAssumedAdvisory(effort, modelID: modelID))
         }
@@ -237,7 +301,10 @@ public enum ReasoningEffort: String, CaseIterable, Codable, Sendable, Hashable {
     /// the id, else the heuristic).
     ///
     /// - the effort is in the closed vocabulary;
-    /// - a non-off effort names a template with a thinking switch;
+    /// - a non-off effort names a template with a thinking switch, or one
+    ///   that takes a level without a switch;
+    /// - `off` names a template that can render off (an effort-only
+    ///   template cannot);
     /// - a LEVEL names one the template accepts (`on` needs only the
     ///   switch; an ignored or rejected level is refused, an assumed one —
     ///   heuristic record — passes and is advised on elsewhere);
@@ -245,7 +312,7 @@ public enum ReasoningEffort: String, CaseIterable, Codable, Sendable, Hashable {
     /// - an off effort carries none.
     public static func protocolViolations(
         effort: String?, reasoningMaxTokens: Int?, modelID: String,
-        capabilities: ModelCapabilities? = nil
+        capabilities: ModelCapabilities? = nil, rawCompletion: Bool = false
     ) -> [String] {
         let spelled = effort ?? ReasoningEffort.off.rawValue
         guard let parsed = ReasoningEffort(rawValue: spelled) else {
@@ -254,12 +321,17 @@ public enum ReasoningEffort: String, CaseIterable, Codable, Sendable, Hashable {
         if let budget = reasoningMaxTokens, budget < 1 {
             return [malformedBudgetReason(budget)]
         }
-        if !parsed.isOn {
-            return reasoningMaxTokens == nil ? [] : [budgetWithoutEffortReason]
-        }
         var problems: [String] = []
         let record = PromptRendering.capabilities(for: modelID, explicit: capabilities)
-        if !record.hasThinkingSwitch {
+        if !parsed.isOn {
+            if reasoningMaxTokens != nil { problems.append(budgetWithoutEffortReason) }
+            // A raw-completion study renders no template, so its off is true.
+            if record.isEffortOnly, !rawCompletion {
+                problems.append(effortOffUnavailableReason(modelID: modelID, capabilities: record))
+            }
+            return problems
+        }
+        if !record.hasReasoningMode {
             problems.append(effortWithoutThinkingModeReason(parsed, modelID: modelID))
         } else if parsed.isLevel {
             problems += effortLevelViolations(parsed, modelID: modelID, capabilities: record)

@@ -440,7 +440,7 @@ extension ExtractionRendering {
         let effort = rendering.resolvedReasoningEffort
         guard effort.isOn else { return nil }
         let record = PromptRendering.capabilities(for: modelID, explicit: capabilities)
-        guard record.hasThinkingSwitch else {
+        guard record.hasReasoningMode else {
             return effortWithoutThinkingModeError(effort, modelID: modelID)
         }
         guard effort.isLevel else { return nil }
@@ -825,15 +825,16 @@ public enum PromptRendering {
         return [.user(prompt)]
     }
 
-    /// Whether the pinned chat template HAS a thinking switch to declare an
-    /// effort for — the record's `thinkingSwitch` (Qwen3/Qwen3.8 do; Gemma 3
-    /// does not — a non-off effort on it would reach nothing, so the
-    /// declaration gates refuse it by name). Server twin:
+    /// Whether a non-off effort REACHES the pinned chat template — through a
+    /// thinking switch (the record's `thinkingSwitch`: Qwen3/Qwen3.8), or as
+    /// a level on a template that has no switch (Muse Glimmer 1.5). Gemma 3
+    /// has neither — a non-off effort on it would reach nothing, so the
+    /// declaration gates refuse it by name. Server twin:
     /// `prompt_render.has_thinking_mode`.
     public static func hasThinkingMode(
         _ modelID: String, capabilities: ModelCapabilities? = nil
     ) -> Bool {
-        self.capabilities(for: modelID, explicit: capabilities).hasThinkingSwitch
+        self.capabilities(for: modelID, explicit: capabilities).hasReasoningMode
     }
 
     /// The template's extra context for the declared effort — ONLY the
@@ -848,11 +849,45 @@ public enum PromptRendering {
     /// template REJECTS also renders as `on` here, because a render cannot
     /// refuse — the gates already did. A heuristic record keeps the
     /// pre-record behaviour: every assumed level is passed through.
+    ///
+    /// AN EFFORT-ONLY TEMPLATE (it reads `reasoning_effort` and has no
+    /// switch) gets the level alone, never `enable_thinking`. `on` is no
+    /// variable at all, the template's own default. `off` has no render on
+    /// such a template, so it becomes the LOWEST level the template accepts:
+    /// the declaration gates refuse `off` on it for exactly that reason, and
+    /// this is what an ungated caller gets instead of the template's silent
+    /// default.
+    ///
+    /// THE CLOCK. A template that reads `current_date` gets it empty, when
+    /// the probe saw that an empty value writes no date
+    /// (`ModelCapabilities.clockPin`), on every render and whatever the
+    /// effort: otherwise the same manifest would render different prompt
+    /// bytes each day.
     /// Server twin: `prompt_render.thinking_template_kwargs`.
     public static func thinkingContext(
         modelID: String, effort: ReasoningEffort, capabilities: ModelCapabilities? = nil
     ) -> [String: any Sendable]? {
         let record = self.capabilities(for: modelID, explicit: capabilities)
+        let pin = record.clockPin
+        guard var context = effortContext(record: record, effort: effort) else {
+            return pin.isEmpty ? nil : pin
+        }
+        for (name, value) in pin { context[name] = value }
+        return context
+    }
+
+    /// The effort's own variables, before the clock is pinned beside them.
+    private static func effortContext(
+        record: ModelCapabilities, effort: ReasoningEffort
+    ) -> [String: any Sendable]? {
+        if record.isEffortOnly {
+            guard effort.isOn else {
+                return record.lowestAcceptedEffort.map { ["reasoning_effort": $0] }
+            }
+            guard effort.isLevel, record.effortVerdict(effort.rawValue) != .rejected
+            else { return nil }
+            return ["reasoning_effort": effort.rawValue]
+        }
         guard record.hasThinkingSwitch else { return nil }
         guard effort.isOn else { return ["enable_thinking": false] }
         guard effort.isLevel else { return ["enable_thinking": true] }

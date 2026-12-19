@@ -121,9 +121,15 @@ def capture(config, *, root, log=print, on_run_created=None):
     blocks,path=decoder_layers(model)
     if config.layer>=len(blocks):raise ProbeError(f'This model has {len(blocks)} decoder blocks; choose a layer from zero to {len(blocks)-1}.')
     grouped={role:[] for role in data.ROLES}; alignment=[]; binding=None; total_bytes=0; count=0
+    # A template that reads the clock is rendered with it empty, so a capture's prompts do not change with the day.
+    # Empty for every template that reads none, whose render is the one it always was.
+    clock={}
+    if config.rendering=='chatTemplate':
+        from . import prompt_render
+        clock=prompt_render.capabilities_for(config.modelID,tokenizer=tokenizer,revision=config.revision).clock_pin
     for index,row in enumerate(chosen):
         if config.rendering=='chatTemplate':
-            text=tokenizer.apply_chat_template([{'role':'user','content':row['text']}],tokenize=False,add_generation_prompt=True)
+            text=tokenizer.apply_chat_template([{'role':'user','content':row['text']}],tokenize=False,add_generation_prompt=True,**clock)
             encoded=tokenizer(text,add_special_tokens=False,truncation=True,max_length=config.maxSeqLen,return_tensors='pt')
         else:encoded=tokenizer(row['text'],truncation=True,max_length=config.maxSeqLen,return_tensors='pt')
         if 'attention_mask' not in encoded:encoded['attention_mask']=encoded['input_ids'].new_ones(encoded['input_ids'].shape)

@@ -1317,6 +1317,40 @@ _CAPABILITY_FAMILIES = [
             "{% endfor %}"
             "{% if add_generation_prompt %}<start_of_turn>model\n{% endif %}"),
     },
+    # Added 2026-12-18, LAST so the families above keep their positions: a
+    # template that takes a reasoning-effort level with no thinking switch,
+    # writes the reasoning and the answer as separate messages, and reads the
+    # clock unless `current_date` is given. Its first lines are written the
+    # way the real template writes them (`default(..., true)`, a dictionary
+    # of levels, `strftime_now`), so both Jinja engines are held to those
+    # constructs.
+    {
+        "label": "message-channel",
+        "like": "meta-models/Muse-Glimmer-1.5-30B",
+        "specialTokens": {"bos_token": "<|begin_of_text|>"},
+        "thinkTokenIDs": {"<|start|>": 21, "<|message|>": 22, "<|eom|>": 23},
+        "template": (
+            "{% set reasoning_effort = reasoning_effort | default('xhigh', true) %}"
+            "{% set current_date = current_date | default(strftime_now('%Y-%m-%d')) %}"
+            "{% set strengths = {'low': 8, 'medium': 32, 'high': 256, 'xhigh': 512} %}"
+            "{% if not (reasoning_effort is string and reasoning_effort in strengths) %}"
+            "{{ raise_exception('Unsupported reasoning_effort: ' ~ reasoning_effort) }}"
+            "{% endif %}"
+            "{{ bos_token }}<|start|>system<|message|>You are a fixture."
+            "{% if current_date %}\n\nCurrent date: {{ current_date }}.{% endif %}"
+            "{% if messages[0]['role'] == 'system' %}\n\n{{ messages[0]['content'] }}{% endif %}"
+            "\n\nReasoning strength: {{ strengths[reasoning_effort] }}.<|eot|>"
+            "{% for message in messages %}"
+            "{% if message['role'] == 'user' %}"
+            "<|start|>user<|message|>{{ message['content'] }}<|eot|>"
+            "{% elif message['role'] == 'assistant' %}"
+            "{% set reasoning = message.get('reasoning_content') %}"
+            "{% if reasoning %}"
+            "<|start|>assistant to=self<|message|>{{ reasoning }}<|eom|>{% endif %}"
+            "<|start|>assistant to=user<|message|>{{ message['content'] }}<|eot|>"
+            "{% endif %}{% endfor %}"
+            "{% if add_generation_prompt %}<|start|>assistant{% endif %}"),
+    },
 ]
 
 _CAPABILITY_PROBED_AT = "2026-09-05T00:00:00Z"
@@ -1365,9 +1399,21 @@ def model_capabilities() -> None:
     records.append({"label": "chatml-switch-overridden", "record": overridden,
                     "recordHash": overridden["recordHash"]})
 
+    # A person's override of the switch on a template that also reads the
+    # effort: the record keeps the meaning the override had before a
+    # template could be effort-only (off renders nothing, a level is refused).
+    switch_off = mc.set_override(
+        dict(records[0]["record"]), "thinkingSwitch", "unsupported",
+        "run this model without its thinking mode")
+    switch_off["overrides"]["thinkingSwitch"]["setAt"] = _CAPABILITY_PROBED_AT
+    switch_off["recordHash"] = mc.record_hash(switch_off)
+    records.append({"label": "chatml-effort-switch-off", "record": switch_off,
+                    "recordHash": switch_off["recordHash"]})
+
     heuristics = []
     for model_id in ("Qwen/Qwen3-14B", "google/gemma-3-27b-it",
-                     "meta-llama/Llama-3.1-8B-Instruct"):
+                     "meta-llama/Llama-3.1-8B-Instruct",
+                     "meta-models/Muse-Glimmer-1.5-30B"):
         record = mc.heuristic(model_id, None)
         heuristics.append({"modelID": model_id, "record": record,
                            "recordHash": record["recordHash"]})
@@ -1375,7 +1421,15 @@ def model_capabilities() -> None:
     chatml_effort = mc.effective(records[0]["record"])
     chatml_switch = mc.effective(records[1]["record"])
     gemma = mc.effective(records[2]["record"])
+    # Looked up by label: the override record above was appended after it.
+    channel = mc.effective(next(
+        r["record"] for r in records if r["label"] == "message-channel"))
+    muse = "meta-models/Muse-Glimmer-1.5-30B"
     qwen_heuristic = mc.effective(heuristics[0]["record"])
+    # The id heuristic for the effort-only family: what a frozen study on it
+    # is checked against, and what a workspace with no probed record reads.
+    muse_heuristic = mc.effective(mc.heuristic(muse))
+    switch_off_view = mc.effective(switch_off)
     summary_lines = [
         {"label": "chatml-effort", "lines": mc.effective(
             records[0]["record"],
@@ -1385,14 +1439,21 @@ def model_capabilities() -> None:
         {"label": "qwen-heuristic", "lines": qwen_heuristic.summary_lines()},
         {"label": "chatml-switch-overridden",
          "lines": mc.effective(overridden).summary_lines()},
+        {"label": "message-channel", "lines": channel.summary_lines()},
     ]
+    # ``rawCompletion`` is written only on the cases that set it, so every
+    # earlier case keeps its bytes; a reader takes its absence as false.
+    def _gate(label, effort, model_id, record_label, view, raw=False, budget=64):
+        return {"label": label, "effort": effort, "modelID": model_id,
+                "record": record_label,
+                **({"rawCompletion": True} if raw else {}),
+                **({"reasoningMaxTokens": budget} if budget != 64 else {}),
+                "violations": prompt_render.reasoning_protocol_violations(
+                    effort=effort, reasoning_max_tokens=budget, model_id=model_id,
+                    capabilities=view, raw_completion=raw)}
+
     gates = [
-        {"label": label, "effort": effort, "modelID": model_id,
-         "record": record_label,
-         "violations": prompt_render.reasoning_protocol_violations(
-             effort=effort, reasoning_max_tokens=64, model_id=model_id,
-             capabilities=view)}
-        for label, effort, model_id, record_label, view in (
+        _gate(*case) for case in (
             ("level-accepted", "medium", "Qwen/Qwen3.8-27B", "chatml-effort", chatml_effort),
             ("level-rejected", "high", "Qwen/Qwen3.8-27B", "chatml-effort", chatml_effort),
             ("on-with-effort-control", "on", "Qwen/Qwen3.8-27B", "chatml-effort", chatml_effort),
@@ -1401,6 +1462,19 @@ def model_capabilities() -> None:
             ("no-switch", "low", "google/gemma-3-27b-it", "gemma-fold", gemma),
             ("heuristic-assumed", "medium", "Qwen/Qwen3-14B", "heuristic", qwen_heuristic),
             ("heuristic-unprobed", "high", "Qwen/Qwen3-14B", "heuristic", qwen_heuristic),
+            ("effort-only-level", "low", muse, "message-channel", channel),
+            ("effort-only-on", "on", muse, "message-channel", channel),
+            ("effort-only-off", "off", muse, "message-channel", channel),
+            ("effort-only-heuristic-level", "low", muse, "effort-only-heuristic", muse_heuristic),
+            ("effort-only-heuristic-on", "on", muse, "effort-only-heuristic", muse_heuristic),
+            ("effort-only-heuristic-off", "off", muse, "effort-only-heuristic",
+             muse_heuristic, False, None),
+            ("effort-only-off-in-raw-completion", "off", muse, "message-channel",
+             channel, True, None),
+            ("switch-overridden-off-stays-legal", "off", "Qwen/Qwen3.8-27B",
+             "chatml-effort-switch-off", switch_off_view, False, None),
+            ("switch-overridden-level-stays-refused", "low", "Qwen/Qwen3.8-27B",
+             "chatml-effort-switch-off", switch_off_view),
         )
     ]
     kwargs = [
@@ -1415,7 +1489,51 @@ def model_capabilities() -> None:
             ("legacy-xhigh-on-switch-only", "xhigh", "chatml-switch", chatml_switch),
             ("no-switch", "off", "gemma-fold", gemma),
             ("heuristic-level", "medium", "heuristic", qwen_heuristic),
+            ("effort-only-off-renders-lowest", "off", "message-channel", channel),
+            ("effort-only-on-is-the-default", "on", "message-channel", channel),
+            ("effort-only-level", "high", "message-channel", channel),
+            ("effort-only-heuristic-off-renders-lowest", "off",
+             "effort-only-heuristic", muse_heuristic),
+            ("effort-only-heuristic-level", "medium", "effort-only-heuristic",
+             muse_heuristic),
+            ("switch-overridden-off-renders-nothing", "off",
+             "chatml-effort-switch-off", switch_off_view),
         )
+    ]
+    from steerlab_server.experiment import agent_identity
+    # What an effort is RENDERED at, per record and prompt mode.
+    rendered_efforts = [
+        {"label": record_label + "/" + effort + "/" + mode, "effort": effort,
+         "record": record_label, "promptMode": mode,
+         "rendered": agent_identity.rendered_effort(
+             effort, "fixture", view, prompt_mode=mode)}
+        for record_label, view in (("message-channel", channel),
+                                   ("chatml-effort", chatml_effort),
+                                   ("gemma-fold", gemma),
+                                   ("effort-only-heuristic", muse_heuristic),
+                                   ("chatml-effort-switch-off", switch_off_view))
+        for effort in ("off", "on", "medium")
+        for mode in ("chatAssistant", prompt_render.RAW_COMPLETION)
+    ]
+    # The probe's pure text rules, on inputs chosen for their edges.
+    marker_cases = [
+        "<|eom|><|start|>assistant to=user<|message|>",
+        "</think>\n\n", "a < b > c <d>", "<<x>>", "<>", "< x >", "<a\tb>",
+        "<|start|>assistant<|channel|>final<|message|>", "no markers", "<é>",
+    ]
+    deletion_cases = [
+        ("a\n\nDate: X.\n\nb", "a\n\nb", "X"),
+        ("a Date: X. b", "a b", "X"),
+        ("aXb", "ab", "X"), ("aXb", "aXb", "X"), ("aXb", "aYb", "X"),
+        ("aXbXc", "ac", "X"), ("abXcb", "ab", "X"), ("Xab", "ab", "X"),
+        ("abX", "ab", "X"), ("ab", "abX", "X"), ("aXb", "a-b", "X"),
+        ("a\n\nX\n\nb", "a\n\nb\n\n", "X"),
+    ]
+    mark_cases = [
+        ("assistant to=self", "assistant to=user"),
+        ("assistant to=self", "assistant to=self"),
+        ("analysis", "final"), ("assistant", "assistant to=user"),
+        ("assistant to=self", "assistant"), ("", "x"),
     ]
     _write(os.path.join(FIXTURES, "model-capabilities.json"), {
         "note": "Produced by the Python engine; asserted by the Swift one. "
@@ -1444,6 +1562,41 @@ def model_capabilities() -> None:
         "summaryLines": summary_lines,
         "gates": gates,
         "templateKwargs": kwargs,
+        "probeReasoningText": mc.PROBE_REASONING_TEXT,
+        "probeAnswerText": mc.PROBE_ANSWER_TEXT,
+        "clockVariable": mc.CLOCK_VARIABLE,
+        "clockProbeValue": mc.CLOCK_PROBE_VALUE,
+        "renderedEfforts": rendered_efforts,
+        "renderNotes": [
+            {"label": label, "notes": prompt_render.record_render_notes(model_id, view)}
+            for label, model_id, view in (
+                ("message-channel", muse, channel),
+                ("chatml-effort", "Qwen/Qwen3.8-27B", chatml_effort),
+                ("gemma-fold", "google/gemma-3-27b-it", gemma))
+        ],
+        "effortFacts": [
+            {"label": label, "effortOnly": view.effort_only,
+             "hasReasoningMode": view.has_reasoning_mode,
+             "lowestAcceptedEffort": view.lowest_accepted_effort,
+             "clockPin": view.clock_pin}
+            for label, view in (("message-channel", channel),
+                                ("chatml-effort", chatml_effort),
+                                ("chatml-switch", chatml_switch),
+                                ("gemma-fold", gemma),
+                                ("heuristic", qwen_heuristic),
+                                ("effort-only-heuristic", muse_heuristic),
+                                ("chatml-effort-switch-off", switch_off_view))
+        ],
+        "markerSpans": [{"text": text, "spans": [list(span) for span in
+                                                 mc.marker_spans(text)]}
+                        for text in marker_cases],
+        "deletions": [{"full": full, "part": part, "needle": needle,
+                       "isDeletion": mc.is_deletion_of(full, part, needle)}
+                      for full, part, needle in deletion_cases],
+        "channelMarks": [{"reasoningHeader": a, "answerHeader": b,
+                          "marks": (list(mc.channel_marks(a, b))
+                                    if mc.channel_marks(a, b) else None)}
+                         for a, b in mark_cases],
         "refusals": {
             "effortWithoutThinkingMode":
                 prompt_render.effort_without_thinking_mode_reason(
@@ -1456,6 +1609,12 @@ def model_capabilities() -> None:
                 "high", "Qwen/Qwen3-14B", qwen_heuristic),
             "effortAssumedAdvisory": prompt_render.effort_assumed_advisory(
                 "medium", "Qwen/Qwen3-14B"),
+            "effortOffUnavailable":
+                prompt_render.effort_off_unavailable_reason(muse, channel),
+            "effortOnlyRepair": agent_identity.effort_repair(channel),
+            "effortOnlyHeuristicRepair": agent_identity.effort_repair(muse_heuristic),
+            "alwaysReasonsInstrument":
+                prompt_render.always_reasons_instrument_reason(muse),
             "systemPromptUnsupported":
                 prompt_render.system_prompt_unsupported_reason("fixture/system-refused"),
             "heuristicAdvisory": mc.heuristic_advisory("Qwen/Qwen3-14B"),

@@ -69,6 +69,39 @@
             "hiddenSize": {"type": ["integer", "null"]},
             "layerTypes": {"type": ["array", "null"], "items": {"type": "string"}}
           }
+        },
+        "reasoningChannel": {
+          "description": "Optional (2026-12-18): present only for a template that writes an assistant turn's reasoning and its answer as SEPARATE MESSAGES instead of inside <think> tags. The three marker tokens, the two message headers, and the markers' single-token ids (null where the vocabulary has no single token).",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["start", "message", "endOfMessage", "reasoningHeader", "answerHeader", "tokenIDs"],
+          "properties": {
+            "start": {"type": "string", "minLength": 1},
+            "message": {"type": "string", "minLength": 1},
+            "endOfMessage": {"type": "string", "minLength": 1},
+            "reasoningHeader": {"type": "string", "minLength": 1},
+            "answerHeader": {"type": "string", "minLength": 1},
+            "tokenIDs": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["start", "message", "endOfMessage"],
+              "properties": {
+                "start": {"type": ["integer", "null"]},
+                "message": {"type": ["integer", "null"]},
+                "endOfMessage": {"type": ["integer", "null"]}
+              }
+            }
+          }
+        },
+        "clockVariable": {
+          "description": "Optional (2026-12-18): present only for a template that reads today's date from a template variable. `emptyOmits` is whether rendering the variable empty writes no date and moves nothing else.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "emptyOmits"],
+          "properties": {
+            "name": {"type": "string", "minLength": 1},
+            "emptyOmits": {"type": "boolean"}
+          }
         }
       }
     },

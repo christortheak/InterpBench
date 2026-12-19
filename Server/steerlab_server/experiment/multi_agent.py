@@ -1922,9 +1922,17 @@ def run_scenario(model, scenario: Scenario, *, run_dir: str,
             # A seat thinks only on a template that can (N3): an agent with
             # thinking on, cast on a model whose template has no thinking
             # switch, writes plain text, and is neither split nor budgeted.
-            if not seat_template(active_model, root):
+            # A template that takes an effort level and has no switch
+            # (Muse Glimmer) reasons whatever the seat declares, an ``off``
+            # seat included (at its lowest level): the seat keeps its level
+            # and budget, and its turn is split like any thinking seat's, or
+            # its reasoning would be passed on.
+            always_reasons = (
+                prompt_mode != prompt_render.RAW_COMPLETION
+                and prompt_render.template_always_reasons(active_model))
+            if not seat_template(active_model, root) and not always_reasons:
                 effort, reasoning_budget = prompt_render.REASONING_OFF, None
-            thinking = effort != prompt_render.REASONING_OFF
+            thinking = effort != prompt_render.REASONING_OFF or always_reasons
             # Whether the seat's level is handed to the renderer, by the rule
             # an ordinary study's agent arm follows (issue #16): always with
             # a budget; without one only for a level the legacy switch cannot
@@ -1977,6 +1985,13 @@ def run_scenario(model, scenario: Scenario, *, run_dir: str,
             think_close_id = (truncation_gate.think_close_token_id(
                 getattr(active_model, "tokenizer", None))
                 if reasoning_budget else None)
+            # The same split for a model whose reasoning is a separate
+            # message (no ``</think>`` token); None for every other model.
+            reasoning_boundary = None
+            if reasoning_budget:
+                from . import reasoning_channel
+                reasoning_boundary = reasoning_channel.boundary_factory(
+                    active_model, prompt_mode)
             turn_token_ids: list = []
             measurement = probe_observation.create(measurement_config, measurement_probes,
                 condition=condition_name, agent=speaker.id, rendering=prompt_mode, run_directory=run_dir,
@@ -1991,7 +2006,13 @@ def run_scenario(model, scenario: Scenario, *, run_dir: str,
                                       max_tokens=turn_max_tokens,
                                       temperature=turn_temperature,
                                       injections=injections, prompt_mode=prompt_mode,
-                                      system_prompt=system, qwen_thinking_enabled=thinking,
+                                      system_prompt=system,
+                                      # The seat's DECLARED effort, not
+                                      # ``thinking``: a seat split only because
+                                      # its template always reasons is still
+                                      # rendered as the off it declared.
+                                      qwen_thinking_enabled=(
+                                          effort != prompt_render.REASONING_OFF),
                                       token_ids_out=turn_token_ids, **observation_kwargs,
                                       **reasoning_kwargs)
             finally:
@@ -1999,9 +2020,12 @@ def run_scenario(model, scenario: Scenario, *, run_dir: str,
             finish = truncation_gate.finish_reason(
                 turn_token_ids, max_tokens=turn_max_tokens,
                 stop_ids=truncation_gate.stop_token_ids(active_model),
-                reasoning_max_tokens=(reasoning_budget
-                                      if think_close_id is not None else None),
-                think_close_id=think_close_id)
+                reasoning_max_tokens=(
+                    reasoning_budget
+                    if think_close_id is not None or reasoning_boundary is not None
+                    else None),
+                think_close_id=think_close_id,
+                reasoning_boundary=reasoning_boundary)
 
         policy_fields = {'interventionDecisions': policy.result(turn_token_ids)} if policy is not None else {}
         if policy is not None or measurement is not None:

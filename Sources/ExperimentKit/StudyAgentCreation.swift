@@ -706,6 +706,12 @@ public enum StudyAgentCreation {
     /// The repair for an agent level the template does not take, true for
     /// the record in hand. Python twin: `agent_identity.effort_repair`.
     static func effortRepair(_ capabilities: ModelCapabilities) -> String {
+        if capabilities.isEffortOnly {
+            return "Choose a level with --reasoning-effort (levels its chat template "
+                + "accepts: " + capabilities.usableEfforts.joined(separator: ", ")
+                + "), or use on (thinking at the template's default). This model's chat "
+                + "template has no off."
+        }
         guard capabilities.hasThinkingSwitch else {
             return "Use --reasoning-effort off: this model's chat template has no thinking "
                 + "switch."

@@ -140,13 +140,25 @@ extension ExperimentManifest {
         if reasoningEffort != nil {
             return ReasoningEffort.protocolViolations(
                 effort: reasoningEffort, reasoningMaxTokens: reasoningMaxTokens,
-                modelID: modelID, capabilities: capabilities
+                modelID: modelID, capabilities: capabilities,
+                rawCompletion: promptMode == .rawCompletion
             ).filter { !(budgetForAgents && $0 == ReasoningEffort.budgetWithoutEffortReason) }
         }
         // A budget beside no effort at all: meaningless unless the legacy
         // boolean already says the study reasons (then the run honours it).
         if reasoningMaxTokens != nil, !thinkingEnabled, !budgetForAgents {
             return [ReasoningEffort.budgetWithoutEffortReason]
+        }
+        // No effort spelled at all is off, and a template that always
+        // reasons has no off: the study would reason, at the template's
+        // lowest level and with no reasoning budget, under a manifest that
+        // says nothing. Server twin: the same branch of `Manifest.verify`.
+        let record = PromptRendering.capabilities(for: modelID, explicit: capabilities)
+        if studyKind != .multiAgent, promptMode != .rawCompletion, record.isEffortOnly,
+            !thinkingEnabled
+        {
+            return [ReasoningEffort.effortOffUnavailableReason(
+                modelID: modelID, capabilities: record)]
         }
         return []
     }

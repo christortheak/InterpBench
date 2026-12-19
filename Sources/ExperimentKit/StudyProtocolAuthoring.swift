@@ -189,7 +189,7 @@ public enum StudyProtocolAuthoring {
         }
         let reasoningProblems = ReasoningEffort.protocolViolations(
             effort: fields.reasoningEffort, reasoningMaxTokens: fields.reasoningMaxTokens,
-            modelID: manifest.modelID
+            modelID: manifest.modelID, rawCompletion: manifest.promptMode == .rawCompletion
         ).filter { !(budgetForAgents && $0 == ReasoningEffort.budgetWithoutEffortReason) }
         guard reasoningProblems.isEmpty else {
             throw ExperimentError.malformed(

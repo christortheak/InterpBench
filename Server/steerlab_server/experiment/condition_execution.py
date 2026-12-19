@@ -930,9 +930,16 @@ def execute_condition(model, eff: EffectiveCondition, prompts, writer, *,
     # resolved once per condition.
     reasoning_kwargs = eff.reasoning_kwargs()
     think_close_id = None
+    # The same split for a model that writes its reasoning as a separate
+    # message and has no ``</think>`` token (``reasoning_channel``); None for
+    # every other model.
+    reasoning_boundary = None
     if eff.reasoning_max_tokens:
         think_close_id = truncation_gate.think_close_token_id(
             getattr(model, "tokenizer", None))
+        from . import reasoning_channel
+        reasoning_boundary = reasoning_channel.boundary_factory(
+            model, eff.prompt_mode)
     # Threaded as kwargs ONLY for a latent condition, exactly as
     # transcript_kwargs and readout_kwargs are: every other condition's
     # generate/score_options call signature stays byte-for-byte unchanged, so
@@ -1150,7 +1157,8 @@ def execute_condition(model, eff: EffectiveCondition, prompts, writer, *,
                     token_ids, max_tokens=manifest.max_tokens,
                     stop_ids=stop_ids,
                     reasoning_max_tokens=eff.reasoning_max_tokens,
-                    think_close_id=think_close_id),
+                    think_close_id=think_close_id,
+                    reasoning_boundary=reasoning_boundary),
                 **sampling,
             }
             # The exact sampled sequence, for replay. Written only when the

@@ -83,6 +83,46 @@ import Testing
         #expect(legacyWithBudget.reasoningProtocolViolations.isEmpty)
     }
 
+    /// A model whose template takes a level and has no switch (the id
+    /// heuristic knows the family, so this holds with no probed record and
+    /// for a frozen study). Server twin:
+    /// `test_reasoning_channel.py`, section 9.
+    @Test func aModelThatAlwaysReasonsNeedsALevelDraftOrFrozen() throws {
+        let muse = "meta-models/Muse-Glimmer-1.5-30B"
+        let view = ModelCapabilities.heuristicView(modelID: muse)
+        let noOff = ReasoningEffort.effortOffUnavailableReason(modelID: muse, capabilities: view)
+        func study(_ status: String, _ fields: String) throws -> ExperimentManifest {
+            try decode(
+                #"{"name":"s","modelID":"\#(muse)","status":"\#(status)","experimentDescription":"","createdAt":"2026-01-01T00:00:00Z"\#(fields)}"#)
+        }
+        for status in ["draft", "frozen"] {
+            let level = try study(status, #","reasoningEffort":"low","reasoningMaxTokens":256"#)
+            #expect(level.reasoningProtocolViolations(capabilities: view).isEmpty, "\(status)")
+            let off = try study(status, #","reasoningEffort":"off""#)
+            #expect(off.reasoningProtocolViolations(capabilities: view) == [noOff], "\(status)")
+            let silent = try study(status, "")
+            #expect(silent.reasoningProtocolViolations(capabilities: view) == [noOff], "\(status)")
+            // Raw completion renders no template: off is true of it.
+            for fields in [#","promptMode":"rawCompletion","reasoningEffort":"off""#, #","promptMode":"rawCompletion""#] {
+                let raw = try study(status, fields)
+                #expect(raw.reasoningProtocolViolations(capabilities: view).isEmpty, "\(status) \(fields)")
+            }
+        }
+        // An answer-token instrument gets the one sentence whose repair is
+        // true of this model, at any effort, and never "declare off".
+        let frozen = try study(
+            "frozen", #","reasoningEffort":"low","reasoningMaxTokens":64,"outcomeInstruments":["answerTokenLogprob"]"#)
+        let found = ExperimentStore.modelOutputPinViolations(frozen)
+        #expect(found.contains(ReasoningEffort.alwaysReasonsInstrumentReason(modelID: muse)))
+        #expect(!found.contains { $0.contains("declare reasoningEffort off") })
+        // Every other model keeps the sentence it had.
+        let qwen = try decode(
+            #"{"name":"s","modelID":"Qwen/Qwen3-0.6B","status":"frozen","experimentDescription":"","createdAt":"2026-01-01T00:00:00Z","reasoningEffort":"on","reasoningMaxTokens":64,"outcomeInstruments":["answerTokenLogprob"]}"#)
+        #expect(ExperimentStore.modelOutputPinViolations(qwen).contains {
+            $0.contains("declare reasoningEffort off or use sampled answers")
+        })
+    }
+
     @Test func theNewSpellingWinsAndRoundTripsByteForByte() throws {
         let manifest = try decode(
             #"{"name":"s","modelID":"Qwen/Qwen3-0.6B","status":"draft","experimentDescription":"","createdAt":"2026-01-01T00:00:00Z","reasoningEffort":"low","reasoningMaxTokens":300,"qwenThinkingEnabled":false}"#)
