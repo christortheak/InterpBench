@@ -413,12 +413,29 @@ struct ClusterHealthCard: View {
 
     // MARK: Evidence
 
+    /// One line for the archives the server keeps and does not offer.
+    static func withheldLine(_ withheld: [HousekeepingEvidenceBundle]) -> String {
+        let runs = Array(Set(withheld.compactMap(\.runId))).sorted()
+        var line = "\(withheld.count) archive\(withheld.count == 1 ? "" : "s") "
+            + "on the server \(withheld.count == 1 ? "is" : "are") not offered: "
+            + "the evidence of \(runs.isEmpty ? "the run" : runs.joined(separator: ", ")) "
+            + "is not ready."
+        if let reason = withheld.compactMap(\.reason).first(where: { !$0.isEmpty }) {
+            line += " \(reason)"
+            if !line.hasSuffix(".") { line += "." }
+        }
+        return line + " The run's job says what repairs it; nothing is imported until then."
+    }
+
     @ViewBuilder
     private func evidenceRows(_ status: RemoteHousekeepingStatus) -> some View {
         let importer = cluster.evidenceAutoImport
         let origin = model.origin
+        let withheld = status.evidence?.withheldList ?? []
         let pending = origin.flatMap { origin in
-            importer?.pendingCandidates(fromHousekeepingBundles: status.evidence?.bundleList ?? [], origin: origin)
+            importer?.pendingCandidates(
+                fromHousekeepingBundles: status.evidence?.bundleList ?? [],
+                withheld: withheld, origin: origin)
         } ?? []
         HStack(alignment: .firstTextBaseline) {
             LabeledContent("Evidence pending") {
@@ -447,6 +464,15 @@ struct ClusterHealthCard: View {
                         : "download each bundle, verify its hash manifest, and "
                             + "land it under this workspace's runs/")
             }
+        }
+        if !withheld.isEmpty {
+            // Archives of runs whose evidence is not ready: kept on the
+            // server, never offered. The run's job says why and what
+            // repairs it.
+            Text(Self.withheldLine(withheld))
+                .font(.caption2)
+                .foregroundStyle(.orange)
+                .textSelection(.enabled)
         }
         if let entry = cluster.activeServer {
             Toggle(

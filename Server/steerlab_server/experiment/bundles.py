@@ -9,6 +9,7 @@ from __future__ import annotations
 from steerlab_server.experiment import manifest_mutation_policy
 
 
+import contextlib
 import glob
 import hashlib
 import json
@@ -23,7 +24,7 @@ import traceback
 from dataclasses import dataclass
 from typing import Iterable
 
-from . import experiment_store, path_redaction, paths
+from . import evidence_archives, experiment_store, path_redaction, paths
 from .pipeline_ledger import resolve_ledger, workspace_reference
 from . import resume as resume_mod
 from . import run_status
@@ -548,10 +549,21 @@ def package_evidence(run_directory: str, *, output_path: str | None = None,
     if not os.path.isdir(run_dir):
         raise BundleError(f"run directory not found: {run_directory}")
     run_id = os.path.basename(run_dir.rstrip(os.sep))
-    if output_path is None:
-        infix = ".partial" if failure else ""
+    exclusive = False
+    if output_path is None and failure:
         output_path = os.path.join(
-            run_dir, f"{run_id}{infix}.evidence-bundle.tar.gz")
+            run_dir, f"{run_id}.partial.evidence-bundle.tar.gz")
+    elif output_path is None:
+        # The run's own name where it has no complete archive yet, else the
+        # next one (`evidence_archives`): a complete archive that is there
+        # is never opened for writing, so the digest a record or a person
+        # holds for it stays true (an independent review, 2026-12-18: an
+        # archive made on demand of a parked pipeline was written over
+        # when the resumed job packaged itself). The file is created, never
+        # replaced; another writer's is left, and the next name is taken.
+        exclusive = True
+        output_path = os.path.join(run_dir, evidence_archives.next_archive_name(
+            run_id, os.listdir(run_dir)))
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
 
     pipeline_info = _pipeline_evidence_directories(run_dir)
@@ -694,12 +706,33 @@ def package_evidence(run_directory: str, *, output_path: str | None = None,
             meta["pipelinePortableSha256"] = hashlib.sha256(
                 json.dumps(portable_ledger, indent=2,
                            sort_keys=True).encode("utf-8")).hexdigest()
-    with tarfile.open(output_path, "w:gz") as tar:
-        entries = _add_files(tar, files)
-        meta["entries"] = [entry.to_dict() for entry in entries]
-        if portable_ledger is not None:
-            _add_json(tar, "steerlab-pipeline.json", portable_ledger)
-        _add_json(tar, "steerlab-evidence.json", meta)
+    landing = None
+    while exclusive:
+        try:
+            landing = open(output_path, "xb")
+            break
+        except FileExistsError:
+            output_path = os.path.join(run_dir, evidence_archives.next_archive_name(
+                run_id, os.listdir(run_dir)))
+    try:
+        with contextlib.ExitStack() as opened:
+            if landing is not None:
+                opened.enter_context(landing)
+            tar = opened.enter_context(
+                tarfile.open(output_path, "w:gz", fileobj=landing))
+            entries = _add_files(tar, files)
+            meta["entries"] = [entry.to_dict() for entry in entries]
+            if portable_ledger is not None:
+                _add_json(tar, "steerlab-pipeline.json", portable_ledger)
+            _add_json(tar, "steerlab-evidence.json", meta)
+    except BaseException:
+        if landing is not None:
+            # The file is this call's own (it was created here, not
+            # replaced): a part-written archive is not left under a name a
+            # reader takes for the run's evidence.
+            with contextlib.suppress(OSError):
+                os.unlink(output_path)
+        raise
     # The RECEIPT, for this machine only: where the run and its bundle are on
     # disk here, and the failure as it was raised. It goes into the job record
     # and the server's log, where absolute paths are the useful spelling, and a
@@ -715,59 +748,49 @@ def package_evidence(run_directory: str, *, output_path: str | None = None,
     return meta
 
 
-def evidence_archive_disagreements(bundle_path: str, run_directory: str, *,
-                                   expected_sha256: str | None = None
-                                   ) -> list[str]:
-    """Where an evidence archive and a run directory disagree, as sentences;
-    empty when the archive holds the run: every file of the run, with the
-    run's bytes, and no file of that run that the run does not hold.
+def read_evidence_archive(bundle_path: str) -> tuple[dict | None, dict[str, str]]:
+    """An evidence archive as it is on disk, read once: its own document
+    (``steerlab-evidence.json``; None when it carries none) and the SHA-256
+    of every member it carries, by member name. The members are read and
+    hashed, not only listed: the document's list is what the packager meant
+    to write. Raises what reading a damaged archive raises."""
+    meta: dict | None = None
+    carried: dict[str, str] = {}
+    with tarfile.open(bundle_path, "r:gz") as tar:
+        for member in tar:
+            if not member.isfile():
+                continue
+            handle = tar.extractfile(member)
+            if handle is None:
+                continue
+            if member.name == "steerlab-evidence.json":
+                document = json.loads(handle.read().decode("utf-8"))
+                meta = document if isinstance(document, dict) else {}
+                continue
+            digest = hashlib.sha256()
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+            carried[member.name] = digest.hexdigest()
+    return meta, carried
 
-    For a run that was changed after its archive was made (a repair that
-    put files back): the record of the run names the archive a researcher
-    downloads, and an archive made while files were missing is still the
-    one named (external review 2026-12-18, R3). The archive's MEMBERS are
-    read and hashed, not only its list: the list is what the packager meant
-    to write. Only members under ``runs/<this run>/`` are compared, so a
-    pipeline's archive, which also holds its other stages, is held to this
-    run alone. ``expected_sha256`` is the digest the record names: an
-    archive with another is not the one that was named, and nothing more is
-    said about it. The run's own archives (``*.evidence-bundle.tar.gz``)
-    are never members, as ``package_evidence`` leaves them out."""
+
+def run_differences(meta: dict | None, carried: dict[str, str],
+                    run_directory: str) -> list[tuple[str, str]]:
+    """Where an archive already read (:func:`read_evidence_archive`) and one
+    run directory disagree: ``(file, sentence)`` for each, the file by its
+    path in the run. Only members under ``runs/<this run>/`` are compared,
+    so a pipeline's archive is held to one of its runs at a time. The run's
+    own archives (``*.evidence-bundle.tar.gz``) are never members, as
+    ``package_evidence`` leaves them out."""
     run_dir = os.path.realpath(run_directory)
     run_id = os.path.basename(run_dir.rstrip(os.sep))
     prefix = f"runs/{run_id}/"
-    carried: dict[str, str] = {}
     listed: dict[str, str] = {}
-    try:
-        if expected_sha256 and sha256_file(bundle_path) != expected_sha256:
-            return [f"the archive {bundle_path} does not have the digest the "
-                    "record names for it: it is not the archive that was "
-                    "recorded"]
-        with tarfile.open(bundle_path, "r:gz") as tar:
-            for member in tar:
-                if not member.isfile():
-                    continue
-                handle = tar.extractfile(member)
-                if handle is None:
-                    continue
-                if member.name == "steerlab-evidence.json":
-                    meta = json.loads(handle.read().decode("utf-8"))
-                    for entry in (meta.get("entries") or []
-                                  if isinstance(meta, dict) else []):
-                        if (isinstance(entry, dict)
-                                and str(entry.get("path", "")).startswith(prefix)):
-                            listed[str(entry["path"])[len(prefix):]] = str(
-                                entry.get("sha256") or "")
-                    continue
-                if not member.name.startswith(prefix):
-                    continue
-                digest = hashlib.sha256()
-                for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-                    digest.update(chunk)
-                carried[member.name[len(prefix):]] = digest.hexdigest()
-    except (OSError, EOFError, ValueError, tarfile.TarError) as exc:
-        return [f"the archive {bundle_path} cannot be read "
-                f"({type(exc).__name__}: {exc})"]
+    for entry in ((meta or {}).get("entries") or []):
+        if isinstance(entry, dict) and str(entry.get("path", "")).startswith(prefix):
+            listed[str(entry["path"])[len(prefix):]] = str(entry.get("sha256") or "")
+    inside = {name[len(prefix):]: digest for name, digest in carried.items()
+              if name.startswith(prefix)}
     held: dict[str, str] = {}
     for dirpath, _dirs, filenames in os.walk(run_dir):
         for name in filenames:
@@ -776,23 +799,89 @@ def evidence_archive_disagreements(bundle_path: str, run_directory: str, *,
             path = os.path.join(dirpath, name)
             relative = os.path.relpath(path, run_dir).replace(os.sep, "/")
             held[relative] = sha256_file(path)
-    said: list[str] = []
-    for relative in sorted(set(held) | set(carried) | set(listed)):
-        if relative in held and relative not in carried:
-            said.append(f"the archive does not hold '{relative}', which the "
-                        "run holds")
-        elif relative in carried and relative not in held:
-            said.append(f"the archive holds '{relative}', which the run does "
-                        "not")
-        elif relative in carried and carried[relative] != held[relative]:
-            said.append(f"the archive holds '{relative}' with other bytes "
-                        "than the run's")
-        if relative in listed and listed[relative] != carried.get(relative):
-            said.append(f"the archive's own list names '{relative}' "
-                        + ("and the archive does not carry it"
-                           if relative not in carried else
-                           "with another hash than the member it carries"))
+    said: list[tuple[str, str]] = []
+    for relative in sorted(set(held) | set(inside) | set(listed)):
+        if relative in held and relative not in inside:
+            said.append((relative, f"the archive does not hold '{relative}', "
+                                   "which the run holds"))
+        elif relative in inside and relative not in held:
+            said.append((relative, f"the archive holds '{relative}', which "
+                                   "the run does not"))
+        elif relative in inside and inside[relative] != held[relative]:
+            said.append((relative, f"the archive holds '{relative}' with "
+                                   "other bytes than the run's"))
+        if relative in listed and listed[relative] != inside.get(relative):
+            said.append((relative,
+                         f"the archive's own list names '{relative}' "
+                         + ("and the archive does not carry it"
+                            if relative not in inside else
+                            "with another hash than the member it carries")))
     return said
+
+
+def evidence_archive_differences(bundle_path: str, run_directory: str, *,
+                                 expected_sha256: str | None = None
+                                 ) -> list[tuple[str | None, str]]:
+    """Where an evidence archive and a run directory disagree, as
+    ``(file, sentence)``: the file by its path in the run, or None where
+    the fault is the archive's as a whole. Empty when the archive holds the
+    run: every file of the run, with the run's bytes, and no file of that
+    run that the run does not hold.
+
+    For a run that was changed after its archive was made (a repair that
+    put files back): the record of the run names the archive a researcher
+    downloads, and an archive made while files were missing is still the
+    one named (external review 2026-12-18, R3). ``expected_sha256`` is the
+    digest the record names: an archive with another is not the one that
+    was named, and nothing more is said about it."""
+    try:
+        if expected_sha256 and sha256_file(bundle_path) != expected_sha256:
+            return [(None, f"the archive {bundle_path} does not have the "
+                           "digest the record names for it: it is not the "
+                           "archive that was recorded")]
+        meta, carried = read_evidence_archive(bundle_path)
+    except (OSError, EOFError, ValueError, tarfile.TarError) as exc:
+        return [(None, f"the archive {bundle_path} cannot be read "
+                       f"({type(exc).__name__}: {exc})")]
+    return list(run_differences(meta, carried, run_directory))
+
+
+def files_changed_since_archive(bundle_path: str, run_directory: str
+                                ) -> list[tuple[str, str]]:
+    """The files of ``run_directory`` that an archive carries and that the
+    run now holds with other bytes, or no longer holds: ``(file,
+    sentence)``. That is a run changed after its archive was made. A file
+    the run holds and the archive does not is not counted (an archive made
+    before a repair put files back is short, and the run is as it should
+    be), and an archive that cannot be read says nothing about the run:
+    the answer is then empty."""
+    run_dir = os.path.realpath(run_directory)
+    prefix = f"runs/{os.path.basename(run_dir.rstrip(os.sep))}/"
+    try:
+        _meta, carried = read_evidence_archive(bundle_path)
+    except (OSError, EOFError, ValueError, tarfile.TarError):
+        return []
+    said: list[tuple[str, str]] = []
+    for name in sorted(carried):
+        if not name.startswith(prefix):
+            continue
+        relative = name[len(prefix):]
+        path = os.path.join(run_dir, relative)
+        if not os.path.isfile(path):
+            said.append((relative, f"the archive holds '{relative}', which "
+                                   "the run does not"))
+        elif sha256_file(path) != carried[name]:
+            said.append((relative, f"the archive holds '{relative}' with "
+                                   "other bytes than the run's"))
+    return said
+
+
+def evidence_archive_disagreements(bundle_path: str, run_directory: str, *,
+                                   expected_sha256: str | None = None
+                                   ) -> list[str]:
+    """:func:`evidence_archive_differences`, as its sentences alone."""
+    return [sentence for _file, sentence in evidence_archive_differences(
+        bundle_path, run_directory, expected_sha256=expected_sha256)]
 
 
 def inspect_bundle(bundle_path: str) -> dict:

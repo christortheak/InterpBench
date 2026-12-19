@@ -1,0 +1,845 @@
+"""One rule for publishing a run's archive, whoever asks.
+
+Three callers make a run's evidence archive: the controller when a run
+finishes, the repair when the archive on record no longer holds the run,
+and a person or the app asking for one on demand. They used to differ. The
+on-demand route and command wrote over the usual name, so a path a job's
+record names with a digest came back with other bytes, and an import with
+the recorded digest then failed. The repair recorded its new archive as
+soon as the packager returned, so a pipeline whose ledger was gone,
+truncated, or emptied got an archive of the pipeline directory alone,
+called ``corrected``.
+
+All three now publish one way. An archive that is there and verified
+against the run is reused: nothing is written. Otherwise a candidate is
+made in scratch, where no reader looks, and validated there: its own
+statement of completeness, a usable ledger with every declared stage, the
+run the record names, and every member against the files. Only then is it
+given a name of its own in the run, by the step that never replaces a file.
+A candidate that fails is discarded, the archive that was there stays, and
+the record says the evidence is not ready and why.
+"""
+import errno
+import json
+import os
+import threading
+
+import pytest
+
+from steerlab_server.api import housekeeping
+from steerlab_server.experiment import bundles, sharding
+
+import test_a_repaired_merge_holds_everything_a_merge_writes as repaired
+import test_a_repaired_runs_archive_is_the_repaired_run as archives
+import test_a_superseded_archive_is_offered_nowhere as offered
+import test_sharding as fanout
+from test_a_repaired_merge_holds_everything_a_merge_writes import (
+    WEIGHTS, _controller, _lose, _tree)
+
+SUFFIX = ".evidence-bundle.tar.gz"
+
+
+def _pairs_hold(*references):
+    """Every path still has the digest it was recorded with."""
+    for reference in references:
+        assert bundles.sha256_file(reference["bundlePath"]) == reference[
+            "bundleSha256"], reference["bundlePath"]
+
+
+def _client(monkeypatch, root, jobs):
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
+    from fastapi.testclient import TestClient
+    from steerlab_server.api.app import app, state
+    monkeypatch.setenv("STEERLAB_ROOT", root)
+    monkeypatch.setattr(state, "_jobs", jobs)
+    return TestClient(app)
+
+
+def _command(tmp_path, monkeypatch, capsys, *words):
+    """``steerlab-server bundle evidence <words>``: exit code and stdout."""
+    from steerlab_server import cli
+    monkeypatch.setenv("STEERLAB_JOBS_DB", str(tmp_path / "jobs.sqlite"))
+    capsys.readouterr()
+    code = cli.main(["bundle", "evidence", *words])
+    return code, capsys.readouterr().out
+
+
+# --- C3 A: a candidate is validated before its name can be found -------------------------
+
+def _stale_pipeline(tmp_path, monkeypatch, *, later_stage=False):
+    """A split pipeline as an earlier repair left it: the merged run
+    without its weights, the pipeline's archive made of that, and the
+    report then lost. ``later_stage``: the ledger also names a stage after
+    the run, with a run directory of its own."""
+    parent, merged, pipeline, whole = archives._run_only_pipeline(
+        tmp_path, monkeypatch)
+    later = None
+    if later_stage:
+        ledger_path = os.path.join(pipeline, "pipeline.json")
+        with open(ledger_path, encoding="utf-8") as handle:
+            ledger = json.load(handle)
+        stamp = os.path.basename(merged).split("-exp-")[0]
+        later = os.path.join(os.path.dirname(merged),
+                             f"{stamp}-exp-pipewhole-analyze")
+        os.makedirs(os.path.join(later, "tables"))
+        for relative, text in (("report.json", '{"analysis": true}'),
+                               ("tables/effects.csv", "condition,effect\na,1\n")):
+            with open(os.path.join(later, relative), "w", encoding="utf-8") as handle:
+                handle.write(text)
+        said = ledger["stageResults"]["run"]["runDirectory"]
+        ledger["stages"] = ["run", "analyze"]
+        ledger["stageResults"]["analyze"] = {
+            "status": "completed",
+            "runDirectory": said.replace(os.path.basename(merged),
+                                         os.path.basename(later))}
+        with open(ledger_path, "w", encoding="utf-8") as handle:
+            json.dump(ledger, handle, indent=2, sort_keys=True)
+    os.unlink(os.path.join(merged, WEIGHTS))
+    earlier = dict(parent.result["evidenceBundle"])
+    stale = bundles.package_evidence(pipeline, output_path=earlier["bundlePath"])
+    parent.result = {**parent.result, "evidenceBundle": stale}
+    _controller(tmp_path).store.update(parent)
+    _lose(merged)
+    return parent, merged, pipeline, whole, stale, later
+
+
+def _damage(pipeline, how):
+    path = os.path.join(pipeline, "pipeline.json")
+    if how == "removed":
+        os.unlink(path)
+    elif how == "truncated":
+        with open(path, "rb") as handle:
+            whole = handle.read()
+        with open(path, "wb") as handle:
+            handle.write(whole[:len(whole) // 2])
+    else:
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("{}")
+
+
+@pytest.mark.parametrize("ledger", ["removed", "truncated", "emptied"])
+def test_a_pipeline_whose_ledger_cannot_be_used_gets_no_corrected_archive(
+        tmp_path, monkeypatch, ledger):
+    parent, merged, pipeline, whole, stale, _later = _stale_pipeline(
+        tmp_path, monkeypatch)
+    before = archives._kept(stale["bundlePath"])
+    _damage(pipeline, ledger)
+
+    jobs = _controller(tmp_path)
+    assert jobs._reconcile_shard_parents() == 1
+    after = jobs.get(parent.id)
+
+    # The run itself is repaired, and how it ended stands.
+    assert after.status == "succeeded"
+    assert _tree(merged) == whole
+    # No candidate was ever given a name in the run: the one archive there
+    # is the old one, as it was.
+    assert archives._archives(pipeline) == [os.path.basename(stale["bundlePath"])]
+    assert archives._kept(stale["bundlePath"]) == before
+    assert fanout._staging_entries(str(tmp_path)) == []
+    # Nothing is called corrected, and nothing is offered as the evidence.
+    checked = (after.result["mergeRepaired"].get("evidenceChecked") or {})
+    assert checked.get("outcome") != "corrected"
+    assert "evidenceBundle" not in after.result
+    said = after.result["evidenceReadiness"]
+    assert said["state"] == "incomplete"
+    assert "pipeline.json" in said["affectedFiles"]
+    assert said["runDirectory"] == pipeline
+    [withheld] = said["withheld"]
+    assert withheld["bundlePath"] == stale["bundlePath"]
+    assert "resubmit" not in said["repair"]["message"].lower()
+    assert any("ledger" in line and "left as it is" in line
+               for line in after.all_logs())
+    # Decided: a later start does not package it again.
+    again = _controller(tmp_path)
+    assert again._reconcile_shard_parents() == 0
+    assert archives._archives(pipeline) == [os.path.basename(stale["bundlePath"])]
+
+
+def test_an_intact_pipeline_with_later_stages_gets_a_corrected_archive_of_all_of_it(
+        tmp_path, monkeypatch):
+    parent, merged, pipeline, whole, stale, later = _stale_pipeline(
+        tmp_path, monkeypatch, later_stage=True)
+    before = archives._kept(stale["bundlePath"])
+
+    jobs = _controller(tmp_path)
+    assert jobs._reconcile_shard_parents() == 1
+    after = jobs.get(parent.id)
+
+    assert after.result["mergeRepaired"]["evidenceChecked"]["outcome"] == "corrected"
+    corrected = after.result["evidenceBundle"]
+    assert corrected["bundlePath"] != stale["bundlePath"]
+    assert after.result["evidenceReadiness"]["state"] == "ready"
+    assert archives._kept(stale["bundlePath"]) == before
+    runs = archives._pipeline_import(tmp_path, corrected, "read-apart")
+    assert sorted(runs) == sorted(os.path.basename(one)
+                                  for one in (merged, pipeline, later))
+    assert runs[os.path.basename(merged)] == whole
+    assert runs[os.path.basename(later)] == _tree(later)
+
+
+def test_a_candidate_that_disagrees_with_the_run_is_never_published(
+        tmp_path, monkeypatch):
+    """Whatever the packager returns, the candidate is read back in scratch
+    and held to the run: one that left a file out gets no name."""
+    root, shards, parent_id, merged, whole, stale = archives._succeeded(
+        tmp_path, monkeypatch, packaged_without=[WEIGHTS])
+    _lose(merged)
+    real = bundles.package_evidence
+
+    def leaves_the_weights_out(directory, **kwargs):
+        hidden = os.path.join(os.path.dirname(directory), "aside.safetensors")
+        os.rename(os.path.join(directory, WEIGHTS), hidden)
+        try:
+            return real(directory, **kwargs)
+        finally:
+            os.rename(hidden, os.path.join(directory, WEIGHTS))
+    monkeypatch.setattr(bundles, "package_evidence", leaves_the_weights_out)
+
+    jobs = _controller(tmp_path)
+    jobs._reconcile_shard_parents()
+    parent = jobs.get(parent_id)
+    assert archives._archives(merged) == [os.path.basename(stale["bundlePath"])]
+    assert "evidenceBundle" not in parent.result
+    said = parent.result["evidenceReadiness"]
+    assert said["state"] != "ready" and WEIGHTS in said["affectedFiles"]
+
+
+# --- C4: packaging on demand ---------------------------------------------------------------
+
+def _asked_twice(ask, record, directory):
+    """Two requests in a row answer the archive the record names, and
+    write nothing."""
+    before = archives._kept(record["bundlePath"])
+    listed = archives._archives(directory)
+    for _ in range(2):
+        answer = ask()
+        assert (answer["bundlePath"], answer["bundleSha256"]) == (
+            record["bundlePath"], record["bundleSha256"])
+        assert answer["reused"] is True
+        assert answer["runID"] == os.path.basename(directory)
+    assert archives._kept(record["bundlePath"]) == before
+    assert archives._archives(directory) == listed
+
+
+@pytest.mark.parametrize("by", ["http", "command"])
+def test_asking_for_a_completed_pipelines_archive_twice_writes_nothing(
+        tmp_path, monkeypatch, capsys, by):
+    """The reviewed case: the same path came back with new bytes, and an
+    import with the job's digest then failed."""
+    parent, merged, pipeline, whole = archives._run_only_pipeline(
+        tmp_path, monkeypatch)
+    record = parent.result["evidenceBundle"]
+    jobs = _controller(tmp_path)
+    if by == "http":
+        client = _client(monkeypatch, str(tmp_path), jobs)
+
+        def ask():
+            answer = client.post("/api/bundles/evidence", json={
+                "runDirectory": os.path.basename(pipeline)})
+            assert answer.status_code == 200, answer.text
+            return answer.json()
+    else:
+        def ask():
+            code, out = _command(tmp_path, monkeypatch, capsys, pipeline)
+            assert code == 0, out
+            return json.loads(out)
+    _asked_twice(ask, record, pipeline)
+    # The import the job's record promises still works.
+    runs = archives._pipeline_import(tmp_path, record, "by-the-record")
+    assert runs[os.path.basename(merged)] == whole
+    assert jobs.get(parent.id).result["evidenceBundle"] == record
+
+
+@pytest.mark.parametrize("by", ["http", "command"])
+def test_asking_for_a_corrected_runs_archive_twice_writes_nothing(
+        tmp_path, monkeypatch, capsys, by):
+    """The command also rewrote the superseded archive after a repair."""
+    jobs, root, merged, whole, stale, corrected = offered._corrected(
+        tmp_path, monkeypatch)
+    old = archives._kept(stale["bundlePath"])
+    if by == "http":
+        client = _client(monkeypatch, root, jobs)
+
+        def ask():
+            answer = client.post("/api/bundles/evidence", json={
+                "runDirectory": os.path.basename(merged)})
+            assert answer.status_code == 200, answer.text
+            return answer.json()
+    else:
+        def ask():
+            code, out = _command(tmp_path, monkeypatch, capsys, merged)
+            assert code == 0, out
+            return json.loads(out)
+    _asked_twice(ask, corrected, merged)
+    # Every original path and digest pair stays valid, the superseded too.
+    assert archives._kept(stale["bundlePath"]) == old
+    _pairs_hold(stale, corrected)
+    assert archives._imported(tmp_path, corrected, os.path.basename(merged)) == whole
+
+
+def test_a_run_that_changed_since_its_archive_gets_another_and_keeps_the_first(
+        tmp_path, monkeypatch, capsys):
+    root, shards, merged, whole = repaired._merged_study(tmp_path, monkeypatch)
+    code, out = _command(tmp_path, monkeypatch, capsys, merged)
+    first = json.loads(out)
+    assert code == 0 and first["reused"] is False
+    assert os.path.basename(first["bundlePath"]) == os.path.basename(merged) + SUFFIX
+    with open(os.path.join(merged, "late.txt"), "w", encoding="utf-8") as handle:
+        handle.write("late")
+
+    code, out = _command(tmp_path, monkeypatch, capsys, merged)
+    second = json.loads(out)
+    assert code == 0 and second["reused"] is False
+    assert second["bundlePath"] != first["bundlePath"]
+    _pairs_hold(first, second)
+    assert bundles.run_evidence_archive(os.listdir(merged)) == os.path.basename(
+        second["bundlePath"])
+    code, out = _command(tmp_path, monkeypatch, capsys, merged)
+    third = json.loads(out)
+    assert third["reused"] is True and third["bundlePath"] == second["bundlePath"]
+    _pairs_hold(first, second)
+
+
+def test_a_named_output_is_never_written_over(tmp_path, monkeypatch, capsys):
+    root, shards, merged, whole = repaired._merged_study(tmp_path, monkeypatch)
+    out_path = str(tmp_path / "mine.evidence-bundle.tar.gz")
+    code, out = _command(tmp_path, monkeypatch, capsys, merged, "--out", out_path)
+    assert code == 0
+    made = json.loads(out)
+    assert made["bundlePath"] == out_path
+    _pairs_hold(made)
+    code, out = _command(tmp_path, monkeypatch, capsys, merged, "--out", out_path)
+    assert code != 0
+    _pairs_hold(made)
+    # Nothing was put in the run for it either.
+    assert archives._archives(merged) == []
+
+
+def test_two_requests_at_once_leave_every_answer_valid(tmp_path, monkeypatch):
+    root, shards, merged, whole = repaired._merged_study(tmp_path, monkeypatch)
+    client = _client(monkeypatch, root, _controller(tmp_path))
+    together = threading.Barrier(2)
+    real = bundles.package_evidence
+
+    def held(directory, **kwargs):
+        # Both packagers are inside at once, or the test fails: it does not
+        # pass by one request finishing before the other began.
+        together.wait(timeout=20)
+        return real(directory, **kwargs)
+    monkeypatch.setattr(bundles, "package_evidence", held)
+    answers = []
+
+    def ask():
+        answers.append(client.post("/api/bundles/evidence", json={
+            "runDirectory": os.path.basename(merged)}))
+    askers = [threading.Thread(target=ask) for _ in range(2)]
+    for asker in askers:
+        asker.start()
+    for asker in askers:
+        asker.join(timeout=30)
+    assert [answer.status_code for answer in answers] == [200, 200]
+    receipts = [answer.json() for answer in answers]
+    _pairs_hold(*receipts)
+    # Each archive in the run is one an answer named, whole.
+    assert set(archives._archives(merged)) == {
+        os.path.basename(receipt["bundlePath"]) for receipt in receipts}
+    for receipt in receipts:
+        assert archives._imported(
+            tmp_path, receipt, os.path.basename(merged),
+            into="apart-" + os.path.basename(receipt["bundlePath"])[-30:-20]
+            + str(receipts.index(receipt))) == whole
+
+
+def test_a_write_that_fails_leaves_what_was_there(tmp_path, monkeypatch):
+    jobs, root, merged, whole, stale, corrected = offered._corrected(
+        tmp_path, monkeypatch)
+    with open(os.path.join(merged, "late.txt"), "w", encoding="utf-8") as handle:
+        handle.write("late")
+    listed = archives._archives(merged)
+    client = _client(monkeypatch, root, jobs)
+    real = bundles.package_evidence
+
+    def dies_part_way(directory, **kwargs):
+        real(directory, **kwargs)
+        with open(kwargs["output_path"], "r+b") as handle:
+            handle.truncate(100)
+        raise OSError(errno.ENOSPC, "No space left on device")
+    monkeypatch.setattr(bundles, "package_evidence", dies_part_way)
+    answer = client.post("/api/bundles/evidence", json={
+        "runDirectory": os.path.basename(merged)})
+    assert answer.status_code >= 400
+    assert archives._archives(merged) == listed
+    _pairs_hold(stale, corrected)
+    assert fanout._staging_entries(root) == []
+
+
+# --- a person's repair, by the command the record names ------------------------------------
+
+def test_packaging_after_the_ledger_is_put_back_brings_the_record_to_ready(
+        tmp_path, monkeypatch, capsys):
+    parent, merged, pipeline, whole, stale, _later = _stale_pipeline(
+        tmp_path, monkeypatch)
+    ledger_path = os.path.join(pipeline, "pipeline.json")
+    with open(ledger_path, "rb") as handle:
+        ledger = handle.read()
+    _damage(pipeline, "truncated")
+    jobs = _controller(tmp_path)
+    jobs._reconcile_shard_parents()
+    said = jobs.get(parent.id).result["evidenceReadiness"]
+    assert said["state"] == "incomplete"
+    command = said["repair"]["command"]
+    assert command.startswith("steerlab-server bundle evidence ")
+
+    # Asked for while the ledger is still unusable: refused, with the
+    # record's own account, and nothing published.
+    code, out = _command(tmp_path, monkeypatch, capsys, pipeline)
+    assert code != 0
+    assert json.loads(out)["evidenceReadiness"]["state"] == "incomplete"
+    assert archives._archives(pipeline) == [os.path.basename(stale["bundlePath"])]
+
+    with open(ledger_path, "wb") as handle:
+        handle.write(ledger)
+    code, out = _command(tmp_path, monkeypatch, capsys,
+                         *command.split()[3:])
+    made = json.loads(out)
+    assert code == 0 and made["reused"] is False
+    assert made["bundlePath"] != stale["bundlePath"]
+    # The controller brings its record into line on its next pass.
+    assert jobs._reconcile_shard_parents() == 1
+    after = jobs.get(parent.id)
+    assert after.result["evidenceReadiness"]["state"] == "ready"
+    assert after.result["evidenceBundle"]["bundlePath"] == made["bundlePath"]
+    assert after.result["evidenceBundle"]["bundleSha256"] == made["bundleSha256"]
+    [superseded] = after.result["supersededEvidenceBundles"]
+    assert superseded["bundlePath"] == stale["bundlePath"]
+    _pairs_hold(stale, made)
+    runs = archives._pipeline_import(tmp_path, made, "read-apart")
+    assert runs[os.path.basename(merged)] == whole
+    assert jobs._reconcile_shard_parents() == 0
+
+
+def test_a_run_its_parts_contradict_is_packaged_only_as_it_stands_on_a_persons_word(
+        tmp_path, monkeypatch, capsys):
+    root, shards, parent_id, merged, whole, evidence = archives._succeeded(
+        tmp_path, monkeypatch,
+        repair_on_record={"added": ["report.json"], "repairedAt": 5.0})
+    altered = repaired._alter(merged, WEIGHTS)
+    jobs = _controller(tmp_path)
+    jobs._reconcile_shard_parents()
+    said = jobs.get(parent_id).result["evidenceReadiness"]
+    assert said["state"] == "unconfirmed"
+
+    # What the app's own import asks for, with no such word: refused.
+    client = _client(monkeypatch, root, jobs)
+    answer = client.post("/api/bundles/evidence", json={
+        "runDirectory": os.path.basename(merged)})
+    assert answer.status_code == 409
+    assert answer.json()["evidenceReadiness"]["state"] == "unconfirmed"
+    # A sentence for a reader that knows only ``detail``.
+    assert isinstance(answer.json()["detail"], str)
+    code, out = _command(tmp_path, monkeypatch, capsys, merged)
+    assert code != 0
+    assert archives._archives(merged) == [os.path.basename(evidence["bundlePath"])]
+    assert jobs._reconcile_shard_parents() == 0
+    assert "evidenceBundle" not in jobs.get(parent_id).result
+
+    code, out = _command(tmp_path, monkeypatch, capsys,
+                         *said["repair"]["command"].split()[3:])
+    made = json.loads(out)
+    assert code == 0, out
+    assert jobs._reconcile_shard_parents() == 1
+    after = jobs.get(parent_id)
+    ready = after.result["evidenceReadiness"]
+    assert ready["state"] == "ready" and ready["acceptedAsItStands"]
+    assert after.result["evidenceBundle"]["bundlePath"] == made["bundlePath"]
+    taken = archives._imported(tmp_path, made, os.path.basename(merged))
+    assert taken[WEIGHTS] == altered
+    _pairs_hold(evidence, made)
+
+
+# --- what an independent review of this change found (2026-12-18) -----------------------
+
+def test_a_split_run_altered_after_its_archive_gets_no_new_one_without_a_persons_word(
+        tmp_path, monkeypatch, capsys):
+    """The record names a verified archive of what the parts made. The run's
+    weights then change on disk, and the app's import asks for an archive.
+    It used to be given one of the altered run, and the record was brought
+    into line with it as ready: the gate held only if the controller's own
+    check saw the change first."""
+    jobs, root, merged, whole, stale, corrected = offered._corrected(
+        tmp_path, monkeypatch)
+    [parent] = jobs.jobs_naming_run(merged)
+    altered = repaired._alter(merged, WEIGHTS)
+    before = archives._archives(merged)
+
+    client = _client(monkeypatch, root, jobs)
+    answer = client.post("/api/bundles/evidence", json={
+        "runDirectory": os.path.basename(merged)})
+    assert answer.status_code == 409, answer.json()
+    said = answer.json()["evidenceReadiness"]
+    assert said["state"] == "unconfirmed" and WEIGHTS in said["affectedFiles"]
+    assert said["repair"]["command"].endswith("--as-it-stands")
+    assert "submit" not in said["repair"]["message"].lower()
+    code, _out = _command(tmp_path, monkeypatch, capsys, merged)
+    assert code == 65
+    # Nothing was published, and the record still names what the parts made.
+    assert archives._archives(merged) == before
+    jobs._reconcile_shard_parents()
+    record = jobs.get(parent.id).result
+    assert record["evidenceReadiness"]["state"] == "ready"
+    assert record["evidenceBundle"]["bundlePath"] == corrected["bundlePath"]
+    [listed] = [run for run in client.get("/api/runs").json()["runs"]
+                if run["id"] == os.path.basename(merged)]
+    assert listed["evidenceBundle"] == os.path.basename(corrected["bundlePath"])
+
+    # On a person's word it is packaged as it stands, and the record says so.
+    code, out = _command(tmp_path, monkeypatch, capsys,
+                         *said["repair"]["command"].split()[3:])
+    assert code == 0, out
+    made = json.loads(out)
+    assert jobs._reconcile_shard_parents() == 1
+    record = jobs.get(parent.id).result
+    assert record["evidenceBundle"]["bundlePath"] == made["bundlePath"]
+    assert record["evidenceReadiness"]["acceptedAsItStands"]
+    assert archives._imported(tmp_path, made, os.path.basename(merged))[
+        WEIGHTS] == altered
+    _pairs_hold(stale, corrected, made)
+
+
+def test_the_packager_never_writes_over_a_complete_archive_under_its_own_name(
+        tmp_path, monkeypatch):
+    """A job's own packaging, with no path named: it used to open the
+    run's first archive name for writing whatever was there, so an archive
+    made earlier (on demand, of a parked run) lost its recorded digest."""
+    root, shards, merged, whole = repaired._merged_study(tmp_path, monkeypatch)
+    first = bundles.package_evidence(merged)
+    with open(os.path.join(merged, "later-stage.json"), "w") as handle:
+        handle.write("{}")
+    second = bundles.package_evidence(merged)
+    assert second["bundlePath"] != first["bundlePath"]
+    _pairs_hold(first, second)
+    from steerlab_server.experiment import evidence_archives
+    assert evidence_archives.run_evidence_archive(os.listdir(merged)) == (
+        os.path.basename(second["bundlePath"]))
+    assert "later-stage.json" in archives._imported(
+        tmp_path, second, os.path.basename(merged))
+
+
+def test_a_run_that_is_not_ready_lists_none_of_its_archives(tmp_path, monkeypatch):
+    """A run with an earlier, superseded archive whose evidence is then
+    not ready: the listing used to take away only the archive the record
+    withheld, and an app that takes the first archive it sees took the
+    superseded one."""
+    jobs, root, merged, whole, stale, corrected = offered._corrected(
+        tmp_path, monkeypatch)
+    [parent] = jobs.jobs_naming_run(merged)
+    from steerlab_server.experiment import evidence_readiness
+    result = dict(parent.result)
+    evidence_readiness.set_not_ready(
+        result, evidence_readiness.INCOMPLETE, merged, reason="For the test.",
+        reasons=["for the test"], affected_files=[],
+        repair={"action": "inspectFiles", "message": "See the files.",
+                "command": None})
+    parent.result = result
+    jobs.store.update(parent)
+    client = _client(monkeypatch, root, jobs)
+    [listed] = [run for run in client.get("/api/runs").json()["runs"]
+                if run["id"] == os.path.basename(merged)]
+    assert listed["evidenceBundle"] is None
+    assert not [name for name in listed["files"]
+                if name.endswith(".evidence-bundle.tar.gz")]
+    assert sorted(listed["withheldFiles"]) == sorted(
+        os.path.basename(one["bundlePath"]) for one in (stale, corrected))
+
+
+def _a_continuation_has_ended(tmp_path, monkeypatch, *, archive_made_without=(),
+                              later_stage=None):
+    """A split pipeline whose remaining stages have just succeeded: the
+    record is still running and links the continuation, whose own record
+    names the archive its job made of the pipeline. ``later_stage``: the
+    pipeline has an analysis stage with a run of its own, and the archive
+    was made ``"whole"`` (of all of it) or ``"early"`` (before the stage
+    wrote its table)."""
+    parent, merged, pipeline, whole = archives._run_only_pipeline(
+        tmp_path, monkeypatch)
+    made = dict(parent.result["evidenceBundle"])
+    if later_stage:
+        ledger_path = os.path.join(pipeline, "pipeline.json")
+        with open(ledger_path, encoding="utf-8") as handle:
+            ledger = json.load(handle)
+        stamp = os.path.basename(merged).split("-exp-")[0]
+        later = os.path.join(os.path.dirname(merged),
+                             f"{stamp}-exp-pipewhole-analyze")
+        os.makedirs(os.path.join(later, "tables"))
+        with open(os.path.join(later, "report.json"), "w") as handle:
+            handle.write('{"analysis": true}')
+        said = ledger["stageResults"]["run"]["runDirectory"]
+        ledger["stages"] = ["run", "analyze"]
+        ledger["stageResults"]["analyze"] = {
+            "status": "completed",
+            "runDirectory": said.replace(os.path.basename(merged),
+                                         os.path.basename(later))}
+        with open(ledger_path, "w", encoding="utf-8") as handle:
+            json.dump(ledger, handle, indent=2, sort_keys=True)
+        table = os.path.join(later, "tables", "effects.csv")
+        if later_stage == "whole":
+            with open(table, "w") as handle:
+                handle.write("condition,effect\na,1\n")
+        made = bundles.package_evidence(pipeline, output_path=made["bundlePath"])
+        if later_stage == "early":
+            with open(table, "w") as handle:
+                handle.write("condition,effect\na,1\n")
+    if archive_made_without:
+        kept = {}
+        for relative in archive_made_without:
+            with open(os.path.join(merged, relative), "rb") as handle:
+                kept[relative] = handle.read()
+            os.unlink(os.path.join(merged, relative))
+        made = bundles.package_evidence(pipeline, output_path=made["bundlePath"])
+        for relative, payload in kept.items():
+            with open(os.path.join(merged, relative), "wb") as handle:
+                handle.write(payload)
+    jobs = _controller(tmp_path)
+    continuation = jobs.record_external(
+        "study-submit-bundle-continuation", status="succeeded",
+        executor="slurm", executor_job_id="77",
+        requested_resources={"parentJob": parent.id},
+        result={"runDirectory": pipeline, "evidenceBundle": made})
+    parent = jobs.get(parent.id)
+    parent.status, parent.finished_at = "running", None
+    parent.result = {key: value for key, value in parent.result.items()
+                     if key not in ("evidenceBundle", "evidenceReadiness",
+                                    "runDirectory")}
+    parent.requested_resources = {**parent.requested_resources,
+                                  "continuationJob": continuation.id}
+    jobs.store.update(parent)
+    return jobs, parent.id, merged, pipeline, whole, made
+
+
+def test_a_continuations_archive_that_holds_the_pipeline_is_named_as_it_is(
+        tmp_path, monkeypatch):
+    jobs, parent_id, merged, pipeline, whole, made = _a_continuation_has_ended(
+        tmp_path, monkeypatch)
+    before = archives._kept(made["bundlePath"])
+    assert jobs._reconcile_shard_parents() == 1
+    parent = jobs.get(parent_id)
+    assert parent.status == "succeeded", parent.error
+    assert parent.result["evidenceReadiness"]["state"] == "ready"
+    named = parent.result["evidenceBundle"]
+    assert (named["bundlePath"], named["bundleSha256"]) == (
+        made["bundlePath"], made["bundleSha256"])
+    # Held, not made again.
+    assert archives._kept(made["bundlePath"]) == before
+    assert archives._archives(pipeline) == [os.path.basename(made["bundlePath"])]
+
+
+def test_a_continuations_archive_that_does_not_hold_the_merged_run_is_not_named(
+        tmp_path, monkeypatch):
+    """Only a replacement was held to the pipeline; the archive the
+    continuation's own job made was taken as it came."""
+    jobs, parent_id, merged, pipeline, whole, made = _a_continuation_has_ended(
+        tmp_path, monkeypatch, archive_made_without=[WEIGHTS])
+    before = archives._kept(made["bundlePath"])
+    assert jobs._reconcile_shard_parents() == 1
+    parent = jobs.get(parent_id)
+    assert parent.status == "succeeded", parent.error
+    assert parent.result["evidenceReadiness"]["state"] == "ready"
+    named = parent.result["evidenceBundle"]
+    assert named["bundlePath"] != made["bundlePath"]
+    assert [one["bundlePath"] for one in parent.result[
+        "supersededEvidenceBundles"]] == [made["bundlePath"]]
+    assert archives._kept(made["bundlePath"]) == before
+    runs = archives._pipeline_import(tmp_path, named, "read-apart")
+    assert runs[os.path.basename(merged)] == whole
+    _pairs_hold(made, named)
+
+
+# --- C7 a: scratch is nobody's evidence -----------------------------------------------------
+
+def test_an_archive_being_made_is_not_listed_and_the_finished_one_is(
+        tmp_path, monkeypatch):
+    root, shards, parent_id, merged, whole, stale = archives._succeeded(
+        tmp_path, monkeypatch, packaged_without=[WEIGHTS])
+    _lose(merged)
+    roots = offered._roots(root)
+    real = bundles.package_evidence
+    during = {}
+
+    def looked_at_while_packaging(directory, **kwargs):
+        receipt = real(directory, **kwargs)
+        # The candidate is whole in scratch, and a scan runs now.
+        assert sharding.MERGE_STAGING_DIRNAME in kwargs["output_path"]
+        during["bundles"] = housekeeping.scan_evidence_bundles(roots=roots)
+        during["superseded"] = housekeeping.scan_superseded_evidence_bundles(
+            roots=roots)
+        return receipt
+    monkeypatch.setattr(bundles, "package_evidence", looked_at_while_packaging)
+
+    jobs = _controller(tmp_path)
+    assert jobs._reconcile_shard_parents() == 1
+    for listed in during.values():
+        assert all(sharding.MERGE_STAGING_DIRNAME not in one["path"]
+                   for one in listed), listed
+    assert [one["path"] for one in during["bundles"]] == [
+        os.path.realpath(stale["bundlePath"])]
+    # After publication: the corrected one, in the run, with its job.
+    corrected = jobs.get(parent_id).result["evidenceBundle"]
+    [one] = housekeeping.scan_evidence_bundles(jobs=jobs, roots=roots)
+    assert one["path"] == os.path.realpath(corrected["bundlePath"])
+    assert one["jobId"] == parent_id
+
+
+def test_scratch_is_not_counted_among_the_runs(tmp_path, monkeypatch):
+    root, shards, merged, whole = repaired._merged_study(tmp_path, monkeypatch)
+    roots = offered._roots(root)
+    quiet = housekeeping.scan_evidence_bundles(roots=roots)
+    scratch = os.path.join(root, "runs", sharding.MERGE_STAGING_DIRNAME,
+                           "archive-x.abc")
+    os.makedirs(scratch)
+    with open(os.path.join(scratch, "x" + SUFFIX), "wb") as handle:
+        handle.write(b"half an archive")
+    assert housekeeping.scan_evidence_bundles(roots=roots) == quiet
+
+
+# --- what a second review, of those fixes, found (2026-12-18) ---------------------------
+
+def _holds_the_table(reference):
+    _meta, carried = bundles.read_evidence_archive(reference["bundlePath"])
+    return any(name.endswith("tables/effects.csv") for name in carried)
+
+
+def test_a_pipeline_with_later_stages_names_its_continuations_own_archive(
+        tmp_path, monkeypatch):
+    """The ordinary case, which nothing showed: a pipeline with a stage
+    after its run, whose job archived all of it, ends ready and names that
+    archive."""
+    jobs, parent_id, merged, pipeline, whole, made = _a_continuation_has_ended(
+        tmp_path, monkeypatch, later_stage="whole")
+    assert jobs._reconcile_shard_parents() == 1
+    parent = jobs.get(parent_id)
+    assert parent.status == "succeeded", parent.error
+    assert parent.result["evidenceReadiness"]["state"] == "ready"
+    named = parent.result["evidenceBundle"]
+    assert (named["bundlePath"], named["bundleSha256"]) == (
+        made["bundlePath"], made["bundleSha256"])
+    assert _holds_the_table(named)
+    assert archives._archives(pipeline) == [os.path.basename(made["bundlePath"])]
+
+
+def test_an_archive_the_first_check_rejected_is_not_kept_by_the_retry(
+        tmp_path, monkeypatch):
+    """The continuation's archive holds the merged run and not the later
+    stage's table. The first check rejects it and cannot write another (no
+    room). The retry used to compare the merged run alone, find it held,
+    and name the rejected archive as ready."""
+    jobs, parent_id, merged, pipeline, whole, made = _a_continuation_has_ended(
+        tmp_path, monkeypatch, later_stage="early")
+    real, failing = bundles.package_evidence, [True]
+
+    def package(directory, **kwargs):
+        if failing:
+            failing.pop()
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(directory, **kwargs)
+    monkeypatch.setattr(bundles, "package_evidence", package)
+    jobs._reconcile_shard_parents()
+    assert jobs.get(parent_id).result["evidenceReadiness"]["state"] == "retrying"
+
+    jobs = _controller(tmp_path)
+    jobs._reconcile_shard_parents()
+    result = jobs.get(parent_id).result
+    assert result["evidenceReadiness"]["state"] == "ready"
+    assert result["evidenceBundle"]["bundlePath"] != made["bundlePath"]
+    assert _holds_the_table(result["evidenceBundle"])
+
+
+def test_the_record_names_the_archive_a_person_made_after_a_repair(
+        tmp_path, monkeypatch, capsys):
+    """The ledger is unusable, so the record says incomplete. A person puts
+    it back and runs the repair command, which makes a verified archive.
+    The record used to go ready naming the older one beside it."""
+    jobs, parent_id, merged, pipeline, whole, made = _a_continuation_has_ended(
+        tmp_path, monkeypatch, later_stage="early")
+    ledger_path = os.path.join(pipeline, "pipeline.json")
+    with open(ledger_path, "rb") as handle:
+        ledger = handle.read()
+    _damage(pipeline, "truncated")
+    jobs._reconcile_shard_parents()
+    said = jobs.get(parent_id).result["evidenceReadiness"]
+    assert said["state"] == "incomplete"
+    with open(ledger_path, "wb") as handle:
+        handle.write(ledger)
+    code, out = _command(tmp_path, monkeypatch, capsys,
+                         *said["repair"]["command"].split()[3:])
+    assert code == 0, out
+    person = json.loads(out)
+    jobs._reconcile_shard_parents()
+    result = jobs.get(parent_id).result
+    assert result["evidenceReadiness"]["state"] == "ready"
+    assert result["evidenceBundle"]["bundlePath"] == person["bundlePath"]
+    assert _holds_the_table(result["evidenceBundle"])
+
+
+def test_a_damaged_archive_on_record_is_not_a_changed_run(tmp_path, monkeypatch):
+    """The run is as its parts made it; the archive on its record is torn.
+    Asking for the run's archive used to answer "unconfirmed, package it
+    as it stands", which would have put a person's word on a run that
+    never changed. It is simply made again."""
+    jobs, root, merged, whole, stale, corrected = offered._corrected(
+        tmp_path, monkeypatch)
+    with open(corrected["bundlePath"], "rb") as handle:
+        payload = handle.read()
+    with open(corrected["bundlePath"], "wb") as handle:
+        handle.write(payload[:len(payload) // 2])
+    client = _client(monkeypatch, root, jobs)
+    answer = client.post("/api/bundles/evidence", json={
+        "runDirectory": os.path.basename(merged)})
+    assert answer.status_code == 200, answer.json()
+    made = answer.json()
+    assert made["bundlePath"] != corrected["bundlePath"]
+    assert archives._imported(tmp_path, made, os.path.basename(merged)) == whole
+    [parent] = jobs.jobs_naming_run(merged)
+    said = jobs.get(parent.id).result["evidenceReadiness"]
+    assert said["state"] == "ready" and "acceptedAsItStands" not in said
+
+
+def test_a_named_output_cannot_take_a_name_the_runs_evidence_is_found_by(
+        tmp_path, monkeypatch):
+    """An output path of the caller's own is nobody's evidence by name.
+    One inside the run, named as the run's next archive, would be: the
+    listings go by name. It is refused."""
+    jobs, root, merged, whole, stale, corrected = offered._corrected(
+        tmp_path, monkeypatch)
+    repaired._alter(merged, WEIGHTS)
+    run = os.path.basename(merged)
+    before = archives._archives(merged)
+    client = _client(monkeypatch, root, jobs)
+    answer = client.post("/api/bundles/evidence", json={
+        "runDirectory": run,
+        "outputPath": f"{run}/{run}.repaired-7.evidence-bundle.tar.gz"})
+    assert answer.status_code in (400, 409), answer.json()
+    assert archives._archives(merged) == before
+    [listed] = [one for one in client.get("/api/runs").json()["runs"]
+                if one["id"] == run]
+    assert listed["evidenceBundle"] == os.path.basename(corrected["bundlePath"])
+
+
+def test_a_persons_word_stays_on_the_record_through_a_later_check(
+        tmp_path, monkeypatch, capsys):
+    jobs, root, merged, whole, stale, corrected = offered._corrected(
+        tmp_path, monkeypatch)
+    [parent] = jobs.jobs_naming_run(merged)
+    repaired._alter(merged, WEIGHTS)
+    code, out = _command(tmp_path, monkeypatch, capsys, merged, "--as-it-stands")
+    assert code == 0, out
+    jobs._reconcile_shard_parents()
+    first = jobs.get(parent.id).result["evidenceReadiness"]
+    assert first["acceptedAsItStands"] and first["correction"]
+    jobs.store.request_evidence_check(merged)
+    jobs._reconcile_shard_parents()
+    said = jobs.get(parent.id).result["evidenceReadiness"]
+    assert said["state"] == "ready"
+    assert said["acceptedAsItStands"] == first["acceptedAsItStands"]
+    assert said["correction"] == first["correction"]

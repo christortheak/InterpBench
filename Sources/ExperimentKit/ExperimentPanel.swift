@@ -1550,6 +1550,9 @@ public final class ExperimentPanel {
     /// the rule over the run's files from an engine that names none. A name
     /// that is not one of the run's own archives is not taken.
     public nonisolated static func evidenceBundleFileName(for run: RemoteStampedRunRecord) -> String? {
+        // A run whose record says its evidence is not ready has none to
+        // offer, whatever archives its directory holds.
+        if let readiness = run.evidenceReadiness, !readiness.isReady { return nil }
         if let named = run.evidenceBundle, run.files.contains(named),
             EvidenceArchiveName.parse(named) != nil
         {
@@ -1566,6 +1569,11 @@ public final class ExperimentPanel {
         loadStoredRemoteToken()
         guard let remoteClient else {
             results.remoteResultsStatus = "invalid server URL"
+            return
+        }
+        if let readiness = run.evidenceReadiness, !readiness.isReady {
+            results.remoteResultsStatus = readiness.notReadySentence(run: "run \(run.id)")
+                + " Nothing was imported."
             return
         }
         guard let bundleName = Self.evidenceBundleFileName(for: run) else {
@@ -1885,6 +1893,15 @@ public final class ExperimentPanel {
             let remoteClient = try remoteJobs.clientForJob(jobID, connected: remoteClient)
             let workspaceRoot = try remoteJobs.origin(for: jobID).workspaceRoot
             let job = try await remoteClient.job(jobID)
+            // The record says the run's evidence is not ready: nothing is
+            // imported, and the researcher is told why and what repairs it.
+            if let readiness = EvidenceReadiness.of(jobResult: job.result), !readiness.isReady {
+                let notReady = readiness.notReadySentence(run: "job \(jobID)")
+                    + " Nothing was imported."
+                remoteJobs.remoteStatus = notReady
+                note(notReady, severity: .warning)
+                return
+            }
             guard let result = job.result,
                 let bundlePath = Self.findString(
                     in: .object(result), keyPath: ["runResult", "evidenceBundle", "bundlePath"])

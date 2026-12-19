@@ -159,6 +159,22 @@ def test_the_housekeeping_list_offers_only_the_corrected_archive(
     assert bundles.sha256_file(stale["bundlePath"]) == stale["bundleSha256"]
 
 
+def test_a_superseded_archive_names_its_own_runs_evidence(tmp_path):
+    """A folder may hold the archives of more than one run. What superseded
+    an archive is the later archive of the SAME run, never the folder's
+    evidence by name, which may be another run's."""
+    folder = tmp_path / "runs" / "kept-together"
+    folder.mkdir(parents=True)
+    for name in (f"a{SUFFIX}", f"a.repaired-1{SUFFIX}",
+                 f"b{SUFFIX}", f"b.repaired-3{SUFFIX}"):
+        (folder / name).write_bytes(name.encode())
+    apart = {os.path.basename(entry["path"]): entry["supersededBy"]
+             for entry in housekeeping.scan_superseded_evidence_bundles(
+                 roots=_roots(str(tmp_path)))}
+    assert apart == {f"a{SUFFIX}": f"a.repaired-1{SUFFIX}",
+                     f"b{SUFFIX}": f"b.repaired-3{SUFFIX}"}
+
+
 def test_a_partial_archive_is_listed_as_it_was(tmp_path, monkeypatch):
     """A failure's partial archive is its own kind: listed as before, with
     the name the app already reads."""
@@ -183,8 +199,10 @@ def test_a_corrected_archive_takes_a_generation_above_every_one_there(
     jobs, root, merged, whole, stale, corrected = _corrected(tmp_path, monkeypatch)
     run = os.path.basename(merged)
     assert os.path.basename(corrected["bundlePath"]) == f"{run}.repaired-1{SUFFIX}"
+    # A later generation that does not hold the run (the stale archive's
+    # bytes under a later name), so another one has to be made.
     later = os.path.join(merged, f"{run}.repaired-4{SUFFIX}")
-    os.link(corrected["bundlePath"], later)
+    os.link(stale["bundlePath"], later)
     os.unlink(corrected["bundlePath"])
 
     made = jobs._publish_archive_of_its_own(merged)

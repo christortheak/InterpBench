@@ -1183,10 +1183,18 @@ def test_sharded_pipeline_defers_evidence_to_the_continuation(
     jobs._reconcile_shard_parents()
     parent = jobs.get(parent.id)
     assert parent.status == "succeeded"
-    # The continuation's FINAL bundle is folded onto the parent — the record
-    # the app imports from.
-    assert (parent.result or {})["evidenceBundle"] == pipeline_evidence
     assert (parent.result or {})["runDirectory"] == "/runs/pipe"
+    # The continuation's archive is the one the record takes up, and it is
+    # held to the pipeline first (2026-12-18): this one names a directory
+    # that is not there, so it is not offered as evidence, and the record
+    # says why. One that holds its pipeline is named as it is
+    # (``test_one_publication_rule_for_a_runs_archive``).
+    assert packaged == []
+    assert "evidenceBundle" not in parent.result
+    said = parent.result["evidenceReadiness"]
+    assert said["state"] == "incomplete"
+    assert [one["bundlePath"] for one in said["withheld"]] == [
+        pipeline_evidence["bundlePath"]]
 
 
 def test_pipeline_success_without_requested_evidence_fails_parent(
@@ -1228,10 +1236,12 @@ def test_run_only_sharded_pipeline_packages_the_seeded_pipeline_directory(
     parent."""
     from steerlab_server.experiment import bundles as bundles_mod
     packaged = []
+    real = bundles_mod.package_evidence
+    # The real packager, counted: an archive is validated before it is
+    # published, so one that is not there cannot stand in for it.
     monkeypatch.setattr(
         bundles_mod, "package_evidence",
-        lambda run_dir, **kw: packaged.append(run_dir) or {
-            "bundlePath": f"{run_dir}/fake.tar.gz", "bundleSha256": "cc"})
+        lambda run_dir, **kw: packaged.append(run_dir) or real(run_dir, **kw))
     jobs, parent, _records = _pipeline_parent_fixture(
         tmp_path, monkeypatch, "shardpiper", ["run"])
 
@@ -1239,9 +1249,12 @@ def test_run_only_sharded_pipeline_packages_the_seeded_pipeline_directory(
     parent = jobs.get(parent.id)
     assert parent.status == "succeeded"
     pipeline_dir = (parent.result or {})["runDirectory"]
-    assert packaged == [pipeline_dir]  # the seeded pipeline dir, exactly once
-    assert ((parent.result or {})["evidenceBundle"]["bundlePath"]
-            == f"{pipeline_dir}/fake.tar.gz")
+    # The seeded pipeline dir, exactly once.
+    assert packaged == [os.path.realpath(pipeline_dir)]
+    evidence = (parent.result or {})["evidenceBundle"]
+    assert os.path.dirname(evidence["bundlePath"]) == os.path.realpath(pipeline_dir)
+    assert evidence["runID"] == os.path.basename(pipeline_dir)
+    assert parent.result["evidenceReadiness"]["state"] == "ready"
 
 
 def test_run_verb_sharded_parent_still_packages_after_merge(
@@ -1250,10 +1263,10 @@ def test_run_verb_sharded_parent_still_packages_after_merge(
     packaged over the merged run at merge time."""
     from steerlab_server.experiment import bundles as bundles_mod
     packaged = []
+    real = bundles_mod.package_evidence
     monkeypatch.setattr(
         bundles_mod, "package_evidence",
-        lambda run_dir, **kw: packaged.append(run_dir) or {
-            "bundlePath": f"{run_dir}/fake.tar.gz", "bundleSha256": "dd"})
+        lambda run_dir, **kw: packaged.append(run_dir) or real(run_dir, **kw))
     root = str(tmp_path)
     prompts = _study_fixture(root, "shardrunev")
     shard_dirs = _run_shards(root, "shardrunev", prompts, monkeypatch, count=2)
@@ -1272,9 +1285,10 @@ def test_run_verb_sharded_parent_still_packages_after_merge(
     parent = jobs.get(parent.id)
     assert parent.status == "succeeded"
     merged = (parent.result or {})["runDirectory"]
-    assert packaged == [merged]
-    assert ((parent.result or {})["evidenceBundle"]["bundlePath"]
-            == f"{merged}/fake.tar.gz")
+    assert packaged == [os.path.realpath(merged)]
+    evidence = (parent.result or {})["evidenceBundle"]
+    assert os.path.dirname(evidence["bundlePath"]) == os.path.realpath(merged)
+    assert evidence["runID"] == os.path.basename(merged)
 
 
 # --- shared-artifact comparison (external review round 3, finding 1) ---------

@@ -442,8 +442,12 @@ def test_evidence_api_answers_a_skip_not_a_500(tmp_path, monkeypatch):
         disposition="completed")
     resp = client.post("/api/bundles/evidence",
                        json={"runDirectory": completed.name})
-    assert resp.status_code == 400
+    # A refusal about the run's own files: 409, a sentence under
+    # ``detail``, and the account beside it.
+    assert resp.status_code == 409
     assert "refusing to package" in resp.json()["detail"]
+    assert resp.json()["evidenceReadiness"]["state"] == "incomplete"
+    assert not list(completed.glob("*.evidence-bundle.tar.gz"))
 
 
 # --- pin-surface closure ----------------------------------------------------

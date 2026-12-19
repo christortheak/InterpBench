@@ -151,17 +151,157 @@ Where each reader gets its answer:
   the reasons), and notes the comparison under
   `result.mergeRepaired.evidenceChecked`, whose `outcome` is `kept`,
   `corrected`, `packaged`, `incomplete`, `notConfirmed`, `noArchive`,
-  `notRequested`, or `packagedAfterRepair`. A corrected archive that could not
-  be made, or a run that could not be confirmed against its parts, is said in
-  `result.evidenceIncomplete` with the reasons and the repair.
+  `notRequested`, or `packagedAfterRepair`.
 - **A run's listing** names the archive in `evidenceBundle`, and lists it
   before the ones it supersedes in `files`. An app released before corrected
   archives existed takes the first archive in that list, so it also gets the
   right one from a current engine.
 - **The housekeeping status** lists only a run's evidence under
   `evidence.bundles`, with `runId` the run's own id. Superseded archives are
-  under `evidence.superseded`, each with `supersededBy`. The app does not show
-  that second list yet.
+  under `evidence.superseded`, each with `supersededBy` (the later archive of
+  the same run, never another run's that happens to share the folder). The
+  app does not show that second list yet. Archives that are still being
+  written sit in a scratch folder under `runs/.merge-staging/`, which the
+  status neither lists nor counts.
+
+## When a run's evidence is not ready
+
+How a run ended and whether a verified archive of it is ready are two facts,
+and a job's record keeps them apart. The run's `status` is the first. The
+second is `evidenceReadiness`, beside `evidenceBundle`, and one rule ties the
+two together: **`evidenceBundle` is on a record if, and only if, a verified
+archive of the run is ready.** A reader that knows nothing about readiness
+therefore finds either the right archive or none, and never an old one.
+
+`evidenceReadiness.state` is one of four words:
+
+- `ready`: the record names the archive, and `bundlePath` and `bundleSha256`
+  repeat it.
+- `retrying`: an archive is owed and could not be written for a reason that
+  can pass, such as a full disk. The engine tries again on its own, after one
+  minute, five minutes, fifteen minutes, and then every hour, and `retry`
+  says when. Nothing is noted as checked for good until an attempt succeeds.
+- `incomplete`: the run's files do not make a complete archive, for example a
+  pipeline whose ledger is missing, cut short, or empty. A person repairs the
+  files, then packages the run.
+- `unconfirmed`: the run holds a file that its retained parts do not rebuild.
+  A person compares them before anything is packaged.
+
+Every state but `ready` also carries `reason`, `reasons`, `affectedFiles`
+(relative to the run directory), `repair` (an `action` of `wait`,
+`packageOnServer`, or `inspectFiles`, a `message`, and the `command` to run
+where there is one), and `withheld`. The repair never asks for the study to
+be submitted again: the run finished, and it is the archive that is owed.
+
+`withheld` lists the archive the record named before, with its digest. That
+archive is kept on the server exactly as it was, and its path and digest stay
+valid, so it can still be downloaded by path for a deliberate look. It is
+offered as the run's evidence nowhere: not on the job, not in the run's
+listing (`evidenceBundle` is null there, and the file is named under
+`withheldFiles`), and not in the housekeeping status (it is under
+`evidence.withheld`, with the state and the reason). The app's automatic
+import, a job's Import button, and Results all decline it and say why.
+
+A record with no `evidenceReadiness` has not been examined, and reads as it
+always did.
+
+### One rule for publishing an archive
+
+Automatic packaging after a merge, a corrected archive after a repair, and
+packaging on demand (`POST /api/bundles/evidence`, `steerlab-server bundle
+evidence <run>`, and the app's import of a pipeline that was left unfinished)
+follow one rule (`experiment/evidence_publication.py`):
+
+1. If the run's current archive already holds the run as it is now, that
+   archive is the answer, and nothing is written. Asking twice gives the same
+   path and the same digest.
+2. Otherwise a candidate is built in scratch and checked there before it has
+   a name anyone can find: a usable ledger for a pipeline, every stage the
+   ledger declares, a complete disposition, every member against the files on
+   disk, and no disagreement with the merged run it has to hold.
+3. A candidate that passes is published under a name of its own
+   (`<run>.repaired-<n>.evidence-bundle.tar.gz`). No archive is ever written
+   over, so every path and digest a record or a receipt already holds stays
+   valid, the superseded ones included.
+4. A candidate that fails is discarded. The archive that was there stays, and
+   the record says why under `evidenceReadiness`.
+
+The archive a pipeline's last job makes of itself is held to the same checks
+before the run's record names it. One that holds the pipeline is named as it
+is; one that does not is left where it is, and the record names a verified
+archive made beside it, or says why there is none. A job that packages its own
+run takes the run's first archive name only where the run has no complete
+archive yet, and the next name otherwise, so it never writes over one either.
+An archive of a run that failed (`<run>.partial.evidence-bundle.tar.gz`) is
+outside this rule: it is a failure's record, it is never offered as the run's
+evidence, and a later failure of the same run writes over it.
+
+`steerlab-server bundle evidence <run> --out <file>` writes to a file you
+name and refuses to write over one that exists. Run the command under the
+server's own environment, so that it reads the server's job records; it says
+so when the job store it finds is empty.
+
+Two cases need a person's word, given as `--as-it-stands`: a run whose state
+is `unconfirmed`, and a run that was merged from parts and no longer is what
+the archive on its record holds. In both, the files on disk differ from what
+the parts made, and SteerLab does not decide which is right. Without the
+flag, nothing is published, the record's archive stays its evidence, and the
+answer names the files that differ. With it, the run is packaged as it
+stands, and the record carries `acceptedAsItStands` with the time.
+
+### Verifying a corrected archive beside an earlier import
+
+A workspace that imported a run's first archive keeps that import. The
+importer does not replace a run that is already in `runs/`, and a receipt is
+never rewritten, so the corrected archive cannot be imported over it. Both
+protections stay. To check a corrected archive, bring it into a workspace of
+its own and compare the two receipts:
+
+```sh
+steerlab-cli workspace init <a-new-directory>
+steerlab-cli --workspace <a-new-directory> remote import \
+    <corrected-archive-path-on-the-server> \
+    --sha256 <bundleSha256-from-the-job-record> --site <id> --json
+steerlab-cli --workspace <a-new-directory> data custody <run-id> --json
+steerlab-cli --workspace <the-first-workspace> data custody <run-id> --json
+```
+
+The corrected archive's path and digest are `result.evidenceBundle` on the
+job's record, and the archive it replaced is under
+`result.supersededEvidenceBundles` with the reasons. Each receipt lists the
+expanded files with their hashes. A file named in the reasons should be
+present in the new receipt and missing or different in the old one, and every
+other file should carry the same hash in both. `steerlab-cli data
+verify-custody <receipt-sha256>` in each workspace then confirms that the
+bytes on disk are still the ones each receipt records. Cite the run from the
+workspace that holds the corrected archive, and keep the first workspace as
+the record of what was imported before the correction.
+
+### Judge workers
+
+A pipeline that stops at its judging step runs one worker job per judge
+model. Each worker is on the run's record (`judgeFanout.workers`) before the
+scheduler is asked for it, with the id its job will have and the name it is
+submitted under, so a controller that stops and starts again finds the same
+worker and never submits a second one. Before the judgments are merged, each
+worker's output is checked as that worker's: the model and the judges it was
+written for, the run and the packets it judged, and the digest the worker
+recorded for the bytes it wrote. An output that fails the check is not
+merged, and the run says which worker and why.
+
+A worker the scheduler will not take because the cluster's job limit is
+reached, or because its walltime crosses a maintenance window, is held and
+handed over again after a pause, as a part of a split run is. The general
+accounting refusal that names no limit holds a worker for up to a day. A
+scheduler that could not be reached has said nothing about the job: the
+worker is looked for by name before it is handed over again. Any other
+refusal fails the run with the scheduler's words.
+
+A cancel that arrives while a worker is still to be handed over, or is on
+its way to the scheduler, is recorded and answered as pending. The run reads
+cancelled, or failed, only once every worker that was handed to the scheduler
+is known by name: one that was taken is stopped first, and no other is
+submitted.
 
 ## Remaining adapters and lifecycle work
 

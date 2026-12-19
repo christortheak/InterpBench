@@ -12,8 +12,9 @@ finished, member by member and hash by hash. One that holds the run is kept
 and nothing is written. One that does not is never replaced: it stays where
 it is, a corrected archive is published beside it under a name of its own,
 and the record names the corrected one, with the superseded one listed. If a
-corrected archive cannot be made, the record says the evidence is
-incomplete and names the repair.
+corrected archive cannot be made, the record names no archive at all, and
+says why under ``evidenceReadiness``
+(``test_evidence_readiness_is_on_the_record``).
 
 Runs that an earlier release repaired are checked once: a record that
 carries a repair and no note of this check has its run completed from the
@@ -137,6 +138,16 @@ def test_an_archive_made_while_files_were_missing_is_superseded_and_never_replac
     assert _archives(merged) == sorted(
         os.path.basename(one["bundlePath"]) for one in (stale, corrected))
     [superseded] = parent.result["supersededEvidenceBundles"]
+    # Where the correction is reported, the researcher is told how to check
+    # it beside an import of the archive it replaced: the importer never
+    # writes over a run, and a receipt is never rewritten.
+    correction = parent.result["evidenceReadiness"]["correction"]
+    assert correction["supersedes"] == [superseded["bundlePath"]]
+    for words in ("new workspace", "remote import", "--sha256",
+                  "data custody", "docs/EVIDENCE-CUSTODY.md",
+                  "not imported over it"):
+        assert words in correction["message"], correction["message"]
+    assert any(correction["message"] in line for line in parent.all_logs())
     assert superseded["bundlePath"] == stale["bundlePath"]
     assert superseded["bundleSha256"] == stale["bundleSha256"]
     assert any(WEIGHTS in reason for reason in superseded["reasons"])
@@ -164,23 +175,28 @@ def test_a_corrected_archive_that_cannot_be_made_is_said_on_the_record(
     _lose(merged)
 
     def cannot(*args, **kwargs):
-        raise bundles.BundleError("no room to write the archive")
+        # The packager's own refusal: about the run's files, not the disk.
+        raise bundles.BundleError("the run cannot be packaged as it is")
     jobs = _controller(tmp_path)
     with monkeypatch.context() as patched:
         patched.setattr(bundles, "package_evidence", cannot)
         assert jobs._reconcile_shard_parents() == 1
     parent = jobs.get(parent_id)
 
-    # The run is whole; its archive is not, and the record says so.
+    # The run is whole; its archive is not, and the record says so: it
+    # names no archive, and the one it named is kept apart, as it was.
     assert parent.status == "succeeded"
     assert _without_archives(_tree(merged)) == whole
-    assert parent.result["evidenceBundle"] == stale
+    assert "evidenceBundle" not in parent.result
+    assert "evidenceIncomplete" not in parent.result
     assert _kept(stale["bundlePath"]) == before
-    incomplete = parent.result["evidenceIncomplete"]
-    assert incomplete["bundlePath"] == stale["bundlePath"]
+    incomplete = parent.result["evidenceReadiness"]
+    assert incomplete["state"] == "incomplete"
+    [withheld] = incomplete["withheld"]
+    assert withheld["bundlePath"] == stale["bundlePath"]
     assert any(WEIGHTS in reason for reason in incomplete["reasons"])
-    assert "steerlab-server bundle evidence" in incomplete["repair"]
-    assert merged in incomplete["repair"]
+    assert incomplete["repair"]["command"] == (
+        f"steerlab-server bundle evidence {merged}")
     assert parent.result["mergeRepaired"]["evidenceChecked"]["outcome"] == "incomplete"
 
 
@@ -264,10 +280,15 @@ def test_an_earlier_repair_whose_run_holds_other_bytes_is_said_and_not_failed(
     assert parent.status == "succeeded" and parent.error is None
     assert repaired._touched(merged) == before
     assert fanout._read(os.path.join(merged, WEIGHTS)) == altered
-    assert parent.result["evidenceBundle"] == evidence
-    incomplete = parent.result["evidenceIncomplete"]
+    # No archive is offered for a run its parts contradict; the one the
+    # record named is kept apart, as it was.
+    assert "evidenceBundle" not in parent.result
+    incomplete = parent.result["evidenceReadiness"]
+    assert incomplete["state"] == "unconfirmed"
+    assert [one["bundlePath"] for one in incomplete["withheld"]] == [
+        evidence["bundlePath"]]
     assert any(f"'{WEIGHTS}'" in reason for reason in incomplete["reasons"])
-    assert "merge" in incomplete["repair"]
+    assert "merge" in incomplete["repair"]["message"]
     assert parent.result["mergeRepaired"]["evidenceChecked"]["outcome"] == "notConfirmed"
     # The archive was made before the weights were altered, and the record
     # says that too: it is compared whether or not the run is confirmed.
@@ -373,11 +394,12 @@ def test_a_controller_that_stops_after_the_report_leaves_a_run_that_is_still_che
     corrected = parent.result["evidenceBundle"]
     assert corrected["bundlePath"] != stale["bundlePath"]
     assert _imported(tmp_path, corrected, os.path.basename(merged)) == whole
-    # An archive the stopped controller had made and not recorded is not
-    # replaced either: every archive in the run has a name of its own.
+    # No archive is replaced, and none is made twice: a repair is recorded
+    # finished before its archive is made, and an archive a stopped
+    # controller published and never recorded is taken when it holds the
+    # run (the one publication rule).
     made = _archives(merged)
-    assert len(made) == len(set(made)) == (
-        2 if stops == "before the archive is made" else 3)
+    assert len(made) == len(set(made)) == 2
     again = _controller(tmp_path)
     assert again._reconcile_shard_parents() == 0
 

@@ -1567,29 +1567,45 @@ public struct HousekeepingEvidenceBundle: Codable, Sendable, Equatable, Identifi
     public var path: String?
     public var sizeBytes: Int64?
     public var createdAt: String?
+    /// On a withheld archive only: the readiness state of its run
+    /// (`retrying`, `incomplete`, or `unconfirmed`) and the reason.
+    public var state: String?
+    public var reason: String?
 
     public var id: String { path ?? "\(jobId ?? "?")|\(runId ?? "?")" }
 
     public init(
         jobId: String? = nil, runId: String? = nil, path: String? = nil,
-        sizeBytes: Int64? = nil, createdAt: String? = nil
+        sizeBytes: Int64? = nil, createdAt: String? = nil,
+        state: String? = nil, reason: String? = nil
     ) {
         self.jobId = jobId
         self.runId = runId
         self.path = path
         self.sizeBytes = sizeBytes
         self.createdAt = createdAt
+        self.state = state
+        self.reason = reason
     }
 }
 
 public struct HousekeepingEvidence: Codable, Sendable, Equatable {
     public var bundles: [HousekeepingEvidenceBundle]?
+    /// Archives the server keeps and does not offer: those of a run whose
+    /// record says its evidence is not ready (`EvidenceReadiness`). Never
+    /// candidates for import; counted so the card can say they are there.
+    public var withheld: [HousekeepingEvidenceBundle]?
 
-    public init(bundles: [HousekeepingEvidenceBundle]? = nil) {
+    public init(
+        bundles: [HousekeepingEvidenceBundle]? = nil,
+        withheld: [HousekeepingEvidenceBundle]? = nil
+    ) {
         self.bundles = bundles
+        self.withheld = withheld
     }
 
     public var bundleList: [HousekeepingEvidenceBundle] { bundles ?? [] }
+    public var withheldList: [HousekeepingEvidenceBundle] { withheld ?? [] }
 }
 
 /// Observed throughput per (model, GPU type) — WS4's walltime-estimate feed.

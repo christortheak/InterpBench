@@ -283,19 +283,69 @@ def judge_worker(name: str, awaiting_run: str, model: str,
 
 
 def read_judge_worker_artifact(path: str, *, expected_packets_sha:
-                               str | None = None) -> dict:
+                               str | None = None,
+                               worker: dict | None = None) -> dict:
     """A worker's judgment artifact, verified against the awaiting run's
     packet pin — a worker that judged DIFFERENT packets contributes
-    nothing mergeable."""
-    with open(path, encoding="utf-8") as handle:
-        artifact = json.load(handle)
-    if artifact.get("kind") != "judgeWorkerJudgments":
+    nothing mergeable.
+
+    ``worker`` is what the controller's records say this file is (external
+    review 2026-12-18, C1): the worker's ``jobId``, the ``model``,
+    ``revision``, ``dtype``, and ``judges`` it was submitted for, the
+    ``experiment`` and ``evaluateRun`` it was to judge, and the
+    ``artifactSha256`` the worker itself recorded for the bytes it wrote.
+    A file at a worker's path is that worker's only if it says so and its
+    bytes are the recorded ones: two workers that wrote one path, or a file
+    changed after its worker finished, are refused here, before a row is
+    merged. A key the records do not carry is not checked."""
+    with open(path, "rb") as handle:
+        payload = handle.read()
+    artifact = json.loads(payload.decode("utf-8"))
+    if not isinstance(artifact, dict) or artifact.get("kind") != "judgeWorkerJudgments":
         raise ValueError(f"'{path}' is not a judge-worker judgment artifact")
     if (expected_packets_sha
             and artifact.get("packetsSha256") != expected_packets_sha):
         raise ValueError(
             f"judge-worker artifact '{path}' judged packets with a "
             "different hash than the awaiting run's pin — refusing to merge")
+    if worker:
+        who = f"judge worker {worker.get('jobId')}"
+        model = worker.get("model")
+
+        def refuse(what: str):
+            raise ValueError(
+                f"the judgment artifact '{path}' is not {who}'s "
+                f"(judge model '{model}'): {what} — refusing to merge")
+        recorded = worker.get("artifactSha256")
+        if recorded and hashlib.sha256(payload).hexdigest() != recorded:
+            refuse("its bytes are not the ones the worker recorded "
+                   f"(sha256 {str(recorded)[:16]}… in the worker's record)")
+        if model and artifact.get("judgeModel") != model:
+            refuse(f"it was written for judge model "
+                   f"'{artifact.get('judgeModel')}'")
+        for key, name in (("experiment", "experiment"),
+                          ("evaluateRun", "awaiting run")):
+            if worker.get(key) and artifact.get(key) != worker[key]:
+                refuse(f"it judged {name} '{artifact.get(key)}', not "
+                       f"'{worker[key]}'")
+        if "revision" in worker and (artifact.get("revision") or None) != (
+                worker.get("revision") or None):
+            refuse(f"it was written at revision '{artifact.get('revision')}', "
+                   f"not '{worker.get('revision')}'")
+        asked = worker.get("dtype") or "auto"
+        if "dtype" in worker and (artifact.get("dtype") or "auto") != asked:
+            refuse(f"it was written at dtype '{artifact.get('dtype') or 'auto'}'"
+                   f", not '{asked}'")
+        judges = worker.get("judges")
+        if judges and sorted(str(j) for j in artifact.get("judges") or []) \
+                != sorted(str(j) for j in judges):
+            refuse("it holds the judgments of "
+                   f"{sorted(artifact.get('judges') or [])}, not of "
+                   f"{sorted(str(j) for j in judges)}")
+        if model and any(row.get("model") != model
+                         for row in artifact.get("rows") or []
+                         if isinstance(row, dict)):
+            refuse("it holds a judgment by another model")
     return artifact
 
 

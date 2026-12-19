@@ -1727,7 +1727,7 @@ def _jobs(args: list[str]):
 _BUNDLE_USAGE = (
     "usage:\n"
     "  bundle run <experiment> [--out path]\n"
-    "  bundle evidence <run-dir> [--out path]\n"
+    "  bundle evidence <run-dir> [--out path] [--as-it-stands]\n"
     "  bundle inspect <bundle.tar.gz>\n"
     "  bundle import <bundle.tar.gz> [--target root] [--overwrite] [--sha256 <outer digest>]\n"
     "  bundle execute <bundle.tar.gz> --verb <verify|extract|validate|sweep|run|evaluate|analyze|pipeline> [--target root] [--shard k/K] [--resume <run-dir>] [--prompt-reading-plan <json>]\n"
@@ -1765,10 +1765,59 @@ def _bundle(args: list[str]) -> int:
         # Same contract as POST /api/bundles/evidence: a ledger-only
         # failure record answers a structured skip, never an error.
         skip = bundles.failure_record_skip(args[1])
-        print(json.dumps(
-            skip if skip is not None else
-            bundles.package_evidence(args[1], output_path=_flag(args, "--out")),
-            indent=2, sort_keys=True))
+        if skip is not None:
+            print(json.dumps(skip, indent=2, sort_keys=True))
+            return 0
+        # One publication rule with the controller's own packaging
+        # (`experiment.evidence_publication`; external review 2026-12-18,
+        # C4): the run's verified archive is answered as it is, and a new
+        # one is made beside it only when there is none. This command used
+        # to write over the usual name, under the digest a job's record
+        # gives for it. `--as-it-stands` is a person's word for a run its
+        # record says is not what its parts rebuild.
+        from .api.jobs import (DurableJobStore, EvidenceOnDemandRefused,
+                               package_evidence_on_demand)
+        as_it_stands = "--as-it-stands" in args
+        # This process is not the controller, which is the one writer of
+        # its jobs' records: they are read here, and the controller is
+        # asked to bring them into line (`request_evidence_check`).
+        store = DurableJobStore()
+        records = list(store.load_all().values())
+        if not records:
+            # A store with no job in it is most often not the server's: the
+            # run is then packaged by its files alone, held to no record.
+            sys.stderr.write(
+                f"note: the job store at {store.path} holds no job, so no "
+                "record is consulted or brought into line. If the server "
+                "keeps its jobs elsewhere, run this command under the "
+                "server's own environment (the one `steerlab-server serve` "
+                "runs under)\n")
+        try:
+            answer, bring_into_line = package_evidence_on_demand(
+                args[1], records,
+                output_path=_flag(args, "--out"), as_it_stands=as_it_stands)
+        except EvidenceOnDemandRefused as exc:
+            print(json.dumps({"published": False, "message": str(exc),
+                              "evidenceReadiness": exc.readiness},
+                             indent=2, sort_keys=True))
+            sys.stderr.write(f"bundle evidence: {exc}\n")
+            return 65
+        except FileExistsError as exc:
+            sys.stderr.write(f"bundle evidence: {exc}\n")
+            return 65
+        except (OSError, bundles.BundleError) as exc:
+            sys.stderr.write(
+                f"bundle evidence: {type(exc).__name__}: {exc}. Nothing was "
+                "published, and the archives that were there are as they "
+                "were\n")
+            return 70
+        if bring_into_line:
+            store.request_evidence_check(args[1], as_it_stands=as_it_stands)
+            sys.stderr.write(
+                "a job's record names this run: the controller brings it "
+                "into line with this archive on its next pass (a running "
+                "`steerlab-server serve`, or the next one to start)\n")
+        print(json.dumps(answer, indent=2, sort_keys=True))
         return 0
     if verb == "inspect":
         if len(args) < 2:

@@ -582,4 +582,9 @@ def test_the_continuation_after_a_judging_step_is_submitted_once(
     done = jobs.get(parent_id)
     assert done.status == "succeeded"
     assert done.result["continuationJob"] == last.id
-    assert done.result["evidenceBundle"]["bundlePath"] == "/x.tar.gz"
+    # The archive it named is held to the pipeline first (2026-12-18), and
+    # this one is not there: the record does not offer it.
+    assert "/x.tar.gz" != (done.result.get("evidenceBundle") or {}).get(
+        "bundlePath")
+    assert done.result["evidenceReadiness"]["state"] in (
+        "ready", "incomplete")
