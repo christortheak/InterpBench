@@ -1232,7 +1232,7 @@ modes — under `--json` stdout carries exactly one document).
 | 2 | `package` | package the run bundle here, record its sha256 | `bundles.package_experiment` | `bundleRefused` (65) |
 | 3 | `capabilities` | ask the runner who it is and whether it can execute **this verb on this executor** | `RunnerClient.info` / `.capabilities` / `.identity` | `runnerCannotExecute` (65), naming what the runner offers |
 | 4 | `upload` | stage the archive; the cross-socket digest agreement is the adapter's | `RunnerClient.upload_run_bundle` | `uploadDigestMismatch` (65) and the adapter's HTTP vocabulary |
-| 5 | `submit` | submit with an explicit `--verb`, `--executor` and the submit endpoint's pass-throughs | `RunnerClient.submit_uploaded_bundle` (which pre-checks `--bundle-sha` against the runner's own inspect) | `malformedDigestPin` (65, an explicit pin that is not 64 hex characters — never treated as "no pin"); `bundleDigestMismatch` (65); `submitOutcomeUnknown` (70) |
+| 5 | `submit` | submit with an explicit `--verb`, `--executor` and the submit endpoint's pass-throughs | `RunnerClient.submit_uploaded_bundle` (which pre-checks `--bundle-sha` against the runner's own inspect) | `malformedDigestPin` (65, an explicit pin that is not 64 hex characters — never treated as "no pin"); `bundleDigestMismatch` (65); `submitOutcomeUnknown` (`pending`, 12: the request was sent and never answered, or was answered as a success that names no job) |
 | 6 | `wait` | poll to a terminal status | `RunnerClient.job` | `waitDeadlineExceeded` (70); `mergeNeedsAcceptance` (`needsApproval`, 11, a held merge: stages 7–9 are skipped); `remoteJobFailed` (70, after stages 7–9) |
 | 7 | `evidence` | fetch the **strongest evidence available** and verify its outer digest | `RunnerClient.evidence_reference`, `.download_bundle` | `evidenceNotPackaged` (65); `malformedDigestPin` (65, before any bytes move); `evidenceDigestMismatch` (65) |
 | 8 | `import` | verify-and-extract into this workspace with the out-of-band pin | `bundles.import_bundle(expected_sha256=…)` | `bundleRefused` (65) |
@@ -1257,6 +1257,9 @@ Every answer, a refusal included, also says what the command had done:
 `result.submission` (`state`: `submitted`, `alreadySubmitted`, `notSubmitted`,
 `refused`, or `unknown`, with `jobId` when there is one) and `result.wrote` (the stages
 that finished and left something behind, in the workspace or on the runner).
+A success answer that names no job (no `jobId`, an empty, blank, or null
+one, or a number) is `unknown`, never `notSubmitted`, and
+`result.answeredWithoutJob` is true.
 The envelope's `changed` is true when `result.wrote` is not empty or the
 submission is `unknown`. A refusal after a submission is therefore
 `changed: true`; a caller decides whether a repeat is safe from
@@ -1303,7 +1306,7 @@ find out what they should have typed.
 | `GET /api/info`, `GET /api/capabilities`, `GET /api/jobs/{id}` | freely (they are the poll) | plain reads |
 | **upload** | **yes — one automatic retry on a transport error** | each upload lands in its own server-minted staging directory, so a retry costs disk and produces a second path, never a second effect |
 | **evidence download** | **yes — one automatic retry on a transport error** | a GET whose write is temp → verify → move; a half-file never reaches the destination |
-| **submit** | **NEVER, not once, not ever automatically** | it creates a job and on Slurm spends an allocation. A transport failure here is genuinely ambiguous — the job may exist — so the machine stops with `submitOutcomeUnknown` (70) and the repair is to **LOOK**: `steerlab runner jobs --runner <url>`, with the `runner submit` line that resumes from the already-staged bundle printed beside it |
+| **submit** | **NEVER, not once, not ever automatically** | it creates a job and on Slurm spends an allocation. A transport failure here is genuinely ambiguous — the job may exist — so the machine stops with `submitOutcomeUnknown` (`pending`, 12) and the repair is to **LOOK**: `steerlab runner jobs --runner <url>`, with the `runner submit` line that resumes from the already-staged bundle printed beside it |
 | `POST /api/jobs/{id}/cancel` | **never called by this verb at all** | see below |
 
 Pinned by `test_a_submit_transport_error_is_never_retried_and_says_to_look`

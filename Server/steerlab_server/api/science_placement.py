@@ -45,12 +45,38 @@ def on_gpu(resources, estimate):
     if (resources is None or not gpu_type(resources) or not isinstance(assumed, dict)
             or type(estimate.get('certainBytes')) is int):
         return estimate
-    return {**estimate, **assumed,
-            'precisionBasis': 'counted at bfloat16, which the engine chooses on a CUDA GPU when a request leaves '
-                              'the precision open'}
+    merged = {**estimate, **assumed}
+    if type(merged.get('weightBytes')) is int:
+        # Said only of an estimate that counted something at that precision:
+        # Jacobians alone are float32 whatever the run precision is.
+        merged['precisionBasis'] = ('counted at bfloat16, which the engine chooses on a CUDA GPU when a request '
+                                    'leaves the precision open')
+    return merged
 
 
 def memory_fit(resources, estimate):
+    """``_memory_fit``, saying what the estimate left out of its certain part.
+
+    An estimate that could not count something it would otherwise hold to a
+    GPU says so in ``uncounted`` (a checkpoint whose stored precision is not
+    known, so its weights have no size in memory). That is never a refusal
+    and never silence: the sentence is in the summary whatever the outcome
+    (a refusal on the known part says it too, so a repair that names a
+    larger GPU is not read as "the model fits there"), and where the known
+    part does not refuse it is the plan's advisory.
+    """
+    fit = _memory_fit(resources, estimate)
+    uncounted = on_gpu(resources, estimate).get('uncounted')
+    if uncounted and type(fit.get('certainBytes')) is int:
+        fit['summary'] = fit['summary'] + ' ' + uncounted
+        fit['uncounted'] = uncounted
+        if fit['memoryFit'] != 'exceeds':
+            fit['advisory'] = ((fit['advisory'] + ' ') if fit.get('advisory') else '') + uncounted \
+                + ' Compare the model with the selected GPU yourself before you submit.'
+    return fit
+
+
+def _memory_fit(resources, estimate):
     """Compare an operation's reviewed device-memory estimate with one GPU of the selected type.
 
     The estimate carries a certain part (``certainBytes``: what is resident

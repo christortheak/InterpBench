@@ -62,3 +62,15 @@ def test_the_policy_loads_no_torch():
             "assert r.planned('auto', None)[0] is None; "
             "raise SystemExit(1 if 'torch' in sys.modules else 0)")
     assert subprocess.run([sys.executable, '-c', code]).returncode == 0
+
+
+@pytest.mark.parametrize("named, size", [
+    ("bfloat16", 2), ("torch.bfloat16", 2), ("float16", 2), ("torch.float16", 2),
+    ("float32", 4), ("torch.float32", 4), (" float32 ", 4),
+    (None, None), ("", None), ("torch.", None), ("float64", None), ("float8_e4m3fn", None),
+])
+def test_a_stored_precision_is_read_one_way_and_never_guessed(named, size):
+    """One reading for every estimate that sizes a checkpoint in memory. No
+    precision, or one that is not known, has no size: None, never a default
+    (external review 2026-12-18, C6)."""
+    assert run_precision.stored_bytes(named) == size

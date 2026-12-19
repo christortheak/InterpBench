@@ -972,6 +972,124 @@ def test_host_capture_is_compared_with_the_memory_request_as_an_advisory(
         assert "advisory" not in host
 
 
+@pytest.mark.parametrize("stored", ["float32", "torch.float32"])
+def test_a_stored_precision_is_one_precision_with_or_without_its_prefix(
+        managed, tokenizer_cached, monkeypatch, stored):
+    """A configuration can name the checkpoint's precision ``torch.float32``.
+    Read as an unknown name it was counted at two bytes, so a 40 GiB float32
+    checkpoint was counted at 40 GiB under bfloat16 and refused a GPU that
+    holds its 20 (external review 2026-12-18, C6)."""
+    from steerlab_server.api import scientific_execution
+    root, profile = managed
+    profile = slurm(profile, monkeypatch)
+    monkeypatch.setattr(batch, "cached_geometry",
+                        lambda *a: geometry(checkpointBytes=40 * 1024**3, storedDtype=stored))
+    plan = scientific_execution.plan(_request(root, dtype="auto", device="cuda"), profile)
+    assert plan["operationReview"]["memoryEstimate"]["weightBytes"] == 20 * 1024**3
+    assert plan["memoryFit"] != "exceeds"
+
+
+@pytest.mark.parametrize("stored", [None, "", "float8_e4m3fn", "torch.qint8"])
+@pytest.mark.parametrize("request_dtype, device", [("auto", "cuda"), ("bfloat16", None), ("auto", None)])
+def test_an_unknown_stored_precision_is_never_a_refusal_for_the_weights(
+        managed, tokenizer_cached, monkeypatch, stored, request_dtype, device):
+    """With no stored precision, or one this estimate does not know, the
+    weights' size in memory cannot be said. It was guessed at two bytes and
+    the guess refused the plan. What is certain is the Jacobians alone: they
+    are compared, and the plan says the weights are not counted."""
+    from steerlab_server.api import scientific_execution
+    root, profile = managed
+    profile = slurm(profile, monkeypatch)
+    monkeypatch.setattr(batch, "cached_geometry",
+                        lambda *a: geometry(checkpointBytes=40 * 1024**3, storedDtype=stored))
+    overrides = {"dtype": request_dtype, **({"device": device} if device else {})}
+    plan = scientific_execution.plan(_request(root, **overrides), profile)
+    estimate = plan["operationReview"]["memoryEstimate"]
+    compared = estimate.get("onCUDA", estimate)
+    assert compared["status"] == "certainOnly" and compared["missing"] == ["storedDtype"]
+    assert "weightBytes" not in compared
+    assert compared["certainBytes"] == compared["jacobianBytes"]
+    assert compared["certainName"] == "the armed Jacobians"
+    assert plan["memoryFit"] == "certainPartFits"
+    review = plan["memoryReview"]
+    assert "the armed Jacobians" in review["summary"] and "weights are not counted" in review["summary"]
+    assert "weights are not counted" in review["advisory"]
+    # The walltime allowance is still given, at the wider of the precisions
+    # the weights could have.
+    assert plan["operationReview"]["walltimeEstimate"]["outputHeadBytes"] > 0
+
+
+def test_jacobians_that_exceed_a_gpu_alone_are_still_refused_without_a_stored_precision(
+        managed, tokenizer_cached, monkeypatch):
+    """The known minimum still refuses: only the guess stopped refusing."""
+    from steerlab_server.api import executors, science_placement
+    root, profile = managed
+    slurm(profile, monkeypatch)
+    config = config_for(root, dtype="bfloat16")
+    estimate = batch.memory_estimate(config, geometry(checkpointBytes=40 * 1024**3, storedDtype=None),
+                                     65536, [1, 2], 8)
+    assert estimate["certainBytes"] == 2 * 65536 * 65536 * 4 == estimate["jacobianBytes"]   # 32 GiB
+    fit = science_placement.memory_fit(executors.SlurmResources.from_env(), estimate)
+    assert fit["memoryFit"] == "exceeds" and "less than the armed Jacobians alone" in fit["summary"]
+    assert estimate["exceedsRepair"].startswith("arm fewer layers")
+
+
+def test_a_refusal_on_the_jacobians_alone_says_the_weights_are_not_counted(
+        managed, tokenizer_cached, monkeypatch):
+    """The repair names GPU types that hold the Jacobians. Without the
+    sentence, that reads as "the model fits there"."""
+    from steerlab_server.api import scientific_execution
+    root, profile = managed
+    profile = slurm(profile, monkeypatch, vram="A100:80,H100:80,L4:0")
+    monkeypatch.setattr(batch, "cached_geometry",
+                        lambda *a: geometry(checkpointBytes=400 * 1024**3, storedDtype=None))
+    with pytest.raises(scientific_execution.ScientificRefusal,
+                       match="less than the armed Jacobians alone") as refusal:
+        scientific_execution.plan(_request(root, dtype="bfloat16"), profile)
+    assert "The weights are not counted" in str(refusal.value)
+    assert "names no stored precision" in str(refusal.value)
+    assert "arm fewer layers" in refusal.value.repair_action
+    assert "lower precision" not in refusal.value.repair_action
+
+
+def test_an_unknown_stored_precision_keeps_what_does_not_depend_on_it(
+        managed, tokenizer_cached, monkeypatch):
+    """The capture a job holds on the host is float32 whatever the weights
+    are, so its advisory is given with or without a stored precision. And
+    Jacobians alone are never said to be counted at the run's precision."""
+    from steerlab_server.api import scientific_execution
+    root, profile = managed
+    profile = slurm(profile, monkeypatch)
+    monkeypatch.setenv("STEERLAB_SLURM_MEMORY", "1K")
+    plans = {}
+    for stored in ("bfloat16", None):
+        monkeypatch.setattr(batch, "cached_geometry", lambda *a, stored=stored: geometry(storedDtype=stored))
+        plans[stored] = scientific_execution.plan(_request(root, dtype="auto"), profile)
+    known, unknown = plans["bfloat16"], plans[None]
+    assert known["memoryReview"]["host"]["hostFit"] == "exceeds"
+    assert unknown["memoryReview"]["host"] == known["memoryReview"]["host"]
+    assert (unknown["operationReview"]["memoryEstimate"]["hostCaptureBytes"]
+            == known["operationReview"]["memoryEstimate"]["hostCaptureBytes"])
+    assert "counted at bfloat16" in known["memoryReview"]["summary"]
+    assert "bfloat16" not in unknown["memoryReview"]["summary"]
+    assert "names no stored precision" in unknown["memoryReview"]["summary"]
+
+
+@pytest.mark.parametrize("device, head_bytes", [("cuda", 2), (None, 2), ("cpu", 4)])
+def test_the_walltime_of_an_unknown_stored_precision_errs_long(workspace, tokenizer_cached, device, head_bytes):
+    """A time, never a refusal, so it is still given. The checkpoint is
+    counted at two bytes a parameter (the longer forward pass); the output
+    head at the run's precision."""
+    overrides = {"dtype": "auto", **({"device": device} if device else {})}
+    config = config_for(workspace, **overrides)
+    prompts = [{"tokenCount": 10, "projections": 100, "scoredPositions": 5}]
+    guessed = batch.walltime_estimate(config, prompts, [0, 2], HIDDEN, geometry(storedDtype=None), 1024)
+    narrow = batch.walltime_estimate(config, prompts, [0, 2], HIDDEN, geometry(storedDtype="bfloat16"), 1024)
+    wide = batch.walltime_estimate(config, prompts, [0, 2], HIDDEN, geometry(storedDtype="float32"), 1024)
+    assert guessed["outputHeadBytes"] == 256 * HIDDEN * head_bytes
+    assert guessed["seconds"] == narrow["seconds"] >= wide["seconds"]
+
+
 def test_automatic_precision_is_counted_as_the_device_loads_it(managed, tokenizer_cached, monkeypatch):
     """A float32 checkpoint with dtype auto loads at bfloat16 on CUDA, at
     half its stored size. Counted as stored, it was refused a GPU that holds

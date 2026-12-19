@@ -34,7 +34,10 @@ minutes or more; both clients wait up to an hour. A submission that was sent
 and never answered is `submitOutcomeUnknown`, state `pending` (exit 12), and
 not a failure: the server is probably still preparing the job. Look first,
 in this client's list of the server's jobs (below); the job usually appears
-within a few minutes. Every submission carries a submission key derived
+within a few minutes. A submission the server answered as a success without
+naming its job is `submitOutcomeUnknown` too (`result.answeredWithoutJob`):
+a job may exist with no id to follow it by, so look in the same list before
+repeating. Every submission carries a submission key derived
 from what the study contains and from every setting of the command, never
 from when it was packaged. A server that advertises `cluster.submissionKey`
 (`result.repeatIsSafe` is true) answers the same command with the same

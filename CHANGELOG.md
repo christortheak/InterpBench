@@ -115,6 +115,26 @@ migration that rewrites frozen bytes.
       receipt, and the receipt's model and revision are held to the
       instrument's. `importHistory.covers` lists what was checked. It is a
       check of a record against itself, not a seal.
+  - After a third review (finding C6):
+    - **A checkpoint's size in memory is never guessed from a missing
+      stored precision.** The lens readout's estimate (`jlens-probe-batch`)
+      counted a checkpoint whose configuration names no stored precision,
+      or names it `torch.float32`, at two bytes a parameter. A 40 GiB
+      float32 checkpoint was then counted at twice its size in memory and
+      refused a GPU that holds it. The name is now read one way by this
+      estimate and the natural language autoencoder's, with or without the
+      `torch.` prefix. Where the stored precision is not known, only the
+      armed Jacobians are compared with the GPU, which can still refuse a
+      plan on their own, and the plan's summary, its advisory, and that
+      refusal say that the weights are not counted. The host-memory
+      advisory for the capture is kept. The walltime allowance is still
+      given and errs long.
+    - **The fine-tune memory check reads a stored precision under either
+      key.** `loraMemoryFit` read `torch_dtype` only, so a float32
+      checkpoint whose configuration says `dtype` was counted at twice its
+      size and failed a GPU that holds it. It now reads both keys. With no
+      stored precision, or one it does not know, `loraMemoryFit` and
+      `loraWalltime` are warnings that say so, where they were a guess.
 
 - **Split runs on a cluster hold together when the controller stops or an
   acceptance arrives late** (Python engine; three defects from an external
@@ -259,6 +279,12 @@ migration that rewrites frozen bytes.
   first job. Decide whether a repeat is safe from `result.submission`, never
   from `changed` alone. An interrupt while the submission is unanswered now
   answers `submitOutcomeUnknown` (`pending`) where it left no document.
+  A success answer that names no job (no id, an empty, blank, or null one,
+  or a number) is `unknown` too, and answers
+  `submitOutcomeUnknown` with `result.answeredWithoutJob`: the command used
+  to go on "as job None" and call the submission `notSubmitted` (third
+  review, finding C5). `steerlab runner submit` answers the same code,
+  state, and exit; `result.submission` is `run`'s alone.
 - **The commands a held merge prints can be run as printed** (Python client).
   The preview, the acceptance, and the watch that `runner status`,
   `runner merge`, and `run` print now carry the `--token-file`, the

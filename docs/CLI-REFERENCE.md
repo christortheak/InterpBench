@@ -508,8 +508,9 @@ job an earlier, identical command created, and created none. `notSubmitted`:
 no request to create a job was sent, so a repeat creates the first.
 `refused`: the request was sent and the runner answered it with a refusal or
 an error that names no job (the answer is the envelope's `error`). `unknown`:
-the request was sent and its answer was lost, or the command was interrupted
-while it was unanswered, so look before repeating. `result.wrote` names the
+the request was sent and its answer was lost, the runner answered a success
+that names no job, or the command was interrupted while the request was
+unanswered, so look before repeating. `result.wrote` names the
 stages that finished and left something behind: `package` (a bundle in the
 workspace), `upload` (a copy on the runner), `submit` (a job this command
 created), `evidence`, `import`, and `provenance`. `changed` is true when

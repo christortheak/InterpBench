@@ -59,7 +59,6 @@ REVIEW_PROMPTS_LISTED = 100
 
 PROMPT_MODES = ('chatAssistant', 'rawCompletion')
 DTYPES = {'bfloat16': 2, 'float16': 2, 'float32': 4, 'auto': None}
-_STORED_DTYPE_BYTES = {'bfloat16': 2, 'float16': 2, 'float32': 4}
 
 #: The stated walltime allowance, a formula: each full-vocabulary projection
 #: reads the output head once and each transport reads one float32 Jacobian,
@@ -518,6 +517,10 @@ def _checkpoint_bytes(model_id, revision):
 def _run_bytes(config, geometry, device=None):
     """Bytes per parameter in the run and in the checkpoint, and why the first is unknown.
 
+    The second is None when the cached configuration names no stored
+    precision, or one this estimate does not know: the weights' size in
+    memory is then not known, and is never guessed (``run_precision.stored_bytes``).
+
     The run precision is the request's, or what ``auto`` means on the
     request's device (``steering.run_precision``, the loader's own policy).
     ``auto`` with no device has no answer where a plan is made: the first
@@ -526,7 +529,7 @@ def _run_bytes(config, geometry, device=None):
     (external review 2026-12-18, R5).
     """
     from ..steering import run_precision
-    stored = _STORED_DTYPE_BYTES.get(str((geometry or {}).get('storedDtype')), 2)
+    stored = run_precision.stored_bytes((geometry or {}).get('storedDtype'))
     name, unknown = run_precision.planned(config.dtype, device or config.device, config.modelID)
     return (run_precision.BYTES.get(name) if name else None), stored, unknown
 
@@ -573,6 +576,26 @@ def memory_estimate(config, geometry, d_model, layers, longest, basis='exact', *
             partial['hostCaptureBytes'] = on_cuda['hostCaptureBytes']
         return {**partial, 'onCUDA': {**on_cuda, 'runDtype': 'bfloat16', 'runDtypeBasis': 'a CUDA GPU'},
                 'summary': partial['summary'] + ' On a CUDA GPU: ' + on_cuda['summary']}
+    if stored_bytes is None:
+        # The Jacobians are certain; the weights are a checkpoint of unknown
+        # precision. Only what is known is compared with a GPU, and the plan
+        # says what is left out.
+        named = geometry.get('storedDtype')
+        why = (f"its cached configuration names a stored precision this estimate does not know ('{named}')" if named
+               else 'its cached configuration names no stored precision')
+        uncounted = (f"The weights are not counted: the checkpoint is {geometry['checkpointBytes'] / 1024**3:.1f} GiB "
+                     f'on disk and {why}, so their size in memory is not known.')
+        partial = {**result, 'status': 'certainOnly', 'missing': ['storedDtype'], 'runDtypeBytes': run_bytes,
+                   'certainBytes': jacobians, 'certainName': 'the armed Jacobians', 'uncounted': uncounted,
+                   'exceedsRepair': 'arm fewer layers, then review a fresh plan.',
+                   'summary': f'At least {jacobians / 1024**3:.2f} GiB of device memory for the armed Jacobians in '
+                              f'float32. {uncounted} Activations are not estimated here.'}
+        if longest and geometry.get('hiddenSize'):
+            # Host memory, in float32 whatever the weights are: known here.
+            capture = len(layers) * longest * geometry['hiddenSize'] * 4
+            partial.update(hostCaptureBytes=capture, longestPromptTokens=longest,
+                           summary=partial['summary'] + f' The capture holds {capture / 1024**3:.2f} GiB on the host.')
+        return partial
     weights = int(geometry['checkpointBytes'] * run_bytes / stored_bytes)
     result.update(weightBytes=weights, runDtypeBytes=run_bytes, certainBytes=weights + jacobians)
     needed = ('vocabSize', 'hiddenSize', 'layers', 'keyValueHeads', 'headDim', 'attentionHeads', 'intermediateSize')
@@ -656,12 +679,19 @@ def walltime_estimate(config, prompts, layers, d_model, geometry, lens_bytes):
     # the checkpoint's own.
     if run_bytes is None:
         from ..steering import run_precision
-        run_bytes = (run_precision.BYTES['bfloat16'] if unknown == run_precision.NO_DEVICE else stored_bytes)
+        # ... and where the checkpoint's own is not known either, as float32:
+        # the wider figure, since this only ever lengthens an allowance.
+        run_bytes = (run_precision.BYTES['bfloat16'] if unknown == run_precision.NO_DEVICE
+                     else stored_bytes or run_precision.BYTES['float32'])
     head = vocab * hidden * run_bytes
     jacobian = d_model * d_model * 4
     projections = sum(p['projections'] for p in prompts)
     transports = projections // 2 + sum(p['scoredPositions'] for p in prompts) * len(layers) * 2 * len(config.directions or [])
-    parameters = (geometry.get('checkpointBytes') or 0) / stored_bytes
+    # A checkpoint of unknown precision is counted at two bytes a parameter,
+    # the narrowest this estimate knows: more parameters, so the longer
+    # forward pass. An allowance, not a bound (a one-byte format holds more).
+    from ..steering import run_precision as _precision
+    parameters = (geometry.get('checkpointBytes') or 0) / (stored_bytes or min(_precision.BYTES.values()))
     forward = sum(p['tokenCount'] for p in prompts) * 2 * parameters / ASSUMED_FLOPS
     seconds = (projections * head + transports * jacobian) / ASSUMED_BANDWIDTH + forward + 2 * lens_bytes / ASSUMED_DISK_RATE
     return {'seconds': int(math.ceil(seconds)), 'units': projections, 'unit': 'one full-vocabulary projection',

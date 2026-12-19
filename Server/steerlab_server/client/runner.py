@@ -453,7 +453,9 @@ class RunnerUnreachable(RunnerError):
 
 
 class SubmitOutcomeUnknown(RunnerUnreachable):
-    """The submit request was sent and never answered (public issue #11).
+    """The submit request was sent and never answered (public issue #11),
+    or was answered as a success that names no job (``detail`` then carries
+    ``answeredWithoutJob``; :func:`job_named`).
 
     Not a failure: the runner may still be preparing the job, and on a
     cluster it usually is. ``pending`` (exit 12): work may be in flight, and
@@ -465,6 +467,24 @@ class SubmitOutcomeUnknown(RunnerUnreachable):
 
     state = "pending"
     code = "submitOutcomeUnknown"
+
+
+#: Why a submission that WAS answered has an unknown outcome all the same.
+NO_JOB_NAMED = "the runner's answer names no job"
+
+
+def job_named(submission) -> str | None:
+    """The job a submission's answer names: a non-empty string, or None.
+
+    A success with no id, an empty or blank one, a null, or a number names
+    no job. An id is a string everywhere it is used afterwards (a path, a
+    printed command, a record), and a success that cannot say which job it
+    created has not said that it created none (external review 2026-12-18,
+    C5)."""
+    job_id = submission.get("jobId") if isinstance(submission, dict) else None
+    # An id is the runner's to give, odd ones included: what this client
+    # prints of it is quoted as one shell word. Only "no id at all" is none.
+    return job_id if isinstance(job_id, str) and job_id.strip() else None
 
 
 class ResumeOutcomeUnknown(RunnerUnreachable):
@@ -1368,6 +1388,11 @@ class RunnerClient:
             raise self._outcome_unknown(
                 "the runner's answer could not be read",
                 remote_path=remote_path, verb=verb)
+        if job_named(submission) is None:
+            # Answered as a success, and no job to look for by id: the job
+            # may exist. Never taken as "job None", and never as "no job".
+            raise self._outcome_unknown(
+                NO_JOB_NAMED, remote_path=remote_path, verb=verb, answered=True)
         if reread_choices:
             confirm_reread(submission, self.base_url)
         return submission
@@ -1388,12 +1413,13 @@ class RunnerClient:
         unless the caller set ``timeout=``)."""
         return self._submit_timeout
 
-    def _outcome_unknown(self, why: str, *, remote_path: str,
-                         verb: str) -> SubmitOutcomeUnknown:
+    def _outcome_unknown(self, why: str, *, remote_path: str, verb: str,
+                         answered: bool = False) -> SubmitOutcomeUnknown:
         """The typed answer for a submit that was sent and never answered,
         saying whether this runner would answer a repeat with the job the
         first request created (read only now, so a submit that is answered
-        costs no extra request)."""
+        costs no extra request). ``answered``: the runner did answer, with a
+        success that names no job, which leaves the same question open."""
         try:
             safe = submits_once(self.capabilities())
         except RunnerError:
@@ -1413,13 +1439,30 @@ class RunnerClient:
                 "submission, so a second submit is a second study). Submit "
                 f"again only if no job for {remote_path} --verb {verb} appears "
                 "within a few minutes")
+        if answered:
+            # The runner is not "still preparing" anything: it answered.
+            repair = (
+                f"steerlab runner jobs --runner {self.base_url}  (the runner "
+                "answered without naming the job, so look for it there). "
+                + ("If none is listed, run the same command again with the "
+                   "same flags: this runner answers that repeat with the job "
+                   "the first request created. A command with any flag "
+                   "changed is a new submission" if safe else
+                   "This runner does not recognise a repeated submission, so "
+                   "a second submit is a second study: submit again only if "
+                   f"no job for {remote_path} --verb {verb} is listed"))
+        said = (f"the submit request to {self.base_url} was answered as a "
+                f"success, and {why} — a job may have been created, so "
+                "this is not a failure and not a sign that nothing ran"
+                if answered else
+                f"the submit request to {self.base_url} was sent and "
+                f"never answered ({why}) — the runner may still "
+                "be preparing the job, so this is not a failure")
         return SubmitOutcomeUnknown(
-            self.scrub(f"the submit request to {self.base_url} was sent and "
-                       f"never answered ({why}) — the runner may still "
-                       "be preparing the job, so this is not a failure"),
-            repair_action=repair,
+            self.scrub(said), repair_action=repair,
             detail={"bundlePath": remote_path, "verb": verb,
                     "repeatIsSafe": safe,
+                    **({"answeredWithoutJob": True} if answered else {}),
                     "submitTimeoutSeconds": self._submit_wait()})
 
     # -- jobs --------------------------------------------------------------

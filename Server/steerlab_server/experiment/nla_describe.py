@@ -424,8 +424,8 @@ def memory_estimate(config, instrument, geometry, held, layouts=None, *, device=
         return {**result, 'status': 'partial', 'missing': ['checkpointBytes'],
                 'summary': f'Partial estimate: the instrument\'s adapter files are {disk_text}. The base model\'s '
                            'checkpoint size is not in the local cache here, so memory is not compared with a GPU.'}
-    stored = _DTYPE_BYTES.get(_dtype_name(geometry.get('storedDtype')))
     from ..steering import run_precision
+    stored = run_precision.stored_bytes(geometry.get('storedDtype'))
     run_name, unknown = run_precision.planned(config.dtype, device or config.device, config.modelID)
     if stored is not None and run_name is None:
         partial = {**result, 'status': 'partial', 'missing': ['runDtype'],
@@ -465,11 +465,6 @@ def memory_estimate(config, instrument, geometry, held, layouts=None, *, device=
                        f'{weights / 1024**3:.1f} GiB of weights and {adapters / 1024**3:.2f} GiB of adapters at the '
                        f'run precision (their files are {disk_text}). ' + tail,
             'limitation': limitation}
-
-
-def _dtype_name(value):
-    """``torch.bfloat16`` and ``bfloat16`` are one precision."""
-    return str(value).rsplit('.', 1)[-1] if value is not None else None
 
 
 def _elements(shape):

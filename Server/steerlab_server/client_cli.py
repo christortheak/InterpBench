@@ -4122,7 +4122,8 @@ def _submission(stages: dict, *, unknown: bool = False) -> dict:
     no request to create a job was sent. ``refused``: the request was sent
     and the runner answered it with a refusal or an error that names no job
     (the answer is the envelope's ``error``). ``unknown``: the request was
-    sent and its answer was lost, so a job may exist. A caller decides
+    sent and its answer was lost, or was a success that names no job, so a
+    job may exist. A caller decides
     whether a repeat is safe from this, never from ``changed`` alone: only
     ``notSubmitted`` says a repeat creates the first job."""
     submit = stages.get("submit") or {}
@@ -4132,6 +4133,9 @@ def _submission(stages: dict, *, unknown: bool = False) -> dict:
                           else "submitted"),
                 "jobId": job_id,
                 **({"dryRun": True} if submit.get("dryRun") else {})}
+    if submit.get("state") == STAGE_OK:
+        # Answered as a success and no id on record: a job may exist.
+        return {"state": "unknown"}
     return {"state": "unknown" if unknown else "notSubmitted"}
 
 
@@ -5128,6 +5132,13 @@ def _run_wire(client, invocation: Invocation, *, stages: dict, common: dict,
             reread_choices=invocation.has("--reread-choices"),
             # Checked in `_run` before anything was built or sent.
             source_path=_source_run(invocation, study_verb, payload=dict(common)))
+        if runner_api.job_named(submission) is None:
+            # The adapter refuses this itself; held here too, so that no
+            # answer reaches the lines below "as job None" whatever carried
+            # it (external review 2026-12-18, C5).
+            raise runner_api.SubmitOutcomeUnknown(
+                runner_api.NO_JOB_NAMED, repair_action="",
+                detail={"repeatIsSafe": False, "answeredWithoutJob": True})
     except runner_api.SubmitOutcomeUnknown as exc:
         # The one call in this machine whose failure is genuinely ambiguous:
         # the request was sent, and may have created a job (and on Slurm
@@ -5144,12 +5155,22 @@ def _run_wire(client, invocation: Invocation, *, stages: dict, common: dict,
         raise _die(
             stages, "submit", code=SUBMIT_OUTCOME_UNKNOWN_CODE,
             state="pending",
-            reason=(f"the submit request to {client.base_url} was sent and "
-                    f"never answered ({exc.reason}) — a job MAY have been "
-                    "created, and the runner may still be preparing it, so "
-                    "nothing was retried"),
-            repair=(f"{PROGRAM} runner jobs --runner {client.base_url}  (look "
-                    "first; the job usually appears within a few minutes). "
+            reason=((f"the submit request to {client.base_url} was answered "
+                     f"as a success, and {runner_api.NO_JOB_NAMED} — a job "
+                     "MAY have been created, and there is no id to follow "
+                     "it by, so nothing was retried and nothing more was "
+                     "done")
+                    if exc.detail.get("answeredWithoutJob") else
+                    (f"the submit request to {client.base_url} was sent and "
+                     f"never answered ({exc.reason}) — a job MAY have been "
+                     "created, and the runner may still be preparing it, so "
+                     "nothing was retried")),
+            repair=(f"{PROGRAM} runner jobs --runner {client.base_url}  "
+                    + ("(the runner answered without naming the job, so look "
+                       "for it there). "
+                       if exc.detail.get("answeredWithoutJob") else
+                       "(look first; the job usually appears within a few "
+                       "minutes). ")
                     + (f"If none appears once the runner has finished "
                        f"measuring, run the same command again with the same "
                        f"flags, `{again}`: this runner answers that repeat "
@@ -5162,7 +5183,9 @@ def _run_wire(client, invocation: Invocation, *, stages: dict, common: dict,
                        f"the same command again, `{again}`.")),
             common=common,
             facts={"runBundle": bundle_facts, "retried": False,
-                   "repeatIsSafe": safe, "sameCommand": again}) from exc
+                   "repeatIsSafe": safe, "sameCommand": again,
+                   **({"answeredWithoutJob": True}
+                      if exc.detail.get("answeredWithoutJob") else {})}) from exc
 
     job_id = submission.get("jobId")
     # Where the job went, recorded in this workspace so the Mac app can import

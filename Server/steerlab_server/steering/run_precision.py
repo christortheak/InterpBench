@@ -13,6 +13,28 @@ from __future__ import annotations
 #: Bytes per value, for the precisions a load can run at.
 BYTES = {'bfloat16': 2, 'float16': 2, 'float32': 4}
 
+
+
+def stored_name(value) -> str | None:
+    """The precision a checkpoint's configuration names, without the library
+    prefix some configurations write: ``torch.bfloat16`` and ``bfloat16``
+    are one precision. None for no value."""
+    if value is None:
+        return None
+    return str(value).strip().rsplit('.', 1)[-1] or None
+
+
+def stored_bytes(value) -> int | None:
+    """Bytes per parameter in a checkpoint stored at ``value``, or None when
+    the configuration names no precision or one that is not in ``BYTES``.
+
+    None is "not known", and an estimate that gets it says so. It is never
+    replaced by a guess: a guessed two bytes counted a float32 checkpoint at
+    twice its size in memory and refused a GPU that holds it (external
+    review 2026-12-18, C6)."""
+    return BYTES.get(stored_name(value))
+
+
 #: Why a plan cannot name the precision of an ``auto`` request.
 NO_DEVICE = 'device'
 NO_PROBE = 'mpsBfloat16'

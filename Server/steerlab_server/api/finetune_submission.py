@@ -597,7 +597,7 @@ def _text_config(config: dict | None) -> dict:
     inner = cfg.get("text_config")
     if isinstance(inner, dict):
         merged = dict(inner)
-        for key in ("num_hidden_layers", "hidden_size", "torch_dtype"):
+        for key in ("num_hidden_layers", "hidden_size", "torch_dtype", "dtype"):
             if key not in merged and key in cfg:
                 merged[key] = cfg[key]
         cfg = merged
@@ -608,8 +608,30 @@ _DTYPE_BYTES = {"float32": 4, "fp32": 4, "float": 4,
                 "bfloat16": 2, "bf16": 2, "float16": 2, "fp16": 2, "half": 2}
 
 
-def _dtype_bytes(name: str | None, default: int = 2) -> int:
-    return _DTYPE_BYTES.get((name or "").lower().replace("torch.", ""), default)
+def _dtype_bytes(name: str | None, default: int | None = 2) -> int | None:
+    return _DTYPE_BYTES.get(str(name or "").lower().replace("torch.", ""), default)
+
+
+def _stored_dtype_bytes(model_config: dict) -> int | None:
+    """Bytes per parameter in the checkpoint, from its configuration, or
+    None when it names no precision or one that is not known here.
+
+    Newer configurations name the precision ``dtype``; older ones
+    ``torch_dtype``. None is "not known" and is never replaced by a guess: a
+    guessed two bytes counted a float32 checkpoint at twice its size in
+    memory, and a ``fail`` here blocks the submission (found beside external
+    review 2026-12-18, C6)."""
+    named = model_config.get("torch_dtype") or model_config.get("dtype")
+    return _dtype_bytes(named, default=None) if named else None
+
+
+def _stored_precision_unknown(model_config: dict, weights_bytes: int) -> str:
+    named = model_config.get("torch_dtype") or model_config.get("dtype")
+    why = (f"names a stored precision this check does not know ('{named}')"
+           if named else "names no stored precision")
+    return (f"the model's cached configuration {why}, so the checkpoint's "
+            f"{_gb(weights_bytes):.1f} GB on disk has no known parameter "
+            "count or size in memory")
 
 
 def _check_lora_memory_fit(config: lora_train.LoRAConfig, *, dtype: str,
@@ -625,8 +647,17 @@ def _check_lora_memory_fit(config: lora_train.LoRAConfig, *, dtype: str,
     model_config = _text_config(info.get("config"))
     layers = model_config.get("num_hidden_layers")
     hidden = model_config.get("hidden_size")
-    stored_bytes = _dtype_bytes(model_config.get("torch_dtype"))
+    stored_bytes = _stored_dtype_bytes(model_config)
     runtime_bytes = _dtype_bytes(dtype)
+    if stored_bytes is None:
+        return _check(check_id, "warn",
+                      _stored_precision_unknown(model_config, info["weightsBytes"])
+                      + " — LoRA memory fit cannot be checked; compare the "
+                      "model with the GPU yourself before you submit",
+                      {"modelId": config.base_model_id,
+                       "snapshotRevision": info.get("revision"),
+                       "weightsBytes": info["weightsBytes"],
+                       "trainingDtype": dtype})
     params = info["weightsBytes"] / stored_bytes
     weights = params * runtime_bytes
     data: dict[str, Any] = {
@@ -759,8 +790,12 @@ def _check_lora_walltime(config: lora_train.LoRAConfig, *, total_steps: int,
                           f"{config.base_model_id} is not in the HF cache — "
                           "the step-time estimate needs the model's parameter "
                           "count; walltime cannot be estimated", data)
-        stored_bytes = _dtype_bytes(
-            _text_config(info.get("config")).get("torch_dtype"))
+        stored_config = _text_config(info.get("config"))
+        stored_bytes = _stored_dtype_bytes(stored_config)
+        if stored_bytes is None:
+            return _check(check_id, "warn",
+                          _stored_precision_unknown(stored_config, info["weightsBytes"])
+                          + " — walltime cannot be estimated", data)
         params = info["weightsBytes"] / stored_bytes
         data["baseParameters"] = int(params)
         if not tflops:

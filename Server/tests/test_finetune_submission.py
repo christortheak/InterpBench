@@ -547,6 +547,58 @@ def test_memory_fit_warns_that_extra_gpus_sit_idle_even_when_it_fits(cached_27b)
     assert "request gpu:A100:1" in check["message"]
 
 
+def _stored_as(monkeypatch, config):
+    """A 100 GiB float32 checkpoint whose configuration says ``config``."""
+    from steerlab_server.api import housekeeping
+    snapshot = _snapshot(weights_bytes=100 * 1024**3)
+    snapshot["config"] = {"num_hidden_layers": 62, "hidden_size": 5376, **config}
+    monkeypatch.setattr(housekeeping, "model_snapshot_info", lambda *_a, **_k: snapshot)
+    monkeypatch.setattr(housekeeping, "throughput_lookup", lambda *_a, **_k: None)
+
+
+@pytest.mark.parametrize("config", [
+    {"torch_dtype": "float32"}, {"torch_dtype": "torch.float32"},
+    {"dtype": "float32"}, {"dtype": "torch.float32"},
+    {"text_config": {"num_hidden_layers": 62, "hidden_size": 5376}, "dtype": "float32"},
+])
+def test_memory_fit_reads_a_stored_precision_under_either_key(monkeypatch, config):
+    """Newer configurations name the precision ``dtype``. Read only as
+    ``torch_dtype``, a float32 checkpoint was counted at two bytes a
+    parameter, so at twice its size in memory, and failed a GPU that holds
+    it at bfloat16 (found beside external review 2026-12-18, C6)."""
+    _stored_as(monkeypatch, config)
+    check = ft._check_lora_memory_fit(_config(), dtype="bfloat16", revision=REVISION,
+                                      resources=_resources())
+    assert check["data"]["baseParameters"] == 100 * 1024**3 // 4
+    assert check["data"]["weightsRuntimeBytes"] == 50 * 1024**3
+    assert check["status"] == "ok", check["message"]
+
+
+@pytest.mark.parametrize("config", [{}, {"torch_dtype": None}, {"dtype": "float8_e4m3fn"}])
+def test_memory_fit_does_not_guess_a_stored_precision(monkeypatch, config):
+    """No stored precision, or one the check does not know: the weights have
+    no size in memory, and a guess must not fail the submission. The check
+    degrades to a warning that says what is not known."""
+    _stored_as(monkeypatch, config)
+    check = ft._check_lora_memory_fit(_config(), dtype="bfloat16", revision=REVISION,
+                                      resources=_resources())
+    assert check["status"] == "warn", check
+    assert "stored" in check["message"] and "precision" in check["message"]
+    assert "100.0 GB on disk" in check["message"]
+    assert "baseParameters" not in check["data"] and "estimateBytes" not in check["data"]
+    assert check["data"]["weightsBytes"] == 100 * 1024**3
+
+
+def test_walltime_does_not_guess_a_stored_precision(monkeypatch):
+    _stored_as(monkeypatch, {})
+    check = ft._check_lora_walltime(_config(), total_steps=1000, dtype="bfloat16",
+                                    revision=REVISION, resources=_resources(),
+                                    profile=ServerProfile.from_env())
+    assert check["status"] == "warn", check
+    assert "stored" in check["message"] and "precision" in check["message"]
+    assert "baseParameters" not in (check.get("data") or {})
+
+
 def test_memory_fit_degrades_when_the_model_is_not_cached(monkeypatch):
     from steerlab_server.api import housekeeping
     monkeypatch.setattr(housekeeping, "model_snapshot_info",
