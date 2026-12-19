@@ -52,7 +52,15 @@ def _second(run, generation=1):
 
 
 def _settle(run):
-    return evidence_archives.settle_interrupted(run, digest_of=bundles.sha256_file)
+    return evidence_archives.settle_interrupted(
+        run, digest_of=bundles.sha256_file, reads_whole=bundles.reads_whole)
+
+
+#: What a publisher stopped in the middle of a write leaves: the
+#: beginning of a compressed stream. Only a file that reads as this is
+#: ever moved from under a name.
+CUT_SHORT = making.CUT_SHORT
+SCRATCH = ".writing"
 
 
 def _markers(run):
@@ -75,7 +83,7 @@ def test_a_whole_archive_that_comes_under_a_settled_name_is_never_removed(
     root, run, first = making._a_run_owed_a_second_archive(tmp_path, monkeypatch)
     second = _second(run)
     with open(second, "wb") as handle:
-        handle.write(b"twelve bytes")
+        handle.write(CUT_SHORT)
     making._marked(second, created=True, pid=making._a_process_that_has_ended(),
                    sha256="0" * 64)
     assert _settle(run) == [os.path.basename(second)]
@@ -95,15 +103,17 @@ def test_a_whole_archive_that_comes_under_a_settled_name_is_never_removed(
     assert _markers(run) == []
 
 
-def test_only_the_bytes_a_settlement_recorded_are_removed(tmp_path, monkeypatch):
-    """A settlement is stopped after it has decided to remove the part
-    written file and before it has. Other bytes are under the name when
-    the next one comes: they are not the file that was decided on, and
-    are not removed."""
+def test_a_file_that_comes_under_the_name_between_two_settlements_stays(
+        tmp_path, monkeypatch):
+    """A settlement is stopped after it has read the part-written file
+    as cut short and before it has moved it. Other bytes are under the
+    name when the next one comes: each settlement goes by what it reads
+    itself, so they are not moved. (Renamed 2026-12-19: a settlement no
+    longer records which bytes it is about to remove.)"""
     root, run, first = making._a_run_owed_a_second_archive(tmp_path, monkeypatch)
     second = _second(run)
     with open(second, "wb") as handle:
-        handle.write(b"twelve bytes")
+        handle.write(CUT_SHORT)
     making._marked(second, created=True, pid=making._a_process_that_has_ended())
     move = os.rename
 
@@ -116,7 +126,7 @@ def test_only_the_bytes_a_settlement_recorded_are_removed(tmp_path, monkeypatch)
         patched.setattr(os, "rename", stopped)
         assert _settle(run) == []
     # Still nobody's evidence, and still there.
-    assert os.path.getsize(second) == 12 and _markers(run)
+    assert os.path.getsize(second) == len(CUT_SHORT) and _markers(run)
     made = _a_whole_archive_apart(tmp_path, run)
     shutil.copyfile(made["bundlePath"], second)
     _settle(run)
@@ -126,12 +136,12 @@ def test_only_the_bytes_a_settlement_recorded_are_removed(tmp_path, monkeypatch)
         os.path.basename(second))
 
 
-def test_the_part_written_file_is_still_removed_by_whoever_settles_next(
+def test_the_part_written_file_is_still_set_aside_by_whoever_settles_next(
         tmp_path, monkeypatch):
     root, run, first = making._a_run_owed_a_second_archive(tmp_path, monkeypatch)
     second = _second(run)
     with open(second, "wb") as handle:
-        handle.write(b"twelve bytes")
+        handle.write(CUT_SHORT)
     making._marked(second, created=True, pid=making._a_process_that_has_ended())
     move = os.rename
 
@@ -536,34 +546,49 @@ def test_no_byte_is_written_under_a_name_before_its_publisher_has_said_it_create
 
 def test_a_whole_archive_that_arrives_while_the_part_written_one_is_checked_stays(
         tmp_path, monkeypatch):
-    """The part-written file is hashed, and then removed by its path. A
-    whole archive that another writer renamed onto the name in between
-    (a restore, a copy that ends in a rename) was removed in its place."""
+    """The part-written file is read, and then moved from under its name.
+    A whole archive that another writer renamed onto the name in between
+    (a restore, a copy that ends in a rename) was removed in its place.
+    What is moved is read again where it was moved to, and what does not
+    read as cut short there is kept there, whole, for good: it is never
+    removed, and it does not come back under a name (changed 2026-12-19:
+    it was put back, and a second settlement could give the name up in
+    between)."""
     root, run, first = making._a_run_owed_a_second_archive(tmp_path, monkeypatch)
     second = _second(run)
     with open(second, "wb") as handle:
-        handle.write(b"twelve bytes")
+        handle.write(CUT_SHORT)
     making._marked(second, created=True, pid=making._a_process_that_has_ended())
     made = _a_whole_archive_apart(tmp_path, run)
     arriving = str(tmp_path / "arriving.tar.gz")
     shutil.copyfile(made["bundlePath"], arriving)
-    calls = []
+    move, calls = os.rename, []
 
-    def digest_of(path):
-        digest = bundles.sha256_file(path)
-        calls.append(path)
-        if len(calls) == 2:
+    def arrives_first(source, target, *args, **kwargs):
+        if str(source) == second and not calls:
             # After the last look at the part-written file.
+            calls.append(source)
             os.replace(arriving, second)
-        return digest
-    evidence_archives.settle_interrupted(run, digest_of=digest_of)
-    assert len(calls) >= 2
-    assert os.path.exists(second), "the whole archive was removed"
-    assert bundles.sha256_file(second) == made["bundleSha256"]
+        return move(source, target, *args, **kwargs)
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "rename", arrives_first)
+        _settle(run)
+    assert calls
+    [aside] = [name for name in os.listdir(run) if name.endswith(SCRATCH)]
+    aside = os.path.join(run, aside)
+    assert bundles.sha256_file(aside) == made["bundleSha256"], (
+        "the whole archive was removed")
+    assert _markers(run)                    # not given up by this settlement
     _settle(run)
-    assert bundles.sha256_file(second) == made["bundleSha256"]
-    assert evidence_archives.run_evidence_archive(os.listdir(run)) == (
-        os.path.basename(second))
+    long_ago = time.time() - 7 * 3600
+    os.utime(aside, (long_ago, long_ago))
+    evidence_archives.sweep(run)
+    assert bundles.sha256_file(aside) == made["bundleSha256"]
+    # The run is not held up: the name is given up, and the next archive
+    # takes the next one.
+    assert not os.path.exists(second) and _markers(run) == []
+    evidence, reused = evidence_publication.publish(run)
+    assert evidence["bundlePath"] == _second(run, 2)
 
 
 def test_an_archive_whose_writer_stopped_before_it_could_say_it_was_whole_is_kept(
@@ -611,11 +636,14 @@ def test_an_archive_is_not_lost_because_its_marker_could_not_take_a_last_line(
         os.path.basename(evidence["bundlePath"]))
 
 
-def test_an_empty_file_someone_has_only_now_opened_is_left_alone(
+def test_an_empty_file_nobody_said_they_created_is_left_alone(
         tmp_path, monkeypatch):
     """An empty file under a stopped publisher's name is what that
     publisher left, or what a writer that knows nothing of markers has
-    just opened to write an archive into. One that is new is not removed."""
+    opened to write an archive into. Nobody said they created it, so it
+    is not removed, new or old. (Changed 2026-12-19: one five minutes old
+    was removed, and a small archive is nothing on disk until its writer
+    closes it.)"""
     root, run, first = making._a_run_owed_a_second_archive(tmp_path, monkeypatch)
     second = _second(run)
     open(second, "wb").close()
@@ -625,8 +653,9 @@ def test_an_empty_file_someone_has_only_now_opened_is_left_alone(
     making._the_first_is_the_runs_evidence(root, run, first)
     long_ago = time.time() - 3600
     os.utime(second, (long_ago, long_ago))
-    assert _settle(run) == [os.path.basename(second)]
-    assert not os.path.exists(second) and _markers(run) == []
+    assert _settle(run) == []
+    assert os.path.exists(second) and _markers(run)
+    making._the_first_is_the_runs_evidence(root, run, first)
 
 
 def test_a_slow_reader_does_not_give_up_a_name_its_owner_released_and_another_took(

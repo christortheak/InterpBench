@@ -602,22 +602,37 @@ def _scan_evidence_archives(profile: ServerProfile | None = None,
     # evidence here, in place of the name rule
     # (``evidence_archives.chosen``). Read off the records this scan
     # already goes through: no file is opened for it.
-    by_record: dict[str, str | None] = {}
+    by_record: dict[str, list[str] | None] = {}
+    # Each path a record gives is resolved once for a scan, however many
+    # records give it.
+    resolved: dict[str, str] = {}
+
+    def resolve(path: str) -> str:
+        if path not in resolved:
+            resolved[path] = os.path.realpath(path)
+        return resolved[path]
+
     if jobs is not None:
         records = list(jobs.list())
-        by_record = evidence_readiness.named_for_runs(records)
+        by_record = evidence_readiness.named_for_runs(records, resolved)
         for job in records:
-            result = job.result or {}
-            evidence = result.get("evidenceBundle")
-            if isinstance(evidence, dict) and evidence.get("bundlePath"):
-                by_bundle_path[os.path.realpath(evidence["bundlePath"])] = job.id
-            run_dir = result.get("runDirectory")
-            if isinstance(run_dir, str) and run_dir:
-                by_run_dir[os.path.realpath(run_dir)] = job.id
-            said = evidence_readiness.not_ready(result)
-            if said is not None and getattr(job, "status", None) == "succeeded":
-                not_ready[os.path.realpath(
-                    str(said.get("runDirectory") or ""))] = (job.id, said)
+            # One record that cannot be read says nothing here, and does
+            # not stop the scan: this runs on the housekeeping tick (a
+            # third independent review, 2026-12-19).
+            try:
+                result = job.result or {}
+                evidence = result.get("evidenceBundle")
+                if isinstance(evidence, dict) and evidence.get("bundlePath"):
+                    by_bundle_path[resolve(evidence["bundlePath"])] = job.id
+                run_dir = result.get("runDirectory")
+                if isinstance(run_dir, str) and run_dir:
+                    by_run_dir[resolve(run_dir)] = job.id
+                said = evidence_readiness.not_ready(result)
+                if said is not None and getattr(job, "status", None) == "succeeded":
+                    not_ready[resolve(str(said.get("runDirectory") or ""))] = (
+                        job.id, said)
+            except (ValueError, TypeError, AttributeError, OSError):
+                continue
     out: list[dict] = []
     apart: list[dict] = []
     withheld: list[dict] = []
@@ -637,7 +652,8 @@ def _scan_evidence_archives(profile: ServerProfile | None = None,
             # An archive in the making is nobody's evidence and is not
             # listed: its bytes are not all there.
             making = evidence_archives.in_the_making(filenames)
-            named = by_record.get(os.path.realpath(dirpath))
+            named = evidence_archives.followed(
+                filenames, by_record.get(os.path.realpath(dirpath)))
             evidence, apart_here = evidence_archives.chosen(filenames, named)
             superseded = set(apart_here)
             named_run = (evidence_archives.evidence_archive_name(named) or {}

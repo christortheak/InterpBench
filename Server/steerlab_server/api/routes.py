@@ -3605,14 +3605,26 @@ def build_router(state: ServiceState) -> APIRouter:
         jobs = state.job_manager_or_none
         withheld: dict[str, tuple[dict, set[str]]] = {}
         records = jobs.list() if jobs is not None else []
+        # Each path is resolved once for this listing, whoever asks.
+        resolved: dict[str, str] = {}
+
+        def real(path: str) -> str:
+            if path not in resolved:
+                resolved[path] = os.path.realpath(path)
+            return resolved[path]
         for job in records:
-            said = evidence_readiness.not_ready(job.result)
-            if said is None or job.status != "succeeded":
+            try:
+                said = evidence_readiness.not_ready(job.result)
+                if said is None or job.status != "succeeded":
+                    continue
+                where = real(str(said.get("runDirectory") or ""))
+                names = {os.path.basename(path) for path
+                         in evidence_readiness.withheld_paths(job.result)
+                         if os.path.dirname(path) == where}
+            except (ValueError, TypeError, AttributeError, OSError):
+                # One record that cannot be read says nothing, and does
+                # not take the listing down for every other run.
                 continue
-            where = os.path.realpath(str(said.get("runDirectory") or ""))
-            names = {os.path.basename(path) for path
-                     in evidence_readiness.withheld_paths(job.result)
-                     if os.path.dirname(path) == where}
             withheld[where] = (said, names | withheld.get(where, ({}, set()))[1])
         # Where a succeeded job's record names an archive of a run, that is
         # the run's evidence here, whatever the name rule would choose: a
@@ -3620,11 +3632,12 @@ def build_router(state: ServiceState) -> APIRouter:
         # listing that offered another archive than the record names was
         # read by the app's import (an independent review, 2026-12-19).
         # The records are the ones already read above: no file is opened.
-        by_record = evidence_readiness.named_for_runs(records)
+        by_record = evidence_readiness.named_for_runs(records, resolved)
         for run in listed:
-            found = withheld.get(os.path.realpath(run["path"]))
+            found = withheld.get(real(run["path"]))
             if found is None:
-                named = by_record.get(os.path.realpath(run["path"]))
+                named = evidence_archives.followed(
+                    run["files"], by_record.get(real(run["path"])))
                 if named is None:
                     continue
                 evidence, apart = evidence_archives.chosen(run["files"], named)
@@ -3636,12 +3649,16 @@ def build_router(state: ServiceState) -> APIRouter:
                     # says which archive the record names. The record is
                     # brought to what is there when the run's evidence is
                     # next decided (a request, or the server starting).
-                    gone = {name for name in apart if (
+                    of_run = (evidence_archives.evidence_archive_name(named)
+                              or {}).get("runId")
+                    # (A record that names a file which is no archive
+                    # of a run withholds nothing: every other file of the
+                    # run has no run to its name either.)
+                    gone = {name for name in run["files"] if name != named and (
                         evidence_archives.evidence_archive_name(name) or {}
-                        ).get("runId") == (
-                            evidence_archives.evidence_archive_name(named) or {}
-                        ).get("runId")}
-                    run["evidenceBundleNotThere"] = named
+                        ).get("runId") == of_run} if of_run is not None else set()
+                    if of_run is not None:
+                        run["evidenceBundleNotThere"] = named
                     if gone:
                         run["withheldFiles"] = sorted(gone)
                         run["files"] = [name for name in run["files"]

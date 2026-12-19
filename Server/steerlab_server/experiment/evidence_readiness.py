@@ -81,12 +81,13 @@ def place_of(result) -> tuple[dict | None, str | None]:
     from . import evidence_archives
     for place in places(result):
         said = place.get(KEY)
-        if isinstance(said, dict) and said.get("runDirectory"):
-            return place, str(said["runDirectory"])
+        if isinstance(said, dict) and isinstance(said.get("runDirectory"), str) \
+                and said["runDirectory"]:
+            return place, said["runDirectory"]
         reference = last_named(place)
-        if reference is None:
+        if reference is None or not isinstance(reference["bundlePath"], str):
             continue
-        path = str(reference["bundlePath"])
+        path = reference["bundlePath"]
         directory = os.path.dirname(path)
         name = evidence_archives.evidence_archive_name(os.path.basename(path))
         if (name and not name["partial"] and name["runId"] == os.path.basename(
@@ -95,39 +96,68 @@ def place_of(result) -> tuple[dict | None, str | None]:
     return None, None
 
 
-def named_for_runs(records) -> dict[str, str | None]:
+def named_for_runs(records, resolved: dict | None = None
+                   ) -> dict[str, list[str] | None]:
     """For each run a succeeded job's record names an archive of, by the
-    run directory's real path: the file name of that archive, where it is
-    kept in the run; None where the record's archive is kept elsewhere.
-    This is what a listing offers as the run's evidence, in place of the
-    name rule (``evidence_archives``), which knows nothing of a record: a
-    record does not always end on the highest generation (an archive a
-    person asked for that was altered before it was adopted; a directory
-    that lost what was verified keeps the earlier archive). Where two
-    records name different archives of one run, the later generation is
-    taken. A record that says its evidence is not ready names none, and
-    is the listing's to withhold."""
+    run directory's real path: the file names of those archives, where
+    they are kept in the run, later generation first; None where the
+    records' archives are kept elsewhere. This is what a listing follows
+    for the run's evidence (``evidence_archives.followed``), in place of
+    the name rule, which knows nothing of a record: a record does not
+    always end on the highest generation (an archive a person asked for
+    that was altered before it was adopted; a directory that lost what
+    was verified keeps the earlier archive). A record that says its
+    evidence is not ready names none, and is the listing's to withhold.
+
+    No file is opened, and each run directory the records name is
+    resolved once for a call, however many records name it: an archive
+    path that is spelled inside its run directory is taken by its name
+    (two full resolutions for each record cost ten times the listing; a
+    third independent review, 2026-12-19). ``resolved``: the caller's
+    own paths as it has resolved them already, by spelling, which this
+    adds to: a listing that resolves each run's directory anyway pays for
+    a record's only where the record spells it differently. A record that
+    cannot be read says nothing, and does not stop the others from being
+    read."""
     from . import evidence_archives
-    found: dict[str, str | None] = {}
+    found: dict[str, list[str] | None] = {}
+    resolved = {} if resolved is None else resolved
+
+    def real(path: str) -> str:
+        if path not in resolved:
+            resolved[path] = os.path.realpath(path)
+        return resolved[path]
+
     for job in records:
         if getattr(job, "status", None) != "succeeded":
             continue
-        place, directory = place_of(getattr(job, "result", None) or {})
-        reference = (place or {}).get(REFERENCE)
-        if (not directory or not isinstance(reference, dict)
-                or not reference.get("bundlePath")):
-            continue
-        real = os.path.realpath(directory)
-        path = os.path.realpath(str(reference["bundlePath"]))
-        name = os.path.basename(path) if os.path.dirname(path) == real else None
-        if real in found and found[real] is not None and name is not None:
-            ours = evidence_archives.evidence_archive_name(found[real]) or {}
-            theirs = evidence_archives.evidence_archive_name(name) or {}
-            if ours.get("generation", 0) >= theirs.get("generation", 0):
+        try:
+            place, directory = place_of(getattr(job, "result", None) or {})
+            reference = (place or {}).get(REFERENCE)
+            if (not directory or not isinstance(reference, dict)
+                    or not isinstance(reference.get("bundlePath"), str)
+                    or not reference["bundlePath"]):
                 continue
-        elif real in found and name is None:
-            continue
-        found[real] = name
+            path = os.path.normpath(reference["bundlePath"])
+            key = real(directory)
+            if os.path.dirname(path) == os.path.normpath(directory):
+                name = os.path.basename(path)
+            else:
+                path = real(path)
+                name = os.path.basename(path) if os.path.dirname(path) == key else None
+        except (ValueError, TypeError, AttributeError, OSError):
+            continue             # a record that cannot be read says nothing
+        if name is None:
+            found.setdefault(key, None)
+        elif not found.get(key):
+            found[key] = [name]
+        elif name not in found[key]:
+            found[key].append(name)
+    for names in found.values():
+        if names:
+            names.sort(key=lambda name: -int((
+                evidence_archives.evidence_archive_name(name) or {}
+            ).get("generation", 0)))
     return found
 
 
@@ -260,9 +290,11 @@ def withheld_paths(result) -> set[str]:
     """The archives a record says are on the server and are not the run's
     evidence, as real paths."""
     said = not_ready(result)
-    return {os.path.realpath(str(one["bundlePath"]))
-            for one in ((said or {}).get("withheld") or [])
-            if isinstance(one, dict) and one.get("bundlePath")}
+    withheld = (said or {}).get("withheld")
+    return {os.path.realpath(one["bundlePath"])
+            for one in (withheld if isinstance(withheld, list) else [])
+            if isinstance(one, dict) and isinstance(one.get("bundlePath"), str)
+            and one["bundlePath"]}
 
 
 def _run(run_directory: str) -> dict:
@@ -506,9 +538,27 @@ def last_named(place: dict) -> dict | None:
     if isinstance(reference, dict) and reference.get("bundlePath"):
         return reference
     said = place.get(KEY) if isinstance(place.get(KEY), dict) else {}
-    withheld = [one for one in (said.get("withheld") or [])
+    withheld = said.get("withheld")
+    withheld = [one for one in (withheld if isinstance(withheld, list) else [])
                 if isinstance(one, dict) and one.get("bundlePath")]
     return withheld[-1] if withheld else None
+
+
+def departure(over: dict, *, since: float) -> dict:
+    """What a record says where the archive it names was taken as the
+    later word over an earlier verified one and does not hold all of it
+    (``evidence_decision.Baseline.over``), as ``departsFromVerified``:
+    the earlier archive, the files missing and changed, capped like every
+    list on a record, with the count of each."""
+    missing = [str(one) for one in (over.get("missing") or [])]
+    changed = [str(one) for one in (over.get("changed") or [])]
+    said = {"earlier": dict(over.get("earlier") or {}), "since": since,
+            "missing": missing[:MAX_AFFECTED_FILES],
+            "changed": changed[:MAX_AFFECTED_FILES],
+            "missingCount": len(missing), "changedCount": len(changed)}
+    if max(len(missing), len(changed)) > MAX_AFFECTED_FILES:
+        said["truncated"] = True
+    return said
 
 
 def for_listing(said: dict) -> dict:

@@ -322,6 +322,13 @@ def _name_never_replace(made: str, final: str, *, first=None) -> bool:
         # say it created, is not removed by it: only its marker goes.
         evidence_archives.end_publishing(final, token, whole=whole,
                                          created=created)
+    if not os.path.isfile(final):
+        # A reader took this publisher for gone and settled what it was
+        # writing while the copy went on: the file was set aside, and no
+        # archive is under the name, whether or not the marker was still
+        # this publisher's when it ended. Nothing was published; the
+        # candidate is still there for the next name.
+        return False
     os.unlink(made)
     return True
 

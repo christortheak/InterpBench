@@ -596,9 +596,7 @@ def package_evidence_on_demand(run_directory: str, records, *,
     from ..experiment import (evidence_decision, evidence_publication,
                               evidence_readiness)
     real = os.path.realpath(run_directory)
-    naming = [job for job in records if job.status == "succeeded"
-              and os.path.realpath(JobManager._evidence_place(job.result or {})[1]
-                                   or os.devnull) == real]
+    naming = [job for job in records if JobManager._speaks_for(job, real)]
     must_hold: list[str] = []
     named, named_is_current, withheld, unsettled = None, True, [], False
     on_a_word = False
@@ -716,9 +714,21 @@ def package_evidence_on_demand(run_directory: str, records, *,
         return {**evidence_publication.publish_at(
             run_directory, output_path, listed_under=listed_under,
             must_hold=must_hold), "reused": False}, False
+    def log(line: str) -> None:
+        # What a settlement did to an interrupted publication is said
+        # here too, where no job is at hand: in the logs of the jobs that
+        # speak for the run, and on the error output, which is the
+        # server's log and the command's.
+        print(f"[evidence] {line}", file=sys.stderr, flush=True)
+        for job in naming:
+            try:
+                job.log(line)
+            except Exception:  # noqa: BLE001 - said above all the same
+                pass
+
     try:
         decision = evidence_decision.decide(
-            found, must_hold=must_hold, must_be_complete=bool(naming))
+            found, must_hold=must_hold, must_be_complete=bool(naming), log=log)
     except evidence_publication.EvidenceNotPublished as exc:
         raise EvidenceOnDemandRefused(str(exc), on_record or (
             evidence_readiness.set_not_ready(
@@ -749,7 +759,8 @@ def package_evidence_on_demand(run_directory: str, records, *,
                        and decision.members == decision.established
                        else evidence_decision.ARCHIVE),
                 bundle_path=evidence.get("bundlePath"),
-                bundle_sha256=evidence.get("bundleSha256"))
+                bundle_sha256=evidence.get("bundleSha256"),
+                over=decision.over)
         except Exception:  # noqa: BLE001 - the answer does not depend on it
             pass
 
@@ -766,10 +777,16 @@ def package_evidence_on_demand(run_directory: str, records, *,
         # failed, and both clients refuse one path under two digests).
         return (isinstance(reference, dict)
                 and evidence_readiness.names_only(job.result, evidence)
-                and bool(said.get("discrepancy")) == bool(decision.discrepancy))
+                and bool(said.get("discrepancy")) == bool(decision.discrepancy)
+                and bool(said.get("departsFromVerified")) == bool(decision.over))
     answer = {**evidence, "reused": decision.reused}
     if decision.discrepancy:
         answer["discrepancy"] = _evidence_discrepancy(decision, real)
+    if decision.over:
+        # Nothing is refused for it: the later archive is the answer, and
+        # the answer says what it does not hold of the earlier one.
+        answer["departsFromVerified"] = evidence_readiness.departure(
+            decision.over, since=time.time())
     return answer, any(not in_line(job) for job in naming)
 
 
@@ -783,10 +800,19 @@ def jobs_named_against_the_disk(run_directory: str, records) -> list["Job"]:
     never given the archive a request made of the run's files, which is
     not that job's. A job that has not ended writes its own record."""
     from ..experiment import bundles, evidence_readiness
-    return [job for job in records
-            if job.status in TERMINAL and job.status != "succeeded"
-            and evidence_readiness.off_the_disk(
-                job.result, within=run_directory, digest_of=bundles.sha256_file)]
+
+    def in_doubt(job) -> bool:
+        if job.status not in TERMINAL or job.status == "succeeded":
+            return False
+        try:
+            return bool(evidence_readiness.off_the_disk(
+                job.result, within=run_directory,
+                digest_of=bundles.sha256_file))
+        except (ValueError, TypeError, AttributeError):
+            # A record whose path cannot be a path names nothing that is
+            # on a disk, and does not stop the others from being read.
+            return False
+    return [job for job in records if in_doubt(job)]
 
 
 class DurableJobStore:
@@ -913,6 +939,13 @@ class DurableJobStore:
                     members_json TEXT NOT NULL
                 )
             """)
+            if "over_json" not in {row["name"] for row in conn.execute(
+                    "PRAGMA table_info(evidence_baselines)")}:
+                # What the account's archive departs from, where it was
+                # taken as the later word over an earlier one (a third
+                # independent review, 2026-12-19).
+                conn.execute(
+                    "ALTER TABLE evidence_baselines ADD COLUMN over_json TEXT")
 
     def request_merge_acceptance(self, job_id: str, review: str | None = None) -> bool:
         """Record that the held merge of ``job_id`` is accepted, for the
@@ -994,10 +1027,15 @@ class DurableJobStore:
             return None
         if not isinstance(members, dict):
             return None
+        try:
+            over = json.loads(row["over_json"]) if row["over_json"] else None
+        except ValueError:
+            over = None
         return Baseline(members=members, basis=row["basis"],
                         bundle_path=row["bundle_path"],
                         bundle_sha256=row["bundle_sha256"],
-                        updated_at=float(row["updated_at"]))
+                        updated_at=float(row["updated_at"]),
+                        over=over if isinstance(over, dict) else None)
 
     def forget_evidence_baseline(self, run_directory: str) -> None:
         """Drop what is kept as established for ``run_directory``: for a
@@ -1011,19 +1049,31 @@ class DurableJobStore:
 
     def set_evidence_baseline(self, run_directory: str, members: dict, *,
                               basis: str, bundle_path: str | None = None,
-                              bundle_sha256: str | None = None) -> None:
+                              bundle_sha256: str | None = None,
+                              over: dict | None = None) -> None:
+        """``over``: what this account's archive departs from
+        (``evidence_decision.Baseline.over``). Where none is given, what
+        is on record of it stays for as long as the account is of the
+        same archive, and goes when the account moves to another."""
         with self._lock, self._connect() as conn:
             conn.execute(
                 "INSERT INTO evidence_baselines (run_directory, updated_at, "
-                "basis, bundle_path, bundle_sha256, members_json) "
-                "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(run_directory) DO "
+                "basis, bundle_path, bundle_sha256, members_json, over_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(run_directory) DO "
                 "UPDATE SET updated_at = excluded.updated_at, "
-                "basis = excluded.basis, bundle_path = excluded.bundle_path, "
-                "bundle_sha256 = excluded.bundle_sha256, "
-                "members_json = excluded.members_json",
+                "basis = excluded.basis, members_json = excluded.members_json, "
+                "over_json = CASE "
+                "WHEN excluded.over_json IS NOT NULL THEN excluded.over_json "
+                "WHEN evidence_baselines.bundle_path IS excluded.bundle_path "
+                "AND (evidence_baselines.bundle_sha256 IS NULL OR "
+                "evidence_baselines.bundle_sha256 IS excluded.bundle_sha256) "
+                "THEN evidence_baselines.over_json ELSE NULL END, "
+                "bundle_path = excluded.bundle_path, "
+                "bundle_sha256 = excluded.bundle_sha256",
                 (os.path.realpath(run_directory), time.time(), basis,
                  bundle_path, bundle_sha256,
-                 json.dumps(members, sort_keys=True, separators=(",", ":"))))
+                 json.dumps(members, sort_keys=True, separators=(",", ":")),
+                 json.dumps(over, sort_keys=True) if over else None))
 
     def change_if_still(self, job_id: str, decide) -> dict | None:
         """Change a job's record only as the store holds it NOW, in one
@@ -5492,6 +5542,7 @@ class JobManager:
             basis = baseline.basis if baseline is not None else None
             of_path = baseline.bundle_path if baseline is not None else None
             of_sha256 = baseline.bundle_sha256 if baseline is not None else None
+            over = None
             if place is not None:
                 found, _stored = self._survey(place, packaged, hashed=hashed)
                 if found.nothing_to_go_by:
@@ -5503,6 +5554,11 @@ class JobManager:
                 else:
                     members, basis = dict(found.established), found.basis
                     of_path, of_sha256 = found.of_path, found.of_sha256
+                    # Where the account was behind the record, what the
+                    # record's archive does not hold of it goes with the
+                    # account: the next decision is not behind any more,
+                    # and would have nothing to say it by.
+                    over = found.over
             now = evidence_decision.directory_members(
                 packaged, only=merged, hashed=hashed)
             if proved is not None:
@@ -5515,7 +5571,7 @@ class JobManager:
             self.store.set_evidence_baseline(
                 packaged, members,
                 basis=basis if kept else evidence_decision.PARTS,
-                bundle_path=of_path, bundle_sha256=of_sha256)
+                bundle_path=of_path, bundle_sha256=of_sha256, over=over)
         except Exception as exc:  # noqa: BLE001 - the run is not failed over it
             # The run merged, and is what its parts made. That this could
             # not be put on record fails nothing: the parts are consulted
@@ -5654,7 +5710,8 @@ class JobManager:
                 try:
                     self.store.set_evidence_baseline(
                         packaged, found.established, basis=found.basis,
-                        bundle_path=found.of_path, bundle_sha256=found.of_sha256)
+                        bundle_path=found.of_path, bundle_sha256=found.of_sha256,
+                        over=found.over)
                 except Exception as exc:  # noqa: BLE001 - decided all the same
                     # The decision below is made against it whether or not
                     # the store took it, and a record that ends up naming
@@ -5790,11 +5847,26 @@ class JobManager:
         if decision.unavailable and not any(
                 same(one, decision.unavailable) for one in set_aside):
             set_aside.append(dict(decision.unavailable))
+        over = getattr(decision, "over", None)
+        if over and (over.get("earlier") or {}).get("bundlePath") and not any(
+                same(one, over["earlier"]) for one in set_aside):
+            # The earlier archive the evidence was taken as the later
+            # word over stays on disk, and is listed as superseded.
+            set_aside.append({**over["earlier"], "beside": True,
+                              "why": "a later archive of the run is its "
+                                     "evidence, and does not hold all this "
+                                     "one holds"})
         listed = [one for one in (place.get("supersededEvidenceBundles") or [])
                   if isinstance(one, dict)]
         gone = [one for one in (place.get("unavailableEvidenceBundles") or [])
                 if isinstance(one, dict)]
-        superseded, unavailable = [], []
+        # ``beside``: listed as superseded, and no correction: the record
+        # already named its archive, and nothing it named was replaced.
+        superseded, unavailable, beside = [], [], []
+        # Whether a receipt the RECORD named is among the ones not to be
+        # had. The earlier archive of a departure note is not one: that
+        # it has gone says nothing of the archive the record names.
+        renamed = []
 
         def not_to_be_had(one: dict, why: str) -> None:
             # History: never offered, and never called superseded, which
@@ -5802,6 +5874,8 @@ class JobManager:
             if one.get("bundleSha256") and not any(
                     same(had, one) and had.get("bundleSha256")
                     == one.get("bundleSha256") for had in [*gone, *unavailable]):
+                if not one.get("beside"):
+                    renamed.append(one)
                 unavailable.append({
                     "bundlePath": one.get("bundlePath"),
                     "bundleSha256": one.get("bundleSha256"),
@@ -5841,9 +5915,9 @@ class JobManager:
                     continue
                 one = {**one, "bundleSha256": there}
             if any(had.get("bundlePath") == one.get("bundlePath")
-                   for had in [*listed, *superseded]):
+                   for had in [*listed, *superseded, *beside]):
                 continue
-            superseded.append({
+            (beside if one.get("beside") else superseded).append({
                 "bundlePath": one.get("bundlePath"),
                 "bundleSha256": one.get("bundleSha256"),
                 "supersededAt": now,
@@ -5881,8 +5955,9 @@ class JobManager:
                 else:
                     place.pop(key, None)
         said: dict = {}
+        if superseded or beside:
+            place["supersededEvidenceBundles"] = [*listed, *superseded, *beside]
         if superseded:
-            place["supersededEvidenceBundles"] = [*listed, *superseded]
             # Said where the correction is reported (external review
             # 2026-12-18, C7): a workspace that holds the earlier archive
             # keeps it, and the two are compared, never merged.
@@ -5903,6 +5978,15 @@ class JobManager:
             said["discrepancy"] = _evidence_discrepancy(
                 decision, packaged,
                 since=before.get("since") if still else now)
+        departs = None
+        if over:
+            before = earlier.get("departsFromVerified")
+            still = (isinstance(before, dict) and evidence_readiness.is_ready(earlier)
+                     and same(earlier, evidence)
+                     and before.get("earlier") == over.get("earlier")
+                     and isinstance(before.get("since"), (int, float)))
+            departs = said["departsFromVerified"] = evidence_readiness.departure(
+                over, since=before["since"] if still else now)
         if accepted is not None:
             said["acceptedAsItStands"] = {
                 "at": now, "bundlePath": evidence.get("bundlePath"),
@@ -5915,7 +5999,7 @@ class JobManager:
             self.store.set_evidence_baseline(
                 packaged, members, basis=basis,
                 bundle_path=evidence.get("bundlePath"),
-                bundle_sha256=evidence.get("bundleSha256"))
+                bundle_sha256=evidence.get("bundleSha256"), over=over)
         except Exception as exc:  # noqa: BLE001 - the archive is named all the same
             # The archive is verified and the record names it. Its members
             # are read from it again when the evidence is next decided,
@@ -5927,6 +6011,8 @@ class JobManager:
                     "the evidence is next decided")
         where = (f"{evidence.get('bundlePath')} (sha256 "
                  f"{evidence.get('bundleSha256')})")
+        if departs is not None:
+            self._say_departure_once(job, where, departs, over)
         if decision.discrepancy:
             lost = "; ".join(decision.reasons[:5]) + (
                 f"; and {len(decision.reasons) - 5} more"
@@ -5942,7 +6028,7 @@ class JobManager:
                     f"archive ({where}) is taken as its evidence, and the "
                     "record says on whose word")
             return "accepted"
-        if unavailable and not superseded:
+        if unavailable and renamed and not superseded:
             job.log(f"the archive at {evidence.get('bundlePath')} has "
                     "another digest than the record named, and holds the "
                     "run's verified evidence: the record now names the "
@@ -5967,6 +6053,43 @@ class JobManager:
         return "corrected"
 
     @staticmethod
+    def _say_departure_once(job: "Job", where: str, departs: dict,
+                            over: dict) -> None:
+        """Say in the job's log, once for the two archives, that the
+        run's evidence is a later archive that does not hold all the
+        earlier verified one holds. The log itself is what remembers that
+        it was said: a record can be folded again from the file its job
+        wrote, and then carries nothing a second saying could go by."""
+        earlier = over.get("earlier") or {}
+        told = (f"than the one its evidence was last verified against "
+                f"({earlier.get('bundlePath')} (sha256 "
+                f"{earlier.get('bundleSha256')}))")
+        line = f"the run's evidence, {where}, is a later archive of the run {told}"
+        try:
+            if any(line in logged for logged in job.all_logs()):
+                return
+        except Exception:  # noqa: BLE001 - then it is said again
+            pass
+
+        def some(files: list, count: int) -> str:
+            return ", ".join(f"'{one}'" for one in files[:5]) + (
+                f", and {count - 5} more" if count > 5 else "")
+        parts = []
+        if departs["missingCount"]:
+            parts.append(f"it does not hold {some(departs['missing'], departs['missingCount'])}")
+        if departs["changedCount"]:
+            parts.append("it holds "
+                         f"{some(departs['changed'], departs['changedCount'])}"
+                         " with other bytes")
+        job.log(f"{line}, and does not hold everything that one holds: "
+                + "; ".join(parts) + ". It is the later word and is taken "
+                "as the run's evidence: nothing is refused or put back. The "
+                "record says so (evidenceReadiness.departsFromVerified), and "
+                "the earlier archive is left where it is, listed as "
+                "superseded. If the files were not meant to change, compare "
+                "the two archives")
+
+    @staticmethod
     def _evidence_place(result: dict) -> tuple[dict | None, str | None]:
         """Where a record's result keeps its archive reference, and the run
         directory that archive is of: the first of its three places that
@@ -5978,9 +6101,23 @@ class JobManager:
         """The succeeded jobs whose record speaks for the evidence of
         ``run_directory``."""
         real = os.path.realpath(run_directory)
-        return [job for job in self.list() if job.status == "succeeded"
-                and os.path.realpath(self._evidence_place(job.result or {})[1]
-                                     or os.devnull) == real]
+        return [job for job in self.list() if self._speaks_for(job, real)]
+
+    @staticmethod
+    def _speaks_for(job, real: str) -> bool:
+        """Whether a succeeded job's record speaks for the evidence of the
+        run at the real path ``real``. A record that cannot be read (a
+        run directory with a NUL in it, a path that is no text) speaks
+        for no run, and does not stop the others from being read: one
+        such record raised out of every request for an archive, of any
+        run (an independent review, 2026-12-19)."""
+        if getattr(job, "status", None) != "succeeded":
+            return False
+        try:
+            directory = JobManager._evidence_place(job.result or {})[1]
+            return bool(directory) and os.path.realpath(directory) == real
+        except (ValueError, TypeError, AttributeError, OSError):
+            return False
 
     def _settle_evidence(self, job: "Job", *, accepted: dict | None = None) -> bool:
         """Decide a succeeded job's evidence again and put the decision on

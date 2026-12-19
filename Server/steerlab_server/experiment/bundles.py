@@ -800,8 +800,17 @@ def package_evidence(run_directory: str, *, output_path: str | None = None,
             # The file is this call's own (it was created here, not
             # replaced): a part-written archive is not left under a name a
             # reader takes for the run's evidence.
-            evidence_archives.end_publishing(output_path, making, whole=whole,
-                                             created=True)
+            evidence_archives.end_publishing(
+                output_path, making, whole=whole, created=True)
+            if whole and not os.path.isfile(output_path):
+                # A reader took this packager for gone and settled its
+                # marker while it wrote: what it was writing was set
+                # aside, and no archive is under the name.
+                raise OSError(
+                    f"the archive {output_path} was settled as an "
+                    "interrupted publication by another reader while it "
+                    "was being written, and is not under its name: "
+                    "package the run again")
     # The RECEIPT, for this machine only: where the run and its bundle are on
     # disk here, and the failure as it was raised. It goes into the job record
     # and the server's log, where absolute paths are the useful spelling, and a
@@ -818,14 +827,20 @@ def package_evidence(run_directory: str, *, output_path: str | None = None,
 
 
 def reads_whole(bundle_path: str) -> bool:
-    """Whether the file reads as a whole evidence archive: every member
-    to the end of the stream, and the archive's own document, which the
-    packager writes last. For a file its writer was stopped over."""
+    """Whether the file reads as a whole evidence archive: every member,
+    the archive's own document, which the packager writes last, and the
+    compressed stream to its end mark. For a file its writer was stopped
+    over. The reader of the members stops at the archive's own end and
+    never reads the stream's end mark, so a file that lacked the last
+    bytes of its stream read as whole (an independent review,
+    2026-12-19)."""
     try:
         meta, _carried = read_evidence_archive(bundle_path)
+        if not isinstance(meta, dict):
+            return False
+        return not evidence_archives.reads_cut_short(bundle_path)
     except Exception:  # noqa: BLE001 - whatever a cut-short archive raises
         return False
-    return isinstance(meta, dict)
 
 
 def read_evidence_archive(bundle_path: str) -> tuple[dict | None, dict[str, str]]:
