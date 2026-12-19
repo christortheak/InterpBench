@@ -6217,7 +6217,10 @@ answered as above. A directory that lost a verified file, or holds one with
 other bytes, is not packaged: where an archive on the server still holds what
 was verified, that archive is the answer, unchanged, with `discrepancy`
 naming the files; where none does, nothing is published, the answer names the
-files and the repair, and the exit is `65`. Such a directory is packaged only
+files and the repair, and the exit is `65`. Where the archive a job's record names is later than the one last
+verified, and lacks a file that one held or holds it with other bytes, the
+later archive is still the answer, with `departsFromVerified` naming the
+earlier archive and the files; nothing is refused for it. Such a directory is packaged only
 with `--as-it-stands`, with or without `--out`, and so is a run whose
 evidence is `unconfirmed`. That word is for the archive the command prints,
 with its digest, and for no other: the controller adopts exactly that archive

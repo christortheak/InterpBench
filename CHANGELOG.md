@@ -379,6 +379,15 @@ migration that rewrites frozen bytes.
       you to run a study again. The account is held to the archive the
       record names: one that is of an earlier archive than the record's is
       not the last word, and the record's archive is read in its place.
+      Where that later archive lacks a file the earlier one held, or holds
+      it with other bytes, the record says so
+      (`evidenceReadiness.departsFromVerified`: the earlier archive's path
+      and digest under `earlier`, and the files under `missing` and
+      `changed`, each list capped at 200 with the full count beside it).
+      The engine cannot tell a job that wrote a file again from a file that
+      was damaged, so the state stays `ready`, nothing is refused, the job's
+      log says it once, and the earlier archive stays on disk, listed as
+      superseded. An answer to packaging on demand carries the same key.
       For a run merged from parts, the parts speak only for the files they
       prove byte for byte, and the record's archive speaks for the rest. A
       file a person accepted with `--as-it-stands`, in place of the parts'
@@ -391,7 +400,13 @@ migration that rewrites frozen bytes.
       not on disk, nothing of that run is offered: the run listing carries
       `evidenceBundleNotThere` with the name the record has, and the
       housekeeping entries carry `recordNames`. A run no job's record
-      names is listed by the name rule, as before. Two processes that
+      names is listed by the name rule, as before. The archive offered
+      stands first among the run's archives in `files`, before a failed
+      attempt's partial archive too, and housekeeping lists a partial
+      archive under `evidence.bundles` whether or not a record names the
+      run. Of two records for one run, the later archive that is on disk
+      is followed. A record that is malformed is passed over, where it could
+      stop the whole listing. Two processes that
       publish for one run at the same time now end with one archive where
       they can: the second waits for the first and answers its archive.
     - **`--as-it-stands` is a word for one archive.** The command left a
@@ -454,16 +469,29 @@ migration that rewrites frozen bytes.
       and synced. A marked archive is passed over everywhere, supersedes
       nothing, and appears in no listing, and the earlier verified archive
       stays the run's evidence. What a stopped writer left is settled by
-      the next decision about that run. An archive with the digest its
-      marker records, or one that reads whole from start to end, is kept.
-      A part-written file the marker says the writer itself created is
-      removed, and only as the bytes the settlement recorded for it. Its
-      name is then given up (`<archive>.withdrawn`) and the next archive
-      takes the next number; a file that appears under a given-up name
-      later is never removed. A marker nobody can read is settled after
-      five minutes, and no file is touched for it. No archive is replaced,
-      and no file is removed that its writer did not record as its own. A
-      job's first archive of its own run is written the same way. A failed
+      the next decision about that run, by one rule. An archive with the
+      digest its marker records, or one that reads whole from start to end,
+      is kept, and its marker goes. A file is taken from under an archive's
+      name only where it was just read as cut short (it is empty, or its
+      compressed stream ends before its end) and the marker says the writer
+      itself created it. It is moved to a scratch name beside it
+      (`<archive>.<random>.writing`), not deleted, and never moved back;
+      its name is then given up (`<archive>.withdrawn`) and the next
+      archive takes the next number. Everything else stays as it is,
+      marked and offered nowhere, and is tried again at the next decision:
+      a file that could not be read, one that is neither whole nor cut
+      short, and a cut-short one the marker does not say its writer
+      created. The earlier archive stays the evidence meanwhile, and the
+      log says which case it is. A scratch file is deleted only once nobody
+      has written to it for six hours and it still reads as cut short; one
+      that reads any other way is left for a person, and the log names it.
+      A marker nobody can read is settled by the same rule after five
+      minutes. No archive is replaced. One removal does not go by a
+      reading: a writer that fails while it still holds its own marker
+      removes the file it created. A job's first archive of its own run is
+      written the same way; where its marker was settled while it was
+      still writing, the job ends with an error that says the archive is
+      not under its name, and names none. A failed
       run's partial archive is written under a scratch name
       (`<archive>.<random>.writing`) and renamed into place, so its name
       holds a whole archive or none; a later failure of the same run still
@@ -483,7 +511,9 @@ migration that rewrites frozen bytes.
     together.** A run directory can now hold `<archive>.publishing`,
     `<archive>.withdrawn`, and `<archive>.<random>.writing` beside its
     archives. None is a file of the run, a member of an archive, or
-    listed. An engine of release 0.9.26 or earlier that reads the same
+    listed. A `.writing` file that is more than six hours old was set aside
+    and did not read as cut short: look at it before you delete it, since it
+    can be a whole archive. An engine of release 0.9.26 or earlier that reads the same
     directory does not know them: it takes an archive that is still being
     written for the run's evidence, and packs these files into its next
     archive.
