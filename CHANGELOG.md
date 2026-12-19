@@ -184,7 +184,16 @@ migration that rewrites frozen bytes.
     stands. A run with its report
     and no repair on record is not opened, as before. A pipeline's archive
     is compared for the merged run's members only, and a corrected one is
-    the whole pipeline's.
+    the whole pipeline's. The superseded archive is offered nowhere: which
+    of a run's archives is its evidence is one rule (the complete archive
+    of the highest generation), and everything that picks an archive by
+    its name follows it. The engine's housekeeping list offers only that
+    archive, under the run's own id, and lists what it supersedes apart
+    (`evidence.superseded`); a server run's file listing names it
+    (`evidenceBundle`) and lists it before what it supersedes, so the app
+    of release 0.9.26, which takes the first archive listed, imports the
+    corrected one too. The app's Results import and its housekeeping
+    reader follow the same rule against an engine that does not say.
   - **A repair has its own scratch folder, and takes no late file on
     trust.** A repair that was killed left its scratch folder under the
     run's own name, and every repair after it failed on that folder: a run
