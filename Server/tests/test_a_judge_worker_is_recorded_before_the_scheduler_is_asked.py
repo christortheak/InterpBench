@@ -1176,3 +1176,100 @@ def test_a_judge_withdrawn_because_the_fan_out_could_not_finish_is_never_one_tha
     assert "merge refused" not in parent.error
     assert "not submitted" in parent.error and held["model"] in parent.error
     assert parent.requested_resources["judgeFanout"]["merged"] is False
+
+
+# --- what a reading of those last fixes found (2026-12-19) ------------------------------
+
+def test_each_kind_of_hold_keeps_its_own_day_through_the_others(
+        tmp_path, monkeypatch, fake_slurm):
+    """The general accounting sentence never clears, and once in a while
+    the scheduler says something else. Each change of kind used to start
+    the day again, so a day of the first was never read."""
+    import time as clock
+    from steerlab_server.api import executors
+    scheduler = _Scheduler()
+    jobs, parent_id, _root, _request = _judging(tmp_path, monkeypatch, scheduler)
+    monkeypatch.setattr(type(jobs), "JUDGE_HOLD_SECONDS", 0.0)
+    saying = ["policy"]
+
+    def submit(bundle, **kwargs):
+        if saying[0] == "limit":
+            raise _job_limit()
+        raise executors.SchedulerSubmitError(
+            "sbatch: error: Batch job submission failed: Job violates "
+            "accounting/QOS policy (job submit limit, user's size and/or "
+            "time limits)", returncode=1)
+    scheduler.submit = submit
+    start = clock.time()
+    jobs._reconcile_shard_parents()
+    assert _states(jobs, parent_id) == ["waiting", "waiting"]
+
+    monkeypatch.setattr(clock, "time", lambda: start + 20 * 3600.0)
+    saying[0] = "limit"
+    jobs._reconcile_shard_parents()
+    assert _states(jobs, parent_id) == ["waiting", "waiting"]
+
+    monkeypatch.setattr(clock, "time", lambda: start + 25 * 3600.0)
+    saying[0] = "policy"
+    jobs._reconcile_shard_parents()
+    jobs._reconcile_shard_parents()
+    parent = jobs.get(parent_id)
+    assert parent.status == "failed", (parent.status, _states(jobs, parent_id))
+    assert "accounting/QOS policy" in parent.error
+
+
+def test_what_was_said_of_a_wait_is_dropped_however_the_judge_comes_to_be_named(
+        tmp_path, monkeypatch, fake_slurm):
+    """Held, then handed over with the reply lost, then found by name."""
+    scheduler = _Scheduler()
+    jobs, parent_id, _root, _request = _judging(tmp_path, monkeypatch, scheduler)
+    monkeypatch.setattr(type(jobs), "JUDGE_HOLD_SECONDS", 0.0)
+    real, calls = scheduler.submit, []
+
+    def submit(bundle, **kwargs):
+        calls.append(1)
+        if len(calls) == 2:
+            raise _job_limit()
+        if len(calls) == 3:
+            scheduler.silent = "taken"
+        return real(bundle, **kwargs)
+    scheduler.submit = submit
+    jobs._reconcile_shard_parents()
+    assert _states(jobs, parent_id) == ["recorded", "waiting"]
+    jobs = _passes(tmp_path, scheduler)
+    slots = jobs.get(parent_id).requested_resources["judgeFanout"]["workers"]
+    assert _states(jobs, parent_id) == ["recorded", "recorded"]
+    assert not any(slot.get("held") for slot in slots)
+
+
+def test_a_withdrawn_judge_is_told_which_judge_failed(
+        tmp_path, monkeypatch, fake_slurm):
+    """The reason a judge is not submitted names the judge that ended the
+    fan-out, not another judge that was withdrawn for the same reason."""
+    scheduler = _Scheduler()
+    jobs, parent_id, _root, _request = _judging(tmp_path, monkeypatch, scheduler)
+    scheduler.stop_at = (2, "before")
+    with pytest.raises(_Stopped):
+        jobs._reconcile_shard_parents()
+    jobs = once._controller(tmp_path, scheduler)
+    parent = jobs.get(parent_id)
+    first, second = parent.requested_resources["judgeFanout"]["workers"]
+    [worker] = _workers(jobs)
+    worker.status = "failed"
+    jobs.store.update(worker)
+    # As if a third judge, earlier in the list, had been withdrawn for it.
+    assert jobs._judge_fanout_cannot_finish(parent).startswith(
+        f"judge worker {worker.id}")
+    rr = dict(parent.requested_resources)
+    fanout = dict(rr["judgeFanout"])
+    earlier = {**second, "slot": "earlier", "jobId": "none", "lastSubmitAt": None,
+               "withdrawn": True,
+               "withdrawnBecause": f"judge worker {worker.id} for model "
+                                   f"'{first['model']}' ended without success"}
+    fanout["workers"] = [earlier, first, second]
+    rr["judgeFanout"] = fanout
+    parent.requested_resources = rr
+    why = jobs._judge_fanout_cannot_finish(parent)
+    assert why.startswith(f"judge worker {worker.id}"), why
+    fanout["workers"] = [earlier, second]
+    assert jobs._judge_fanout_cannot_finish(parent) == earlier["withdrawnBecause"]

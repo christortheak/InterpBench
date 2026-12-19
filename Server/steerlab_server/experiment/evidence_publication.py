@@ -269,31 +269,67 @@ def _is_inside(target: str, tree: str) -> bool:
     same directory. Ancestors that do not exist yet are passed over; a
     tree that does not exist yet has only its spelling to go by."""
     if not os.path.exists(tree):
-        where, under = os.path.realpath(target), os.path.realpath(tree)
+        # Without regard to case: whether the filesystem tells two cases
+        # apart cannot be asked of a directory that is not there.
+        where = os.path.realpath(target).casefold()
+        under = os.path.realpath(tree).casefold()
         return where.startswith(under.rstrip(os.sep) + os.sep)
-    current = os.path.dirname(os.path.abspath(target))
-    while True:
-        try:
-            if os.path.samefile(current, tree):
-                return True
-        except OSError:
-            pass
-        parent = os.path.dirname(current)
-        if parent == current:
-            return False
-        current = parent
+    # The path as it is written, and the path it comes to: a folder that
+    # is a link to one inside the tree has no written ancestor that is the
+    # tree, and the file lands inside it all the same.
+    written = os.path.dirname(os.path.abspath(target))
+    for current in (written, os.path.realpath(written)):
+        while True:
+            try:
+                if os.path.samefile(current, tree):
+                    return True
+            except OSError:
+                pass
+            parent = os.path.dirname(current)
+            if parent == current:
+                break
+            current = parent
+    return False
 
 
-def publish_at(directory: str, output_path: str, *, listed_under=()) -> dict:
+def _listing_trees(listed_under) -> list[str]:
+    """The directories ``listed_under`` comes to: each as it is spelled and
+    with ``~`` and variables expanded (the listings read the expanded one),
+    and the real directory of every link directly under it (a run linked
+    into the runs directory is listed as a run, and its files are where
+    the link points)."""
+    trees: list[str] = []
+    for one in listed_under:
+        for spelled in dict.fromkeys(
+                (str(one), os.path.expanduser(os.path.expandvars(str(one))))):
+            trees.append(spelled)
+            try:
+                with os.scandir(spelled) as entries:
+                    trees.extend(os.path.realpath(entry.path) for entry in entries
+                                 if entry.is_symlink() and entry.is_dir())
+            except OSError:
+                pass
+    return trees
+
+
+def publish_at(directory: str, output_path: str, *, listed_under=(),
+               must_hold=()) -> dict:
     """An archive of ``directory`` at a path the caller names, outside the
     rule above: it is nobody's evidence by name. Made in scratch beside
     the target and put there by the step that never replaces a file; a
     file already at ``output_path`` is left as it is, and that is said.
+    The receipt's ``bundlePath`` is the path that was written.
 
-    ``listed_under``: directories whose trees the listings read for
-    evidence (the server's runs directory). The directory the run is in
-    is always one of them."""
+    ``listed_under``: the directories the listings read (the server's runs
+    directory). Everything under them is read as a run or as evidence, so
+    nothing a caller names is put there. Where none is given, the folder
+    the run is in stands for them, for evidence names alone. ``must_hold``:
+    run directories the run's archive holds whatever its ledger says.
+
+    Refused before anything is created."""
     target = os.path.abspath(output_path)
+    real = os.path.realpath(directory)
+    listed = _listing_trees(listed_under)
     if os.path.basename(target).endswith(evidence_archives.SUFFIX):
         # The listings find evidence by name: every file with this ending
         # anywhere under the runs directory is offered by housekeeping,
@@ -302,9 +338,8 @@ def publish_at(directory: str, output_path: str, *, listed_under=()) -> dict:
         # change, 2026-12-18: only the run's own name inside the run was
         # refused). A file put there under such a name would be offered
         # as evidence without having passed the rule above.
-        for tree in (os.path.dirname(os.path.realpath(directory)),
-                     os.path.dirname(os.path.abspath(directory)),
-                     *listed_under):
+        for tree in listed or (os.path.dirname(real),
+                               os.path.dirname(os.path.abspath(directory))):
             if _is_inside(target, tree):
                 raise bundles.BundleError(
                     f"{output_path} has the ending evidence archives are "
@@ -313,15 +348,34 @@ def publish_at(directory: str, output_path: str, *, listed_under=()) -> dict:
                     "there only by the rule that verifies it. Name a path "
                     "outside that directory, or leave the path out and "
                     "take the run's own verified archive")
-    if _is_inside(target, directory):
-        # Whatever it is called: a file added to the run changes the run,
-        # and the run's verified archive would no longer hold it.
-        raise bundles.BundleError(
-            f"{output_path} is inside the run it would be an archive of: a "
-            "file put there changes the run, and its verified archive "
-            "would no longer hold it. Name a path outside the server's "
-            "runs directory, or leave the path out and take the run's own "
-            "verified archive")
+    # Whatever it is called: a file added to a directory the archive is
+    # held to changes what the archive is of. That is the run, and for a
+    # pipeline every run its ledger names, which are beside it (a reading
+    # of this change, 2026-12-19: a copy put in a stage's run made the
+    # next request publish another archive, with the copy inside).
+    info = (bundles._pipeline_evidence_directories(real)
+            if os.path.isfile(os.path.join(real, "pipeline.json")) else None)
+    for held in (directory, *(info[0] if info is not None else ()), *must_hold):
+        if _is_inside(target, held):
+            raise bundles.BundleError(
+                f"{output_path} is inside the run it would be an archive "
+                f"of, or one that archive holds ({held}): a file put there "
+                "changes the run, and its verified archive would no longer "
+                "hold it. Name a path outside the server's runs directory, "
+                "or leave the path out and take the run's own verified "
+                "archive")
+    for tree in listed:
+        if _is_inside(target, tree):
+            # Another run's folder, which the copy would change; or a new
+            # folder, which the listing would show as a run, with the
+            # packager's scratch in it for good if the write were cut
+            # short.
+            raise bundles.BundleError(
+                f"{output_path} is under the server's runs directory "
+                f"({tree}), where every folder is read as a run: nothing a "
+                "caller names is put there. Name a path outside the runs "
+                "directory, or leave the path out and take the run's own "
+                "verified archive")
     if os.path.lexists(target):
         raise FileExistsError(
             f"a file is already at {output_path}: it is left as it is. "
@@ -336,7 +390,10 @@ def publish_at(directory: str, output_path: str, *, listed_under=()) -> dict:
             raise FileExistsError(
                 f"a file appeared at {output_path} while the archive was "
                 "made: it is left as it is. Name another path")
-        evidence["bundlePath"] = output_path
+        # The path that was written: ``output_path`` as given can come to
+        # another place (``link/..`` is the folder above the link's own
+        # for the filesystem, and the folder the link is in for abspath).
+        evidence["bundlePath"] = target
         return evidence
     finally:
         shutil.rmtree(own, ignore_errors=True)

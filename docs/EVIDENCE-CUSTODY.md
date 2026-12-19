@@ -213,7 +213,9 @@ the record names (or that it names none), and the list of superseded archives
 are carried over, in every place the record keeps them. The one exception is
 a file that names an archive the engine has not seen, because the job ran on
 and packaged itself again: the record then names that archive, as not yet
-examined, and lists the earlier ones as superseded.
+examined, and lists the earlier ones as superseded. Where the file and the
+decision name one path with different digests, the one that matches the bytes
+on disk stands.
 
 ### One rule for publishing an archive
 
@@ -247,13 +249,17 @@ outside this rule: it is a failure's record, it is never offered as the run's
 evidence, and a later failure of the same run writes over it.
 
 `steerlab-server bundle evidence <run> --out <file>` writes to a file you
-name and refuses to write over one that exists. A file with the ending
-`.evidence-bundle.tar.gz` anywhere under the server's `runs` directory is
-found by the listings and offered as evidence, so `--out` (and `outputPath`
-over HTTP) refuses such a name there, however the directory is spelled or
-linked. It also refuses any path inside the run itself, because a file added
-to a run changes the run. Name a path outside `runs`. A named file is
-nobody's evidence, and no record is changed for it. Run the command under the server's own environment, so that
+name and refuses to write over one that exists. Everything under the
+server's `runs` directory is read as a run or as evidence: a folder there is
+listed as a run, and a file with the ending `.evidence-bundle.tar.gz` is
+offered as evidence. So `--out` (and `outputPath` over HTTP) refuses every
+path under `runs`, however the directory is spelled or linked, and every
+path inside a directory the run's archive holds, because a file added to a
+run changes the run. Name a path outside `runs`. Over HTTP a relative
+`outputPath` is resolved under `runs` and is therefore always refused; on
+the server, use `--out` with a path elsewhere. A named file is nobody's
+evidence, no record is changed for it, and the answer's `bundlePath` is the
+path that was written. Run the command under the server's own environment, so that
 it reads the server's job records; it says so when the job store it finds is
 empty.
 
@@ -317,8 +323,9 @@ for the job that runs the pipeline's remaining stages once the judgments are
 merged: an unreachable scheduler does not fail the run. A worker whose
 submission cannot be prepared because of the filesystem, for example a full
 disk, is held and tried again after a pause, and is refused when a day of
-that has passed. Each kind of wait counts its own day. Any other refusal
-fails the run with the scheduler's words.
+that has passed. Each kind of wait counts its own day, from the first time
+that kind was seen while the worker waited. Any other refusal fails the run
+with the scheduler's words.
 
 Once one judge has failed, been refused, or lost its record, the judging step
 cannot complete, and no further worker is handed over for it. A worker that
