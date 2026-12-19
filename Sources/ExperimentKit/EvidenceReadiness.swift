@@ -191,6 +191,35 @@ public struct EvidenceReadiness: Codable, Sendable, Equatable {
         return .archive(bundlePath: path, bundleSha256: digests.first)
     }
 
+    /// Why a job's record offers nothing to import though it speaks of an
+    /// archive: its evidence is not ready, or it names one path under two
+    /// digests. Nil for a record that offers an archive, and for one that
+    /// names none. Every Import button says this in place of "no evidence".
+    public static func whyNothingIsOffered(
+        jobResult result: [String: JSONValue]?, run: String
+    ) -> String? {
+        switch offer(jobResult: result) {
+        case .archive, .nothing:
+            return nil
+        case .notReady(let readiness):
+            return readiness.notReadySentence(run: run)
+        case .conflict(let path, let digests):
+            var directory: String?
+            for key in [nil, "runResult", "result"] as [String?] where directory == nil {
+                var place = result ?? [:]
+                if let key {
+                    guard case .object(let inner)? = place[key] else { continue }
+                    place = inner
+                }
+                if case .string(let found)? = place["runDirectory"], !found.isEmpty {
+                    directory = found
+                }
+            }
+            return conflictSentence(
+                run: run, bundlePath: path, digests: digests, runDirectory: directory)
+        }
+    }
+
     /// What to tell the researcher about a record that names one archive
     /// under more than one digest. Never a suggestion to submit the study
     /// again: the run is on the server, and its record is what disagrees.

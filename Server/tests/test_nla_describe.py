@@ -1212,6 +1212,24 @@ def test_adapters_count_by_their_elements_at_the_run_precision_not_by_file_lengt
     assert named['weightBytes'] == 8 * 1024**3 and named['adapterDeviceBytes'] == 4000
 
 
+def test_two_stored_precisions_count_the_weights_at_the_least_they_can_be(ready):
+    """The base model's parts name two stored precisions: the weights are
+    counted at the least they can be, and the estimate says so (external
+    review 2026-12-19, D7)."""
+    root, _library, _model, _document, record, vector = ready
+    estimate = describing.memory_estimate(
+        config_for(record, vector, dtype='bfloat16'), None,
+        {'checkpointBytes': 40 * 1024**3, 'storedDtype': 'float32', 'storedDtypes': ['bfloat16', 'float32']},
+        _held(1024), _sites(1000))
+    assert estimate['weightBytes'] == 20 * 1024**3
+    assert estimate['weightBytesAre'] == 'lowerBound'
+    assert 'bfloat16 and float32' in estimate['summary'] and 'at the least' in estimate['summary']
+    plain = describing.memory_estimate(
+        config_for(record, vector, dtype='bfloat16'), None,
+        {'checkpointBytes': 40 * 1024**3, 'storedDtype': 'float32'}, _held(1024), _sites(1000))
+    assert 'weightBytesAre' not in plain and 'at the least' not in plain['summary']
+
+
 # --- the precision `auto` runs at (review 2026-12-18, R5) ------------------------------
 
 _FLOAT32_96 = {'checkpointBytes': 96 * 1024**3, 'storedDtype': 'float32'}

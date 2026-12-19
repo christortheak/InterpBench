@@ -374,3 +374,48 @@ def test_run_refuses_one_path_under_two_digests(workspace, script, capsys, monke
     assert document["result"]["evidenceConflict"]["bundleSha256"] == [OLD["bundleSha256"], OTHER]
     assert document["result"]["submission"] == {"state": "submitted", "jobId": "job-0001"}
     assert script.downloads == []
+
+
+@pytest.mark.parametrize("result, expected", [
+    # a path that is not a string names no archive
+    ({"evidenceBundle": {"bundlePath": 123, "bundleSha256": "ab" * 32}}, None),
+    ({"evidenceBundle": {"bundlePath": "", "bundleSha256": "ab" * 32}}, None),
+    # an account whose path is not a string does not choose the archive
+    ({"evidenceReadiness": {"state": "ready", "bundlePath": True, "bundleSha256": "cd" * 32},
+      "evidenceBundle": dict(OLD)}, (OLD["bundlePath"], OLD["bundleSha256"])),
+    # a digest that is not a string is not a digest, and is not handed on
+    ({"evidenceBundle": {"bundlePath": OLD["bundlePath"], "bundleSha256": 7}},
+     (OLD["bundlePath"], None)),
+    ({"evidenceBundle": {"bundlePath": OLD["bundlePath"], "bundleSha256": ""}},
+     (OLD["bundlePath"], None)),
+    # digests that differ only in case are one digest
+    ({"evidenceBundle": dict(OLD),
+      "runResult": {"evidenceBundle": {**OLD, "bundleSha256": OLD["bundleSha256"].upper()}}},
+     (OLD["bundlePath"], OLD["bundleSha256"])),
+], ids=["pathNotAString", "pathEmpty", "accountPathNotAString", "digestNotAString", "digestEmpty",
+        "digestCase"])
+def test_a_path_or_a_digest_is_a_string_as_the_app_takes_it(result, expected):
+    """The app's reader takes a path or a digest only as a non-empty string.
+    This one took anything truthy, so the two parted on a malformed record,
+    and a number for a digest reached the download as one (an independent
+    review of this change, 2026-12-19)."""
+    client = runner_api.RunnerClient(base_url="http://127.0.0.1:9")
+    record = {"id": "job-0001", "status": "succeeded", "result": result}
+    reference = client.evidence_reference("job-0001", record=record)
+    chosen = None if reference is None else (reference["bundlePath"], reference["bundleSha256"])
+    assert chosen == expected
+    assert runner_api.evidence_conflict(record) is None
+
+
+def test_a_failed_job_with_one_path_under_two_digests_is_still_a_failed_job(
+        workspace, script, capsys, monkeypatch):
+    """The run's own failure leads, and nothing is fetched for it."""
+    record = _two_digests()
+    record["status"] = "failed"
+    _run_against(monkeypatch, script, record)
+    code, document, _ = machine._run([STUDY, "--runner", RUNNER_URL], capsys, root=workspace)
+    assert code == 70 and document["error"]["code"] == client_cli.REMOTE_JOB_FAILED_CODE, document
+    assert document["result"]["evidenceConflict"]["bundleSha256"] == [OLD["bundleSha256"], OTHER]
+    assert "one archive under two digests" in document["error"]["reason"]
+    assert "packaged no evidence" not in document["error"]["reason"]
+    assert script.downloads == []

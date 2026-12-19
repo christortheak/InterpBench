@@ -142,7 +142,11 @@ evidence` means the job finished and the runner's record says its archive is
 not ready: say the reason and the repair it carries, fetch nothing, and do
 not submit the study again. While it is `pending` (exit 12) the runner tries
 to write the archive again on its own; the command to fetch it later is in
-the repair. `runner jobs --cancel` needs a job id: this client will not
+the repair. An `evidenceReferenceConflict` answer means the job finished and
+its record names one archive under two digests: fetch nothing, say the path
+and the digests it carries, and give the person the repair, which is a
+command on the runner's machine. Do not submit the study again for that
+either. `runner jobs --cancel` needs a job id: this client will not
 cancel a runner's whole queue.
 
 ### A local runner: `runner serve`

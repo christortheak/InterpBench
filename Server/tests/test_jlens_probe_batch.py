@@ -1167,3 +1167,72 @@ def test_a_checkpoint_index_may_write_its_size_as_a_whole_decimal(tmp_path, monk
     assert geometry['checkpointBytes'] == expected
     # A model with several parts keeps its precision with the language model.
     assert geometry['storedDtype'] == 'bfloat16' and geometry['hiddenSize'] == 8
+
+
+# --- a model whose parts name two stored precisions (review 2026-12-19, D7) -------------
+
+_TWO_PARTS = [({"torch_dtype": "float32"}, {"dtype": "bfloat16"}),
+              ({"dtype": "float32"}, {"torch_dtype": "bfloat16"}),
+              ({"torch_dtype": "bfloat16"}, {"dtype": "float32"}),
+              ({"dtype": "bfloat16"}, {"torch_dtype": "float32"})]
+
+
+def _cached_two_parts(tmp_path, monkeypatch, outer, text):
+    import sys
+    from types import SimpleNamespace
+    index = tmp_path / 'model.safetensors.index.json'
+    index.write_text(json.dumps({'metadata': {'total_size': 40 * 1024**3}}))
+    config = tmp_path / 'config.json'
+    config.write_text(json.dumps({**outer, 'text_config': {
+        'hidden_size': 8, 'num_hidden_layers': 2, 'num_attention_heads': 2, **text}}))
+    found = {'model.safetensors.index.json': str(index), 'config.json': str(config)}
+    monkeypatch.setitem(sys.modules, 'huggingface_hub', SimpleNamespace(
+        try_to_load_from_cache=lambda _model, name, revision=None: found.get(name)))
+    return batch.cached_geometry('example/model', 'a' * 40)
+
+
+@pytest.mark.parametrize("outer, text", _TWO_PARTS)
+def test_two_stored_precisions_count_the_weights_at_the_least_they_can_be(
+        tmp_path, monkeypatch, workspace, outer, text):
+    """The whole model names one stored precision and its language model
+    another. The configuration does not say how much of the checkpoint is
+    in each, and the weights are part of what can refuse a plan: they were
+    counted by the language model's name, so at the larger reading whenever
+    that name was the narrower. What is certain is the least they can be,
+    whichever part names which (external review 2026-12-19, D7)."""
+    found = _cached_two_parts(tmp_path, monkeypatch, outer, text)
+    assert found["storedDtype"] == "float32"
+    assert found["storedDtypes"] == ["bfloat16", "float32"]
+    config = config_for(workspace, dtype="bfloat16", device="cuda")
+    estimate = batch.memory_estimate(config, geometry(**{**found, "hiddenSize": HIDDEN, "layers": LAYERS}),
+                                     HIDDEN, [0, 2], 10)
+    # 40 GiB on disk is 20 GiB at bfloat16 if it is all float32, and 40 if
+    # it is all bfloat16.
+    assert estimate["weightBytes"] == 20 * 1024**3
+    assert estimate["weightBytesAre"] == "lowerBound"
+    assert estimate["storedDtypes"] == ["bfloat16", "float32"]
+    assert "bfloat16 and float32" in estimate["summary"] and "at the least" in estimate["summary"]
+
+
+def test_one_stored_precision_is_read_as_it_was(tmp_path, monkeypatch):
+    for outer, text in [({"torch_dtype": "bfloat16"}, {"dtype": "torch.bfloat16"}),
+                        ({"dtype": "bfloat16"}, {}), ({}, {"torch_dtype": "bfloat16"})]:
+        found = _cached_two_parts(tmp_path, monkeypatch, outer, text)
+        from steerlab_server.steering import run_precision
+        assert run_precision.stored_bytes(found["storedDtype"]) == 2 and "storedDtypes" not in found
+
+
+def test_the_walltime_of_two_stored_precisions_errs_long(workspace, tokenizer_cached):
+    """A time, never a refusal: the forward pass is counted at the most
+    parameters the checkpoint can hold."""
+    config = config_for(workspace, dtype="bfloat16", device="cuda")
+    prompts = [{"tokenCount": 100000, "projections": 100, "scoredPositions": 5}]
+    big = 4000 * 1024**3    # large enough that the forward pass shows in whole seconds
+    mixed = batch.walltime_estimate(config, prompts, [0, 2], HIDDEN, geometry(
+        checkpointBytes=big, storedDtype="float32", storedDtypes=["bfloat16", "float32"]), 1024)
+    narrow = batch.walltime_estimate(config, prompts, [0, 2], HIDDEN,
+                                     geometry(checkpointBytes=big, storedDtype="bfloat16"), 1024)
+    wide = batch.walltime_estimate(config, prompts, [0, 2], HIDDEN,
+                                   geometry(checkpointBytes=big, storedDtype="float32"), 1024)
+    assert narrow["seconds"] > wide["seconds"]
+    assert mixed["seconds"] == narrow["seconds"]

@@ -1344,6 +1344,15 @@ struct ServerJobsPanelView: View {
     /// without a bundle needs packaging on its originating server first.
     private func importEvidence(_ job: RemoteJobRecord, origin: EvidenceImportOrigin?) async {
         guard let origin, clientForRows(origin: origin) != nil else { return }
+        // A record whose evidence is not ready, or that names one archive
+        // under two digests, is not "no packaged evidence": say which, and
+        // the repair (an independent review, 2026-12-19: this button fell
+        // through to the generic line, or to an earlier pass's summary).
+        if let why = EvidenceReadiness.whyNothingIsOffered(
+            jobResult: job.result, run: "job \(job.id)") {
+            status = why + " Nothing was imported."
+            return
+        }
         status = "importing evidence from job \(job.id)…"
         let importer = service.cluster.registerEvidenceAutoImport()
         if let event = await importer.importNow(job: job, origin: origin) {
