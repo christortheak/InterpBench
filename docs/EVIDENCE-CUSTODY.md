@@ -313,6 +313,24 @@ written for, the run and the packets it judged, and the digest the worker
 recorded for the bytes it wrote. An output that fails the check is not
 merged, and the run says which worker and why.
 
+That digest is in the worker's own record, which the worker writes when it
+ends. The scheduler can say a job completed before that record can be read,
+so the merge waits for the record of every worker and does not go by the
+scheduler's word alone. While it waits, the run stays running, nothing is
+submitted again, and each waiting worker's entry in `judgeFanout.workers`
+carries `awaitingRecord`, with the time the wait began and the path where the
+record should be. After an hour the entry reads `overdue` and the run's log
+says so, with the two ways on: put the record back at that path, and the run
+continues on its own, or cancel the run. The run is not failed for a late
+record, because the judgments are written and a record that arrives merges
+them. A record that arrives and does not match the output refuses the merge,
+as above.
+
+A worker that release 0.9.26 or earlier submitted recorded no digest. Its
+output is checked for the model, the judges, the run, and the packets, and
+merged without a digest. The run's record lists those workers under
+`judgeFanout.mergedWithoutWorkerDigest`, and its log says so.
+
 A worker the scheduler will not take because the cluster's job limit is
 reached, or because its walltime crosses a maintenance window, is held and
 handed over again after a pause, as a part of a split run is. The general

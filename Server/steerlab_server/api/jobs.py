@@ -3508,6 +3508,10 @@ class JobManager:
     #: How long the general accounting refusal, which names no limit, holds
     #: a judge before it is taken for a refusal that will not clear.
     JUDGE_POLICY_HOLD_SECONDS = 86400.0
+    #: How long a judge's own record may be awaited, after the scheduler
+    #: says its job completed, before the run says the record is overdue.
+    #: The run waits on after that: see ``_await_judge_records``.
+    JUDGE_RECORD_OVERDUE_SECONDS = 3600.0
 
     @staticmethod
     def _judge_slot_state(slot) -> str:
@@ -4051,6 +4055,12 @@ class JobManager:
                 "looks at again", about="ending")
             return changed
         if derived == "succeeded":
+            if self._await_judge_records(parent, workers, records):
+                return True
+            fanout = (parent.requested_resources or {}).get("judgeFanout") or {}
+            workers = [slot for slot in self._judge_slots(parent)
+                       if self._judge_slot_state(slot) == "recorded"]
+            records = [self.get(str(slot.get("jobId"))) for slot in workers]
             return self._merge_judge_fanout(parent, fanout, workers, records)
         if derived != parent.status:
             parent.status = derived
@@ -4104,25 +4114,141 @@ class JobManager:
             return True
         return changed
 
+    def _judge_succeeded_link(self, record: "Job") -> "Job | None":
+        """The job of a worker's resubmit chain that succeeded."""
+        seen: set[str] = set()
+        current: Job | None = record
+        while current is not None and current.id not in seen:
+            seen.add(current.id)
+            if current.status == "succeeded":
+                return current
+            following = (current.result or {}).get("resubmittedAs")
+            current = self.get(str(following)) if following else None
+        return None
+
+    @staticmethod
+    def _judge_own_record(link: "Job | None") -> dict | None:
+        """What the worker's own process recorded when it ended, as folded
+        onto its job, or None while no such record has been read. A job the
+        scheduler alone has called done carries what it was submitted with,
+        and nothing the worker wrote."""
+        result = (link.result or {}) if link is not None else {}
+        for said in (result, result.get("result")):
+            if isinstance(said, dict) and any(
+                    key in said for key in ("artifactSha256", "judgments",
+                                            "judgeModel")):
+                return said
+        return None
+
+    @staticmethod
+    def _judge_digest_is_owed(slot: dict) -> bool:
+        """Whether this slot's worker records the digest of what it wrote:
+        every worker this release submits does. A slot release 0.9.26 or
+        earlier wrote, and a worker it submitted that this release found
+        and named (``adopted``), never did."""
+        return bool(slot.get("submissionName")) and not slot.get("adopted")
+
+    def _await_judge_records(self, parent: "Job", workers: list[dict],
+                             records: list["Job"]) -> bool:
+        """Whether the merge still waits for a worker's own record.
+
+        Every judge is done by the scheduler's word here. That word is the
+        scheduler's alone: the worker's own record, which names the digest
+        of the judgments it wrote, is what the merge holds its file to, and
+        it is read from a file that can be shown late, or be lost (a fourth
+        review of the controller, 2026-12-19, D4: with no record to read,
+        the file was merged as it stood, changed verdicts included).
+
+        So the record is read again, on every pass and by every controller,
+        and until it is there nothing is merged and nothing is submitted.
+        The slot says since when and where the record should be; the log
+        says it once, and once more when ``JUDGE_RECORD_OVERDUE_SECONDS``
+        have passed, with what a person can do. The run is not failed over
+        it: the judgments are written, and a record that comes merges them.
+        """
+        now = time.time()
+        waiting: list[tuple[dict, str]] = []
+        for slot, record in zip(workers, records):
+            if not self._judge_digest_is_owed(slot):
+                continue
+            link = self._judge_succeeded_link(record)
+            where = str((record.requested_resources or {}).get("recordsDirectory")
+                        or (record.result or {}).get("recordsDirectory") or "")
+            # The record is written under the id the script was made for,
+            # whichever link of the chain ran it.
+            path = os.path.join(where, f"{record.id}.json") if where else ""
+            if self._judge_own_record(link) is None and where:
+                self.reconcile(where, only={f"{record.id}.json"})
+                link = self._judge_succeeded_link(record)
+                if link is None:
+                    # What was read says the worker did not succeed: the
+                    # next pass derives the run's state from that.
+                    return True
+            if self._judge_own_record(link) is not None:
+                if slot.get("awaitingRecord"):
+                    self._judge_slot_set(parent, slot["slot"], awaitingRecord=None)
+                continue
+            waiting.append((slot, path))
+        if not waiting:
+            return False
+        if self._cancel_asked(parent):
+            # Every judge has ended, so there is no job to stop, and the
+            # merge that would have read the cancel is not reached.
+            parent.status = "cancelled"
+            parent.finished_at = now
+            parent.log("cancelled: a cancel is on record, and the judgments "
+                       "were not merged (the own record of a judge worker "
+                       "had not been read). The judgment artifacts and the "
+                       "stages that ran are kept")
+            self.store.update(parent)
+            return True
+        overdue = []
+        for slot, path in waiting:
+            was = slot.get("awaitingRecord")
+            was = was if isinstance(was, dict) else {}
+            since = float(was.get("since") or now)
+            late = now - since >= self.JUDGE_RECORD_OVERDUE_SECONDS
+            if late:
+                overdue.append((slot, path, since))
+            said = {"since": since, "recordPath": path, "overdue": late}
+            if said != was:
+                self._judge_slot_set(parent, slot["slot"], awaitingRecord=said)
+        names = "; ".join(
+            f"{slot.get('jobId')} for model '{slot.get('model')}' ({path})"
+            for slot, path in waiting)
+        if overdue:
+            hours = self.JUDGE_RECORD_OVERDUE_SECONDS / 3600.0
+            self._continuation_note(
+                parent, "record-overdue",
+                "overdue: the scheduler says every judge worker completed, "
+                f"and for more than {hours:g} hour(s) the own record of "
+                + "; ".join(
+                    f"{slot.get('jobId')} for model '{slot.get('model')}' "
+                    f"has not been at {path}" for slot, path, _ in overdue)
+                + ". That record names the digest of the judgments the "
+                "worker wrote, and the judgments are not merged without "
+                "it. They are intact, and this run stays as it is and "
+                "keeps looking: if the record is put back where it "
+                "belongs, the run goes on by itself, and to end the run "
+                "instead, cancel it", about="judge-records")
+        else:
+            self._continuation_note(
+                parent, "record-awaited",
+                "waiting: the scheduler says every judge worker completed, "
+                "and the own record of " + names + " cannot be read yet. "
+                "That record names the digest of the judgments the worker "
+                "wrote; the judgments are merged once it is here, and not "
+                "before. Nothing is submitted again meanwhile",
+                about="judge-records")
+        return True
+
     def _judge_worker_said(self, fanout: dict, slot: dict,
                            record: "Job") -> dict:
         """What a worker's records say its artifact is: whose it is, what it
         was asked to judge, and the digest the worker itself recorded for
         the bytes it wrote (on the succeeded link of its resubmit chain)."""
-        digest = None
-        seen: set[str] = set()
-        current = record
-        while current is not None and current.id not in seen:
-            seen.add(current.id)
-            if current.status == "succeeded":
-                result = current.result or {}
-                inner = result.get("result")
-                digest = (result.get("artifactSha256")
-                          or (inner.get("artifactSha256")
-                              if isinstance(inner, dict) else None))
-                break
-            following = (current.result or {}).get("resubmittedAs")
-            current = self.get(str(following)) if following else None
+        own = self._judge_own_record(self._judge_succeeded_link(record)) or {}
+        digest = own.get("artifactSha256")
         # A slot of this release says how its judge was resolved. One an
         # earlier release wrote names the job, the model, and the output
         # alone: the worker's own record says the rest, and what neither
@@ -4150,15 +4276,37 @@ class JobManager:
                    "judgment artifacts")
         try:
             rows: list[dict] = []
+            undigested: list[str] = []
             for worker, record in zip(workers, records):
                 # Held to its worker before a row of it is taken: the model
                 # and judges it was written for, the run and packets it
                 # judged, and the digest its worker recorded.
+                said = self._judge_worker_said(fanout, worker, record)
+                if not said.get("artifactSha256"):
+                    if self._judge_digest_is_owed(worker):
+                        raise ValueError(
+                            f"the record of judge worker {record.id} (judge "
+                            f"model '{worker.get('model')}') names no digest "
+                            "for the judgments it wrote, and a worker of "
+                            "this release always records one: its file "
+                            "cannot be held to it")
+                    undigested.append(record.id)
                 artifact = tasks_mod.read_judge_worker_artifact(
                     str(worker.get("artifactPath")),
                     expected_packets_sha=fanout.get("packetsSha256"),
-                    worker=self._judge_worker_said(fanout, worker, record))
+                    worker=said)
                 rows.extend(artifact.get("rows") or [])
+            if undigested:
+                # Said, not passed over: these judgments were checked for
+                # whose they are and what they judged, and not for their
+                # bytes, because their workers recorded no digest.
+                parent.log(
+                    "judge worker(s) " + ", ".join(undigested) + " were "
+                    "submitted by release 0.9.26 or earlier, which recorded "
+                    "no digest of the judgments a worker wrote: their "
+                    "judgments are merged without a digest to hold them to "
+                    "(the model, the judges, the run, and the packets each "
+                    "file names were checked)")
             completion_dir = tasks_mod.complete_evaluate_judgment(
                 name, evaluate_run, rows, root=target, log=parent.log)
             # Mark the pipeline ledger's evaluate stage completed so the
@@ -4170,8 +4318,10 @@ class JobManager:
                 self._mark_pipeline_evaluate_completed(
                     pipeline_dir, completion_dir, log=parent.log)
             new_rr = dict(parent.requested_resources or {})
-            new_rr["judgeFanout"] = {**fanout, "merged": True,
-                                     "completionRun": completion_dir}
+            new_rr["judgeFanout"] = {
+                **fanout, "merged": True, "completionRun": completion_dir,
+                **({"mergedWithoutWorkerDigest": undigested}
+                   if undigested else {})}
             parent.requested_resources = new_rr
             # The merge above is its own record: asked again after a stop, it
             # returns the judged run it already wrote, and the ledger is
@@ -8292,7 +8442,8 @@ class JobManager:
                     f"{type(exc).__name__}: {exc}")
         return total, visited
 
-    def reconcile(self, records_dir: str, *, force: bool = False) -> int:
+    def reconcile(self, records_dir: str, *, force: bool = False,
+                  only: set[str] | None = None) -> int:
         """Fold child-job JSON records into the single-writer store.
 
         Slurm child processes should write one JSON record per job into their
@@ -8313,6 +8464,10 @@ class JobManager:
             return 0
         for name in sorted(os.listdir(records_dir)):
             if not name.endswith(".json"):
+                continue
+            if only is not None and name not in only:
+                # A caller that waits for one job's record reads that file,
+                # and folds no other job's.
                 continue
             path = os.path.join(records_dir, name)
             try:
