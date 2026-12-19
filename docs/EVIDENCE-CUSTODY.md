@@ -121,6 +121,48 @@ client disconnect, and science exports run one at a time on their own worker,
 so `/api/capabilities`, `/api/jobs`, and the science plan/submit routes keep
 answering while transfers are in flight.
 
+## Which of a run's archives is its evidence
+
+A run directory on the engine can hold more than one evidence archive:
+
+- `<run>.evidence-bundle.tar.gz` is the archive the packager writes.
+- `<run>.repaired-<n>.evidence-bundle.tar.gz` is a corrected archive. A split
+  run that was interrupted mid-merge is finished from its parts, and the
+  archive its record names is then compared with the finished run, file by
+  file. An archive that was made while files were missing is never replaced.
+  It stays on disk as it is, and a corrected one is published beside it.
+- `<run>.partial.evidence-bundle.tar.gz` is what a failed stage leaves.
+
+One rule decides among them, and the engine and the app both follow it
+(`experiment/evidence_archives.py`, `EvidenceArchiveName.swift`): a run's
+evidence is its complete archive of the highest generation, where the
+packager's own archive is generation 0 and `repaired-<n>` is generation n. A
+complete archive of the same run and a lower generation is superseded, and is
+offered as the run's evidence nowhere. A partial archive is the run's evidence
+only where there is no complete one. Whatever its name, an archive is an
+archive of `<run>`: a run's id never carries `.repaired-<n>`.
+
+Where each reader gets its answer:
+
+- **A job's record** names the archive and its digest in
+  `result.evidenceBundle`, so a reader that has the record needs no rule.
+  After a correction the record names the corrected archive, lists what it
+  replaced under `result.supersededEvidenceBundles` (path, digest, when, and
+  the reasons), and notes the comparison under
+  `result.mergeRepaired.evidenceChecked`, whose `outcome` is `kept`,
+  `corrected`, `packaged`, `incomplete`, `notConfirmed`, `noArchive`,
+  `notRequested`, or `packagedAfterRepair`. A corrected archive that could not
+  be made, or a run that could not be confirmed against its parts, is said in
+  `result.evidenceIncomplete` with the reasons and the repair.
+- **A run's listing** names the archive in `evidenceBundle`, and lists it
+  before the ones it supersedes in `files`. An app released before corrected
+  archives existed takes the first archive in that list, so it also gets the
+  right one from a current engine.
+- **The housekeeping status** lists only a run's evidence under
+  `evidence.bundles`, with `runId` the run's own id. Superseded archives are
+  under `evidence.superseded`, each with `supersededBy`. The app does not show
+  that second list yet.
+
 ## Remaining adapters and lifecycle work
 
 Chain import summaries still report run outcomes rather than receipt digests;
