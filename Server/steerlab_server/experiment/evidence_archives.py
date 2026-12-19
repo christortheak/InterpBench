@@ -113,9 +113,10 @@ PUBLISHING = ".publishing"
 PUBLICATION_STALE_SECONDS = 6 * 3600.0
 #: What follows an archive's name in the name of the file that says the
 #: name was taken and given up: a publisher took it and was stopped, and
-#: what it left was settled. No publisher takes that name again, and the
-#: file hides nothing: whatever is under the name is read as it is, and a
-#: settlement settles it (:func:`_came_under`).
+#: what it left was settled. No publisher takes that name again. While the
+#: file is there it hides whatever is under the name (:func:`settled`),
+#: and a settlement settles that (:func:`_came_under`): a whole archive is
+#: kept, and this file goes.
 WITHDRAWN = ".withdrawn"
 #: What ends the name of a scratch file beside an archive
 #: (``<archive>.<random>.writing``, :func:`scratch_for`): a PARTIAL archive
@@ -1000,8 +1001,9 @@ def _came_under(path: str, digest_of, reads_whole,
       and the file that said it was given up goes.
     * A file that was read as cut short, which the marker's publisher
       said it created: moved to a scratch name (:func:`_set_aside`).
-    * Anything else is not touched, by the rule, and nothing hides it:
-      the log says to look at it, and it is tried again.
+    * Anything else is not touched, by the rule. It stays hidden, as
+      everything under a given-up name is (:func:`settled`): the log
+      says to look at it, and it is tried again.
 
     Returns whether it is settled, and what was done or why nothing could
     be. Raises ``OSError`` where a reading failed."""
@@ -1066,6 +1068,25 @@ def _came_under(path: str, digest_of, reads_whole,
             "It did not read as cut short there (its publisher may have "
             "written on, or the reading failed), so it is left there as it "
             "is, where it is nobody's evidence: look at it"))
+
+
+def whole_after_all(path: str, digest_of, reads_whole) -> None:
+    """For a publisher that has just finished a WHOLE archive at ``path``
+    and found its marker gone (:func:`end_publishing` returned False): a
+    reader took it for stopped and gave the name up while it was still
+    writing. The file that says so hides what is under the name, so the
+    archive the publisher is about to answer with would be offered
+    nowhere, and a listing that follows a record of it would say it is
+    not there, until some later decision settled the name (an
+    independent review, 2026-12-19). The publisher settles its own name
+    here, by the rule every settlement goes by (:func:`_came_under`): a
+    file with the digest the marker gave, or one that reads as a whole
+    archive, is kept, and the file that hid it goes. Anything else is
+    left for the next settlement, and so is a reading that fails."""
+    try:
+        _came_under(path, digest_of, reads_whole)
+    except OSError:
+        pass
 
 
 def _settle_one(path: str, token: str | None, created: bool,

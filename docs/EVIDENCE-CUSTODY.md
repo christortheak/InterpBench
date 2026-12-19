@@ -341,9 +341,16 @@ what it found at each decision where the file or the `.withdrawn` file has
 changed, and asks for the file to be looked at. A whole archive that comes
 under a given-up name is hidden in the same way until a settlement has read
 it as whole; the `.withdrawn` file is removed then, and the name is the
-archive's own. While a file is under the name, nothing else removes the
-`.withdrawn` file, whatever later archive the run has. Under a marker, a
-file that no settlement moves stays hidden in the same way.
+archive's own. A publisher that finishes a whole archive and finds that its
+name was given up while it was writing settles its own name in that way
+before it answers, so the archive it names on a job's record is never a
+hidden one. While a file is under the name, nothing else removes the
+`.withdrawn` file, whatever later archive the run has; if you remove it by
+hand, what is under the name is an archive of the run by its name again, so
+look at that file first. Under a marker, a file that no settlement moves
+stays hidden in the same way. The two routes that serve a file of a run by
+its name still serve a hidden file to whoever asks for it by name, as they
+serve a marked one; no listing gives that name.
 
 A marker that cannot be read (an empty file, a line that was cut short, a
 field with a value no publisher writes, or anything else a publisher does

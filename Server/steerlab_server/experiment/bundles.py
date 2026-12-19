@@ -807,9 +807,14 @@ def package_evidence(run_directory: str, *, output_path: str | None = None,
             # The file is this call's own (it was created here, not
             # replaced): a part-written archive is not left under a name a
             # reader takes for the run's evidence.
-            evidence_archives.end_publishing(
+            ours = evidence_archives.end_publishing(
                 output_path, making, whole=whole, created=True,
                 reads_whole=reads_whole)
+            if whole and not ours:
+                # The name was given up under this packager while it
+                # wrote, and the archive is whole: the name is its own.
+                evidence_archives.whole_after_all(
+                    output_path, sha256_file, reads_whole)
             if whole and not os.path.isfile(output_path):
                 # A reader took this packager for gone and settled its
                 # marker while it wrote: what it was writing was set

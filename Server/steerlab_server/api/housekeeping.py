@@ -650,8 +650,14 @@ def _scan_evidence_archives(profile: ServerProfile | None = None,
             # The rule is over ONE directory's archives: a run's evidence
             # and what it supersedes are siblings.
             # An archive in the making is nobody's evidence and is not
-            # listed: its bytes are not all there.
-            making = evidence_archives.in_the_making(filenames)
+            # listed: its bytes are not all there. Nor is what is under a
+            # name that was given up, which nothing has read as whole
+            # (``evidence_archives.settled``): listed here, it stood beside
+            # the run's evidence as a second archive of the run, and a
+            # reader that goes by the names took it for the newer one (an
+            # independent review, 2026-12-19).
+            making = (evidence_archives.in_the_making(filenames)
+                      | evidence_archives.withdrawn(filenames))
             named = evidence_archives.followed(
                 filenames, by_record.get(os.path.realpath(dirpath)))
             evidence, apart_here = evidence_archives.chosen(filenames, named)
