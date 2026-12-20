@@ -1329,5 +1329,200 @@
         "fires": false
       }
     ]
+  },
+  "panelTurns": {
+    "about": "A panel turn read from the same token-aware reading a study makes (seventh review, R3): each case goes through answer_reading.read with the ids decoded by pieces (Swift AnswerReading.read), then through multi_agent.turn_of_reading (Swift MultiAgentRunner.turnOfReading). The reasoning is what the ids before the true close decode to, without a leading opening tag the model wrote. A tag template only: the Mac runs no message-channel model, and the Python channel cases are in test_panel_answer_reading.py.",
+    "pieces": {
+      "10": "YES",
+      "11": " x</think>",
+      "12": " NO",
+      "13": " because",
+      "14": "\n\nYES",
+      "15": "NO",
+      "20": "<think>",
+      "99": "</think>"
+    },
+    "cases": [
+      {
+        "label": "literal-close-no-true-close",
+        "about": "The reviewer's control: an ordinary token spells </think> inside the reasoning the prompt opened, and the true close never comes. The study reads no answer, and the panel passes nothing on and keeps the whole reasoning.",
+        "output": "YES x</think> NO because",
+        "finishReason": "stop",
+        "opensInPrompt": true,
+        "tokenIDs": [
+          10,
+          11,
+          12,
+          13
+        ],
+        "thinkCloseID": 99,
+        "expect": {
+          "answerStatus": "noAnswer",
+          "answer": null,
+          "reasoningStatus": "unfinished",
+          "panelAnswer": "",
+          "panelReasoning": "YES x</think> NO because",
+          "withheldText": null,
+          "passedOn": false
+        }
+      },
+      {
+        "label": "literal-close-then-true-close",
+        "about": "The same reasoning, then the true close and an answer: the ids decide, so the panel routes the answer the study reads, and keeps the reasoning up to the true close.",
+        "output": "YES x</think> NO because</think>\n\nYES",
+        "finishReason": "stop",
+        "opensInPrompt": true,
+        "tokenIDs": [
+          10,
+          11,
+          12,
+          13,
+          99,
+          14
+        ],
+        "thinkCloseID": 99,
+        "expect": {
+          "answerStatus": "answered",
+          "answer": "\n\nYES",
+          "reasoningStatus": "complete",
+          "panelAnswer": "YES",
+          "panelReasoning": "YES x</think> NO because",
+          "withheldText": null,
+          "passedOn": true
+        }
+      },
+      {
+        "label": "clean-close",
+        "about": "The clean control: one true close, then the answer.",
+        "output": "NO because</think>\n\nYES",
+        "finishReason": "stop",
+        "opensInPrompt": true,
+        "tokenIDs": [
+          15,
+          13,
+          99,
+          14
+        ],
+        "thinkCloseID": 99,
+        "expect": {
+          "answerStatus": "answered",
+          "answer": "\n\nYES",
+          "reasoningStatus": "complete",
+          "panelAnswer": "YES",
+          "panelReasoning": "NO because",
+          "withheldText": null,
+          "passedOn": true
+        }
+      },
+      {
+        "label": "closed-on-nothing",
+        "about": "The reasoning closed and nothing followed: the study reads no answer; the panel routes the empty answer, as it always did for a block that closed.",
+        "output": "NO because</think>",
+        "finishReason": "stop",
+        "opensInPrompt": true,
+        "tokenIDs": [
+          15,
+          13,
+          99
+        ],
+        "thinkCloseID": 99,
+        "expect": {
+          "answerStatus": "noAnswer",
+          "answer": null,
+          "reasoningStatus": "complete",
+          "panelAnswer": "",
+          "panelReasoning": "NO because",
+          "withheldText": null,
+          "passedOn": true
+        }
+      },
+      {
+        "label": "answered-directly",
+        "about": "The prompt did not open a block and the model wrote none: the answer, routed as written.",
+        "output": "YES",
+        "finishReason": "stop",
+        "opensInPrompt": false,
+        "tokenIDs": [
+          10
+        ],
+        "thinkCloseID": 99,
+        "expect": {
+          "answerStatus": "answered",
+          "answer": "YES",
+          "reasoningStatus": "notFound",
+          "panelAnswer": "YES",
+          "panelReasoning": null,
+          "withheldText": null,
+          "passedOn": true
+        }
+      },
+      {
+        "label": "model-opened-its-own-block",
+        "about": "The model opened its own block: its opening tag is not part of the reasoning kept.",
+        "output": "<think>NO</think>\n\nYES",
+        "finishReason": "stop",
+        "opensInPrompt": false,
+        "tokenIDs": [
+          20,
+          15,
+          99,
+          14
+        ],
+        "thinkCloseID": 99,
+        "expect": {
+          "answerStatus": "answered",
+          "answer": "\n\nYES",
+          "reasoningStatus": "complete",
+          "panelAnswer": "YES",
+          "panelReasoning": "NO",
+          "withheldText": null,
+          "passedOn": true
+        }
+      },
+      {
+        "label": "cut-off-in-reasoning",
+        "about": "A token cap ended the reasoning before it closed: nothing is passed on.",
+        "output": "NO because",
+        "finishReason": "lengthInReasoning",
+        "opensInPrompt": true,
+        "tokenIDs": [
+          15,
+          13
+        ],
+        "thinkCloseID": 99,
+        "expect": {
+          "answerStatus": "cutOffInReasoning",
+          "answer": null,
+          "reasoningStatus": "cutOff",
+          "panelAnswer": "",
+          "panelReasoning": "NO because",
+          "withheldText": null,
+          "passedOn": false
+        }
+      },
+      {
+        "label": "tag-in-the-answer",
+        "about": "The answer itself carries a reasoning tag. The study keeps it as the answer's text; the panel's guard withholds the turn and keeps its whole text.",
+        "output": "NO</think>\n\nYES x</think>",
+        "finishReason": "stop",
+        "opensInPrompt": true,
+        "tokenIDs": [
+          15,
+          99,
+          14,
+          11
+        ],
+        "thinkCloseID": 99,
+        "expect": {
+          "answerStatus": "answered",
+          "answer": "\n\nYES x</think>",
+          "reasoningStatus": "unclear",
+          "panelAnswer": "",
+          "panelReasoning": null,
+          "withheldText": "NO</think>\n\nYES x</think>",
+          "passedOn": false
+        }
+      }
+    ]
   }
 }

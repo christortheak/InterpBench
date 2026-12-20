@@ -1189,6 +1189,47 @@ def turn_text(output: str, *, thinking: bool, finish: str | None,
                     status=REASONING_COMPLETE)
 
 
+def turn_of_reading(reading, *, output: str, finish: str | None) -> TurnText:
+    """One thinking turn's ``TurnText`` from the study's own reading of it
+    (``answer_reading.LiveReader.read``, from the sampled ids), so a panel
+    and a study read the same generation alike: the boundary is the ids',
+    never the first ``</think>`` in the text, and on a message-channel model
+    the answer is the visible message bodies alone.
+
+    * A generation that never got past its reasoning passes nothing on:
+      ``cutOff`` when a token limit ended it, ``unfinished`` otherwise; its
+      reasoning is kept.
+    * One that answered with no reasoning block at all is ``notFound``, its
+      answer passed on as written.
+    * Otherwise it is ``complete``: the answer (leading whitespace removed,
+      possibly empty) is passed on and the reasoning kept.
+
+    The panel's own guard still holds: an answer that carries ``<think`` or
+    ``</think`` is ``unclear`` and nothing of it is passed on, its whole text
+    kept. A reading the engine could not make (``unclear``) is withheld the
+    same way. Swift twin: ``MultiAgentRunner.turnOfReading``, pinned by the
+    ``panelTurns`` cases of ``answer-reading.json``."""
+    if reading.reached_answer is not True:
+        if reading.problem is not None:
+            return TurnText(answer="", withheld_text=output,
+                            status=(REASONING_CUT_OFF
+                                    if finish in truncation_gate.CUT_OFF_REASONS
+                                    else REASONING_UNCLEAR))
+        return TurnText(answer="", reasoning=reading.reasoning or "",
+                        status=(REASONING_CUT_OFF
+                                if finish in truncation_gate.CUT_OFF_REASONS
+                                else REASONING_UNFINISHED))
+    answer = reading.answer or ""
+    if reading.reasoning is not None:
+        answer = reasoning_split.leading_whitespace_removed(answer)
+    if reasoning_split.has_tag(answer):
+        return TurnText(answer="", withheld_text=output, status=REASONING_UNCLEAR)
+    if reading.reasoning is None:
+        return TurnText(answer=answer, status=REASONING_NOT_FOUND)
+    return TurnText(answer=answer, reasoning=reading.reasoning,
+                    status=REASONING_COMPLETE)
+
+
 #: ``reasoningChannelProblem`` values: why a turn on a message-channel
 #: template was withheld. One name everywhere (``reasoning_channel``): a
 #: run's record carries the same key and values.
@@ -2053,6 +2094,17 @@ def run_scenario(model, scenario: Scenario, *, run_dir: str,
             # text kept for diagnosis.
             channel_problem = structured_turn_problem(
                 active_model, prompt_mode=prompt_mode, token_ids=turn_token_ids)
+            # The reader a study's arm reads this model's generations with
+            # (``answer_reading.live_reader``), when it finds the boundary in
+            # the sampled ids; None otherwise, and for a seat that does not
+            # think.
+            turn_reader = None
+            if thinking:
+                from . import answer_reading
+                turn_reader = answer_reading.live_reader(
+                    active_model, prompt_mode=prompt_mode, thinking=True)
+                if turn_reader is not None and not turn_reader.reads_ids:
+                    turn_reader = None
 
         policy_fields = {'interventionDecisions': policy.result(turn_token_ids)} if policy is not None else {}
         if policy is not None or measurement is not None:
@@ -2070,7 +2122,17 @@ def run_scenario(model, scenario: Scenario, *, run_dir: str,
                 status=(REASONING_CUT_OFF
                         if finish in truncation_gate.CUT_OFF_REASONS
                         else REASONING_UNCLEAR)))
+        elif thinking and turn_reader is not None and turn_token_ids:
+            # The study's own reading of this generation, from its sampled
+            # ids: the panel never re-derives the boundary from the text.
+            outcome = turn_outcome(scenario, turn, index, turn_of_reading(
+                turn_reader.read(output, token_ids=turn_token_ids,
+                                 finish_reason=finish,
+                                 opens_in_prompt=opens_in_prompt),
+                output=output, finish=finish))
         else:
+            # No sampled ids to read (a generator that returns text alone),
+            # or a tokenizer with no single ``</think>`` id: the text rule.
             outcome = play_turn(scenario, turn, index, text=output,
                                 thinking=thinking, finish=finish,
                                 opens_in_prompt=opens_in_prompt)

@@ -95,6 +95,42 @@ import Testing
         }
     }
 
+    /// A panel turn is read from the same token-aware reading a study makes
+    /// (seventh review, R3): a literal `</think>` in the reasoning never
+    /// routes the rest of the reasoning, and never withholds a real answer.
+    /// Server twin: `test_a_panel_turn_reads_as_the_study_does`.
+    @Test func everyPanelTurnReadsAsTheStudyDoes() throws {
+        let fixture = try contract()
+        let section = try #require(fixture["panelTurns"] as? [String: Any])
+        let pieces = try #require(section["pieces"] as? [String: String])
+        let decode: ([Int]) -> String = { ids in
+            ids.map { pieces[String($0)] ?? "" }.joined()
+        }
+        let cases = try #require(section["cases"] as? [[String: Any]])
+        #expect(cases.count >= 8)
+        for entry in cases {
+            let label = try #require(entry["label"] as? String)
+            let output = try #require(entry["output"] as? String)
+            let finish = string(entry["finishReason"])
+            let reading = AnswerReading.read(
+                output, reasoning: true, finishReason: finish,
+                opensInPrompt: bool(entry["opensInPrompt"]),
+                tokenIDs: entry["tokenIDs"] as? [Int],
+                thinkCloseID: entry["thinkCloseID"] as? Int,
+                decode: decode, decodeReasoning: decode)
+            let expect = try #require(entry["expect"] as? [String: Any])
+            #expect(reading.status?.rawValue == string(expect["answerStatus"]), "\(label)")
+            #expect(reading.answer == string(expect["answer"]), "\(label)")
+            let said = MultiAgentRunner.turnOfReading(
+                reading, output: output, finishReason: finish)
+            #expect(said.status?.rawValue == string(expect["reasoningStatus"]), "\(label)")
+            #expect(said.answer == string(expect["panelAnswer"]), "\(label)")
+            #expect(said.reasoning == string(expect["panelReasoning"]), "\(label)")
+            #expect(said.withheldText == string(expect["withheldText"]), "\(label)")
+            #expect(said.passedOn == bool(expect["passedOn"]), "\(label)")
+        }
+    }
+
     @Test func everyStoredRecordReadsAsTheContractSays() throws {
         let fixture = try contract()
         let cases = try #require(fixture["records"] as? [[String: Any]])

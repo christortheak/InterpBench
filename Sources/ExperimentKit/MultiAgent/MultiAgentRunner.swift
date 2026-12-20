@@ -427,10 +427,24 @@ public enum MultiAgentRunner {
                     || templateAlwaysReasons(modelID: modelID, promptMode: promptMode)
                 let opensInPrompt = thinking
                     ? measured.promptTail.map(ReasoningSplit.opensReasoning) : nil
-                let outcome = playTurn(
-                    scenario: scenario, turn: turn, index: index, text: measured.text,
-                    thinking: thinking, finishReason: measured.finishReason,
-                    opensInPrompt: opensInPrompt)
+                // Read from the sampled ids when the decode kept them (the
+                // budgeted path), by the study's own reading of the same
+                // generation, so a literal `</think>` the reasoning wrote never
+                // moves the boundary. The chunk path hands back text alone,
+                // and is read by the text rule.
+                let outcome: TurnOutcome
+                if thinking, measured.tokenIDs != nil, let reading = measured.answerReading {
+                    outcome = turnOutcome(
+                        scenario: scenario, turn: turn, index: index,
+                        said: turnOfReading(
+                            reading, output: measured.text,
+                            finishReason: measured.finishReason))
+                } else {
+                    outcome = playTurn(
+                        scenario: scenario, turn: turn, index: index, text: measured.text,
+                        thinking: thinking, finishReason: measured.finishReason,
+                        opensInPrompt: opensInPrompt)
+                }
                 apply(outcome)
                 let said = outcome.said
                 let output = said.answer
@@ -1476,6 +1490,42 @@ public enum MultiAgentRunner {
         return TurnText(
             answer: answer, reasoning: ReasoningSplit.slice(output, start, close),
             status: .complete)
+    }
+
+    /// One thinking turn's `TurnText` from the study's own reading of it
+    /// (`AnswerReading.read`, from the sampled ids), so a panel and a study
+    /// read the same generation alike. A generation that never got past its
+    /// reasoning passes nothing on (`cutOff` under a token limit, else
+    /// `unfinished`) and keeps its reasoning; one that answered with no block
+    /// is `notFound`, its answer passed on as written; otherwise it is
+    /// `complete`, its answer (leading whitespace removed, possibly empty)
+    /// passed on. An answer that carries a reasoning tag is `unclear` and is
+    /// withheld whole. Server twin: `multi_agent.turn_of_reading`, pinned by
+    /// the `panelTurns` cases of `answer-reading.json`.
+    public static func turnOfReading(
+        _ reading: AnswerReading, output: String, finishReason: String?
+    ) -> TurnText {
+        let cut = finishReason.map(ExperimentTasks.FinishReason.isCutOff) == true
+        guard reading.reachedAnswer == true else {
+            if reading.status == .unclear {
+                return TurnText(
+                    answer: "", status: cut ? .cutOff : .unclear, withheldText: output)
+            }
+            return TurnText(
+                answer: "", reasoning: reading.reasoning ?? "",
+                status: cut ? .cutOff : .unfinished)
+        }
+        var answer = reading.answer ?? ""
+        if reading.reasoning != nil {
+            answer = ReasoningSplit.leadingWhitespaceRemoved(answer)
+        }
+        if ReasoningSplit.hasTag(answer) {
+            return TurnText(answer: "", status: .unclear, withheldText: output)
+        }
+        guard let reasoning = reading.reasoning else {
+            return TurnText(answer: answer, status: .notFound)
+        }
+        return TurnText(answer: answer, reasoning: reasoning, status: .complete)
     }
 
     /// Whether a seat that asks to think should be taken to think, for the

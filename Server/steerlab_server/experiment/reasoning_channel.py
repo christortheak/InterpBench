@@ -49,8 +49,12 @@ THE RULES, all in :class:`ChannelParser` (pure: integers in, events out):
   text the model addressed to a reader is never filed as reasoning.
 * Reasoning messages before the first visible one form the leading block.
   Reasoning after visible text is written as a ``<think>…</think>`` aside in
-  place: it is kept, marked, and ``reasoning_split.has_tag`` then keeps a
-  panel from passing it on.
+  place, so the rendering keeps everything the model wrote.
+* The ANSWER is the visible message bodies alone (:func:`read_ids`), joined
+  as the rendering joins them: a reasoning message written after a visible
+  one is never part of it, while text a visible message wrote, a literal
+  ``<think>`` included, is. The rendering is for inspection; the answer is
+  what a reader scores and what a panel passes on.
 * A reasoning message cut off by a token cap leaves the block unclosed, which
   is the shape :mod:`.reasoning_split` already reads as "no answer".
 * Only an answer message closes the block. A generation that ends before
@@ -257,30 +261,64 @@ def generation_problem(model, *, prompt_mode: str | None, token_ids) -> str | No
     return None
 
 
-def answer_of_ids(channel: Channel, tokenizer, token_ids, *, prompt_ids=None) -> str | None:
-    """The answer a generation's sampled ids wrote: the canonical text
-    (:func:`render_ids`) from where the first visible message opens, or
-    None when no visible message opened. The boundary is the ids', so a
-    reasoning message whose text happens to contain ``</think>`` cannot move
-    it."""
+def read_ids(channel: Channel, tokenizer, token_ids, *,
+             prompt_ids=None) -> tuple[str | None, str | None]:
+    """``(reasoning, answer)`` of a generation's sampled ids, told apart by
+    the message each token was written in, never by text.
+
+    The answer is the VISIBLE message bodies alone, joined by
+    :data:`MESSAGE_GAP_TEXT` and decoded by the same incremental rule the
+    rendering uses (:class:`ChannelWriter`), so a generation with one visible
+    message answers exactly the bytes its rendering ends with. None when no
+    visible message opened. A reasoning message after a visible one is never
+    part of it, and a literal tag a visible message wrote stays in it.
+
+    The reasoning is every reasoning message body, leading and later alike,
+    joined the same way; None when the generation wrote none. Nothing is
+    dropped between the two: what a panel withholds is kept here."""
     decode = _decoder(tokenizer)
     parser = ChannelParser(channel, decode)
     if prompt_ids is not None:
         parser.prime(prompt_ids)
-    chunks: list[str] = []
-    writer = ChannelWriter(chunks.append, decode)
-    writer.resume(parser.state)
-    mark = 0 if parser.state == ANSWER else None
+    answer_chunks: list[str] = []
+    reasoning_chunks: list[str] = []
+    answer = ChannelWriter(answer_chunks.append, decode)
+    reasoning = ChannelWriter(reasoning_chunks.append, decode)
+    kind = parser.state if parser.state != HEADER else None
+    reasoning.resume(parser.state)
+    visible = kind == ANSWER
+    wrote_reasoning = kind == REASONING
     for token_id in token_ids or ():
-        events = parser.feed(int(token_id))
-        writer.apply(events)
-        if mark is None and any(event == OPEN and kind == ANSWER
-                                for event, kind in events):
-            mark = sum(len(chunk) for chunk in chunks)
-    if mark is None:
-        return None
-    writer.finish()
-    return "".join(chunks)[mark:]
+        for event, payload in parser.feed(int(token_id)):
+            if event == OPEN:
+                kind = payload
+                visible = visible or payload == ANSWER
+                wrote_reasoning = wrote_reasoning or payload == REASONING
+            (answer if kind == ANSWER else reasoning).apply([(event, payload)])
+            if event == CLOSE:
+                kind = None
+    answer.finish()
+    reasoning.finish()
+    reasoning_text = "".join(reasoning_chunks)
+    if reasoning_text.startswith(THINK_OPEN_TEXT):
+        reasoning_text = reasoning_text[len(THINK_OPEN_TEXT):]
+    return (reasoning_text if wrote_reasoning else None,
+            "".join(answer_chunks) if visible else None)
+
+
+def answer_of_ids(channel: Channel, tokenizer, token_ids, *, prompt_ids=None) -> str | None:
+    """The answer a generation's sampled ids wrote: its visible message
+    bodies (:func:`read_ids`), or None when no visible message opened. The
+    boundary is the ids', so a reasoning message whose text happens to
+    contain ``</think>`` cannot move it, and a reasoning message after the
+    answer is not part of it."""
+    return read_ids(channel, tokenizer, token_ids, prompt_ids=prompt_ids)[1]
+
+
+def reasoning_of_ids(channel: Channel, tokenizer, token_ids, *,
+                     prompt_ids=None) -> str | None:
+    """The reasoning a generation's sampled ids wrote (:func:`read_ids`)."""
+    return read_ids(channel, tokenizer, token_ids, prompt_ids=prompt_ids)[0]
 
 
 def boundary_factory(model, prompt_mode: str | None = None):
