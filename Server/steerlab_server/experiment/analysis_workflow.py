@@ -106,6 +106,19 @@ def analyze(name: str, root: str | None = None, source_run: str | None = None,
     # left as a missing row.
     concepts_without_marker_density = marker_density_not_recorded(
         records, [concept.name for concept in manifest.concepts])
+    # How this run's reasoning records are read where they do not carry
+    # their own answer (``answer_reading``): the run's facts, read once and
+    # handed to every reader below that scores the answer.
+    from . import answer_reading
+    answer_facts = answer_reading.RunFacts.for_run(manifest.raw, root)
+    # A reasoning run's stored choices that an older engine read from the
+    # whole reply, reasoning included: analyze reads them as stored unless
+    # the re-read is asked for, and says so. Advisory only: nothing is
+    # overwritten or refused.
+    reread_advisory = (None if reread_choices else
+                       answer_reading.stored_choices_advisory(records, answer_facts))
+    if reread_advisory is not None:
+        _log(f"ADVISORY: {reread_advisory}")
     # Opt-in choice re-read (--reread-choices): every stored parsedChoice is
     # read again from its stored reply, in memory, before any exclusion or
     # endpoint reads it; stamped in choice-reread.json (see choice_reread).
@@ -162,8 +175,6 @@ def analyze(name: str, root: str | None = None, source_run: str | None = None,
         # Re-parsed from each record's ANSWER (``answer_reading``), as the
         # run-time parse now is: a reasoning reply's reasoning is never its
         # number, and a reply with no answer stays unparsed.
-        from . import answer_reading
-        answer_facts = answer_reading.RunFacts.for_run(manifest.raw, root)
         for record in unparsed:
             reading = answer_reading.of_record(record, answer_facts)
             if reading.structured and not reading.has_answer:
@@ -249,7 +260,7 @@ def analyze(name: str, root: str | None = None, source_run: str | None = None,
             if not checks:
                 raise RuntimeError(exclusions_mod.NO_CHECKS_MESSAGE)
         records, exclusion_stamp = exclusions_mod.apply(
-            records, exclusion_rules, checks)
+            records, exclusion_rules, checks, facts=answer_facts)
         _log(f"exclusions: {exclusion_stamp['excludedRecords']} record(s) "
              f"excluded by {len(exclusion_rules)} declared rule(s); "
              "surviving N per condition: "
@@ -367,6 +378,12 @@ def analyze(name: str, root: str | None = None, source_run: str | None = None,
     source_snapshot.write(out, snapshot_stamp)
     if choice_reread_stamp is not None:
         choice_reread.write_stamp(out, choice_reread_stamp)
+    if reread_advisory is not None:
+        # Stamped where every run's advisories are (``advisories.txt``),
+        # appended like the others.
+        with open(os.path.join(out, "advisories.txt"), "a",
+                  encoding="utf-8") as handle:
+            handle.write(reread_advisory + "\n")
     if clustered:
         # Say what an effect row averages over. `n` counts TRANSCRIPTS here,
         # not turns, and a reader cannot tell which from the number alone.

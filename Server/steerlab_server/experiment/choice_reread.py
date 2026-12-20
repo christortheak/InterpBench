@@ -145,8 +145,17 @@ NOTE = ("Every record that carries parsedChoice was read again from its "
 ANSWER_NOTE = ("These replies reasoned before answering. Each was read from its "
                "answer alone, never from its reasoning; a reply with no answer "
                "is no choice. wholeReply is what reading the whole reply, "
-               "reasoning included, gives; answerOnly is the reading used. The "
-               "stored values in the run are unchanged.")
+               "reasoning included, gives; answerOnly is the reading used. "
+               "promptFormUnknown counts replies with no reasoning tag at all "
+               "whose study reasons but whose prompt form is unknown (no "
+               "probed capability record says whether the template opens the "
+               "reasoning block in the prompt), so the reply may be all "
+               "reasoning or a direct answer; agentReasoningUnknown counts "
+               "agent-arm replies written before agents recorded the level "
+               "they ran at. Neither is counted in readFromAnswer: both keep "
+               "the whole-reply reading, which is not settled. Probing the "
+               "model's capabilities settles the first. The stored values in "
+               "the run are unchanged.")
 
 
 def _sha256(data: bytes) -> str:
@@ -306,10 +315,15 @@ def kind_of(stored, fresh) -> str | None:
 #: ``noAnswer`` those of them with no answer (no choice);
 #: ``answerDiffersFromWholeReply`` those whose answer-only reading differs from
 #: the reading of the whole reply.
+#: ``promptFormUnknown`` and ``agentReasoningUnknown``
+#: (``answer_reading.UNSETTLED_KINDS``) count replies whose reading their
+#: text cannot settle; they keep the whole-reply reading.
 ANSWER_COUNT_KEYS: tuple[str, ...] = ("readFromAnswer", "noAnswer",
-                                      "answerDiffersFromWholeReply")
+                                      "answerDiffersFromWholeReply",
+                                      *answer_reading.UNSETTLED_KINDS)
 #: The example lists of that block.
-ANSWER_EXAMPLE_KINDS: tuple[str, ...] = ("noAnswer", "answerDiffersFromWholeReply")
+ANSWER_EXAMPLE_KINDS: tuple[str, ...] = ("noAnswer", "answerDiffersFromWholeReply",
+                                         "unsettled")
 
 
 def reread(entries, options: dict, *, prompts_hash: str | None = None,
@@ -372,6 +386,15 @@ def reread(entries, options: dict, *, prompts_hash: str | None = None,
             fresh = whole
         fresh_by_line[line] = fresh
         condition = _text(record.get("condition"))
+        if reading.unsettled is not None:
+            answer_block = answer_conditions.setdefault(
+                condition, {key: 0 for key in ANSWER_COUNT_KEYS})
+            for counts in (answer_total, answer_block):
+                counts[reading.unsettled] += 1
+            if len(answer_examples["unsettled"]) < EXAMPLES_PER_KIND:
+                answer_examples["unsettled"].append(
+                    {**_record_id(line, record), "stored": stored,
+                     "wholeReply": whole, "unsettled": reading.unsettled})
         if reading.structured:
             answer_block = answer_conditions.setdefault(
                 condition, {key: 0 for key in ANSWER_COUNT_KEYS})
@@ -438,7 +461,7 @@ def reread(entries, options: dict, *, prompts_hash: str | None = None,
             round_number += 1
         examples[kind] = picked
     report = {"total": total, "conditions": conditions, "examples": examples}
-    if answer_total["readFromAnswer"]:
+    if any(answer_total[key] for key in ("readFromAnswer", *answer_reading.UNSETTLED_KINDS)):
         report["answerReading"] = {"total": answer_total,
                                    "conditions": answer_conditions,
                                    "examples": answer_examples,
