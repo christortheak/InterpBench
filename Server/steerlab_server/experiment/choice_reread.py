@@ -34,6 +34,17 @@ a reply as complete would turn that correct null into its first-enumerated
 option. Both are counted separately, so a reader can see how many readings
 rest on that assumption.
 
+**Reasoning replies (2026-12-19).** A reply that reasoned is read from its
+ANSWER, never from its reasoning (``answer_reading``): the answer the record
+carries when this engine wrote one, otherwise the answer read from its text
+by the run's declared reasoning effort, its own ``finishReason``, and its
+leading reasoning block. A reply with no answer is no choice. The report
+then carries an additive ``answerReading`` block, present only when some
+record was read that way: how many were read from the answer, how many have
+no answer, and how many the answer-only reading reads differently from the
+whole reply, with a few records of each to look at. A study whose reasoning
+is off is read whole, exactly as before.
+
 Swift twin: ``Sources/ExperimentKit/ChoiceReread.swift``. The shared
 hand-written fixture ``Tests/Fixtures/cross-engine/choice-reread.json`` holds both
 engines to the same counts and the same effect rows.
@@ -45,7 +56,7 @@ import hashlib
 import json
 import os
 
-from . import judicial, lifecycle_gates, truncation_gate
+from . import answer_reading, judicial, lifecycle_gates, truncation_gate
 
 #: The analysis stamp. Written only by ``analyze --reread-choices``.
 STAMP_FILE = "choice-reread.json"
@@ -128,6 +139,14 @@ NOTE = ("Every record that carries parsedChoice was read again from its "
         "were read as complete replies, and those with none as possibly cut "
         "off, so only a JSON answer, the answer key, or a reply that is "
         "exactly an option can give them one.")
+
+
+#: The ``answerReading`` block's note.
+ANSWER_NOTE = ("These replies reasoned before answering. Each was read from its "
+               "answer alone, never from its reasoning; a reply with no answer "
+               "is no choice. wholeReply is what reading the whole reply, "
+               "reasoning included, gives; answerOnly is the reading used. The "
+               "stored values in the run are unchanged.")
 
 
 def _sha256(data: bytes) -> str:
@@ -282,19 +301,38 @@ def kind_of(stored, fresh) -> str | None:
     return CHANGED_TO_OTHER_OPTION
 
 
-def reread(entries, options: dict, *, prompts_hash: str | None = None) -> tuple[dict, dict]:
+#: The additive ``answerReading`` block's counts, in this order.
+#: ``readFromAnswer`` counts reasoning replies read from their answer;
+#: ``noAnswer`` those of them with no answer (no choice);
+#: ``answerDiffersFromWholeReply`` those whose answer-only reading differs from
+#: the reading of the whole reply.
+ANSWER_COUNT_KEYS: tuple[str, ...] = ("readFromAnswer", "noAnswer",
+                                      "answerDiffersFromWholeReply")
+#: The example lists of that block.
+ANSWER_EXAMPLE_KINDS: tuple[str, ...] = ("noAnswer", "answerDiffersFromWholeReply")
+
+
+def reread(entries, options: dict, *, prompts_hash: str | None = None,
+           facts=None) -> tuple[dict, dict]:
     """Re-read ``entries`` — ``(line, record)`` pairs in file order — and count.
 
     Returns ``(fresh, report)``: ``fresh`` maps each re-read line to its new
     reading (``None`` for no answer), and ``report`` holds ``total``,
     ``conditions``, and ``examples``. Refuses (``pinDrift``) when a record
     names an item the verified file offers no options for, or carries its own
-    ``taskPromptsHash`` naming another file: its options cannot be known."""
+    ``taskPromptsHash`` naming another file: its options cannot be known.
+
+    ``facts`` (``answer_reading.RunFacts``) says how the run reasoned, for a
+    record that does not carry its own answer. A reasoning reply is read from
+    its answer, and the report then holds ``answerReading``."""
     fresh_by_line: dict[int, object] = {}
     total = _zero_counts()
     conditions: dict[str, dict] = {}
     candidates: dict[str, dict[str, list[dict]]] = {kind: {} for kind in KINDS}
     unmatched: list[str] = []
+    answer_total = {key: 0 for key in ANSWER_COUNT_KEYS}
+    answer_conditions: dict[str, dict] = {}
+    answer_examples: dict[str, list[dict]] = {kind: [] for kind in ANSWER_EXAMPLE_KINDS}
     for line, record in entries:
         if not isinstance(record, dict) or "parsedChoice" not in record:
             continue
@@ -318,12 +356,39 @@ def reread(entries, options: dict, *, prompts_hash: str | None = None) -> tuple[
         # before finishReason did), so it is read as possibly cut off: only a
         # JSON answer, the answer key, or a whole-reply match can give it one.
         output = record.get("output")
-        fresh = judicial.parse_choice(
+        truncated = ((isinstance(reason, str) and reason in truncation_gate.CUT_OFF_REASONS)
+                     or (reason is None and stored is None))
+        whole = judicial.parse_choice(
             output if isinstance(output, str) else "", list(item_options),
-            truncated=(isinstance(reason, str) and reason in truncation_gate.CUT_OFF_REASONS)
-            or (reason is None and stored is None))
+            truncated=truncated)
+        # A reasoning reply is read from its ANSWER; one without an answer is
+        # no choice (``answer_reading``). Every other reply is read whole.
+        reading = answer_reading.of_record(record, facts)
+        if reading.structured:
+            fresh = (judicial.parse_choice(reading.text(), list(item_options),
+                                           truncated=truncated)
+                     if reading.has_answer else None)
+        else:
+            fresh = whole
         fresh_by_line[line] = fresh
         condition = _text(record.get("condition"))
+        if reading.structured:
+            answer_block = answer_conditions.setdefault(
+                condition, {key: 0 for key in ANSWER_COUNT_KEYS})
+            shown = {**_record_id(line, record), "stored": stored,
+                     "wholeReply": whole, "answerOnly": fresh,
+                     "answerStatus": reading.status}
+            for counts in (answer_total, answer_block):
+                counts["readFromAnswer"] += 1
+                if not reading.has_answer:
+                    counts["noAnswer"] += 1
+                if fresh != whole:
+                    counts["answerDiffersFromWholeReply"] += 1
+            if not reading.has_answer and len(answer_examples["noAnswer"]) < EXAMPLES_PER_KIND:
+                answer_examples["noAnswer"].append(shown)
+            if (fresh != whole and len(answer_examples["answerDiffersFromWholeReply"])
+                    < EXAMPLES_PER_KIND):
+                answer_examples["answerDiffersFromWholeReply"].append(shown)
         block = conditions.setdefault(condition, _zero_counts())
         kind = kind_of(stored, fresh)
         for counts in (total, block):
@@ -372,8 +437,13 @@ def reread(entries, options: dict, *, prompts_hash: str | None = None) -> tuple[
                 break
             round_number += 1
         examples[kind] = picked
-    return fresh_by_line, {"total": total, "conditions": conditions,
-                           "examples": examples}
+    report = {"total": total, "conditions": conditions, "examples": examples}
+    if answer_total["readFromAnswer"]:
+        report["answerReading"] = {"total": answer_total,
+                                   "conditions": answer_conditions,
+                                   "examples": answer_examples,
+                                   "note": ANSWER_NOTE}
+    return fresh_by_line, report
 
 
 def _numbered_records(run_dir: str) -> tuple[list[tuple[int, dict]], int]:
@@ -399,7 +469,8 @@ def check(run_dir: str, root: str, *, study: str | None = None) -> dict:
     """The read-only report ``results check-choices`` answers with."""
     options, source = task_prompt_options(run_dir, root, study=study)
     entries, unreadable = _numbered_records(run_dir)
-    _fresh, report = reread(entries, options, prompts_hash=source["sha256"])
+    _fresh, report = reread(entries, options, prompts_hash=source["sha256"],
+                            facts=run_facts(run_dir, root))
     return {"parserVersion": judicial.CHOICE_PARSER_VERSION,
             "run": os.path.basename(os.path.normpath(run_dir)),
             "taskPrompts": source, "unreadableLines": unreadable, **report}
@@ -408,11 +479,28 @@ def check(run_dir: str, root: str, *, study: str | None = None) -> dict:
 def stamp(run_dir: str, source: dict, report: dict) -> dict:
     """The analysis stamp (cross-engine shape; Swift twin
     ``ChoiceReread.Stamp``)."""
-    return {"parserVersion": judicial.CHOICE_PARSER_VERSION,
-            "sourceRun": os.path.basename(os.path.normpath(run_dir)),
-            "runUnchanged": True, "taskPrompts": source,
-            "total": report["total"], "conditions": report["conditions"],
-            "examples": report["examples"], "note": NOTE}
+    value = {"parserVersion": judicial.CHOICE_PARSER_VERSION,
+             "sourceRun": os.path.basename(os.path.normpath(run_dir)),
+             "runUnchanged": True, "taskPrompts": source,
+             "total": report["total"], "conditions": report["conditions"],
+             "examples": report["examples"], "note": NOTE}
+    # Additive: only a run with reasoning replies carries it.
+    if "answerReading" in report:
+        value["answerReading"] = report["answerReading"]
+    return value
+
+
+def run_facts(run_dir: str, root: str | None):
+    """How a run's generations reasoned, from its own ``experiment.json``
+    (``answer_reading.RunFacts.for_run``). Unknown facts read as a run that
+    did not reason only when the run's settings cannot be read at all."""
+    path = os.path.join(run_dir, "experiment.json")
+    try:
+        with open(path, encoding="utf-8") as handle:
+            settings = json.load(handle)
+    except (OSError, ValueError):
+        settings = None
+    return answer_reading.RunFacts.for_run(settings, root)
 
 
 def for_analysis(run_dir: str, records: list[dict], root: str | None, *,
@@ -425,7 +513,8 @@ def for_analysis(run_dir: str, records: list[dict], root: str | None, *,
     base = paths.project_root() if root is None else root
     options, source = task_prompt_options(run_dir, base, study=study)
     entries = list(enumerate(records, start=1))
-    fresh, report = reread(entries, options, prompts_hash=source["sha256"])
+    fresh, report = reread(entries, options, prompts_hash=source["sha256"],
+                           facts=run_facts(run_dir, base))
     for line, value in fresh.items():
         records[line - 1]["parsedChoice"] = value
     result = stamp(run_dir, source, report)

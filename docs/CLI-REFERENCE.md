@@ -2192,6 +2192,21 @@ cluster site, `steerlab-cli cluster push --site <id>`), then analyze again.
 An ordinary analysis whose run the current parser would read differently
 carries the non-blocking `storedChoicesReadDifferently` advisory.
 
+A reply that reasoned is re-read from its answer, never from its reasoning
+(on the Python engine since 2026-12-19): the `answer` the record carries,
+or, for a record an older engine wrote, the answer read from its text by the
+study's declared effort, the record's own `finishReason`, and its leading
+reasoning block. A reply with no answer is no choice. When any record was
+read this way, the check and `choice-reread.json` carry an additive
+`answerReading` block: `readFromAnswer` (how many), `noAnswer` (how many have
+none), and `answerDiffersFromWholeReply` (how many the answer alone reads
+differently from the whole reply, reasoning included), per condition and in
+total, with up to five records of each of the last two kinds showing the
+stored choice, the whole-reply reading (`wholeReply`), and the reading used
+(`answerOnly`). The stored values stay in the run. The Mac's re-read still
+reads the whole reply, so the two engines' counts can differ on a reasoning
+run until the Mac's change lands.
+
 **Which records an analysis read (0.9.18).** Every analysis writes
 `source-snapshot.json`: the source run's status when it was read
 (`completed`, `checkpointed`, `inProgress`, `failed`, `unreadable`, or
@@ -5893,17 +5908,49 @@ The model writes its reasoning as a separate message
 (`<|start|>assistant to=self<|message|>…<|eom|>`) and its answer as another
 (`<|start|>assistant to=user<|message|>…`). The Python engine reads those
 messages by token id and records the generation as a leading
-`<think>…</think>` block followed by the answer, which is the form every
-reader on both engines already splits; the sampled token ids are kept beside
-it wherever they were kept before. `--reasoning-max-tokens` caps everything
-up to the token that opens the answer message (the few header tokens before
-it included), and `--max-tokens` caps the answer after it. Only an answer
-message closes the block: a generation that ends before one opens is
-recorded with the block open, which every reader takes as no answer. If the
-model writes the text `</think>` inside its reasoning, the split lands
-there, and a panel withholds that turn as it does for any model. The Mac carries the record's `reasoningChannel` block
-(reads it, re-writes it, shows it) and never decodes with it, because the Mac
-has no implementation of such a model.
+`<think>…</think>` block followed by the answer, the same form a `<think>`
+family writes; the sampled token ids are kept beside it wherever they were
+kept before. `--reasoning-max-tokens` caps everything up to the token that
+opens the answer message (the few header tokens before it included), and
+`--max-tokens` caps the answer after it. Only an answer message closes the
+block: a generation that ends before one opens is recorded with the block
+open, which is no answer. The marker ids are always the loaded tokenizer's
+own, never ids remembered from another tokenizer with the same template, and
+a raw completion is never read through the messages, even when its prompt
+quotes a marker. A panel withholds a turn whose reasoning it cannot tell
+from its answer: a turn with a reasoning tag where the answer should be, a
+turn whose markers this tokenizer cannot resolve, and a turn that never
+opened a message (the turn record says which, in `reasoningChannelProblem`,
+and keeps the text in `withheldText`). The Mac carries the record's
+`reasoningChannel` block (reads it, re-writes it, shows it) and never decodes
+with it, because the Mac has no implementation of such a model.
+
+**What reads the answer, and what reads the whole output (since
+2026-12-19).** A generation that reasons records its whole text in `output`,
+reasoning included, and on the Python engine two more keys beside it:
+`answerStatus` (`answered`, `noAnswer`, or `cutOffInReasoning`) and `answer`
+(the text after the leading reasoning block, or null when there is none).
+The engine finds the boundary from the sampled token ids: the first
+`</think>` token for a `<think>` family, whether the template opened the block
+in the prompt (Qwen3.8) or the model did, and the token that opens the
+answer message for a model that writes separate messages. Only a leading
+block is reasoning: a `<think>` aside after the answer, or a literal tag
+inside it, stays in the answer. These readers score the answer and never the
+reasoning: the categorical choice (`parsedChoice`), the numeric parsers
+(`parsedMonths`), generated-text battery grading, the failed-attention-check
+exclusion, the paired judge on both sides, the deferred judging packets, the
+per-response coder, and the choice re-read. A reply with no answer is no
+choice, is graded incorrect, and reaches a judge as an empty response,
+whatever its finish reason. These keep reading the whole output, as they did
+for every completed study: `wordCount`, `distinct2`, `markerDensity`, the
+reader scores (`readerScores`), and the coder's `wordCount`. Compare them
+across arms that reason alike, or compute them from `answer` yourself. A
+study whose reasoning is off gains neither key and reads exactly as before,
+even when its text contains a tag. A record an older engine wrote is read by
+its text at re-read and judging time: the study's declared effort says
+whether it reasoned, its `finishReason` says whether it was cut off, and its
+leading block is the reasoning. The Mac engine does not yet read the answer
+apart from the reasoning; its records carry neither key.
 
 The same template writes today's date into the system block unless
 `current_date` is given. When the record says an empty value removes the

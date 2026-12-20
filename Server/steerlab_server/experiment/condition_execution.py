@@ -940,6 +940,12 @@ def execute_condition(model, eff: EffectiveCondition, prompts, writer, *,
         from . import reasoning_channel
         reasoning_boundary = reasoning_channel.boundary_factory(
             model, eff.prompt_mode)
+    # Where this arm's answer starts (``answer_reading``): resolved once per
+    # arm, None for an arm whose generations do not reason, whose records and
+    # readings stay exactly what they were.
+    from . import answer_reading
+    answer_reader = answer_reading.live_reader(
+        model, prompt_mode=eff.prompt_mode, thinking=eff.qwen_thinking_enabled)
     # Threaded as kwargs ONLY for a latent condition, exactly as
     # transcript_kwargs and readout_kwargs are: every other condition's
     # generate/score_options call signature stays byte-for-byte unchanged, so
@@ -1058,6 +1064,15 @@ def execute_condition(model, eff: EffectiveCondition, prompts, writer, *,
         seed_policy, samples = sampling_module.record_seeds(
             manifest, experiment_hash=experiment_hash, condition=eff.name,
             prompt_id=prompt["id"], temperature=eff.temperature)
+        # Whether this item's rendered prompt opens the reasoning block — the
+        # one fact about a tag family's boundary the sampled ids cannot say
+        # (a reply with no tag at all is then all reasoning). Read once per
+        # item, from the same render generation reads.
+        opens_in_prompt = (answer_reader.opens_in_prompt(
+            prompt["prompt"], transcript=transcript,
+            system_prompt=eff.system_prompt,
+            reasoning_effort=reasoning_kwargs.get("reasoning_effort"))
+            if answer_reader is not None else None)
         for sample_index, seed in samples:
             if writer.skip(eff.name, prompt_index, prompt["id"],
                            sample_index, resume_mod.KIND_SAMPLED):
@@ -1133,6 +1148,21 @@ def execute_condition(model, eff: EffectiveCondition, prompts, writer, *,
                     qwen_thinking_enabled=eff.qwen_thinking_enabled,
                     **readout_kwargs, **transcript_kwargs,
                     **reasoning_kwargs)
+            finish = truncation_gate.finish_reason(
+                token_ids, max_tokens=manifest.max_tokens,
+                stop_ids=stop_ids,
+                reasoning_max_tokens=eff.reasoning_max_tokens,
+                think_close_id=think_close_id,
+                reasoning_boundary=reasoning_boundary)
+            # The answer, told apart from the reasoning ONCE, here, from the
+            # sampled ids (``answer_reading``). Every reader below that scores
+            # what the model answered reads it; the stored ``output`` stays
+            # the whole text, and the text metrics keep reading that.
+            reading = (answer_reader.read(text, token_ids=token_ids,
+                                          finish_reason=finish,
+                                          opens_in_prompt=opens_in_prompt)
+                       if answer_reader is not None
+                       else answer_reading.unstructured(text))
             record = {
                 **common,
                 "condition": eff.name, "seed": seed,
@@ -1153,12 +1183,12 @@ def execute_condition(model, eff: EffectiveCondition, prompts, writer, *,
                 # ended. Stamped unconditionally, so a record without the key
                 # means an engine that predates it — never a generation nobody
                 # classified.
-                truncation_gate.RECORD_KEY: truncation_gate.finish_reason(
-                    token_ids, max_tokens=manifest.max_tokens,
-                    stop_ids=stop_ids,
-                    reasoning_max_tokens=eff.reasoning_max_tokens,
-                    think_close_id=think_close_id,
-                    reasoning_boundary=reasoning_boundary),
+                truncation_gate.RECORD_KEY: finish,
+                # Additive (2026-12-19), and only on a generation that
+                # reasoned: the answer and whether one was written
+                # (``answer_reading``). A study whose reasoning is off keeps
+                # its record bytes.
+                **reading.record_fields(),
                 **sampling,
             }
             # The exact sampled sequence, for replay. Written only when the
@@ -1174,10 +1204,15 @@ def execute_condition(model, eff: EffectiveCondition, prompts, writer, *,
             # study's own unit grammar, workspace data); otherwise the
             # historical case-family rule (sentencing -> built-in months
             # parser) applies unchanged.
+            # Read from the ANSWER: a reasoning block that tries out numbers
+            # is not the reply's number, and a reply with no answer has none.
+            answered = reading.text()
             if numeric_parser is not None:
-                record["parsedMonths"] = numeric_parser.parse(text)
+                record["parsedMonths"] = (numeric_parser.parse(answered)
+                                          if reading.has_answer else None)
             elif manifest.case_family == "sentencing":
-                record["parsedMonths"] = judicial.parse_months(text)
+                record["parsedMonths"] = (judicial.parse_months(answered)
+                                          if reading.has_answer else None)
             if prompt.get("options"):
                 # A generation that spent its whole token budget was cut off,
                 # not finished. parse_choice turns that into None so a
@@ -1188,8 +1223,12 @@ def execute_condition(model, eff: EffectiveCondition, prompts, writer, *,
                 # the same generation.
                 hit_token_cap = (record[truncation_gate.RECORD_KEY]
                                  in truncation_gate.CUT_OFF_REASONS)
-                record["parsedChoice"] = judicial.parse_choice(
-                    text, list(prompt["options"]), truncated=hit_token_cap)
+                # The choice is the ANSWER's: the parser never sees the
+                # reasoning, and a reply without an answer is no choice,
+                # whatever its finish reason (``answer_reading``).
+                record["parsedChoice"] = (judicial.parse_choice(
+                    answered, list(prompt["options"]), truncated=hit_token_cap)
+                    if reading.has_answer else None)
             if reader_scorers:
                 with _adapters_suspended(model, adapter_active):
                     record["readerScores"] = _reader_scores(

@@ -378,8 +378,13 @@ def _fired_rules(record: dict, rules: list[dict],
         rule_id = rule["rule"]
         if rule_id == RULE_FAILED_ATTENTION_CHECK:
             check = checks.get(str(record.get("promptID", "")))
+            # Graded on the record's ANSWER when it carries one
+            # (``answer_reading``): a reasoning reply's reasoning never passes
+            # a check, and a reply with no answer fails it. Every other
+            # record is graded whole, as always.
+            from . import answer_reading
             if check is not None and not scoring.is_correct(
-                    record.get("output", ""), check["expected"],
+                    answer_reading.answer_text(record), check["expected"],
                     check.get("grading")):
                 fired.append(rule_id)
         elif _endpoint_rule_fired(record, rule):
