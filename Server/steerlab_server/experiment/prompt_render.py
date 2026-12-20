@@ -783,6 +783,17 @@ def _apply_chat_template(tokenizer, chat, *, model_id: str, **kwargs) -> str:
         raise
 
 
+def resolve_prompt_mode(prompt_mode: str | None) -> str:
+    """The mode a generation renders AND decodes under, by the renderer's
+    own rule: raw only when the mode says raw; every other value, None
+    included, renders through the chat template (:func:`render` tests
+    ``== RAW_COMPLETION`` and nothing else). Resolved once, so a reader of
+    the output can never take a chat render for a raw one."""
+    if prompt_mode == RAW_COMPLETION:
+        return RAW_COMPLETION
+    return prompt_mode or CHAT_ASSISTANT
+
+
 def tokenizes_with_special_tokens(prompt_mode: str) -> bool:
     """Whether :func:`render` tokenizes its text WITH the tokenizer's own
     special tokens: a raw completion does (matching the Swift raw-text path,

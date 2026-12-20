@@ -237,7 +237,8 @@ JUDGING_CONTEXT_FILENAME = "judging-context.json"
 
 
 def judging_context(manifest, spec, run_dir: str, rubric_hash: str | None,
-                     rubric_file: str | None, roster) -> dict:
+                     rubric_file: str | None, roster, *,
+                     side_reading: str | None = None) -> dict:
     """The pins a resumed evaluation must match to reuse judgments.
 
     Every field here is something that, if it changed, would make an
@@ -254,6 +255,12 @@ def judging_context(manifest, spec, run_dir: str, rubric_hash: str | None,
     ``revision`` and ``dtype`` ride along because a foreign local judge
     reloaded at a different revision is a different judge, whatever its
     name says.
+
+    ``side_reading`` (``answer_reading.SIDE_READING_KEY``) is which reading
+    the judges' sides use, recorded only for a study that reasons: a judge
+    shown a reply's answer and one shown its reasoning too answered
+    different questions. Absent (None) on every other study, whose context
+    bytes are unchanged.
     """
     from . import paired_judge, sweep_selection
     structured = getattr(spec, "structured_prompt", None)
@@ -295,7 +302,7 @@ def judging_context(manifest, spec, run_dir: str, rubric_hash: str | None,
             # its model will load (judge_resources.judge_prompt_reading).
             **({"promptReading": _local_judge_reading()} if r.kind == "local" else {}),
         })
-    return {
+    context = {
         "schemaVersion": 2,
         "experiment": manifest.name,
         "experimentHash": manifest.content_hash(),
@@ -312,6 +319,10 @@ def judging_context(manifest, spec, run_dir: str, rubric_hash: str | None,
             if structured else None),
         "judges": judges,
     }
+    if side_reading is not None:
+        from . import answer_reading
+        context[answer_reading.SIDE_READING_KEY] = side_reading
+    return context
 
 
 def _local_judge_reading() -> dict:
@@ -451,7 +462,29 @@ def load_resumable_judgments(name: str, resume_from: str, root: str | None,
             f"tail ({exc}) — reusing the {len(rows)} complete row(s) before it")
     log(f"resuming from '{resume_from}': {len(rows)} judgment(s) available "
         "for reuse")
+    _continue_side_reading(resume_from, before, context, rows, log)
     return rows
+
+
+def _continue_side_reading(resume_from, before: dict, context: dict, rows,
+                           log) -> None:
+    """A resumed evaluation of a study that reasons continues under the
+    reading its existing verdicts used, never refusing or discarding them.
+    A context written before contexts recorded the reading (no
+    ``sideReading``) judged whole outputs: ``context`` is set to say so, with
+    one loud line, and the caller judges the rest that way and stamps the
+    report. A study that does not reason (no reading in ``context``) is
+    untouched."""
+    from . import answer_reading
+    key = answer_reading.SIDE_READING_KEY
+    if context.get(key) is None or not rows:
+        return
+    earlier = before.get(key) or answer_reading.SIDES_WHOLE_OUTPUT
+    if earlier == context[key]:
+        return
+    context[key] = earlier
+    if earlier == answer_reading.SIDES_WHOLE_OUTPUT:
+        log(answer_reading.continued_whole_output_warning(f"'{resume_from}'"))
 
 
 def judgment_stamp_judge(judgment: dict, ref) -> None:

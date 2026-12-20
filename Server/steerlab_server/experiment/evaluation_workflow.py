@@ -266,6 +266,10 @@ def _evaluate_response_coding(name: str, manifest: manifest_module.Manifest, sch
         report["fieldAgreementAbsentReason"] = \
             response_coding.SINGLE_CODER_AGREEMENT_ABSENT_REASON
     noncompliant_total = sum(1 for r in rows if r.get("noncompliant"))
+    if answer_reading.run_reasons(codeable, answer_facts):
+        # Which reading the coder read, on a study that reasons: each
+        # record's answer (absent on every other study).
+        report[answer_reading.SIDE_READING_KEY] = answer_reading.SIDES_ANSWER
     if noncompliant_total:
         # Nonzero-only, like the paired judge's noncompliantJudgments: these
         # rows carry no codes and sit outside every aggregate — the report
@@ -457,10 +461,12 @@ def evaluate(name: str, root: str | None = None, source_run: str | None = None,
                 task_inputs.load_prompts(manifest, None, root))
             if not checks:
                 raise RuntimeError(exclusions_mod.NO_CHECKS_MESSAGE)
+        from . import answer_reading
         generations, exclusion_stamp = exclusions_mod.apply(
             generations, exclusion_rules, checks,
             note=exclusions_mod.EVALUATE_NOTE,
-            scope=exclusions_mod.SCOPE_SAMPLED_RECORDS)
+            scope=exclusions_mod.SCOPE_SAMPLED_RECORDS,
+            facts=answer_reading.RunFacts.for_run(manifest.raw, root))
         _log(f"exclusions: {exclusion_stamp['excludedRecords']} record(s) "
              f"excluded before judging by {len(exclusion_rules)} declared "
              "rule(s); surviving N per condition: "
@@ -600,6 +606,13 @@ def evaluate(name: str, root: str | None = None, source_run: str | None = None,
     # wrote without the answer beside it.
     from . import answer_reading
     answer_facts = answer_reading.RunFacts.for_run(manifest.raw, root)
+    # Which reading the sides use, recorded for a study that reasons (the
+    # judging context, the judging manifest, and the report); None on every
+    # other study, whose artifacts are unchanged. A fresh evaluation reads
+    # answers; a resumed one continues under its verdicts' reading below.
+    side_reading = (answer_reading.SIDES_ANSWER
+                    if answer_reading.run_reasons(generations, answer_facts)
+                    else None)
     # Judge fan-out deferral (2026-07-23): the caller (the pipeline chain,
     # which holds ONE model) declared that local judges needing OTHER models
     # must not judge inline. The whole LOCAL panel becomes blinded,
@@ -624,7 +637,8 @@ def evaluate(name: str, root: str | None = None, source_run: str | None = None,
             name, manifest, spec, run_dir, generations, rubric, rubric_hash,
             rubric_file, root, epoch_unverified, measurement_drift, _log,
             exclusion_stamp=exclusion_stamp,
-            evaluation_source=evaluation_source, answer_facts=answer_facts)
+            evaluation_source=evaluation_source, answer_facts=answer_facts,
+            side_reading=side_reading)
     # Custody fork (seamless pipeline stage 2, 2026-07-19): external judges
     # without a credential DEFER — the run's paired generations become
     # blinded, hash-pinned packets the Mac judges; complete-judgment
@@ -645,7 +659,8 @@ def evaluate(name: str, root: str | None = None, source_run: str | None = None,
             name, manifest, spec, run_dir, generations, rubric, rubric_hash,
             rubric_file, root, epoch_unverified, measurement_drift, _log,
             exclusion_stamp=exclusion_stamp,
-            evaluation_source=evaluation_source, answer_facts=answer_facts)
+            evaluation_source=evaluation_source, answer_facts=answer_facts,
+            side_reading=side_reading)
     # Retention (2026-07-24): the evaluate run directory is created BEFORE
     # the first judge call, and every judgment is written as it is produced
     # — the Swift path's shape, ported. The old code created the directory
@@ -655,7 +670,7 @@ def evaluate(name: str, root: str | None = None, source_run: str | None = None,
     # partial directory is marked by run-status.json and the ABSENCE of
     # judge-report.json — a partial panel is never summarized as a report.
     context = evaluation_evidence.judging_context(manifest, spec, run_dir, rubric_hash,
-                               rubric_file, roster)
+                               rubric_file, roster, side_reading=side_reading)
     resumable: dict = {}
     if resume_from:
         resumable = evaluation_evidence.load_resumable_judgments(
@@ -673,6 +688,14 @@ def evaluate(name: str, root: str | None = None, source_run: str | None = None,
                      "are external (not revision-pinned) — the provider may "
                      "have changed the model between sessions. The report "
                      "stamps this as a multi-session evaluation")
+
+    # A resumed evaluation may continue under its verdicts' reading
+    # (``evaluation_evidence._continue_side_reading``), which the context
+    # now says.
+    side_reading = context.get(answer_reading.SIDE_READING_KEY)
+    if side_reading == answer_reading.SIDES_ANSWER:
+        _log(answer_reading.side_reading_note())
+    whole_outputs = side_reading == answer_reading.SIDES_WHOLE_OUTPUT
 
     out = paths.make_unique_run_directory(f"exp-{name}-evaluate", root)
     run_config.write_run_config(out, "evaluate", model_id=manifest.model_id,
@@ -739,7 +762,8 @@ def evaluate(name: str, root: str | None = None, source_run: str | None = None,
                         structured_prompt=spec.structured_prompt, judge=judge_fn,
                         on_judgment=_persist,
                         on_invalid=status.note_invalid_response,
-                        existing=reusable or None, facts=answer_facts)
+                        existing=reusable or None, facts=answer_facts,
+                        whole_outputs=whole_outputs)
                     if judge_report.get("reusedJudgments"):
                         _log(f"judge '{ref.name}': reused "
                              f"{judge_report['reusedJudgments']} judgment(s) from "
@@ -884,6 +908,9 @@ def evaluate(name: str, root: str | None = None, source_run: str | None = None,
     # evaluation block; "pinnedRubric" = synthesized from the pinned judges
     # + rubric file. Cross-engine key — the Swift report stamps the same.
     report["evaluationSource"] = evaluation_source
+    if side_reading is not None:
+        # Which reading the judges' sides used, on a study that reasons.
+        report[answer_reading.SIDE_READING_KEY] = side_reading
     if resume_from:
         # A multi-session evaluation is a DIFFERENT evidentiary object from
         # one judged in a single sitting, and the report says so rather than

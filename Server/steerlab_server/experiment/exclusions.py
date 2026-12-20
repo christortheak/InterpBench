@@ -372,19 +372,21 @@ def _endpoint_rule_fired(record: dict, rule: dict) -> bool:
 
 
 def _fired_rules(record: dict, rules: list[dict],
-                 checks: dict[str, dict]) -> list[str]:
+                 checks: dict[str, dict], facts=None) -> list[str]:
     fired: list[str] = []
     for rule in rules:
         rule_id = rule["rule"]
         if rule_id == RULE_FAILED_ATTENTION_CHECK:
             check = checks.get(str(record.get("promptID", "")))
-            # Graded on the record's ANSWER when it carries one
-            # (``answer_reading``): a reasoning reply's reasoning never passes
-            # a check, and a reply with no answer fails it. Every other
-            # record is graded whole, as always.
+            # Graded on the record's ANSWER (``answer_reading``): the answer
+            # it carries, else — for a record an older engine wrote — the
+            # answer read from its text under the run's ``facts``. A
+            # reasoning reply's reasoning never passes a check, and a reply
+            # with no answer fails it. A record that did not reason is graded
+            # whole, as always.
             from . import answer_reading
             if check is not None and not scoring.is_correct(
-                    answer_reading.answer_text(record), check["expected"],
+                    answer_reading.answer_text(record, facts), check["expected"],
                     check.get("grading")):
                 fired.append(rule_id)
         elif _endpoint_rule_fired(record, rule):
@@ -413,7 +415,8 @@ def _instrument_fired_rules(record: dict, rules: list[dict],
 
 def apply(records: list[dict], rules: list[dict], checks: dict[str, dict], *,
           note: str = NOTE,
-          scope: str = SCOPE_ALL_RECORD_TYPES) -> tuple[list[dict], dict]:
+          scope: str = SCOPE_ALL_RECORD_TYPES,
+          facts=None) -> tuple[list[dict], dict]:
     """Apply validated rules to a run's records: returns (surviving records,
     exclusion stamp). The DECLARED scope decides which record types are
     considered — ``allRecordTypes`` (the analyze default): sampled
@@ -431,7 +434,10 @@ def apply(records: list[dict], rules: list[dict], checks: dict[str, dict], *,
     about what did NOT fire), ``excludedRecords``, ``pairwiseDeletion``,
     ``scope``, and ``note`` (the analysis-time wording by default; the
     evaluate path passes ``EVALUATE_NOTE`` — its exclusions save judge
-    calls)."""
+    calls). ``facts`` (the run's ``answer_reading.RunFacts``) is how the
+    attention check reads a reasoning record an older engine wrote without
+    its answer beside it; both callers (analyze and evaluate) pass the
+    run's."""
     consider_instruments = scope == SCOPE_ALL_RECORD_TYPES
 
     def _kind(record: dict) -> str:
@@ -450,7 +456,7 @@ def apply(records: list[dict], rules: list[dict], checks: dict[str, dict], *,
     for index, record in enumerate(records):
         if _kind(record) != "sampled":
             continue
-        fired = _fired_rules(record, rules, checks)
+        fired = _fired_rules(record, rules, checks, facts)
         fired_by_index[index] = fired
         cell = (str(record.get("condition", "")),
                 str(record.get("promptID", "")))

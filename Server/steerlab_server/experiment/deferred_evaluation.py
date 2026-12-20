@@ -22,7 +22,7 @@ def emit_evaluate_judging(name, manifest, spec, source_run_dir, generations,
                            epoch_unverified, measurement_drift, _log, *,
                            exclusion_stamp=None,
                            evaluation_source=None,
-                           answer_facts=None) -> str:
+                           answer_facts=None, side_reading=None) -> str:
     """Deferred evaluate, phase 1: pair the source run's generations with
     their baselines, blind them with EXACTLY the inline convention
     (``paired_judge._baseline_first`` over (promptID, condition)), and emit
@@ -134,6 +134,12 @@ def emit_evaluate_judging(name, manifest, spec, source_run_dir, generations,
         "instructionsSha256": _sha256_of(instructions_path),
         "packetCount": len(packets),
     }
+    if side_reading is not None:
+        # Which reading the packets' sides carry, on a study that reasons
+        # (``answer_reading.SIDE_READING_KEY``); the completed report says
+        # it. Absent on every other study.
+        from . import answer_reading
+        judging_manifest[answer_reading.SIDE_READING_KEY] = side_reading
     if evaluation_source is not None:
         # Spec provenance rides with the packets so the COMPLETED report
         # carries the same "evaluationSource" stamp the inline path writes.
@@ -783,6 +789,11 @@ def complete_evaluate_judgment(name: str, evaluate_run: str, judgments: list,
         # under, verified against the emission stamp (mismatch already
         # warned loudly at intake — recorded here, never refused).
         report["judgingInstructions"] = instructions_stamp
+    side_reading = _emitted_side_reading(jm, manifest, source_generations,
+                                         root, _log)
+    if side_reading is not None:
+        from . import answer_reading
+        report[answer_reading.SIDE_READING_KEY] = side_reading
     if jm.get("epochUnverified"):
         report["epochUnverified"] = True
     if jm.get("measurementDrift"):
@@ -847,3 +858,27 @@ def complete_evaluate_judgment(name: str, evaluate_run: str, judgments: list,
     _log(f"evaluate judgment completed ({len(all_judgments)} judgments, "
          f"{len(judge_names)} judge(s)) → {out}")
     return out
+
+
+def _emitted_side_reading(jm: dict, manifest, source_generations: str,
+                          root, log) -> str | None:
+    """Which reading the emitted packets' sides carry: the judging
+    manifest's own record of it, else — for packets emitted before the
+    record existed — the whole output, when the study reasons (said once,
+    loudly, and stamped). None for a study that does not reason."""
+    from . import answer_reading
+    recorded = jm.get(answer_reading.SIDE_READING_KEY)
+    if recorded is not None:
+        return recorded
+    try:
+        with open(source_generations, encoding="utf-8") as handle:
+            generations = [json.loads(line) for line in handle if line.strip()]
+    except (OSError, ValueError):
+        return None
+    facts = answer_reading.RunFacts.for_run(manifest.raw, root)
+    if not answer_reading.run_reasons(generations, facts):
+        return None
+    log(answer_reading.continued_whole_output_warning(
+        f"the packets of '{jm.get('evaluateRun')}'"))
+    return answer_reading.SIDES_WHOLE_OUTPUT
+

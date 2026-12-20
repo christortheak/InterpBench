@@ -45,6 +45,18 @@ WRITTEN = {"low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh",
            "on": "xhigh", "off": "off"}
 LEGACY_KEYS = {"model_id", "max_tokens", "temperature", "injections",
                "prompt_mode", "system_prompt", "qwen_thinking_enabled"}
+
+
+def _legacy_keys(study):
+    """The historical call, plus the sampled-id seam on a reading that
+    reasons (the legacy thinking switch): its answer is read from the ids
+    it sampled, as a run's arm reads its own. The seam observes; it changes
+    nothing the model is asked to do."""
+    if study.get("qwenThinkingEnabled"):
+        return LEGACY_KEYS | {"token_ids_out"}
+    return LEGACY_KEYS
+
+
 LEGACY_ROW = ["condition", "promptIndex", "promptID", "sampleIndex", "prompt",
               "answer", "output", "batteryHash", "correct"]
 
@@ -182,7 +194,7 @@ def test_a_run_whose_battery_did_not_change_makes_the_same_calls_and_rows(
     battery = [k for p, k in trace.calls if p in BATTERY_PROMPTS]
     assert len(battery) == 4
     for kwargs in battery:
-        assert set(kwargs) == LEGACY_KEYS
+        assert set(kwargs) == _legacy_keys(study)
     # The calls are the historical ones in every case. The rows keep the
     # exact historical keys too, with one addition where the reading
     # reasoned (the legacy thinking switch): it was graded on its answer,
@@ -242,7 +254,7 @@ def test_a_validation_whose_battery_did_not_change_makes_the_same_calls(
     battery = [k for p, k in trace.calls if p in BATTERY_PROMPTS]
     assert len(battery) == 4
     for kwargs in battery:
-        assert set(kwargs) == LEGACY_KEYS
+        assert set(kwargs) == _legacy_keys(study)
 
 
 def test_a_format_two_battery_keeps_its_own_settings_in_a_run(tmp_path, monkeypatch):

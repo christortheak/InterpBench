@@ -96,6 +96,13 @@ OPEN = "open"
 TEXT = "text"
 CLOSE = "close"
 
+#: Why a generation on a message-channel template has no readable answer
+#: (the record's ``reasoningChannelProblem``, on a panel turn and on a run's
+#: record alike; :func:`generation_problem`).
+CHANNEL_UNRESOLVED = "markersUnresolved"
+CHANNEL_NO_MESSAGE = "noMessageOpened"
+RECORD_PROBLEM_KEY = "reasoningChannelProblem"
+
 
 @dataclass(frozen=True)
 class Channel:
@@ -230,6 +237,50 @@ def opened_a_message(channel: Channel, tokenizer, token_ids, *, prompt_ids=None)
         if parser.opened:
             return True
     return False
+
+
+def generation_problem(model, *, prompt_mode: str | None, token_ids) -> str | None:
+    """Why a generation's text cannot be read as reasoning and answer
+    although its template writes them as separate messages, or None: the
+    live tokenizer cannot resolve the markers (:data:`CHANNEL_UNRESOLVED`),
+    or the sampled ids never opened a message (:data:`CHANNEL_NO_MESSAGE`).
+    Either way the plain decode may carry the private reasoning, so every
+    reader treats the generation as having no answer. Python-only: the Mac
+    runs no message-channel model."""
+    if declared_but_unresolved(model, prompt_mode=prompt_mode):
+        return CHANNEL_UNRESOLVED
+    channel = for_model(model, prompt_mode=prompt_mode)
+    if channel is None or not token_ids:
+        return None
+    if not opened_a_message(channel, model.tokenizer, token_ids):
+        return CHANNEL_NO_MESSAGE
+    return None
+
+
+def answer_of_ids(channel: Channel, tokenizer, token_ids, *, prompt_ids=None) -> str | None:
+    """The answer a generation's sampled ids wrote: the canonical text
+    (:func:`render_ids`) from where the first visible message opens, or
+    None when no visible message opened. The boundary is the ids', so a
+    reasoning message whose text happens to contain ``</think>`` cannot move
+    it."""
+    decode = _decoder(tokenizer)
+    parser = ChannelParser(channel, decode)
+    if prompt_ids is not None:
+        parser.prime(prompt_ids)
+    chunks: list[str] = []
+    writer = ChannelWriter(chunks.append, decode)
+    writer.resume(parser.state)
+    mark = 0 if parser.state == ANSWER else None
+    for token_id in token_ids or ():
+        events = parser.feed(int(token_id))
+        writer.apply(events)
+        if mark is None and any(event == OPEN and kind == ANSWER
+                                for event, kind in events):
+            mark = sum(len(chunk) for chunk in chunks)
+    if mark is None:
+        return None
+    writer.finish()
+    return "".join(chunks)[mark:]
 
 
 def boundary_factory(model, prompt_mode: str | None = None):

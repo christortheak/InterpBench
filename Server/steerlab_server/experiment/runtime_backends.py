@@ -43,7 +43,7 @@ def battery_backends(model, model_id: str, injections, latent_edits=None, *,
     latent_kwargs = {"latent_edits": list(latent_edits)} if latent_edits else {}
     reading_kwargs = {"reading": reading} if reading is not None else {}
 
-    def generate_fn(prompt: str, arming) -> str:
+    def _generate(prompt: str, arming, **observation) -> str:
         # The arming's declared reasoning protocol, threaded like
         # ``latent_kwargs`` only when set (a format-1 reading armed by a
         # study that reasons): every other item's call is unchanged.
@@ -55,7 +55,46 @@ def battery_backends(model, model_id: str, injections, latent_edits=None, *,
                         prompt_mode=arming.prompt_mode,
                         system_prompt=arming.system_prompt,
                         qwen_thinking_enabled=arming.qwen_thinking_enabled,
-                        **reasoning)
+                        **reasoning, **observation)
+
+    def generate_fn(prompt: str, arming) -> str:
+        return _generate(prompt, arming)
+
+    # How a generated item's answer is read: the run's own rule
+    # (``answer_reading.sampled_reader``), resolved once per arming. Only a
+    # generation that reasons is asked for its sampled ids, so every other
+    # item's ``generate`` call stays exactly what it was.
+    readers: dict = {}
+    takes_ids = _accepts_keyword(generate_text, "token_ids_out")
+
+    def _reader_for(arming):
+        from . import answer_reading, prompt_render
+        effort = getattr(arming, "reasoning_effort", None)
+        thinking = (bool(getattr(arming, "qwen_thinking_enabled", False))
+                    or (isinstance(effort, str) and bool(effort)
+                        and effort != prompt_render.REASONING_OFF))
+        key = (arming.prompt_mode, thinking, arming.system_prompt, effort,
+               getattr(arming, "reasoning_max_tokens", None))
+        if key not in readers:
+            readers[key] = answer_reading.sampled_reader(
+                model, prompt_mode=arming.prompt_mode, thinking=thinking,
+                system_prompt=arming.system_prompt, reasoning_effort=effort,
+                reasoning_max_tokens=getattr(arming, "reasoning_max_tokens", None))
+        return readers[key]
+
+    def generate_reading(prompt: str, arming):
+        """``(text, reading)`` — the reading None when the item is read from
+        its text: a generation that does not reason, or a ``generate_text``
+        that cannot hand back its sampled ids."""
+        reader = _reader_for(arming) if takes_ids else None
+        if reader is None:
+            return _generate(prompt, arming), None
+        token_ids: list = []
+        text = _generate(prompt, arming, token_ids_out=token_ids)
+        if not token_ids:
+            return text, None
+        return text, reader.read(text, token_ids, max_tokens=arming.max_tokens,
+                                 prompt=prompt)
 
     def choice_fn(prompt: str, options, arming):
         result = score_choices(
@@ -75,4 +114,17 @@ def battery_backends(model, model_id: str, injections, latent_edits=None, *,
                 and template_always_reasons(model))
 
     generate_fn.always_reasons = always_reasons
+    generate_fn.generate_reading = generate_reading
     return generate_fn, choice_fn
+
+
+def _accepts_keyword(fn, name: str) -> bool:
+    """Whether ``fn`` takes the keyword ``name`` (or any keyword): a
+    ``generate`` double built against the narrow signature is never handed
+    one it cannot take."""
+    import inspect
+    try:
+        parameters = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(p.name == name or p.kind == p.VAR_KEYWORD for p in parameters)

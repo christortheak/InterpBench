@@ -36,6 +36,7 @@ import re
 
 from . import (lifecycle_gates, model_variant, paths, prompt_render,
                reasoning_split, truncation_gate, turn_endpoint, voice_lint)
+from . import reasoning_channel as reasoning_channel_mod
 from . import system_prompt as system_prompt_mod
 from .turn_endpoint import EndpointError, TurnEndpoint
 
@@ -1189,24 +1190,20 @@ def turn_text(output: str, *, thinking: bool, finish: str | None,
 
 
 #: ``reasoningChannelProblem`` values: why a turn on a message-channel
-#: template was withheld.
-CHANNEL_UNRESOLVED = "markersUnresolved"
-CHANNEL_NO_MESSAGE = "noMessageOpened"
+#: template was withheld. One name everywhere (``reasoning_channel``): a
+#: run's record carries the same key and values.
+CHANNEL_UNRESOLVED = reasoning_channel_mod.CHANNEL_UNRESOLVED
+CHANNEL_NO_MESSAGE = reasoning_channel_mod.CHANNEL_NO_MESSAGE
 
 
 def structured_turn_problem(model, *, prompt_mode: str, token_ids) -> str | None:
     """Why this turn's text cannot be read as reasoning and answer although
-    its template writes them as separate messages, or None. Python-only: the
-    Mac has no implementation of a message-channel model."""
-    from . import reasoning_channel
-    if reasoning_channel.declared_but_unresolved(model, prompt_mode=prompt_mode):
-        return CHANNEL_UNRESOLVED
-    channel = reasoning_channel.for_model(model, prompt_mode=prompt_mode)
-    if channel is None or not token_ids:
-        return None
-    if not reasoning_channel.opened_a_message(channel, model.tokenizer, token_ids):
-        return CHANNEL_NO_MESSAGE
-    return None
+    its template writes them as separate messages, or None
+    (``reasoning_channel.generation_problem``, the rule a run's records are
+    read by too). Python-only: the Mac has no implementation of a
+    message-channel model."""
+    return reasoning_channel_mod.generation_problem(
+        model, prompt_mode=prompt_mode, token_ids=token_ids)
 
 
 def seat_template(model, root: str | None = None) -> bool:

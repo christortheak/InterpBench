@@ -1071,7 +1071,8 @@ NO_PAIRS_MESSAGE = (
     "judged). Refusing to write an empty judged report.")
 
 
-def _pair_generations(generations: list[dict], *, facts=None) -> list[dict]:
+def _pair_generations(generations: list[dict], *, facts=None,
+                      whole_outputs: bool = False) -> list[dict]:
     """Group generations by (promptID, sampleIndex) and pair each
     non-baseline condition with the baseline for that cell.
 
@@ -1097,7 +1098,11 @@ def _pair_generations(generations: list[dict], *, facts=None) -> list[dict]:
     an older engine wrote — the answer read from its text under ``facts``
     (the run's ``answer_reading.RunFacts``). A reasoning reply that wrote no
     answer is judged as the empty response it is. A record that did not
-    reason is judged whole, as always."""
+    reason is judged whole, as always.
+
+    ``whole_outputs`` judges every side's whole output, reasoning included:
+    the reading every release before 2026-12-19 judged by, kept only to
+    finish an evaluation begun under it (``answer_reading.SIDES_WHOLE_OUTPUT``)."""
     from . import answer_reading
     cells: dict[tuple, dict[str, dict]] = {}
     for g in generations:
@@ -1121,8 +1126,10 @@ def _pair_generations(generations: list[dict], *, facts=None) -> list[dict]:
                           # judge contract (same information set on every
                           # judging path — inline AND deferred packets).
                           "prompt": baseline.get("prompt", ""),
-                          "baseline": answer_reading.answer_text(baseline, facts),
-                          "variant": answer_reading.answer_text(g, facts)})
+                          "baseline": (baseline.get("output", "") if whole_outputs
+                                       else answer_reading.answer_text(baseline, facts)),
+                          "variant": (g.get("output", "") if whole_outputs
+                                      else answer_reading.answer_text(g, facts))})
     return pairs
 
 
@@ -1161,7 +1168,7 @@ def evaluate(generations: list[dict], *, judge_model: str, judge_rubric: str,
              structured_prompt: str | None = None,
              judge=judge_pair, on_judgment=None,
              on_invalid=None, existing=None,
-             facts=None) -> tuple[list[dict], dict]:
+             facts=None, whole_outputs: bool = False) -> tuple[list[dict], dict]:
     """Judge every paired generation; return (judgments, report). ``judge`` is
     injectable so the pairing/aggregation is testable without the network.
 
@@ -1184,7 +1191,7 @@ def evaluate(generations: list[dict], *, judge_model: str, judge_rubric: str,
     reused row's blinding orientation is verified against what this run
     computes, because a verdict about the other presentation is a verdict
     about a different question."""
-    pairs = _pair_generations(generations, facts=facts)
+    pairs = _pair_generations(generations, facts=facts, whole_outputs=whole_outputs)
     if not pairs:
         raise RuntimeError(NO_PAIRS_MESSAGE)
     judgments: list[dict] = []

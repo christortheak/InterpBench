@@ -788,19 +788,35 @@ def score_item(spec: BatterySpec, item: dict, arming: BatteryArming, *,
                 "selected": selected,
                 "output": selected,
                 "correct": selected == item["answer"]}
-    text = generate_fn(item["prompt"], arming)
     # Graded on the ANSWER (``answer_reading``): a reasoning reading's
     # reasoning block is never graded, and a reply that wrote no answer is
     # incorrect whatever its reasoning said. ``output`` stays the whole text;
     # a reading that did not reason keeps its historical fields exactly.
+    # A back-end that can read its own generation (``generate_fn.
+    # generate_reading``, the engine's ``runtime_backends.battery_backends``)
+    # reads it as a run's arm does: from the sampled ids, with the finish
+    # reason taken against the budgets it generated under and whether this
+    # item's own render opens the reasoning block. A back-end without the
+    # hook (a test double, a custom caller) is read from its text.
     from . import answer_reading
-    reading = answer_reading.read(text, reasoning=_reads_reasoning(arming, generate_fn))
+    reading = None
+    hook = getattr(generate_fn, "generate_reading", None)
+    if callable(hook):
+        text, reading = hook(item["prompt"], arming)
+    else:
+        text = generate_fn(item["prompt"], arming)
+    if reading is None:
+        reading = answer_reading.read(
+            text, reasoning=_reads_reasoning(arming, generate_fn))
     fields = {"scoring": SCORING_GENERATED,
               "output": text,
               "correct": (reading.has_answer and is_correct(
                   reading.text(), item["answer"], item.get("grading")))}
     if reading.structured:
         fields["answerStatus"] = reading.status
+        if reading.problem is not None:
+            from . import reasoning_channel
+            fields[reasoning_channel.RECORD_PROBLEM_KEY] = reading.problem
     return fields
 
 

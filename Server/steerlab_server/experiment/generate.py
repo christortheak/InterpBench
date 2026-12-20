@@ -390,6 +390,8 @@ def stream_generate(model: SteeredModel, prompt: str, *, model_id: str | None = 
     a caller that does not pass them generates exactly as before.
     """
     mid = model_id or model.model_id
+    # One mode for the render and the decode (``resolve_prompt_mode``).
+    prompt_mode = prompt_render.resolve_prompt_mode(prompt_mode)
     rendered = prompt_render.render_for_generation(
         model.tokenizer, prompt, model_id=mid, transcript=transcript,
         prompt_mode=prompt_mode, system_prompt=system_prompt,
@@ -427,6 +429,8 @@ def stream_generate_messages(model: SteeredModel, messages: list[dict], *,
     through them. Both default to off, so every existing caller is unchanged.
     """
     mid = model_id or model.model_id
+    # One mode for the render and the decode (``resolve_prompt_mode``).
+    prompt_mode = prompt_render.resolve_prompt_mode(prompt_mode)
     rendered = prompt_render.render_messages(
         model.tokenizer, messages, model_id=mid, prompt_mode=prompt_mode,
         system_prompt=system_prompt, qwen_thinking_enabled=qwen_thinking_enabled,
@@ -475,11 +479,12 @@ def _stream_rendered(model: SteeredModel, rendered: prompt_render.RenderedPrompt
     # every other model, whose decode below is the one it always had.
     # The REQUESTED prompt mode decides it (``prompt_mode``), never whether
     # the prompt's ids happen to contain the start marker: a raw completion
-    # that quotes the marker is still a raw completion. A caller that does
-    # not name the mode is a raw caller of this private seam and gets the
-    # plain decode.
+    # that quotes the marker is still a raw completion. The mode is resolved
+    # by the renderer's own rule (``resolve_prompt_mode``: everything but
+    # raw, None included, is a chat render), so the decode always reads the
+    # render it was given.
     channel = reasoning_channel.for_model(
-        model, prompt_mode=prompt_mode or prompt_render.RAW_COMPLETION)
+        model, prompt_mode=prompt_render.resolve_prompt_mode(prompt_mode))
 
     budget = None
     if reasoning_max_tokens:
