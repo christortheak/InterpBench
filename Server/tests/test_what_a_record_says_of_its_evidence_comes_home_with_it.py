@@ -94,14 +94,17 @@ def test_the_client_reads_what_a_record_advises_as_the_app_does(case):
 
 
 def test_three_things_are_told_apart_in_words():
-    by_kind = {case["advisory"]["kinds"][0]: runner_api.evidence_advisory(
-        _record(case["result"])) for case in _advising_cases()}
+    by_kind: dict = {}
+    for case in _advising_cases():
+        # The first case of each kind is the one that says it alone.
+        by_kind.setdefault(case["advisory"]["kinds"][0], runner_api.evidence_advisory(
+            _record(case["result"])))
     assert "no longer matches" in by_kind["discrepancy"]["messages"][0]
-    assert "imported copy is the verified one" in by_kind["discrepancy"]["messages"][0]
+    assert "archive the record names as the run's evidence" in by_kind["discrepancy"]["messages"][0]
     assert "differs from an earlier verified archive" in \
         by_kind["departsFromVerified"]["messages"][0]
     assert "person accepted" in by_kind["acceptedAsItStands"]["messages"][0]
-    assert "could not be compared" in by_kind["replacementNotCompared"]["messages"][0]
+    assert "without being compared" in by_kind["replacementNotCompared"]["messages"][0]
     assert "no longer on the server" in \
         by_kind["unavailableEvidenceBundles"]["messages"][0]
 

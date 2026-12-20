@@ -305,19 +305,75 @@ def _evidence_choice(record) -> tuple[dict | None, dict | None]:
 EVIDENCE_ADVISORY_KINDS = ("discrepancy", "departsFromVerified",
                            "acceptedAsItStands", "replacementNotCompared",
                            "gainedSinceRecorded", "unavailableEvidenceBundles")
-#: How many files a sentence names before it says how many more; the
-#: structured lists carry what the record carries (at most 200 each).
+#: How many files a sentence names before it says how many more.
 _SHOWN_FILES = 10
+#: The most of any list an advisory carries, as the engine caps every list
+#: on a record; the true count is said beside it.
+ADVISORY_LIST_CAP = 200
+#: A count is a JSON integer from 0 to this (one any JSON reader holds
+#: exactly); anything else is not a count, and the list's length is used.
+_MAX_COUNT = 2 ** 53 - 1
+#: The longest string taken from a record that an advisory repeats.
+_MAX_TEXT = 1000
+_UNSAFE = frozenset(
+    [*range(0, 32), 127, *range(0x80, 0xA0), 0x2028, 0x2029,
+     *range(0x202A, 0x202F), *range(0x2066, 0x206A), 0x200E, 0x200F, 0xFEFF])
+
+
+def _text(value, limit: int = _MAX_TEXT) -> str | None:
+    """A string from a record, safe to print on one line: every control,
+    line-breaking, or direction-changing character is shown as ``?``, and
+    a long one is cut. None for anything that is not a non-empty string."""
+    if not isinstance(value, str) or not value:
+        return None
+    safe = "".join("?" if ord(ch) in _UNSAFE else ch for ch in value)
+    return safe if len(safe) <= limit else safe[:limit] + "…"
+
+
+def _all_names(value) -> list[str]:
+    return [one for one in (_text(item) for item in (
+        value if isinstance(value, list) else [])) if one]
+
+
+def _names(value) -> tuple[list[str], int]:
+    """A list of file names from a record: the safe ones (``_text``), at
+    most :data:`ADVISORY_LIST_CAP`, and how many there were."""
+    found = _all_names(value)
+    return found[:ADVISORY_LIST_CAP], len(found)
 
 
 def _strings(value) -> list[str]:
-    return [one for one in (value if isinstance(value, list) else [])
-            if isinstance(one, str) and one]
+    return _names(value)[0]
 
 
 def _count(value, fallback: int) -> int:
-    return value if isinstance(value, int) and not isinstance(value, bool) \
-        and value >= 0 else fallback
+    """A count as a record gives it: a JSON number with no fractional part,
+    from 0 to :data:`_MAX_COUNT`, and never a boolean (``5`` and ``5.0``
+    alike, since a JSON reader need not tell them apart); anything else is
+    not a count, and ``fallback`` is."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return fallback
+    if isinstance(value, float) and not value.is_integer():
+        return fallback
+    return int(value) if 0 <= value <= _MAX_COUNT else fallback
+
+
+def _flag(value) -> bool:
+    return value is True
+
+
+def _time(value):
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) \
+        and value == value and abs(value) != float("inf") else None
+
+
+def _pair(value) -> dict | None:
+    """An archive as a note names it: its path and digest, made safe; None
+    for anything that is not an object."""
+    if not isinstance(value, dict):
+        return None
+    return {"bundlePath": _text(value.get("bundlePath")),
+            "bundleSha256": _text(value.get("bundleSha256"), 128)}
 
 
 def _named(files: list[str], count: int) -> str:
@@ -331,11 +387,22 @@ def _named(files: list[str], count: int) -> str:
 
 
 def _archive_words(pair) -> str:
-    pair = pair if isinstance(pair, dict) else {}
-    path = pair.get("bundlePath") if isinstance(pair.get("bundlePath"), str) else None
-    digest = pair.get("bundleSha256") if isinstance(pair.get("bundleSha256"), str) else None
-    name = path.rsplit("/", 1)[-1] if path else "an archive"
-    return name + (f", sha256 {digest[:12]}…" if digest else "")
+    pair = _pair(pair) or {}
+    path, digest = pair.get("bundlePath"), pair.get("bundleSha256")
+    name = path.rsplit("/", 1)[-1] if path else ""
+    return (name or "an archive") + (f", sha256 {digest[:12]}…" if digest else "")
+
+
+def _facts(**said) -> dict:
+    """The facts of one kind, without the ones the record did not give."""
+    return {key: value for key, value in said.items()
+            if value is not None and value != [] and value is not False}
+
+
+def _the_same(one, other) -> bool:
+    return (isinstance(one, dict) and isinstance(other, dict)
+            and one.get("bundlePath") == other.get("bundlePath")
+            and one.get("bundleSha256") == other.get("bundleSha256"))
 
 
 def evidence_advisory(record) -> dict | None:
@@ -345,50 +412,63 @@ def evidence_advisory(record) -> dict | None:
     it and kept with it.
 
     ``kinds`` lists what the record says, in :data:`EVIDENCE_ADVISORY_KINDS`
-    order; ``files`` every file named, sorted; ``messages`` one sentence for
-    each kind; and each kind's own facts under its own key, as the record
-    gives them. The app's reader (``EvidenceReadiness.advisory``) reads the
-    same record into the same kinds and files, and the shared cases pin both.
+    order; ``files`` every file named, sorted, at most
+    :data:`ADVISORY_LIST_CAP`, with ``filesCount`` beside it; ``messages``
+    one sentence for each kind; and each kind's own facts under its own
+    key. Every string is one that is safe to print (``_text``), and every
+    list is capped with its true count beside it. A note that is not shaped
+    as the engine writes it is read for what it does say, and never raises.
+    The app's reader (``EvidenceReadiness.advisory``) reads the same record
+    into the same kinds and files, and the shared cases pin both.
     """
-    if _evidence_choice(record)[0] is None:
+    if not isinstance(record, dict) or _evidence_choice(record)[0] is None:
         return None
-    said = evidence_readiness(record) or {}
-    result = record.get("result") if isinstance(record, dict) else {}
+    said = evidence_readiness(record)
+    said = said if isinstance(said, dict) else {}
+    result = record.get("result") if isinstance(record.get("result"), dict) else {}
     facts: dict = {}
     messages: list[str] = []
     files: set = set()
 
     discrepancy = said.get("discrepancy")
     if isinstance(discrepancy, dict):
-        affected = _strings(discrepancy.get("affectedFiles"))
-        files.update(affected)
-        facts["discrepancy"] = {key: discrepancy[key] for key in (
-            "affectedFiles", "affectedFilesTruncated", "reason", "since")
-            if key in discrepancy}
+        affected, affected_count = _names(discrepancy.get("affectedFiles"))
+        cut = _flag(discrepancy.get("affectedFilesTruncated")) or affected_count > len(affected)
+        files.update(_all_names(discrepancy.get("affectedFiles")))
+        facts["discrepancy"] = _facts(
+            affectedFiles=affected, affectedFilesCount=affected_count,
+            affectedFilesTruncated=cut, reason=_text(discrepancy.get("reason")),
+            since=_time(discrepancy.get("since")))
         messages.append(
             "On the server, the run's directory no longer matches the "
-            "verified archive that was imported"
-            + (f": {_named(affected, len(affected))} "
-               f"{'differs' if len(affected) == 1 else 'differ'}" if affected else "")
-            + (" (the list is cut short)" if discrepancy.get("affectedFilesTruncated") else "")
-            + ". The imported copy is the verified one, and nothing needs "
-              "doing to use it; the server's copy changed after it was verified.")
+            "archive that was imported"
+            + (f": {_named(affected, affected_count)} "
+               f"{'differs' if affected_count == 1 else 'differ'}" if affected else "")
+            + (" (the list is cut short)" if cut else "")
+            + ". The imported copy is the archive the record names as the "
+              "run's evidence, and nothing needs doing to use it; the "
+              "server's copy changed after that archive was taken.")
 
     departs = said.get("departsFromVerified")
     if isinstance(departs, dict):
-        missing = _strings(departs.get("missing"))
-        changed = _strings(departs.get("changed"))
-        missing_count = _count(departs.get("missingCount"), len(missing))
-        changed_count = _count(departs.get("changedCount"), len(changed))
-        files.update(missing)
-        files.update(changed)
-        facts["departsFromVerified"] = {key: departs[key] for key in (
-            "earlier", "missing", "changed", "missingCount", "changedCount",
-            "truncated", "since") if key in departs}
+        missing, missing_listed = _names(departs.get("missing"))
+        changed, changed_listed = _names(departs.get("changed"))
+        missing_count = _count(departs.get("missingCount"), missing_listed)
+        changed_count = _count(departs.get("changedCount"), changed_listed)
+        files.update(_all_names(departs.get("missing")))
+        files.update(_all_names(departs.get("changed")))
+        facts["departsFromVerified"] = _facts(
+            earlier=_pair(departs.get("earlier")), missing=missing,
+            changed=changed, missingCount=missing_count,
+            changedCount=changed_count,
+            truncated=(_flag(departs.get("truncated"))
+                       or missing_listed > len(missing)
+                       or changed_listed > len(changed)),
+            since=_time(departs.get("since")))
         parts = []
-        if missing_count:
+        if missing_count and missing:
             parts.append(f"it lacks {_named(missing, missing_count)}")
-        if changed_count:
+        if changed_count and changed:
             parts.append(f"it holds {_named(changed, changed_count)} with "
                          "other bytes")
         messages.append(
@@ -396,80 +476,101 @@ def evidence_advisory(record) -> dict | None:
             f"of the same run ({_archive_words(departs.get('earlier'))}): "
             + "; ".join(parts or ["it does not hold all that one held"])
             + f" ({missing_count} missing, {changed_count} changed). It is "
-              "the later version and was imported as the run's evidence. If "
-              "these files were not meant to change, compare the two archives.")
+              "the later archive of the run, and the one the record names as "
+              "its evidence. If these files were not meant to change, "
+              "compare the two archives.")
 
     accepted = said.get("acceptedAsItStands")
     if isinstance(accepted, dict):
-        facts["acceptedAsItStands"] = {key: accepted[key] for key in (
-            "at", "bundlePath", "bundleSha256", "decidedAt") if key in accepted}
+        facts["acceptedAsItStands"] = _facts(
+            at=_time(accepted.get("at")), decidedAt=_time(accepted.get("decidedAt")),
+            bundlePath=_text(accepted.get("bundlePath")),
+            bundleSha256=_text(accepted.get("bundleSha256"), 128))
         messages.append(
             "A person accepted this run as it stands on the server: the "
-            "imported archive is that accepted version, taken on their word "
-            "and not held to the evidence verified before it.")
+            "imported archive is the version they accepted, taken on their "
+            "word and not held to the evidence verified before it.")
 
     uncompared = said.get("replacementNotCompared")
     if isinstance(uncompared, dict):
-        facts["replacementNotCompared"] = {key: uncompared[key] for key in (
-            "recorded", "reason", "since") if key in uncompared}
+        unusable = _text(uncompared.get("listUnusable"))
+        facts["replacementNotCompared"] = _facts(
+            recorded=_pair(uncompared.get("recorded")),
+            reason=_text(uncompared.get("reason")), listUnusable=unusable,
+            since=_time(uncompared.get("since")))
         messages.append(
             "The archive the run's record first named "
             f"({_archive_words(uncompared.get('recorded'))}) is no longer on "
-            "the server, and the archive now at its path could not be "
-            "compared with it, because the record lists no files for the "
-            "original. Nothing contradicts the imported copy, but it was not "
-            "checked against the original.")
+            "the server. The archive now at its path was taken as the run's "
+            "evidence without being compared with it, because "
+            + (f"the record's list of the original's files could not be used "
+               f"({unusable})." if unusable
+               else "the record lists no files for the original."))
 
     gained = said.get("gainedSinceRecorded")
     if isinstance(gained, dict):
-        facts["gainedSinceRecorded"] = {key: gained[key] for key in (
-            "recorded", "gained", "gainedCount", "truncated", "since")
-            if key in gained}
-        names = _strings(gained.get("gained"))
-        files.update(names)
-        messages.append(
-            "The archive the run's record first named "
-            f"({_archive_words(gained.get('recorded'))}) is no longer on the "
-            "server, and the archive now at its path holds every file the "
-            "record listed for it, unchanged, and also "
-            + _named(names, _count(gained.get("gainedCount"), len(names)))
-            + ", which the record did not list. It was taken as the run's "
-              "evidence, as a later archive that holds more would be.")
+        names, listed = _names(gained.get("gained"))
+        count = _count(gained.get("gainedCount"), listed)
+        files.update(_all_names(gained.get("gained")))
+        facts["gainedSinceRecorded"] = _facts(
+            recorded=_pair(gained.get("recorded")), gained=names,
+            gainedCount=count,
+            truncated=_flag(gained.get("truncated")) or listed > len(names),
+            since=_time(gained.get("since")))
+        if "replacementNotCompared" in facts:
+            # Never both from the engine: said as the record gives it,
+            # without claiming a comparison the other note says was not made.
+            messages.append(
+                "The record also names files the archive now at that path "
+                f"holds beyond the record's list: {_named(names, count) or 'none'}.")
+        else:
+            messages.append(
+                "The archive the run's record first named "
+                f"({_archive_words(gained.get('recorded'))}) is no longer on "
+                "the server. The archive now at its path holds every file the "
+                "record listed for it, with the bytes listed"
+                + (f", and also {_named(names, count)}, which the list did "
+                   "not name" if names else ", and more")
+                + ". It was taken as the run's evidence, as a later archive "
+                  "that holds more would be.")
 
     gone: list[dict] = []
-    for place in (result, (result or {}).get("runResult"),
-                  (result or {}).get("result")):
-        for one in ((place or {}).get("unavailableEvidenceBundles") or []
-                    if isinstance(place, dict) else []):
-            if isinstance(one, dict) and isinstance(one.get("bundlePath"), str) \
-                    and not any(had.get("bundlePath") == one.get("bundlePath")
-                                and had.get("bundleSha256") == one.get("bundleSha256")
-                                for had in gone):
-                gone.append({key: one[key] for key in (
-                    "bundlePath", "bundleSha256", "since", "why") if key in one})
+    for place in (result, result.get("runResult"), result.get("result")):
+        listed = place.get("unavailableEvidenceBundles") if isinstance(place, dict) else None
+        for one in (listed if isinstance(listed, list) else []):
+            pair = _pair(one)
+            if pair is None or not pair["bundlePath"] or any(
+                    _the_same(pair, had) for had in gone):
+                continue
+            gone.append(_facts(**pair, since=_time(one.get("since")),
+                               why=_text(one.get("why"))))
     if gone:
-        facts["unavailableEvidenceBundles"] = gone
-        said_already = [(facts.get(kind) or {}).get("recorded") or {} for kind in (
+        facts["unavailableEvidenceBundles"] = gone[:ADVISORY_LIST_CAP]
+        facts["unavailableEvidenceBundlesCount"] = len(gone)
+        said_already = [(facts.get(kind) or {}).get("recorded") for kind in (
             "replacementNotCompared", "gainedSinceRecorded")]
         others = [one for one in gone if not any(
-            one.get("bundlePath") == recorded.get("bundlePath")
-            and one.get("bundleSha256") == recorded.get("bundleSha256")
+            _the_same({"bundlePath": one.get("bundlePath"),
+                       "bundleSha256": one.get("bundleSha256")}, recorded)
             for recorded in said_already)]
         if others:
+            shown = "; ".join(_archive_words(one) for one in others[:_SHOWN_FILES])
+            if len(others) > _SHOWN_FILES:
+                shown += f"; and {len(others) - _SHOWN_FILES} more"
             messages.append(
                 ("An archive" if len(others) == 1 else f"{len(others)} archives")
                 + " the run's record named before "
                 + ("is" if len(others) == 1 else "are")
-                + " no longer on the server ("
-                + "; ".join(_archive_words(one) for one in others)
-                + "); the record keeps "
+                + f" no longer on the server ({shown}); the record keeps "
                 + ("it" if len(others) == 1 else "them")
                 + " as history, and the imported archive is the one the "
                   "record names now.")
     if not facts:
         return None
+    named = sorted(files)
     return {"kinds": [kind for kind in EVIDENCE_ADVISORY_KINDS if kind in facts],
-            "files": sorted(files), "messages": messages, **facts}
+            "files": named[:ADVISORY_LIST_CAP], "filesCount": len(named),
+            "messages": messages, **facts}
 
 
 def evidence_conflict(record) -> dict | None:

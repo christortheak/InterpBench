@@ -647,15 +647,19 @@ Four traps specific to this verb:
   import, and the exit stays `0`. `run` and `runner evidence` say it in
   `result.evidenceAdvisory`: its `kinds`, in that order, the `files` the
   record names (relative to the run directory, sorted), one sentence for
-  each kind in `messages`, and the facts for each kind under its own name,
-  with a departure's whole `missingCount` and `changedCount` beside lists
-  capped as the record caps them. In human mode each sentence is a
+  each kind in `messages`, and the facts for each kind under its own name.
+  Every list is capped at 200, with its true count beside it (`filesCount`,
+  and each note's own count), and every name and sentence taken from the
+  record is made safe to print on one line. Where the record's note cannot
+  be read at all, there is no advisory, one stderr line says so, and the
+  import goes ahead. In human mode each sentence is a
   `run[import]: about this evidence: …` line (`run[evidence]: …` for
   `runner evidence`) on stderr. `run` also writes `evidenceAdvisory` into
   `runs/<runID>/remote-execution.json`, so it is still there when the
   workspace is opened again. Where the record says nothing, the key is
-  absent. The Mac app shows the same sentences with an import and keeps
-  them in the automatic import's ledger
+  absent. The Mac app shows the same sentences with an import, keeps them
+  in the automatic import's ledger, and shows them again when the workspace
+  is opened
   (`docs/EVIDENCE-CUSTODY.md`, "What an import says about the evidence").
 - **An archive is its path and its digest together.** A record can name its
   archive in more than one place. Where it says the evidence is ready, the

@@ -228,26 +228,90 @@ class Decision:
     gained: dict | None = None
 
 
-def recorded_members(named: dict | None) -> dict | None:
-    """The members of runs that the record's own receipt lists for the
-    archive it names (``entries``: ``path``, ``sha256``, ``bytes``, which
-    the packager has written since before this controller kept any account;
-    release 0.9.26 did), by archive name. None where the receipt lists
-    none, or lists something that is not such an entry: then it says
-    nothing, rather than something wrong."""
-    entries = (named or {}).get("entries")
-    if not isinstance(entries, list) or not entries:
+_HEX = frozenset("0123456789abcdef")
+
+
+def _digest(value) -> str | None:
+    """A file digest as a receipt may spell it, normalised: lowercase
+    hexadecimal, with or without a ``sha256:`` prefix. None for anything
+    that is not one."""
+    if not isinstance(value, str):
         return None
+    said = value.strip().lower()
+    if said.startswith("sha256:"):
+        said = said[len("sha256:"):]
+    return said if len(said) == 64 and set(said) <= _HEX else None
+
+
+def _member_path(value) -> str | None:
+    """A receipt's path, if it is a plain relative path inside the archive:
+    no absolute path, no empty, ``.`` or ``..`` segment, no backslash and
+    no control character. None for anything else."""
+    if not isinstance(value, str) or not value or value.startswith("/"):
+        return None
+    if "\\" in value or any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        return None
+    parts = value.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        return None
+    return value
+
+
+def receipt_list(named: dict | None, run_id: str | None = None, *,
+                 runs=None) -> tuple[dict | None, str | None]:
+    """The members of runs the record's own receipt lists for the archive
+    it names (``entries``: ``path``, ``sha256``, ``bytes``, which the
+    packager has written since before this controller kept any account;
+    release 0.9.26 did), by archive name, and why the list cannot be used.
+
+    ``(members, None)``: a well-formed list, digests normalised (case, a
+    ``sha256:`` prefix). ``(None, None)``: the receipt lists nothing.
+    ``(None, why)``: there is a list, and it is not a well-formed
+    description of this run's archive (an entry that is not a file and a
+    digest, a path that is not plain or climbs, a file of a run that is not
+    this one, two entries for one file that disagree, or no file of the
+    run at all). Such a list is neither used to hold the run nor passed
+    over in silence. ``run_id``: the run the archive is of; ``runs``: the
+    runs it may hold (a pipeline's), the run itself included."""
+    entries = (named or {}).get("entries") if isinstance(named, dict) else None
+    if entries is None or entries == []:
+        return None, None
+    if not isinstance(entries, list):
+        return None, "the record's list of the archive's files is not a list"
+    allowed = set(runs or ()) | ({run_id} if run_id else set())
     found: dict = {}
     for entry in entries:
         if not isinstance(entry, dict):
-            return None
-        path, digest = entry.get("path"), entry.get("sha256")
-        if not (isinstance(path, str) and path and isinstance(digest, str) and digest):
-            return None
-        if path.startswith("runs/"):
-            found[path] = digest
-    return found or None
+            return None, "an entry of the record's list is not a file and a digest"
+        path, digest = _member_path(entry.get("path")), _digest(entry.get("sha256"))
+        if path is None:
+            return None, ("an entry of the record's list does not name a "
+                          "plain path inside the archive")
+        if digest is None:
+            return None, ("an entry of the record's list does not give a "
+                          "sha256 digest for its file")
+        if not path.startswith("runs/"):
+            continue                       # the archive's own document
+        parts = path.split("/", 2)
+        if len(parts) < 3:
+            return None, ("an entry of the record's list names no file "
+                          "within a run")
+        if allowed and parts[1] not in allowed:
+            return None, ("the record's list names files of a run that "
+                          "this archive is not of")
+        if found.get(path, digest) != digest:
+            return None, ("the record's list gives one file two different "
+                          "digests")
+        found[path] = digest
+    if not found:
+        return None, "the record's list names no file of the run"
+    return found, None
+
+
+def recorded_members(named: dict | None, run_id: str | None = None) -> dict | None:
+    """The members :func:`receipt_list` reads, or None where the receipt
+    lists none or its list cannot be used."""
+    return receipt_list(named, run_id)[0]
 
 
 def _replacement_sentences(replaced: dict) -> tuple[list[str], list[str]]:
@@ -266,6 +330,17 @@ def _replacement_sentences(replaced: dict) -> tuple[list[str], list[str]]:
                        "record's receipt lists")
         files.append(name)
     return reasons, files
+
+
+def unusable_list(why: str) -> str:
+    """The reason a ``replacementNotCompared`` note gives where the record
+    has a list for the archive it named, and it cannot be used."""
+    return ("The archive at this path is not the one the record named: its "
+            "digest differs, and the record's list of the files of the one "
+            f"it named could not be used ({why}), so the archive that is "
+            "there now could not be compared with it. It was taken as the "
+            "run's evidence. The archive the record named is not on this "
+            "server.")
 
 
 UNCOMPARED = (
@@ -323,9 +398,10 @@ def verified(members: dict, basis: str, *, now: float | None = None) -> dict:
 def run_members(carried: dict) -> dict:
     """The members of an archive that are files of runs. The archive's own
     document and its portable ledger are made by the packager, from
-    these."""
+    these. A name that is not ``runs/<run>/<file>`` is no file of a run."""
     return {name: digest for name, digest in carried.items()
-            if name.startswith("runs/")}
+            if isinstance(name, str) and name.startswith("runs/")
+            and len(name.split("/", 2)) == 3}
 
 
 def directory_members(packaged: str, *, hashed: dict | None = None,
@@ -507,13 +583,33 @@ def survey(packaged: str, *, baseline: Baseline | None = None,
         usable and baseline is not None and bool(baseline.bundle_path)
         and os.path.realpath(str(baseline.bundle_path)) == os.path.realpath(theirs.path)
         and baseline.bundle_sha256 == theirs.sha256)
+    # An account that names the recorded pair (the path, under the digest
+    # recorded) is an account of the bytes that are no longer there: it
+    # never settles, by itself, what the bytes at the path are. (The pass
+    # over a split run wrote such an account from its parts before the
+    # deciding survey, and the comparison was skipped: a replacement
+    # nothing could be compared with was ready with no note, and one that
+    # held more was ready without saying so; an independent review,
+    # 2026-12-19.)
+    the_recorded_pairs_account = (
+        usable and baseline is not None and bool(baseline.bundle_path)
+        and found.unavailable is not None
+        and os.path.realpath(str(baseline.bundle_path)) == os.path.realpath(theirs.path)
+        and baseline.bundle_sha256 == recorded)
     if (usable and found.unavailable is not None and not on_a_word
             and (behind or baseline is None or not baseline.bundle_path
-                 or the_replacements_own)):
-        listed = recorded_members(named)
+                 or the_replacements_own or the_recorded_pairs_account)):
+        owners = {member.split("/", 2)[1] for member in today} | {run_id}
+        listed, unusable = receipt_list(named, run_id, runs=owners)
+        if listed is None and unusable is None and the_recorded_pairs_account:
+            # No list on the record, and an account of the recorded pair
+            # is one: what those bytes held, as the engine read them.
+            listed = run_members(baseline.members) or None
         if listed is None:
             found.uncompared = {"recorded": dict(found.unavailable),
-                                "reason": UNCOMPARED}
+                                "reason": (unusable_list(unusable) if unusable
+                                           else UNCOMPARED),
+                                **({"listUnusable": unusable} if unusable else {})}
         elif listed != said_by_it:
             missing, changed, _held = _against(
                 {shown(member, run_id): digest for member, digest in listed.items()},
@@ -534,7 +630,8 @@ def survey(packaged: str, *, baseline: Baseline | None = None,
                 found.gained = {"recorded": dict(found.unavailable),
                                 "gained": gained}
     unspoken: list[str] = []
-    if found.replaced is not None and the_replacements_own and not behind:
+    if (found.replaced is not None and not behind
+            and (the_replacements_own or the_recorded_pairs_account)):
         # An account was taken from the replacement before it was compared
         # with the receipt: the receipt is the earlier word.
         found.established, found.basis = dict(said_by_it), RECORDED
@@ -613,7 +710,13 @@ def survey(packaged: str, *, baseline: Baseline | None = None,
         for member, digest in said_by_it.items():
             found.established.setdefault(member, digest)
         found.basis = found.basis or (ACCEPTED if on_a_word else RECORDED)
-        found.of_path, found.of_sha256 = theirs.path, (named or {}).get("bundleSha256")
+        # The account is of the bytes it was read from. Where those are not
+        # the recorded ones and were taken (the same members, more, or
+        # nothing to compare them with), it names them, so it is never
+        # taken for an account of the recorded archive.
+        found.of_path, found.of_sha256 = theirs.path, (
+            theirs.sha256 if found.unavailable is not None and found.replaced is None
+            else (named or {}).get("bundleSha256"))
     elif (speaks and not usable and not first_word and baseline is not None
           and not baseline.bundle_path and baseline.basis == PARTS):
         # Only the parts speak, and the record names an archive that
@@ -633,7 +736,8 @@ def survey(packaged: str, *, baseline: Baseline | None = None,
         # replacement withheld for lacking a verified file was the
         # evidence on the next pass (an independent review, 2026-12-19,
         # follow-up to E4).
-        receipt = recorded_members(named)
+        receipt, _unusable = receipt_list(
+            named, run_id, runs={member.split("/", 2)[1] for member in today} | {run_id})
         if receipt:
             for member, digest in receipt.items():
                 found.established.setdefault(member, digest)
