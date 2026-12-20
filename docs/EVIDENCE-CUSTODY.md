@@ -884,7 +884,10 @@ there when the workspace is opened again. `runner evidence` only downloads,
 writes no provenance, and says it on that command alone.
 
 The Mac app reads the same record into `EvidenceAdvisory`, with the same
-kinds, files, counts, and sentences. A job row's Import button and the
+kinds, files, counts, and sentences. Foundation's JSON reader refuses a whole
+document for one lone surrogate escape, so the app reads a job record with
+each such escape taken as U+FFFD: the listing still loads, and the name is
+shown as `?`, as the Python client shows it. A job row's Import button and the
 experiment panel's import show the sentences with the result, and the
 experiment panel's import also leaves them as a warning note. The automatic
 import's summary says how many imports came with a note about the evidence,

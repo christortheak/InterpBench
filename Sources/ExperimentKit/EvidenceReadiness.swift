@@ -374,8 +374,7 @@ public struct EvidenceReadiness: Codable, Sendable, Equatable {
                     + (count == 1 ? "differs" : "differ"))
                 + (cut ? " (the list is cut short)" : "")
                 + ". The imported copy is the archive the record names as the run's "
-                + "evidence, and nothing needs doing to use it; the server's copy changed "
-                + "after that archive was taken.")
+                + "evidence, and nothing needs doing to use it.")
         }
 
         if let departs = note("departsFromVerified") {
@@ -414,20 +413,22 @@ public struct EvidenceReadiness: Codable, Sendable, Equatable {
                 + "evidence verified before it.")
         }
 
-        var alreadySaid: [Words.SafePair] = []
-        let uncompared = note("replacementNotCompared")
-        if let uncompared {
+        // The two notes of the run's history each name the archive they are
+        // about (`recorded`) and say what happened then: each stays on the
+        // record whatever archive it names since. The engine can write both
+        // on one record (an archive taken without comparison, and a later
+        // one that held more than ITS list), and each is said of its own
+        // archive in its own sentence.
+        if let uncompared = note("replacementNotCompared") {
             kinds.append("replacementNotCompared")
-            if let recorded = Words.pair(uncompared["recorded"]) { alreadySaid.append(recorded) }
             let unusable = Words.safeText(uncompared["listUnusable"])
             messages.append(
-                "The archive the run's record first named "
+                "An archive the run's record named "
                 + "(\(Words.archiveWords(uncompared["recorded"]))) is no longer on the server. "
-                + "The archive now at its path was taken as the run's evidence without being "
-                + "compared with it, because "
-                + (unusable.map {
-                    "the record's list of the original's files could not be used (\($0))."
-                } ?? "the record lists no files for the original."))
+                + "The archive put at its path in its place was taken as the run's evidence "
+                + "without being compared with it, because "
+                + (unusable.map { "the record's list of its files could not be used (\($0))." }
+                    ?? "the record listed no files for it."))
         }
 
         if let gained = note("gainedSinceRecorded") {
@@ -437,30 +438,29 @@ public struct EvidenceReadiness: Codable, Sendable, Equatable {
             let count = Words.count(gained["gainedCount"], fallback: all.count)
             files += all
             advisory.gainedCount = count
-            if let recorded = Words.pair(gained["recorded"]) { alreadySaid.append(recorded) }
-            if uncompared != nil {
-                // Never both from the engine: said as the record gives it,
-                // without claiming a comparison the other note says was
-                // not made.
-                let named = Words.named(names, count: count)
-                messages.append(
-                    "The record also names files the archive now at that path holds beyond "
-                    + "the record's list: \(named.isEmpty ? "none" : named).")
-            } else {
-                messages.append(
-                    "The archive the run's record first named "
-                    + "(\(Words.archiveWords(gained["recorded"]))) is no longer on the server. "
-                    + "The archive now at its path holds every file the record listed for it, "
-                    + "with the bytes listed"
-                    + (names.isEmpty ? ", and more"
-                        : ", and also \(Words.named(names, count: count)), which the list did "
-                            + "not name")
-                    + ". It was taken as the run's evidence, as a later archive that holds "
-                    + "more would be.")
-            }
+            // Only what is known: the replacement held every listed file as
+            // listed, and these besides. Whether the archive the record
+            // named held them too is not known.
+            messages.append(
+                "An archive the run's record named "
+                + "(\(Words.archiveWords(gained["recorded"]))) is no longer on the server. "
+                + "The archive put at its path in its place held every file the record listed "
+                + "for it, with the bytes listed"
+                + (names.isEmpty
+                    ? ", and files that list did not name"
+                    : ", and also \(Words.named(names, count: count)), which that list did not "
+                        + "name")
+                + ". Whether the archive the record named held "
+                + (!names.isEmpty && count == 1 ? "that file" : "those files")
+                + ", and with which bytes, is not known. It was taken as the run's evidence.")
         }
 
-        var gone: [Words.SafePair] = []
+        // The archives a record keeps as history, each once by its path and
+        // digest as the record spells them (compared raw, code point for
+        // code point, before anything is made safe), in one pass; only the
+        // ones a sentence names are made safe, and the true count is kept.
+        var seen = Set<Words.RawArchive>()
+        var gone: [(key: Words.RawArchive, item: [String: JSONValue])] = []
         for key in [nil, "runResult", "result"] as [String?] {
             var place = result
             if let key {
@@ -469,18 +469,28 @@ public struct EvidenceReadiness: Codable, Sendable, Equatable {
             }
             guard case .array(let listed)? = place["unavailableEvidenceBundles"] else { continue }
             for item in listed {
-                guard let pair = Words.pair(item), pair.bundlePath != nil,
-                    !gone.contains(where: { $0.isSame(as: pair) })
+                guard case .object(let one) = item, let raw = Words.RawArchive(one),
+                    seen.insert(raw).inserted
                 else { continue }
-                gone.append(pair)
+                gone.append((raw, one))
             }
         }
         if !gone.isEmpty {
             kinds.append("unavailableEvidenceBundles")
             advisory.unavailableEvidenceBundlesCount = gone.count
-            let others = gone.filter { one in !alreadySaid.contains { $0.isSame(as: one) } }
+            // An archive a note already names is said by that note.
+            var saidAlready = Set<Words.RawArchive>()
+            for kind in ["replacementNotCompared", "gainedSinceRecorded"] {
+                if case .object(let recorded)? = note(kind)?["recorded"],
+                    let raw = Words.RawArchive(recorded, allowEmptyPath: true)
+                {
+                    saidAlready.insert(raw)
+                }
+            }
+            let others = saidAlready.isEmpty ? gone : gone.filter { !saidAlready.contains($0.key) }
             if !others.isEmpty {
-                var shown = others.prefix(Words.shownFiles).map { Words.archiveWords($0) }
+                var shown = others.prefix(Words.shownFiles)
+                    .map { Words.archiveWords(.object($0.item)) }
                     .joined(separator: "; ")
                 if others.count > Words.shownFiles {
                     shown += "; and \(others.count - Words.shownFiles) more"
@@ -497,8 +507,8 @@ public struct EvidenceReadiness: Codable, Sendable, Equatable {
         // Sorted by code point, and one name once, as the Python client's
         // `sorted(set(...))` does (Swift's own String order and equality
         // read canonically equivalent spellings as one).
-        var seen = Set<[UInt32]>()
-        let named = files.filter { seen.insert($0.unicodeScalars.map(\.value)).inserted }
+        var unique = Set<[UInt32]>()
+        let named = files.filter { unique.insert($0.unicodeScalars.map(\.value)).inserted }
             .sorted { $0.unicodeScalars.lexicographicallyPrecedes($1.unicodeScalars) }
         advisory.kinds = kinds
         advisory.files = Array(named.prefix(Words.listCap))
@@ -530,7 +540,7 @@ public struct EvidenceReadiness: Codable, Sendable, Equatable {
 public struct EvidenceAdvisory: Codable, Sendable, Equatable {
     /// In the order `discrepancy`, `departsFromVerified`,
     /// `acceptedAsItStands`, `replacementNotCompared`,
-    /// `unavailableEvidenceBundles`.
+    /// `gainedSinceRecorded`, `unavailableEvidenceBundles`.
     public var kinds: [String]
     /// Every file the record names, relative to the run directory, sorted.
     public var files: [String]
@@ -582,11 +592,16 @@ public struct EvidenceAdvisory: Codable, Sendable, Equatable {
     static let maxText = 1000
 
     /// Shown as `?`: every control, line-breaking, or direction-changing
-    /// character (`client/runner.py`, `_UNSAFE`).
+    /// character, the byte order mark, every surrogate code point, and the
+    /// replacement character U+FFFD, which is what a lone surrogate escape
+    /// in a record becomes here (`JSONSurrogates.repairing`), so both
+    /// readers show the same `?` for it (`client/runner.py`, `_UNSAFE`). A
+    /// Swift string holds no surrogate code point; the range is kept so the
+    /// set reads as the Python one does.
     static func isUnsafe(_ scalar: Unicode.Scalar) -> Bool {
         switch scalar.value {
-        case 0..<32, 127, 0x80..<0xA0, 0x2028, 0x2029, 0x202A...0x202E, 0x2066...0x2069,
-            0x200E, 0x200F, 0xFEFF:
+        case 0..<32, 127, 0x80..<0xA0, 0x061C, 0x2028, 0x2029, 0x202A...0x202E,
+            0x2066...0x2069, 0x200E, 0x200F, 0xFEFF, 0xD800...0xDFFF, 0xFFFD:
             return true
         default:
             return false
@@ -594,8 +609,9 @@ public struct EvidenceAdvisory: Codable, Sendable, Equatable {
     }
 
     /// A string from a record, safe to print on one line and cut at
-    /// `limit` characters (code points, as Python counts them) with "…";
-    /// nil for anything that is not a non-empty string (`_text`).
+    /// `limit` characters (code points, as Python counts them) with "…",
+    /// cut first, so a long one costs no more than a short one; nil for
+    /// anything that is not a non-empty string (`_text`).
     static func safeText(_ value: JSONValue?, limit: Int = maxText) -> String? {
         guard case .string(let string)? = value, !string.isEmpty else { return nil }
         var scalars = String.UnicodeScalarView()
@@ -635,18 +651,27 @@ public struct EvidenceAdvisory: Codable, Sendable, Equatable {
     struct SafePair {
         var bundlePath: String?
         var bundleSha256: String?
+    }
 
-        /// Equal as Python compares strings: code point for code point.
-        func isSame(as other: SafePair) -> Bool {
-            func same(_ one: String?, _ two: String?) -> Bool {
-                switch (one, two) {
-                case (nil, nil): return true
-                case (let one?, let two?):
-                    return one.unicodeScalars.elementsEqual(two.unicodeScalars)
-                default: return false
-                }
+    /// An archive of a record's history as the record spells it: its path
+    /// (a non-empty string) and its digest (a string, else none), compared
+    /// code point for code point as Python compares them, before anything
+    /// is made safe. Python twin: the `(path, digest)` key in
+    /// `evidence_advisory`.
+    struct RawArchive: Hashable {
+        let path: [UInt32]
+        let digest: [UInt32]?
+
+        init?(_ object: [String: JSONValue], allowEmptyPath: Bool = false) {
+            guard case .string(let path)? = object["bundlePath"],
+                allowEmptyPath || !path.isEmpty
+            else { return nil }
+            self.path = path.unicodeScalars.map(\.value)
+            if case .string(let digest)? = object["bundleSha256"] {
+                self.digest = digest.unicodeScalars.map(\.value)
+            } else {
+                self.digest = nil
             }
-            return same(bundlePath, other.bundlePath) && same(bundleSha256, other.bundleSha256)
         }
     }
 

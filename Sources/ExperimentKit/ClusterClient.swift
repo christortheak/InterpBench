@@ -2880,14 +2880,18 @@ public struct ClusterClient: Sendable {
             body: Body(modelID: model, revision: revision))
     }
 
+    /// A job record can carry a string with an unpaired surrogate escape
+    /// (a file name in an evidence note), which Foundation refuses the
+    /// whole document for; both job reads repair it first
+    /// (`JSONSurrogates.repairing`), so one such name never fails the list.
     public func jobs() async throws -> [RemoteJobRecord] {
         struct Response: Decodable { var jobs: [RemoteJobRecord] }
-        let response: Response = try await get("/api/jobs")
+        let response: Response = try await getRepairingSurrogates("/api/jobs")
         return response.jobs
     }
 
     public func job(_ id: String) async throws -> RemoteJobRecord {
-        try await get("/api/jobs/\(id)")
+        try await getRepairingSurrogates("/api/jobs/\(id)")
     }
 
     /// `GET /api/jobs/{id}/status` (capability `cluster.jobStatus`, issue
@@ -5158,6 +5162,13 @@ public struct ClusterClient: Sendable {
 
     // Internal (not private): same-module extensions in other files
     // (SweepJudgment) build on these request helpers.
+    func getRepairingSurrogates<T: Decodable>(_ path: String) async throws -> T {
+        let request = try makeRequest(path: path, method: "GET")
+        let (data, response) = try await session.data(for: request)
+        try validate(response: response, data: data)
+        return try decoder.decode(T.self, from: JSONSurrogates.repairing(data))
+    }
+
     func get<T: Decodable>(_ path: String, queryItems: [URLQueryItem]? = nil) async throws -> T {
         let request = try makeRequest(path: path, method: "GET", queryItems: queryItems)
         let (data, response) = try await session.data(for: request)

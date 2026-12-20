@@ -454,7 +454,7 @@
         "note": "This sweep's cells ran under reasoning effort off under one budget of 64 tokens shared by reasoning and answer, not the study's declared reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64: it continued under the settings recorded at its checkpoint.",
         "agentReasoningEffort": null,
         "agentThinking": false,
-        "certificateNote": "This sweep's cells ran under reasoning effort off under one budget of 64 tokens shared by reasoning and answer, not the study's declared reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64: it continued under the settings recorded at its checkpoint. The agent thinks at the study's level; the winning cell may have run under either setting.",
+        "certificateNote": "This sweep's cells ran under reasoning effort off under one budget of 64 tokens shared by reasoning and answer, not the study's declared reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64: it continued under the settings recorded at its checkpoint. The agent does not think: its cells' input carried no thinking.",
         "certificateCarriesEntries": true,
         "certificateEntries": [
           {
@@ -1061,7 +1061,7 @@
         "note": "This sweep's cells ran under reasoning effort xhigh (rendered as off) under one budget of 64 tokens shared by reasoning and answer, not the study's declared reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64: it was checkpointed before the engine recorded its generation settings, and continued under the settings its completed cells ran under.",
         "agentReasoningEffort": null,
         "agentThinking": false,
-        "certificateNote": "This sweep's cells ran under reasoning effort xhigh (rendered as off) under one budget of 64 tokens shared by reasoning and answer, not the study's declared reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64: it was checkpointed before the engine recorded its generation settings, and continued under the settings its completed cells ran under. The agent thinks at the study's level; the winning cell may have run under either setting.",
+        "certificateNote": "This sweep's cells ran under reasoning effort xhigh (rendered as off) under one budget of 64 tokens shared by reasoning and answer, not the study's declared reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64: it was checkpointed before the engine recorded its generation settings, and continued under the settings its completed cells ran under. The agent does not think: its cells' input carried no thinking.",
         "certificateCarriesEntries": true,
         "certificateEntries": [
           {
