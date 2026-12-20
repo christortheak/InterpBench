@@ -31,20 +31,26 @@ extension SweepRunCatalog {
     /// same parsers the local loader uses. `runPath` is the run directory's
     /// path ON THE SERVER's tree (display identity only — nothing local ever
     /// resolves it); `recommendationsData` is optional exactly like the local
-    /// loader treats a missing `recommendations.json`.
+    /// loader treats a missing `recommendations.json`, and `answersData`
+    /// (`sweep-answers.json`) like a missing or malformed counts file.
     public static func remoteSweepRun(
         runPath: String,
         csvText: String,
-        recommendationsData: Data?
+        recommendationsData: Data?,
+        answersData: Data? = nil
     ) throws -> SweepRun {
         let rows = try parseCSV(csvText)
         var recommendations: [String: Recommendation] = [:]
+        var notes: [String: String] = [:]
         if let recommendationsData, !recommendationsData.isEmpty {
             recommendations = try parseRecommendations(recommendationsData)
+            notes = driftNotes(recommendationsData)
         }
         return SweepRun(
             directory: URL(filePath: runPath),
             rows: rows,
-            recommendations: recommendations)
+            recommendations: recommendations,
+            answers: answersData.map(parseAnswers) ?? [:],
+            driftNotes: notes)
     }
 }

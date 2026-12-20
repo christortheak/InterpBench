@@ -1,0 +1,819 @@
+{
+ "about": "What the Python client's evidence_advisory (Server/steerlab_server/client/runner.py) says for each record, sentence for sentence: the kinds, the files (sorted, capped), filesCount, each note's own count, and every message. The app's reader (EvidenceReadiness.advisory) must say the same. Written from the Python function; Server/tests/test_evidence_advisory_sentences.py holds it to that function, and EvidenceReadinessTests.swift reads it.",
+ "cases": [
+  {
+   "advisory": {
+    "counts": {
+     "affectedFilesCount": 1
+    },
+    "files": [
+     "t.csv"
+    ],
+    "filesCount": 1,
+    "kinds": [
+     "discrepancy"
+    ],
+    "messages": [
+     "On the server, the run's directory no longer matches the archive that was imported: 't.csv' differs. The imported copy is the archive the record names as the run's evidence, and nothing needs doing to use it; the server's copy changed after that archive was taken."
+    ]
+   },
+   "case": "one file differs",
+   "result": {
+    "evidenceBundle": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab"
+    },
+    "evidenceReadiness": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab",
+     "discrepancy": {
+      "affectedFiles": [
+       "t.csv"
+      ]
+     },
+     "state": "ready"
+    }
+   }
+  },
+  {
+   "advisory": {
+    "counts": {
+     "affectedFilesCount": 2
+    },
+    "files": [
+     "a.csv",
+     "b.csv"
+    ],
+    "filesCount": 2,
+    "kinds": [
+     "discrepancy"
+    ],
+    "messages": [
+     "On the server, the run's directory no longer matches the archive that was imported: 'b.csv' and 'a.csv' differ (the list is cut short). The imported copy is the archive the record names as the run's evidence, and nothing needs doing to use it; the server's copy changed after that archive was taken."
+    ]
+   },
+   "case": "two differ, cut short",
+   "result": {
+    "evidenceBundle": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab"
+    },
+    "evidenceReadiness": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab",
+     "discrepancy": {
+      "affectedFiles": [
+       "b.csv",
+       "a.csv"
+      ],
+      "affectedFilesTruncated": true
+     },
+     "state": "ready"
+    }
+   }
+  },
+  {
+   "advisory": {
+    "counts": {
+     "affectedFilesCount": 12
+    },
+    "files": [
+     "f00.csv",
+     "f01.csv",
+     "f02.csv",
+     "f03.csv",
+     "f04.csv",
+     "f05.csv",
+     "f06.csv",
+     "f07.csv",
+     "f08.csv",
+     "f09.csv",
+     "f10.csv",
+     "f11.csv"
+    ],
+    "filesCount": 12,
+    "kinds": [
+     "discrepancy"
+    ],
+    "messages": [
+     "On the server, the run's directory no longer matches the archive that was imported: 'f00.csv', 'f01.csv', 'f02.csv', 'f03.csv', 'f04.csv', 'f05.csv', 'f06.csv', 'f07.csv', 'f08.csv', 'f09.csv', and 2 more differ. The imported copy is the archive the record names as the run's evidence, and nothing needs doing to use it; the server's copy changed after that archive was taken."
+    ]
+   },
+   "case": "twelve differ",
+   "result": {
+    "evidenceBundle": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab"
+    },
+    "evidenceReadiness": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab",
+     "discrepancy": {
+      "affectedFiles": [
+       "f00.csv",
+       "f01.csv",
+       "f02.csv",
+       "f03.csv",
+       "f04.csv",
+       "f05.csv",
+       "f06.csv",
+       "f07.csv",
+       "f08.csv",
+       "f09.csv",
+       "f10.csv",
+       "f11.csv"
+      ]
+     },
+     "state": "ready"
+    }
+   }
+  },
+  {
+   "advisory": {
+    "counts": {
+     "affectedFilesCount": 1
+    },
+    "files": [
+     "t.csv"
+    ],
+    "filesCount": 1,
+    "kinds": [
+     "discrepancy",
+     "acceptedAsItStands"
+    ],
+    "messages": [
+     "On the server, the run's directory no longer matches the archive that was imported: 't.csv' differs. The imported copy is the archive the record names as the run's evidence, and nothing needs doing to use it; the server's copy changed after that archive was taken.",
+     "A person accepted this run as it stands on the server: the imported archive is the version they accepted, taken on their word and not held to the evidence verified before it."
+    ]
+   },
+   "case": "accepted and discrepancy",
+   "result": {
+    "evidenceBundle": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab"
+    },
+    "evidenceReadiness": {
+     "acceptedAsItStands": {
+      "at": 1.0
+     },
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab",
+     "discrepancy": {
+      "affectedFiles": [
+       "t.csv"
+      ]
+     },
+     "state": "ready"
+    }
+   }
+  },
+  {
+   "advisory": {
+    "counts": {
+     "changedCount": 0,
+     "missingCount": 1
+    },
+    "files": [
+     "m.json"
+    ],
+    "filesCount": 1,
+    "kinds": [
+     "departsFromVerified"
+    ],
+    "messages": [
+     "This imported archive differs from an earlier verified archive of the same run (run.evidence-bundle.tar.gz, sha256 abababababab\u2026): it lacks 'm.json' (1 missing, 0 changed). It is the later archive of the run, and the one the record names as its evidence. If these files were not meant to change, compare the two archives."
+    ]
+   },
+   "case": "departs, missing only",
+   "result": {
+    "evidenceBundle": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab"
+    },
+    "evidenceReadiness": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab",
+     "departsFromVerified": {
+      "earlier": {
+       "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+       "bundleSha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "missing": [
+       "m.json"
+      ],
+      "missingCount": 1
+     },
+     "state": "ready"
+    }
+   }
+  },
+  {
+   "advisory": {
+    "counts": {
+     "changedCount": 1,
+     "missingCount": 30
+    },
+    "files": [
+     "c",
+     "m1",
+     "m2",
+     "m3"
+    ],
+    "filesCount": 4,
+    "kinds": [
+     "departsFromVerified"
+    ],
+    "messages": [
+     "This imported archive differs from an earlier verified archive of the same run (an archive): it lacks 'm1', 'm2', 'm3', and 27 more; it holds 'c' with other bytes (30 missing, 1 changed). It is the later archive of the run, and the one the record names as its evidence. If these files were not meant to change, compare the two archives."
+    ]
+   },
+   "case": "departs, both, counts beyond",
+   "result": {
+    "evidenceBundle": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab"
+    },
+    "evidenceReadiness": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab",
+     "departsFromVerified": {
+      "changed": [
+       "c"
+      ],
+      "changedCount": 1.0,
+      "missing": [
+       "m1",
+       "m2",
+       "m3"
+      ],
+      "missingCount": 30
+     },
+     "state": "ready"
+    }
+   }
+  },
+  {
+   "advisory": {
+    "counts": {
+     "changedCount": 0,
+     "missingCount": 4
+    },
+    "files": [],
+    "filesCount": 0,
+    "kinds": [
+     "departsFromVerified"
+    ],
+    "messages": [
+     "This imported archive differs from an earlier verified archive of the same run (an archive): it does not hold all that one held (4 missing, 0 changed). It is the later archive of the run, and the one the record names as its evidence. If these files were not meant to change, compare the two archives."
+    ]
+   },
+   "case": "departs, nothing listed",
+   "result": {
+    "evidenceBundle": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab"
+    },
+    "evidenceReadiness": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab",
+     "departsFromVerified": {
+      "missingCount": 4
+     },
+     "state": "ready"
+    }
+   }
+  },
+  {
+   "advisory": {
+    "counts": {},
+    "files": [],
+    "filesCount": 0,
+    "kinds": [
+     "replacementNotCompared"
+    ],
+    "messages": [
+     "The archive the run's record first named (run.evidence-bundle.tar.gz, sha256 abababababab\u2026) is no longer on the server. The archive now at its path was taken as the run's evidence without being compared with it, because the record lists no files for the original."
+    ]
+   },
+   "case": "uncompared, no list",
+   "result": {
+    "evidenceBundle": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab"
+    },
+    "evidenceReadiness": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab",
+     "replacementNotCompared": {
+      "recorded": {
+       "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+       "bundleSha256": "abababababababababababababababababababababababababababababababab"
+      }
+     },
+     "state": "ready"
+    }
+   }
+  },
+  {
+   "advisory": {
+    "counts": {},
+    "files": [],
+    "filesCount": 0,
+    "kinds": [
+     "replacementNotCompared"
+    ],
+    "messages": [
+     "The archive the run's record first named (old.tar.gz) is no longer on the server. The archive now at its path was taken as the run's evidence without being compared with it, because the record's list of the original's files could not be used (the list is not a list)."
+    ]
+   },
+   "case": "uncompared, unusable",
+   "result": {
+    "evidenceBundle": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab"
+    },
+    "evidenceReadiness": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab",
+     "replacementNotCompared": {
+      "listUnusable": "the list is not a list",
+      "recorded": {
+       "bundlePath": "/r/old.tar.gz"
+      }
+     },
+     "state": "ready"
+    }
+   }
+  },
+  {
+   "advisory": {
+    "counts": {
+     "gainedCount": 2
+    },
+    "files": [
+     "late.csv",
+     "later.csv"
+    ],
+    "filesCount": 2,
+    "kinds": [
+     "replacementNotCompared",
+     "gainedSinceRecorded"
+    ],
+    "messages": [
+     "The archive the run's record first named (run.evidence-bundle.tar.gz, sha256 abababababab\u2026) is no longer on the server. The archive now at its path was taken as the run's evidence without being compared with it, because the record lists no files for the original.",
+     "The record also names files the archive now at that path holds beyond the record's list: 'late.csv' and 'later.csv'."
+    ]
+   },
+   "case": "uncompared and gained",
+   "result": {
+    "evidenceBundle": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab"
+    },
+    "evidenceReadiness": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab",
+     "gainedSinceRecorded": {
+      "gained": [
+       "late.csv",
+       "later.csv"
+      ],
+      "gainedCount": 2,
+      "recorded": {
+       "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+       "bundleSha256": "abababababababababababababababababababababababababababababababab"
+      }
+     },
+     "replacementNotCompared": {
+      "recorded": {
+       "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+       "bundleSha256": "abababababababababababababababababababababababababababababababab"
+      }
+     },
+     "state": "ready"
+    }
+   }
+  },
+  {
+   "advisory": {
+    "counts": {
+     "gainedCount": 0
+    },
+    "files": [],
+    "filesCount": 0,
+    "kinds": [
+     "replacementNotCompared",
+     "gainedSinceRecorded"
+    ],
+    "messages": [
+     "The archive the run's record first named (an archive) is no longer on the server. The archive now at its path was taken as the run's evidence without being compared with it, because the record lists no files for the original.",
+     "The record also names files the archive now at that path holds beyond the record's list: none."
+    ]
+   },
+   "case": "uncompared and gained nothing",
+   "result": {
+    "evidenceBundle": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab"
+    },
+    "evidenceReadiness": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab",
+     "gainedSinceRecorded": {},
+     "replacementNotCompared": {},
+     "state": "ready"
+    }
+   }
+  },
+  {
+   "advisory": {
+    "counts": {
+     "gainedCount": 3
+    },
+    "files": [],
+    "filesCount": 0,
+    "kinds": [
+     "gainedSinceRecorded"
+    ],
+    "messages": [
+     "The archive the run's record first named (run.evidence-bundle.tar.gz, sha256 abababababab\u2026) is no longer on the server. The archive now at its path holds every file the record listed for it, with the bytes listed, and more. It was taken as the run's evidence, as a later archive that holds more would be."
+    ]
+   },
+   "case": "gained, none named",
+   "result": {
+    "evidenceBundle": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab"
+    },
+    "evidenceReadiness": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab",
+     "gainedSinceRecorded": {
+      "gainedCount": 3,
+      "recorded": {
+       "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+       "bundleSha256": "abababababababababababababababababababababababababababababababab"
+      }
+     },
+     "state": "ready"
+    }
+   }
+  },
+  {
+   "advisory": {
+    "counts": {
+     "gainedCount": 1
+    },
+    "files": [
+     "late.csv"
+    ],
+    "filesCount": 1,
+    "kinds": [
+     "gainedSinceRecorded"
+    ],
+    "messages": [
+     "The archive the run's record first named (run.evidence-bundle.tar.gz, sha256 abababababab\u2026) is no longer on the server. The archive now at its path holds every file the record listed for it, with the bytes listed, and also 'late.csv', which the list did not name. It was taken as the run's evidence, as a later archive that holds more would be."
+    ]
+   },
+   "case": "gained, named",
+   "result": {
+    "evidenceBundle": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab"
+    },
+    "evidenceReadiness": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab",
+     "gainedSinceRecorded": {
+      "gained": [
+       "late.csv"
+      ],
+      "recorded": {
+       "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+       "bundleSha256": "abababababababababababababababababababababababababababababababab"
+      }
+     },
+     "state": "ready"
+    }
+   }
+  },
+  {
+   "advisory": {
+    "counts": {
+     "unavailableEvidenceBundlesCount": 1
+    },
+    "files": [],
+    "filesCount": 0,
+    "kinds": [
+     "unavailableEvidenceBundles"
+    ],
+    "messages": [
+     "An archive the run's record named before is no longer on the server (old.tar.gz, sha256 cdcdcdcdcdcd\u2026); the record keeps it as history, and the imported archive is the one the record names now."
+    ]
+   },
+   "case": "one gone",
+   "result": {
+    "evidenceBundle": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab"
+    },
+    "evidenceReadiness": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab",
+     "state": "ready"
+    },
+    "unavailableEvidenceBundles": [
+     {
+      "bundlePath": "/r/old.tar.gz",
+      "bundleSha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+     }
+    ]
+   }
+  },
+  {
+   "advisory": {
+    "counts": {
+     "unavailableEvidenceBundlesCount": 12
+    },
+    "files": [],
+    "filesCount": 0,
+    "kinds": [
+     "unavailableEvidenceBundles"
+    ],
+    "messages": [
+     "12 archives the run's record named before are no longer on the server (old00.tar.gz; old01.tar.gz; old02.tar.gz; old03.tar.gz; old04.tar.gz; old05.tar.gz; old06.tar.gz; old07.tar.gz; old08.tar.gz; old09.tar.gz; and 2 more); the record keeps them as history, and the imported archive is the one the record names now."
+    ]
+   },
+   "case": "twelve gone",
+   "result": {
+    "evidenceBundle": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab"
+    },
+    "evidenceReadiness": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab",
+     "state": "ready"
+    },
+    "unavailableEvidenceBundles": [
+     {
+      "bundlePath": "/r/old00.tar.gz"
+     },
+     {
+      "bundlePath": "/r/old01.tar.gz"
+     },
+     {
+      "bundlePath": "/r/old02.tar.gz"
+     },
+     {
+      "bundlePath": "/r/old03.tar.gz"
+     },
+     {
+      "bundlePath": "/r/old04.tar.gz"
+     },
+     {
+      "bundlePath": "/r/old05.tar.gz"
+     },
+     {
+      "bundlePath": "/r/old06.tar.gz"
+     },
+     {
+      "bundlePath": "/r/old07.tar.gz"
+     },
+     {
+      "bundlePath": "/r/old08.tar.gz"
+     },
+     {
+      "bundlePath": "/r/old09.tar.gz"
+     },
+     {
+      "bundlePath": "/r/old10.tar.gz"
+     },
+     {
+      "bundlePath": "/r/old11.tar.gz"
+     },
+     {
+      "bundlePath": "/r/old00.tar.gz"
+     },
+     {
+      "bundleSha256": "x"
+     },
+     "junk"
+    ]
+   }
+  },
+  {
+   "advisory": {
+    "counts": {
+     "gainedCount": 1,
+     "unavailableEvidenceBundlesCount": 1
+    },
+    "files": [
+     "g"
+    ],
+    "filesCount": 1,
+    "kinds": [
+     "gainedSinceRecorded",
+     "unavailableEvidenceBundles"
+    ],
+    "messages": [
+     "The archive the run's record first named (old.tar.gz, sha256 cdcdcdcdcdcd\u2026) is no longer on the server. The archive now at its path holds every file the record listed for it, with the bytes listed, and also 'g', which the list did not name. It was taken as the run's evidence, as a later archive that holds more would be."
+    ]
+   },
+   "case": "gone, suppressed by gained",
+   "result": {
+    "evidenceBundle": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab"
+    },
+    "evidenceReadiness": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab",
+     "gainedSinceRecorded": {
+      "gained": [
+       "g"
+      ],
+      "recorded": {
+       "bundlePath": "/r/old.tar.gz",
+       "bundleSha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+      }
+     },
+     "state": "ready"
+    },
+    "unavailableEvidenceBundles": [
+     {
+      "bundlePath": "/r/old.tar.gz",
+      "bundleSha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+     }
+    ]
+   }
+  },
+  {
+   "advisory": {
+    "counts": {
+     "unavailableEvidenceBundlesCount": 2
+    },
+    "files": [],
+    "filesCount": 0,
+    "kinds": [
+     "replacementNotCompared",
+     "unavailableEvidenceBundles"
+    ],
+    "messages": [
+     "The archive the run's record first named (old.tar.gz, sha256 cdcdcdcdcdcd\u2026) is no longer on the server. The archive now at its path was taken as the run's evidence without being compared with it, because the record lists no files for the original.",
+     "An archive the run's record named before is no longer on the server (older.tar.gz); the record keeps it as history, and the imported archive is the one the record names now."
+    ]
+   },
+   "case": "gone, one suppressed one not",
+   "result": {
+    "evidenceBundle": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab"
+    },
+    "evidenceReadiness": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab",
+     "replacementNotCompared": {
+      "recorded": {
+       "bundlePath": "/r/old.tar.gz",
+       "bundleSha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+      }
+     },
+     "state": "ready"
+    },
+    "unavailableEvidenceBundles": [
+     {
+      "bundlePath": "/r/old.tar.gz",
+      "bundleSha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+     },
+     {
+      "bundlePath": "/r/older.tar.gz"
+     }
+    ]
+   }
+  },
+  {
+   "advisory": {
+    "counts": {
+     "affectedFilesCount": 3,
+     "gainedCount": 1
+    },
+    "files": [
+     "?[31mred?[0m",
+     "?evil",
+     "a?b",
+     "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\u2026"
+    ],
+    "filesCount": 4,
+    "kinds": [
+     "discrepancy",
+     "gainedSinceRecorded"
+    ],
+    "messages": [
+     "On the server, the run's directory no longer matches the archive that was imported: '?[31mred?[0m', 'a?b', and '?evil' differ. The imported copy is the archive the record names as the run's evidence, and nothing needs doing to use it; the server's copy changed after that archive was taken.",
+     "The archive the run's record first named (?[31mred?[0m, sha256 ?eeeeeeeeeee\u2026) is no longer on the server. The archive now at its path holds every file the record listed for it, with the bytes listed, and also 'zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\u2026', which the list did not name. It was taken as the run's evidence, as a later archive that holds more would be."
+    ]
+   },
+   "case": "unsafe names",
+   "result": {
+    "evidenceBundle": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab"
+    },
+    "evidenceReadiness": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab",
+     "discrepancy": {
+      "affectedFiles": [
+       "\u001b[31mred\u001b[0m",
+       "a\nb",
+       "\u202eevil",
+       7,
+       "",
+       null
+      ]
+     },
+     "gainedSinceRecorded": {
+      "gained": [
+       "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+      ],
+      "recorded": {
+       "bundlePath": "/x/\u001b[31mred\u001b[0m",
+       "bundleSha256": "\u2028eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+      }
+     },
+     "state": "ready"
+    }
+   }
+  },
+  {
+   "advisory": {
+    "counts": {
+     "gainedCount": 0
+    },
+    "files": [],
+    "filesCount": 0,
+    "kinds": [
+     "gainedSinceRecorded"
+    ],
+    "messages": [
+     "The archive the run's record first named (an archive) is no longer on the server. The archive now at its path holds every file the record listed for it, with the bytes listed, and more. It was taken as the run's evidence, as a later archive that holds more would be."
+    ]
+   },
+   "case": "notes of the wrong shape",
+   "result": {
+    "evidenceBundle": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab"
+    },
+    "evidenceReadiness": {
+     "acceptedAsItStands": 3,
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab",
+     "departsFromVerified": [],
+     "discrepancy": "x",
+     "gainedSinceRecorded": {
+      "gained": "late.csv",
+      "gainedCount": true,
+      "recorded": "x"
+     },
+     "replacementNotCompared": null,
+     "state": "ready"
+    }
+   }
+  },
+  {
+   "advisory": {
+    "counts": {
+     "unavailableEvidenceBundlesCount": 1
+    },
+    "files": [],
+    "filesCount": 0,
+    "kinds": [
+     "unavailableEvidenceBundles"
+    ],
+    "messages": [
+     "An archive the run's record named before is no longer on the server (an archive, sha256 efefefefefef\u2026); the record keeps it as history, and the imported archive is the one the record names now."
+    ]
+   },
+   "case": "trailing slash path",
+   "result": {
+    "evidenceBundle": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab"
+    },
+    "evidenceReadiness": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab",
+     "state": "ready"
+    },
+    "unavailableEvidenceBundles": [
+     {
+      "bundlePath": "/r/dir/",
+      "bundleSha256": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
+     }
+    ]
+   }
+  }
+ ]
+}

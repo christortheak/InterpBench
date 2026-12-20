@@ -153,6 +153,8 @@ import Testing
                     with: Data(contentsOf: out.appending(component: "judge-report.json")))
                     as? [String: Any])
             #expect(report["sourceRunDirectory"] as? String == expected)
+            // A study that does not reason: the report gains no sideReading.
+            #expect(report["sideReading"] == nil)
             let lines = try String(
                 contentsOf: out.appending(component: "judgments.jsonl"), encoding: .utf8
             ).split(separator: "\n")

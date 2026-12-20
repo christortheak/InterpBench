@@ -853,9 +853,11 @@ import's summary says how many imports came with a note about the evidence,
 and each import's event carries the sentences. The automatic import, which a
 job row's Import button also uses, keeps them as `evidenceAdvisory` in the
 workspace's ledger of imports (`.steerlab/imported-remote.json`), and shows
-them again for that import when the workspace is opened again. A ledger
-written before this decodes as it did. The experiment panel's own import
-writes no ledger, and it shows the sentences only at the time.
+them again under that job's row in Compute › Server Jobs, beside "imported
+✓", when the workspace is opened again. A ledger written before this decodes
+as it did. A pipeline's import reads no job record, so it has no sentences to
+keep. The experiment panel's own import writes no ledger, and it shows the
+sentences only at the time.
 
 A record that names one path under one digest, where the file at that path
 has other bytes, is not found when an engine starts. Finding it would mean

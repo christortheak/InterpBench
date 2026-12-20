@@ -1,0 +1,169 @@
+import Foundation
+import SteeringKit
+
+/// What a sweep run records when it was continued from a checkpoint under
+/// settings other than its study's (`generationDriftAtContinuation` in its
+/// `config.json` notes, and in each recommendation), read for the app and
+/// for promotion.
+///
+/// Only the Python engine continues a sweep from a checkpoint, so only it
+/// writes the record; this engine reads it from a sweep run fetched into the
+/// workspace, shows its note beside the recommendation, and carries it onto
+/// a promoted agent's certificate (`AgentPromotion`). Python twins:
+/// `sweep_workflow.GENERATION_DRIFT_KEY`, `generation_drift_note`, and
+/// `_settings_phrase`; the shared cases are
+/// `Tests/Fixtures/cross-engine/sweep-generation-drift.json`.
+///
+/// The reader is tolerant where the Python one need not be: an entry it
+/// cannot phrase is passed over, never a reason to refuse a promotion.
+public enum SweepGenerationDrift {
+    public static let entriesKey = "generationDriftAtContinuation"
+    public static let noteKey = "generationDriftNote"
+
+    /// Every cell ran under the settings its checkpoint's cells ran under.
+    static let predatesRecord = "checkpointPredatesRecord"
+    static let recordedKept = "recordedSettingsKept"
+    /// Some cells ran under one setting and the rest under another.
+    static let mixed = "mixedGrid"
+
+    /// The entries as sentences a reader of a recommendation sees, or nil
+    /// when there are none.
+    public static func note(_ entries: JSONValue?) -> String? {
+        guard case .array(let list)? = entries else { return nil }
+        var sentences: [String] = []
+        for entry in list {
+            guard case .object(let e) = entry, case .string(let kind)? = e["kind"] else {
+                continue
+            }
+            if kind == predatesRecord || kind == recordedKept {
+                guard let ran = devPrompts(e["ranUnder"]),
+                    let study = devPrompts(e["studySettings"])
+                else { continue }
+                sentences.append(
+                    "This sweep's cells ran under " + settingsPhrase(ran)
+                        + ", not the study's declared " + settingsPhrase(study)
+                        + (kind == predatesRecord
+                            ? ": it was checkpointed before the engine recorded its "
+                                + "generation settings, and continued under the settings its "
+                                + "completed cells ran under."
+                            : ": it continued under the settings recorded at its "
+                                + "checkpoint."))
+            } else if kind == mixed {
+                guard let previous = devPrompts(e["previous"]),
+                    let continued = devPrompts(e["continuedUnder"])
+                else { continue }
+                var cells = 0
+                if case .array(let named)? = e["cellsUnderPrevious"] { cells = named.count }
+                sentences.append(
+                    "This grid is mixed: \(cells) row(s) completed before a checkpoint ran "
+                        + "under " + settingsPhrase(previous) + ", and the rest under "
+                        + settingsPhrase(continued)
+                        + " (the earlier settings could not be reproduced; "
+                        + "\(entriesKey) names the cells).")
+            }
+        }
+        return sentences.isEmpty ? nil : sentences.joined(separator: " ")
+    }
+
+    /// The level every cell of a sweep continued under its checkpoint's
+    /// settings ran at, when an entry says so: the last whole-grid entry's
+    /// `ranUnder.devPrompts.reasoningEffort`, when it is a level and not off.
+    /// nil otherwise, a mixed grid included (its effort is the study's; only
+    /// its rendering differs). Python twin: `promote._sweep_run_continued_effort`.
+    static func continuedEffort(_ entries: JSONValue?) -> ReasoningEffort? {
+        guard let last = wholeEntries(entries).last,
+            case .string(let spelled)? = devPrompts(last["ranUnder"])?["reasoningEffort"],
+            let effort = ReasoningEffort(rawValue: spelled), effort != .off
+        else { return nil }
+        return effort
+    }
+
+    /// The tail a promoted agent's certificate adds to the note: the level
+    /// the agent took, and, when its cells shared one budget between
+    /// reasoning and answer, that a run of the study reasons under the
+    /// study's own budget. Python twin: the tail in
+    /// `promote._stamp_promotion_drift`.
+    static func certificateTail(_ entries: JSONValue?, sweptEffort: ReasoningEffort?) -> String {
+        var notMixed: [[String: JSONValue]] = []
+        if case .array(let list)? = entries {
+            for entry in list {
+                guard case .object(let e) = entry else { continue }
+                if case .string(let kind)? = e["kind"], kind == mixed { continue }
+                notMixed.append(e)
+            }
+        }
+        guard let last = notMixed.last, let sweptEffort else {
+            return " The agent thinks at the study's level; the winning cell may have run "
+                + "under either setting."
+        }
+        let shared = !truthy(devPrompts(last["ranUnder"])?["reasoningMaxTokens"])
+        return " The agent thinks at reasoning effort \(sweptEffort.rawValue), the level its "
+            + "cells ran at"
+            + (shared
+                ? "; in a run of this study it reasons under the study's own reasoning "
+                    + "budget, where its cells shared one budget between reasoning and answer."
+                : ".")
+    }
+
+    static func wholeEntries(_ entries: JSONValue?) -> [[String: JSONValue]] {
+        guard case .array(let list)? = entries else { return [] }
+        return list.compactMap { entry in
+            guard case .object(let e) = entry, case .string(let kind)? = e["kind"],
+                kind == predatesRecord || kind == recordedKept
+            else { return nil }
+            return e
+        }
+    }
+
+    private static func devPrompts(_ settings: JSONValue?) -> [String: JSONValue]? {
+        guard case .object(let object)? = settings,
+            case .object(let dev)? = object["devPrompts"]
+        else { return nil }
+        return dev
+    }
+
+    /// One generation-settings record in words. Python twin:
+    /// `sweep_workflow._settings_phrase` (values spelled as Python prints
+    /// them).
+    static func settingsPhrase(_ dev: [String: JSONValue]) -> String {
+        let effort = dev["reasoningEffort"]
+        let rendered = dev["renderedReasoningEffort"]
+        var words = "reasoning effort \(spelled(effort))"
+        if let rendered, rendered != .null, rendered != effort ?? .null {
+            words += " (rendered as \(spelled(rendered)))"
+        }
+        if truthy(dev["reasoningMaxTokens"]) {
+            words += " with a reasoning budget of \(spelled(dev["reasoningMaxTokens"])) "
+                + "tokens beside an answer budget of \(spelled(dev["maxTokens"]))"
+        } else {
+            words += " under one budget of \(spelled(dev["maxTokens"])) tokens shared "
+                + "by reasoning and answer"
+        }
+        return words
+    }
+
+    private static func spelled(_ value: JSONValue?) -> String {
+        switch value {
+        case nil, .null?: return "None"
+        case .string(let text)?: return text
+        case .bool(let flag)?: return flag ? "True" : "False"
+        case .number(let number)?:
+            if number.isFinite, number == number.rounded(), abs(number) < 1e15 {
+                return String(Int(number))
+            }
+            return "\(number)"
+        case let other?: return other.displayString
+        }
+    }
+
+    private static func truthy(_ value: JSONValue?) -> Bool {
+        switch value {
+        case nil, .null?: return false
+        case .bool(let flag)?: return flag
+        case .number(let number)?: return number != 0
+        case .string(let text)?: return !text.isEmpty
+        case .array(let list)?: return !list.isEmpty
+        case .object(let object)?: return !object.isEmpty
+        }
+    }
+}

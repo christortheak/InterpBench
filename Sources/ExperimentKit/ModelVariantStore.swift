@@ -398,6 +398,15 @@ public struct ModelVariantArtifact: Codable, Sendable, Equatable {
         /// on every non-mirrored promotion — decodable-absent, and never
         /// encoded when nil, so legacy certificate bytes are untouched.
         public var poleProvenance: PoleProvenance?
+        /// When the promotion's sweep was continued from a checkpoint under
+        /// settings other than its study's: the sweep's drift entries,
+        /// verbatim (cross-engine key `generationDriftAtContinuation`), and
+        /// their note with the level the agent took
+        /// (`generationDriftNote`). Absent everywhere else, so every other
+        /// certificate's bytes are unchanged. Server twin:
+        /// `promote._stamp_promotion_drift`.
+        public var generationDriftAtContinuation: JSONValue? = nil
+        public var generationDriftNote: String? = nil
         public var substrate: String
         public var appVersion: String
 

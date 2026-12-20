@@ -35,6 +35,15 @@ extension ExperimentTasks {
         /// `generate_fn.always_reasons`.
         let alwaysReasons: (_ arming: BatteryArming) -> Bool
         let generate: (_ prompt: String, _ arming: BatteryArming) async throws -> String
+        /// The item generated and read as a run's arm reads its own
+        /// generation (`generateMeasured`'s `answerReading`: the sampled ids
+        /// where the decode keeps them, the finish reason, and whether this
+        /// item's render opened the reasoning block). The call is the one
+        /// `generate` makes, so a battery that does not reason makes the same
+        /// calls and reads its text as before (the reading is nil). Server
+        /// twin: `runtime_backends.battery_backends`' `generate_reading`.
+        let generateReading:
+            (_ prompt: String, _ arming: BatteryArming) async throws -> (String, AnswerReading?)
         let choice:
             (_ prompt: String, _ options: [String], _ arming: BatteryArming) async throws
                 -> (selected: String, probability: [String: Double])
@@ -62,6 +71,19 @@ extension ExperimentTasks {
                     systemPrompt: arming.systemPrompt,
                     qwenThinkingEnabled: arming.qwenThinkingEnabled,
                     onChunk: onChunk)
+            },
+            generateReading: { prompt, arming in
+                // `generate` above is exactly this call's text.
+                let measured = try await generateMeasured(
+                    container, prompt: prompt, modelID: modelID,
+                    maxTokens: arming.maxTokens,
+                    temperature: 0,
+                    injections: injections,
+                    promptMode: arming.promptMode,
+                    systemPrompt: arming.systemPrompt,
+                    qwenThinkingEnabled: arming.qwenThinkingEnabled,
+                    onChunk: onChunk)
+                return (measured.text, measured.answerReading)
             },
             choice: { prompt, options, arming in
                 // The instrument's own decode-identical injection semantics:
@@ -97,6 +119,10 @@ extension ExperimentTasks {
             expected: item.answer,
             output: score.output,
             correct: score.correct)
+        // A reading that reasoned was graded on its answer and says whether
+        // it wrote one, on every row (the Python engine's legacy row too); a
+        // reading that did not reason keeps its row's exact keys.
+        record.answerStatus = score.answerStatus
         guard battery.isolated else { return record }
         let fields = arming.recordFields
         record.batteryFormat = battery.formatVersion
@@ -110,7 +136,6 @@ extension ExperimentTasks {
         record.armingSystemPromptHash = .some(fields.systemPromptHash)
         record.armingSystemPromptComposition = fields.composition
         record.armingMaxTokens = fields.maxTokens
-        record.answerStatus = score.answerStatus
         return record
     }
 
@@ -168,7 +193,8 @@ extension ExperimentTasks {
                 try await battery.scoreItem(
                     item, arming: arming,
                     templateAlwaysReasons: backends.alwaysReasons(arming),
-                    generate: backends.generate, choice: backends.choice))
+                    generate: backends.generate, generateReading: backends.generateReading,
+                    choice: backends.choice))
         }
         return scoreBatteryReadings(
             condition: condition, battery: battery, arming: arming,

@@ -326,70 +326,141 @@ public struct EvidenceReadiness: Codable, Sendable, Equatable {
     /// shown with the import and kept with it (an independent review,
     /// 2026-12-19, E5: the import succeeded and said none of it).
     ///
-    /// The kinds, the files, and the counts are the Python client's
-    /// (`client/runner.py`, `evidence_advisory`), and both are held to the
-    /// shared cases.
+    /// The kinds, the files, the counts, and every sentence are the Python
+    /// client's (`client/runner.py`, `evidence_advisory`), character for
+    /// character, and both are held to the shared cases
+    /// (`what-a-record-says.json`, `advisory-sentences.json`). The record
+    /// is read raw, for what it does say: a note of a shape the engine
+    /// never writes is passed over, every list is capped at
+    /// `EvidenceAdvisory.listCap` with its true count beside it, and every
+    /// string taken from the record is made safe to print on one line
+    /// (`EvidenceAdvisory.safeText`). The reader is total: it has no
+    /// failing path, so no record can stop an import through it.
     public static func advisory(jobResult result: [String: JSONValue]?) -> EvidenceAdvisory? {
         guard case .archive = offer(jobResult: result), let result else { return nil }
-        let said = of(jobResult: result)
-        var kinds: [String] = []
-        var files = Set<String>()
-        var messages: [String] = []
-        var missingCount: Int?
-        var changedCount: Int?
-        if let note = said?.discrepancy {
-            kinds.append("discrepancy")
-            files.formUnion(note.affectedFiles)
-            let named = note.affectedFiles.isEmpty ? "" : ": "
-                + EvidenceAdvisory.named(note.affectedFiles, count: note.affectedFiles.count)
-                + (note.affectedFiles.count == 1 ? " differs" : " differ")
-            messages.append(
-                "On the server, the run's directory no longer matches the verified archive "
-                + "that was imported\(named)"
-                + (note.affectedFilesTruncated ? " (the list is cut short)" : "")
-                + ". The imported copy is the verified one, and nothing needs doing to use "
-                + "it; the server's copy changed after it was verified.")
+        typealias Words = EvidenceAdvisory
+        var said: [String: JSONValue] = [:]
+        for path in [[], ["runResult"], ["result"]] as [[String]] {
+            var place: [String: JSONValue]? = result
+            for key in path {
+                if case .object(let inner)? = place?[key] { place = inner } else { place = nil }
+            }
+            if case .object(let found)? = place?["evidenceReadiness"] {
+                said = found
+                break
+            }
         }
-        if let note = said?.departsFromVerified {
+        func note(_ key: String) -> [String: JSONValue]? {
+            if case .object(let note)? = said[key] { return note }
+            return nil
+        }
+        var kinds: [String] = []
+        var messages: [String] = []
+        var files: [String] = []
+        var advisory = EvidenceAdvisory(kinds: [], files: [], messages: [])
+
+        if let discrepancy = note("discrepancy") {
+            kinds.append("discrepancy")
+            let all = Words.names(discrepancy["affectedFiles"])
+            let affected = Array(all.prefix(Words.listCap))
+            let count = all.count
+            let cut = Words.flag(discrepancy["affectedFilesTruncated"]) || count > affected.count
+            files += all
+            advisory.affectedFilesCount = count
+            messages.append(
+                "On the server, the run's directory no longer matches the archive that was "
+                + "imported"
+                + (affected.isEmpty ? "" : ": \(Words.named(affected, count: count)) "
+                    + (count == 1 ? "differs" : "differ"))
+                + (cut ? " (the list is cut short)" : "")
+                + ". The imported copy is the archive the record names as the run's "
+                + "evidence, and nothing needs doing to use it; the server's copy changed "
+                + "after that archive was taken.")
+        }
+
+        if let departs = note("departsFromVerified") {
             kinds.append("departsFromVerified")
-            files.formUnion(note.missing)
-            files.formUnion(note.changed)
-            missingCount = note.missingCount
-            changedCount = note.changedCount
+            let allMissing = Words.names(departs["missing"])
+            let allChanged = Words.names(departs["changed"])
+            let missing = Array(allMissing.prefix(Words.listCap))
+            let changed = Array(allChanged.prefix(Words.listCap))
+            let missingCount = Words.count(departs["missingCount"], fallback: allMissing.count)
+            let changedCount = Words.count(departs["changedCount"], fallback: allChanged.count)
+            files += allMissing + allChanged
+            advisory.missingCount = missingCount
+            advisory.changedCount = changedCount
             var parts: [String] = []
-            if note.missingCount > 0 {
-                parts.append("it lacks " + EvidenceAdvisory.named(note.missing, count: note.missingCount))
+            if missingCount != 0, !missing.isEmpty {
+                parts.append("it lacks \(Words.named(missing, count: missingCount))")
             }
-            if note.changedCount > 0 {
-                parts.append("it holds " + EvidenceAdvisory.named(note.changed, count: note.changedCount)
-                    + " with other bytes")
+            if changedCount != 0, !changed.isEmpty {
+                parts.append("it holds \(Words.named(changed, count: changedCount)) with other bytes")
             }
-            if parts.isEmpty { parts.append("it does not hold all that one held") }
             messages.append(
                 "This imported archive differs from an earlier verified archive of the same "
-                + "run (\(EvidenceAdvisory.archiveWords(note.earlier))): "
-                + parts.joined(separator: "; ")
-                + " (\(note.missingCount) missing, \(note.changedCount) changed). It is the "
-                + "later version and was imported as the run's evidence. If these files were "
-                + "not meant to change, compare the two archives.")
+                + "run (\(Words.archiveWords(departs["earlier"]))): "
+                + (parts.isEmpty ? ["it does not hold all that one held"] : parts)
+                    .joined(separator: "; ")
+                + " (\(missingCount) missing, \(changedCount) changed). It is the later "
+                + "archive of the run, and the one the record names as its evidence. If "
+                + "these files were not meant to change, compare the two archives.")
         }
-        if said?.acceptedAsItStands != nil {
+
+        if note("acceptedAsItStands") != nil {
             kinds.append("acceptedAsItStands")
             messages.append(
                 "A person accepted this run as it stands on the server: the imported archive "
-                + "is that accepted version, taken on their word and not held to the evidence "
-                + "verified before it.")
+                + "is the version they accepted, taken on their word and not held to the "
+                + "evidence verified before it.")
         }
-        if let note = said?.replacementNotCompared {
+
+        var alreadySaid: [Words.SafePair] = []
+        let uncompared = note("replacementNotCompared")
+        if let uncompared {
             kinds.append("replacementNotCompared")
+            if let recorded = Words.pair(uncompared["recorded"]) { alreadySaid.append(recorded) }
+            let unusable = Words.safeText(uncompared["listUnusable"])
             messages.append(
                 "The archive the run's record first named "
-                + "(\(EvidenceAdvisory.archiveWords(note.recorded))) is no longer on the "
-                + "server, and the archive now at its path could not be compared with it, "
-                + "because the record lists no files for the original. Nothing contradicts "
-                + "the imported copy, but it was not checked against the original.")
+                + "(\(Words.archiveWords(uncompared["recorded"]))) is no longer on the server. "
+                + "The archive now at its path was taken as the run's evidence without being "
+                + "compared with it, because "
+                + (unusable.map {
+                    "the record's list of the original's files could not be used (\($0))."
+                } ?? "the record lists no files for the original."))
         }
-        var gone: [Pair] = []
+
+        if let gained = note("gainedSinceRecorded") {
+            kinds.append("gainedSinceRecorded")
+            let all = Words.names(gained["gained"])
+            let names = Array(all.prefix(Words.listCap))
+            let count = Words.count(gained["gainedCount"], fallback: all.count)
+            files += all
+            advisory.gainedCount = count
+            if let recorded = Words.pair(gained["recorded"]) { alreadySaid.append(recorded) }
+            if uncompared != nil {
+                // Never both from the engine: said as the record gives it,
+                // without claiming a comparison the other note says was
+                // not made.
+                let named = Words.named(names, count: count)
+                messages.append(
+                    "The record also names files the archive now at that path holds beyond "
+                    + "the record's list: \(named.isEmpty ? "none" : named).")
+            } else {
+                messages.append(
+                    "The archive the run's record first named "
+                    + "(\(Words.archiveWords(gained["recorded"]))) is no longer on the server. "
+                    + "The archive now at its path holds every file the record listed for it, "
+                    + "with the bytes listed"
+                    + (names.isEmpty ? ", and more"
+                        : ", and also \(Words.named(names, count: count)), which the list did "
+                            + "not name")
+                    + ". It was taken as the run's evidence, as a later archive that holds "
+                    + "more would be.")
+            }
+        }
+
+        var gone: [Words.SafePair] = []
         for key in [nil, "runResult", "result"] as [String?] {
             var place = result
             if let key {
@@ -398,32 +469,42 @@ public struct EvidenceReadiness: Codable, Sendable, Equatable {
             }
             guard case .array(let listed)? = place["unavailableEvidenceBundles"] else { continue }
             for item in listed {
-                guard case .object(let one) = item, case .string(let path)? = one["bundlePath"]
+                guard let pair = Words.pair(item), pair.bundlePath != nil,
+                    !gone.contains(where: { $0.isSame(as: pair) })
                 else { continue }
-                var digest: String?
-                if case .string(let value)? = one["bundleSha256"] { digest = value }
-                let pair = Pair(bundlePath: path, bundleSha256: digest)
-                if !gone.contains(pair) { gone.append(pair) }
+                gone.append(pair)
             }
         }
         if !gone.isEmpty {
             kinds.append("unavailableEvidenceBundles")
-            let recorded = said?.replacementNotCompared?.recorded
-            let others = gone.filter { $0 != recorded }
+            advisory.unavailableEvidenceBundlesCount = gone.count
+            let others = gone.filter { one in !alreadySaid.contains { $0.isSame(as: one) } }
             if !others.isEmpty {
+                var shown = others.prefix(Words.shownFiles).map { Words.archiveWords($0) }
+                    .joined(separator: "; ")
+                if others.count > Words.shownFiles {
+                    shown += "; and \(others.count - Words.shownFiles) more"
+                }
                 messages.append(
                     (others.count == 1 ? "An archive" : "\(others.count) archives")
                     + " the run's record named before " + (others.count == 1 ? "is" : "are")
-                    + " no longer on the server ("
-                    + others.map { EvidenceAdvisory.archiveWords($0) }.joined(separator: "; ")
-                    + "); the record keeps " + (others.count == 1 ? "it" : "them")
+                    + " no longer on the server (\(shown)); the record keeps "
+                    + (others.count == 1 ? "it" : "them")
                     + " as history, and the imported archive is the one the record names now.")
             }
         }
         guard !kinds.isEmpty else { return nil }
-        return EvidenceAdvisory(
-            kinds: kinds, files: files.sorted(), messages: messages,
-            missingCount: missingCount, changedCount: changedCount)
+        // Sorted by code point, and one name once, as the Python client's
+        // `sorted(set(...))` does (Swift's own String order and equality
+        // read canonically equivalent spellings as one).
+        var seen = Set<[UInt32]>()
+        let named = files.filter { seen.insert($0.unicodeScalars.map(\.value)).inserted }
+            .sorted { $0.unicodeScalars.lexicographicallyPrecedes($1.unicodeScalars) }
+        advisory.kinds = kinds
+        advisory.files = Array(named.prefix(Words.listCap))
+        advisory.filesCount = named.count
+        advisory.messages = messages
+        return advisory
     }
 
     /// What to tell the researcher about a record that names one archive
@@ -458,6 +539,10 @@ public struct EvidenceAdvisory: Codable, Sendable, Equatable {
     /// For a departure, the whole counts (the file lists are capped).
     public var missingCount: Int?
     public var changedCount: Int?
+    public var filesCount: Int?
+    public var affectedFilesCount: Int?
+    public var gainedCount: Int?
+    public var unavailableEvidenceBundlesCount: Int?
 
     public init(
         kinds: [String], files: [String], messages: [String],
@@ -475,7 +560,7 @@ public struct EvidenceAdvisory: Codable, Sendable, Equatable {
 
     /// At most ten files by name, then how many more; the Oxford comma.
     static func named(_ files: [String], count: Int) -> String {
-        var shown = files.prefix(10).map { "'\($0)'" }
+        var shown = files.prefix(shownFiles).map { "'\($0)'" }
         if count > shown.count { shown.append("\(count - shown.count) more") }
         switch shown.count {
         case 0: return ""
@@ -485,9 +570,104 @@ public struct EvidenceAdvisory: Codable, Sendable, Equatable {
         }
     }
 
-    static func archiveWords(_ pair: EvidenceReadiness.Pair?) -> String {
-        let name = pair?.bundlePath.map { URL(filePath: $0).lastPathComponent } ?? "an archive"
-        guard let digest = pair?.bundleSha256, !digest.isEmpty else { return name }
-        return "\(name), sha256 \(digest.prefix(12))…"
+    // MARK: Reading a record's own words (`client/runner.py`'s helpers)
+
+    /// How many files a sentence names before it says how many more.
+    static let shownFiles = 10
+    /// The most of any list an advisory carries; the true count is beside it.
+    static let listCap = 200
+    /// A count is a JSON number with no fractional part from 0 to this.
+    static let maxCount: Double = 9_007_199_254_740_991
+    /// The longest string from a record that an advisory repeats.
+    static let maxText = 1000
+
+    /// Shown as `?`: every control, line-breaking, or direction-changing
+    /// character (`client/runner.py`, `_UNSAFE`).
+    static func isUnsafe(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0..<32, 127, 0x80..<0xA0, 0x2028, 0x2029, 0x202A...0x202E, 0x2066...0x2069,
+            0x200E, 0x200F, 0xFEFF:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// A string from a record, safe to print on one line and cut at
+    /// `limit` characters (code points, as Python counts them) with "…";
+    /// nil for anything that is not a non-empty string (`_text`).
+    static func safeText(_ value: JSONValue?, limit: Int = maxText) -> String? {
+        guard case .string(let string)? = value, !string.isEmpty else { return nil }
+        var scalars = String.UnicodeScalarView()
+        var length = 0
+        for scalar in string.unicodeScalars {
+            if length == limit {
+                scalars.append("…")
+                return String(scalars)
+            }
+            scalars.append(isUnsafe(scalar) ? "?" : scalar)
+            length += 1
+        }
+        return String(scalars)
+    }
+
+    /// Every safe name in a list from a record, uncapped (`_all_names`).
+    static func names(_ value: JSONValue?) -> [String] {
+        guard case .array(let items)? = value else { return [] }
+        return items.compactMap { safeText($0) }
+    }
+
+    /// A count as a record gives it, or `fallback` (`_count`).
+    static func count(_ value: JSONValue?, fallback: Int) -> Int {
+        guard case .number(let number)? = value, number.isFinite,
+            number == number.rounded(.towardZero), number >= 0, number <= maxCount
+        else { return fallback }
+        return Int(number)
+    }
+
+    static func flag(_ value: JSONValue?) -> Bool {
+        if case .bool(true)? = value { return true }
+        return false
+    }
+
+    /// An archive as a note names it, its path and digest made safe; nil
+    /// for anything that is not an object (`_pair`).
+    struct SafePair {
+        var bundlePath: String?
+        var bundleSha256: String?
+
+        /// Equal as Python compares strings: code point for code point.
+        func isSame(as other: SafePair) -> Bool {
+            func same(_ one: String?, _ two: String?) -> Bool {
+                switch (one, two) {
+                case (nil, nil): return true
+                case (let one?, let two?):
+                    return one.unicodeScalars.elementsEqual(two.unicodeScalars)
+                default: return false
+                }
+            }
+            return same(bundlePath, other.bundlePath) && same(bundleSha256, other.bundleSha256)
+        }
+    }
+
+    static func pair(_ value: JSONValue?) -> SafePair? {
+        guard case .object(let pair)? = value else { return nil }
+        return SafePair(bundlePath: safeText(pair["bundlePath"]),
+                        bundleSha256: safeText(pair["bundleSha256"], limit: 128))
+    }
+
+    static func archiveWords(_ value: JSONValue?) -> String {
+        archiveWords(pair(value) ?? SafePair())
+    }
+
+    static func archiveWords(_ pair: SafePair) -> String {
+        let name = pair.bundlePath.map { path in
+            String(path.unicodeScalars.split(separator: "/", omittingEmptySubsequences: false)
+                .last.map { String.UnicodeScalarView($0) } ?? String.UnicodeScalarView())
+        } ?? ""
+        let digest = pair.bundleSha256.map {
+            ", sha256 " + String(String.UnicodeScalarView($0.unicodeScalars.prefix(12))) + "…"
+        } ?? ""
+        return (name.isEmpty ? "an archive" : name) + digest
     }
 }

@@ -822,6 +822,55 @@ extension ExperimentStoreTests {
         }
     }
 
+    /// A sweep continued under the settings its checkpointed cells ran
+    /// under: the agent takes their level, and its certificate carries the
+    /// drift record and the note in the sweep's own words (the first case of
+    /// `Tests/Fixtures/cross-engine/sweep-generation-drift.json`). Server
+    /// twin: `promote._stamp_promotion_drift`.
+    @Test func promoteCarriesTheSweepsContinuationNote() throws {
+        let url = CodeResources.compiledCheckoutPath.appending(
+            components: "Tests", "Fixtures", "cross-engine", "sweep-generation-drift.json")
+        let contract = try #require(
+            try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        let first = try #require((contract["cases"] as? [[String: Any]])?.first)
+        let expect = try #require(first["expect"] as? [String: Any])
+        let entries = try JSONDecoder().decode(
+            JSONValue.self,
+            from: JSONSerialization.data(withJSONObject: try #require(first["entries"])))
+        try withTempWorkspace { root in
+            let provenance = try promotableExperiment(name: "pr")
+            let run = ExperimentStore.runsDirectory.appending(component: provenance.sweepRun)
+            try Self.plantLevelSnapshot(in: run, effort: "low")
+            try JSONEncoder().encode(
+                ["notes": JSONValue.object(["generationDriftAtContinuation": entries])]
+            ).write(to: run.appending(component: "config.json"))
+            _ = try plantVectorArtifact(in: root)
+            let record = try AgentPromotion.promote(
+                experimentName: "pr", concept: "fear", log: { _ in })
+            #expect(record.artifact.reasoningEffort == "xhigh")
+            let promotion = try #require(record.artifact.promotion)
+            #expect(promotion.generationDriftAtContinuation == entries)
+            #expect(promotion.generationDriftNote == expect["certificateNote"] as? String)
+            // Round-trips through the agent file.
+            let reread = try JSONDecoder().decode(
+                ModelVariantArtifact.self, from: Data(contentsOf: record.url))
+            #expect(reread.promotion?.generationDriftNote == promotion.generationDriftNote)
+        }
+        // A sweep without the record stamps nothing.
+        try withTempWorkspace { root in
+            _ = try promotableExperiment(name: "pr")
+            _ = try plantVectorArtifact(in: root)
+            let record = try AgentPromotion.promote(
+                experimentName: "pr", concept: "fear", log: { _ in })
+            let object = try #require(
+                try JSONSerialization.jsonObject(with: Data(contentsOf: record.url))
+                    as? [String: Any])
+            let promotion = try #require(object["promotion"] as? [String: Any])
+            #expect(promotion["generationDriftAtContinuation"] == nil)
+            #expect(promotion["generationDriftNote"] == nil)
+        }
+    }
+
     // MARK: mirrored-pole inheritance (promotion.poleProvenance)
 
     private static let parentStimulusHash = String(repeating: "p", count: 64)

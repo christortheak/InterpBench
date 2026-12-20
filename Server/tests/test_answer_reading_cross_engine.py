@@ -78,9 +78,23 @@ def test_a_stored_record_reads_as_the_contract_says(case):
     expect = case["expect"]
     assert reading.status == expect["answerStatus"]
     assert reading.answer == expect["answer"]
+    # Why an older record's text cannot settle its reading (None when it can,
+    # and for the cases written before the kinds existed).
+    assert reading.unsettled == expect.get("unsettled")
     assert answer_reading.answer_text(case["record"], _facts(case["facts"])) == expect["judgedText"]
 
 
 @pytest.mark.parametrize("case", CONTRACT["settings"], ids=lambda c: c["label"])
 def test_a_runs_settings_declare_its_effort(case):
     assert answer_reading.RunFacts.from_settings(case["settings"]).effort == case["effort"]
+
+
+def test_the_words_about_answers_are_the_contracts():
+    from steerlab_server.experiment import choice_reread
+    words = CONTRACT["sentences"]
+    assert choice_reread.ANSWER_NOTE == words["rereadAnswerNote"]
+    records = [{"output": "x", "parsedChoice": "YES", "condition": "baseline"}] * 2
+    facts = answer_reading.RunFacts(effort="low", opens_in_prompt=False)
+    assert answer_reading.stored_choices_advisory(records, facts) == \
+        words["storedChoicesAdvisoryForTwo"]
+    assert answer_reading.side_reading_note() == words["sideReadingNote"]

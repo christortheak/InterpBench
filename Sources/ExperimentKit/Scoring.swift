@@ -491,8 +491,12 @@ public struct CapabilityBattery: Sendable {
     public static func gradeGenerated(
         _ text: String, item: Item, reasoning: Bool
     ) -> BatteryItemScore {
-        let reading = AnswerReading.read(text, reasoning: reasoning)
-        return BatteryItemScore(
+        grade(text, reading: AnswerReading.read(text, reasoning: reasoning), item: item)
+    }
+
+    /// One generated reply graded on a reading already taken.
+    static func grade(_ text: String, reading: AnswerReading, item: Item) -> BatteryItemScore {
+        BatteryItemScore(
             scoring: .generatedText,
             output: text,
             correct: reading.hasAnswer
@@ -584,17 +588,34 @@ public struct CapabilityBattery: Sendable {
     /// when its arming switches thinking on, or when `templateAlwaysReasons`
     /// (the back-end's template reasons whatever is declared). `output` stays
     /// the whole text; a reading that did not reason is graded exactly as
-    /// before. Server twin: `battery.score_item` and `_reads_reasoning`.
+    /// before. A back-end that reads its own generation (`generateReading`,
+    /// `ExperimentTasks.BatteryBackends`) reads it as a run's arm does, with
+    /// the finish reason and whether the item's own render opened the
+    /// reasoning block; it is then the only call for the item. Its reading
+    /// is nil for a generation that did not reason, which is read from its
+    /// text exactly as before. Server twin: `battery.score_item` (the
+    /// `generate_fn.generate_reading` hook) and `_reads_reasoning`.
     public func scoreItem(
         _ item: Item,
         arming: BatteryArming,
         templateAlwaysReasons: Bool = false,
         generate: (_ prompt: String, _ arming: BatteryArming) async throws -> String,
+        generateReading: ((_ prompt: String, _ arming: BatteryArming) async throws
+            -> (String, AnswerReading?))? = nil,
         choice: (_ prompt: String, _ options: [String], _ arming: BatteryArming)
             async throws -> (selected: String, probability: [String: Double])
     ) async throws -> BatteryItemScore {
         guard scoring(for: item) == .choiceProbability, let options = item.options
         else {
+            if let generateReading {
+                let (text, reading) = try await generateReading(item.prompt, arming)
+                if let reading {
+                    return Self.grade(text, reading: reading, item: item)
+                }
+                return Self.gradeGenerated(
+                    text, item: item,
+                    reasoning: arming.qwenThinkingEnabled || templateAlwaysReasons)
+            }
             let text = try await generate(item.prompt, arming)
             return Self.gradeGenerated(
                 text, item: item,

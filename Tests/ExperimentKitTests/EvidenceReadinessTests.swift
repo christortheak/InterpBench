@@ -39,6 +39,9 @@ struct EvidenceReadinessTests {
             var kinds: [String]
             var files: [String]
             var counts: Counts?
+            /// Phrases the sentences carry, and phrases they never carry.
+            var says: [String]?
+            var saysNot: [String]?
         }
         struct Selected: Decodable, Equatable {
             var bundlePath: String
@@ -194,6 +197,12 @@ struct EvidenceReadinessTests {
             for file in expected.files {
                 #expect(advisory.summary.contains(file), "\(one.case): \(file)")
             }
+            for phrase in expected.says ?? [] {
+                #expect(advisory.summary.contains(phrase), "\(one.case): \(phrase)")
+            }
+            for phrase in expected.saysNot ?? [] {
+                #expect(!advisory.summary.contains(phrase), "\(one.case): \(phrase)")
+            }
             if let counts = expected.counts {
                 #expect(advisory.missingCount == counts.missing, "\(one.case)")
                 #expect(advisory.changedCount == counts.changed, "\(one.case)")
@@ -210,11 +219,16 @@ struct EvidenceReadinessTests {
             byKind[said.kinds[0]] = said
         }
         #expect(byKind["discrepancy"]?.summary.contains("no longer matches") == true)
-        #expect(byKind["discrepancy"]?.summary.contains("imported copy is the verified one") == true)
+        // The imported copy is the archive the record names, never "the
+        // verified one": a record can say a person accepted it as it stands.
+        #expect(byKind["discrepancy"]?.summary.contains(
+            "The imported copy is the archive the record names as the run's evidence") == true)
+        #expect(byKind["discrepancy"]?.summary.contains("the verified one") == false)
         #expect(byKind["departsFromVerified"]?.summary
             .contains("differs from an earlier verified archive") == true)
         #expect(byKind["acceptedAsItStands"]?.summary.contains("person accepted") == true)
-        #expect(byKind["replacementNotCompared"]?.summary.contains("could not be compared") == true)
+        #expect(byKind["replacementNotCompared"]?.summary
+            .contains("without being compared with it") == true)
         #expect(byKind["unavailableEvidenceBundles"]?.summary
             .contains("no longer on the server") == true)
     }
@@ -271,10 +285,163 @@ struct EvidenceReadinessTests {
             #expect(expected != nil, "\(entry.bundlePath)")
             #expect(entry.evidenceAdvisory == expected, "\(entry.bundlePath)")
         }
+        // Said again for that import, by a service opened on the workspace
+        // again: what the Server Jobs row shows beside "imported ✓".
+        for candidate in jobs.compactMap(EvidenceAutoImportService.candidate(fromJob:)) {
+            let key = "\(candidate.bundlePath)|\(candidate.sha256 ?? "")"
+            #expect(reopened.advisory(ofImported: candidate, origin: origin)
+                == advisories[key] ?? nil, "\(candidate.bundlePath)")
+        }
         // A ledger written before the advisory decodes as it did.
         let legacy = Data(#"[{"bundlePath": "/remote/a.evidence-bundle.tar.gz", "importedAt": "2026-07-12T08:00:00Z"}]"#.utf8)
         let entries = try JSONDecoder().decode([EvidenceAutoImportService.LedgerEntry].self, from: legacy)
         #expect(entries.first?.evidenceAdvisory == nil)
+    }
+
+    // MARK: The sentences, character for character
+
+    private struct Sentences: Decodable {
+        struct Case: Decodable {
+            struct Expected: Decodable {
+                var kinds: [String]
+                var files: [String]
+                var filesCount: Int
+                var messages: [String]
+                var counts: [String: Int]
+            }
+            var `case`: String
+            var result: [String: JSONValue]
+            var advisory: Expected?
+        }
+        var cases: [Case]
+    }
+
+    /// Every sentence the Python client writes for a record, the app writes
+    /// character for character: the combinations, the clause for a list that
+    /// could not be used, singular and plural, "the list is cut short", ten
+    /// names then how many more, ten archives then how many more, a pair
+    /// already said left out of the "no longer on the server" sentence, and
+    /// every name from the record made safe and cut. The cases are the
+    /// Python function's own output
+    /// (`Server/tests/test_evidence_advisory_sentences.py` holds it there).
+    @Test func theSentencesAreThePythonClientsCharacterForCharacter() throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appending(components: "Fixtures", "evidence-readiness", "advisory-sentences.json")
+        let all = try JSONDecoder().decode(Sentences.self, from: Data(contentsOf: url)).cases
+        #expect(all.count >= 20)
+        for one in all {
+            let said = EvidenceReadiness.advisory(jobResult: one.result)
+            guard let expected = one.advisory else {
+                #expect(said == nil, "\(one.case)")
+                continue
+            }
+            let advisory = try #require(said, "\(one.case)")
+            #expect(advisory.kinds == expected.kinds, "\(one.case)")
+            #expect(advisory.files == expected.files, "\(one.case)")
+            #expect(advisory.filesCount == expected.filesCount, "\(one.case)")
+            #expect(advisory.messages == expected.messages, "\(one.case)")
+            var counts: [String: Int] = [:]
+            counts["affectedFilesCount"] = advisory.affectedFilesCount
+            counts["missingCount"] = advisory.missingCount
+            counts["changedCount"] = advisory.changedCount
+            counts["gainedCount"] = advisory.gainedCount
+            counts["unavailableEvidenceBundlesCount"] = advisory.unavailableEvidenceBundlesCount
+            #expect(counts == expected.counts, "\(one.case)")
+        }
+    }
+
+    private func ready(_ notes: [String: JSONValue], gone: [JSONValue]? = nil) -> [String: JSONValue] {
+        let path = JSONValue.string("/r/runs/x/run.evidence-bundle.tar.gz")
+        let digest = JSONValue.string(String(repeating: "ab", count: 32))
+        var readiness: [String: JSONValue] = [
+            "state": .string("ready"), "bundlePath": path, "bundleSha256": digest]
+        readiness.merge(notes) { _, new in new }
+        var result: [String: JSONValue] = [
+            "evidenceBundle": .object(["bundlePath": path, "bundleSha256": digest]),
+            "evidenceReadiness": .object(readiness)]
+        if let gone { result["unavailableEvidenceBundles"] = .array(gone) }
+        return result
+    }
+
+    /// One count rule in both readers: a JSON number with no fractional
+    /// part, from 0 to 2^53 − 1, and never a boolean; anything else is not a
+    /// count, and the list's length is used.
+    @Test func aCountIsReadByTheOneRuleBothReadersKeep() throws {
+        let listed = JSONValue.array((0..<7).map { .string("m\($0).json") })
+        let cases: [(JSONValue, Int)] = [
+            (.number(5), 5), (.number(5.0), 5), (.number(0), 0),
+            (.number(9_007_199_254_740_991), 9_007_199_254_740_991),
+            (.number(9_007_199_254_740_992), 7), (.number(1e30), 7), (.number(-1), 7),
+            (.number(5.5), 7), (.bool(true), 7), (.bool(false), 7), (.string("5"), 7),
+            (.null, 7), (.number(.infinity), 7), (.number(.nan), 7),
+        ]
+        for (value, expected) in cases {
+            let said = try #require(EvidenceReadiness.advisory(jobResult: ready([
+                "departsFromVerified": .object(["missing": listed, "missingCount": value]),
+            ])))
+            #expect(said.missingCount == expected, "\(value)")
+        }
+    }
+
+    /// Every list is capped at 200 with its true count beside it, and every
+    /// string from the record is safe to print on one line; a note of any
+    /// shape is read for what it does say, and never stops the import.
+    @Test func everyListIsCappedAndEveryNameIsSafe() throws {
+        let many = JSONValue.array((0..<100_000).map { .string("f\($0)") })
+        let said = try #require(EvidenceReadiness.advisory(jobResult: ready([
+            "discrepancy": .object(["affectedFiles": .array([
+                .string("\u{1B}[31mred"), .string("a\nrun[import]: imported fake")])]),
+            "gainedSinceRecorded": .object([
+                "recorded": .object(["bundlePath": .string("/x/\u{1B}"),
+                                     "bundleSha256": .string("\u{1B}")]),
+                "gained": many]),
+        ], gone: (0..<300).map { .object(["bundlePath": .string("/r/old\($0).tar.gz")]) })))
+        #expect(said.files.count == 200)
+        #expect(said.filesCount == 100_002)
+        #expect(said.gainedCount == 100_000)
+        #expect(said.affectedFilesCount == 2)
+        #expect(said.unavailableEvidenceBundlesCount == 300)
+        #expect(!said.summary.unicodeScalars.contains { $0.value < 32 })
+        #expect(!said.summary.contains("\nrun[import]"))
+        #expect(said.summary.contains("; and 290 more"))
+        // Shapes the engine never writes are read for what they say.
+        for odd: JSONValue in [.null, .number(3), .string("x"), .array([.null]), .bool(true)] {
+            let shaped = EvidenceReadiness.advisory(jobResult: ready([
+                "discrepancy": odd, "departsFromVerified": odd, "acceptedAsItStands": odd,
+                "replacementNotCompared": odd, "gainedSinceRecorded": odd,
+            ], gone: [odd]))
+            #expect(shaped == nil, "\(odd)")
+        }
+    }
+
+    /// Two notes on one record never contradict each other: the imported
+    /// copy is never called the verified one, nor said to be uncontradicted.
+    @Test func twoNotesOnOneRecordNeverContradict() throws {
+        let archive = JSONValue.object([
+            "bundlePath": .string("/r/a.evidence-bundle.tar.gz"),
+            "bundleSha256": .string(String(repeating: "ab", count: 32))])
+        let notes: [String: JSONValue] = [
+            "discrepancy": .object(["affectedFiles": .array([.string("t.csv")])]),
+            "departsFromVerified": .object([
+                "missing": .array([.string("m.json")]), "missingCount": .number(1),
+                "earlier": archive]),
+            "acceptedAsItStands": .object(["at": .number(1)]),
+            "replacementNotCompared": .object(["recorded": archive]),
+            "gainedSinceRecorded": .object([
+                "recorded": archive, "gained": .array([.string("late.csv")]),
+                "gainedCount": .number(1)]),
+        ]
+        let pairs = [
+            ("discrepancy", "acceptedAsItStands"), ("discrepancy", "departsFromVerified"),
+            ("discrepancy", "replacementNotCompared"), ("discrepancy", "gainedSinceRecorded"),
+            ("departsFromVerified", "acceptedAsItStands"),
+        ]
+        for (first, second) in pairs {
+            let said = try #require(EvidenceReadiness.advisory(jobResult: ready([
+                first: notes[first]!, second: notes[second]!])))
+            #expect(!said.summary.contains("is the verified one"), "\(first)+\(second)")
+            #expect(!said.summary.contains("Nothing contradicts"), "\(first)+\(second)")
+        }
     }
 
     // MARK: Results

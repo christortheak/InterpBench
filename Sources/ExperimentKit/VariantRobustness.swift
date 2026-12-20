@@ -316,7 +316,8 @@ public enum VariantRobustness {
             let score = try await battery.scoreItem(
                 item, arming: batteryArming,
                 templateAlwaysReasons: backends.alwaysReasons(batteryArming),
-                generate: backends.generate, choice: backends.choice)
+                generate: backends.generate, generateReading: backends.generateReading,
+                choice: backends.choice)
             baselineBatteryScores.append(score)
             await progress?(
                 .outputCompleted(
@@ -379,7 +380,8 @@ public enum VariantRobustness {
                 let score = try await battery.scoreItem(
                     item, arming: batteryArming,
                     templateAlwaysReasons: backends.alwaysReasons(batteryArming),
-                    generate: backends.generate, choice: backends.choice)
+                    generate: backends.generate, generateReading: backends.generateReading,
+                choice: backends.choice)
                 variantBatteryScores.append(score)
                 await progress?(
                     .outputCompleted(
