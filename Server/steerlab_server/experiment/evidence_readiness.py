@@ -564,6 +564,28 @@ def departure(over: dict, *, since: float) -> dict:
     return said
 
 
+def replacement_not_compared(uncompared: dict | None, before, *,
+                             now: float) -> dict | None:
+    """What a record says where its evidence rests on an archive that was
+    put at the recorded path in place of the one the record named, and
+    could not be compared with it (``evidence_decision.Survey.uncompared``),
+    as ``replacementNotCompared``: ``recorded`` (the pair the record named,
+    which is not on the server), ``reason``, and ``since``, the time it was
+    first said. ``before``: what the record already says, which is kept
+    where it is of the same recorded pair, or where this decision found
+    nothing new to say."""
+    if isinstance(before, dict) and isinstance(before.get("recorded"), dict) and (
+            uncompared is None or before["recorded"] == uncompared.get("recorded")):
+        return before
+    if not uncompared:
+        return None
+    recorded = uncompared.get("recorded") or {}
+    return {"recorded": {"bundlePath": recorded.get("bundlePath"),
+                         "bundleSha256": recorded.get("bundleSha256")},
+            "reason": str(uncompared.get("reason") or ""),
+            "since": now}
+
+
 def for_listing(said: dict) -> dict:
     """What a listing of runs carries of a record's readiness."""
     return {key: said[key] for key in ("schema", "state", "reason", "repair",

@@ -299,6 +299,161 @@ def _evidence_choice(record) -> tuple[dict | None, dict | None]:
     return {**(there[0] if there else {}), "bundlePath": where, "bundleSha256": None}, None
 
 
+#: What a ready record may still say about the archive it offers
+#: (``docs/EVIDENCE-CUSTODY.md``), in the order an advisory says them. None
+#: of these stops an import: each is said with it, and kept with it.
+EVIDENCE_ADVISORY_KINDS = ("discrepancy", "departsFromVerified",
+                           "acceptedAsItStands", "replacementNotCompared",
+                           "unavailableEvidenceBundles")
+#: How many files a sentence names before it says how many more; the
+#: structured lists carry what the record carries (at most 200 each).
+_SHOWN_FILES = 10
+
+
+def _strings(value) -> list[str]:
+    return [one for one in (value if isinstance(value, list) else [])
+            if isinstance(one, str) and one]
+
+
+def _count(value, fallback: int) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) \
+        and value >= 0 else fallback
+
+
+def _named(files: list[str], count: int) -> str:
+    shown = [f"'{one}'" for one in files[:_SHOWN_FILES]]
+    more = count - len(shown)
+    if more > 0:
+        shown.append(f"{more} more")
+    if len(shown) < 3:
+        return " and ".join(shown)
+    return ", ".join(shown[:-1]) + f", and {shown[-1]}"
+
+
+def _archive_words(pair) -> str:
+    pair = pair if isinstance(pair, dict) else {}
+    path = pair.get("bundlePath") if isinstance(pair.get("bundlePath"), str) else None
+    digest = pair.get("bundleSha256") if isinstance(pair.get("bundleSha256"), str) else None
+    name = path.rsplit("/", 1)[-1] if path else "an archive"
+    return name + (f", sha256 {digest[:12]}…" if digest else "")
+
+
+def evidence_advisory(record) -> dict | None:
+    """What a job's record says about the archive it offers that a
+    researcher should know when it is imported, or ``None`` when it says
+    nothing. Never a refusal: the import goes ahead, and this is said with
+    it and kept with it.
+
+    ``kinds`` lists what the record says, in :data:`EVIDENCE_ADVISORY_KINDS`
+    order; ``files`` every file named, sorted; ``messages`` one sentence for
+    each kind; and each kind's own facts under its own key, as the record
+    gives them. The app's reader (``EvidenceReadiness.advisory``) reads the
+    same record into the same kinds and files, and the shared cases pin both.
+    """
+    if _evidence_choice(record)[0] is None:
+        return None
+    said = evidence_readiness(record) or {}
+    result = record.get("result") if isinstance(record, dict) else {}
+    facts: dict = {}
+    messages: list[str] = []
+    files: set = set()
+
+    discrepancy = said.get("discrepancy")
+    if isinstance(discrepancy, dict):
+        affected = _strings(discrepancy.get("affectedFiles"))
+        files.update(affected)
+        facts["discrepancy"] = {key: discrepancy[key] for key in (
+            "affectedFiles", "affectedFilesTruncated", "reason", "since")
+            if key in discrepancy}
+        messages.append(
+            "On the server, the run's directory no longer matches the "
+            "verified archive that was imported"
+            + (f": {_named(affected, len(affected))} "
+               f"{'differs' if len(affected) == 1 else 'differ'}" if affected else "")
+            + (" (the list is cut short)" if discrepancy.get("affectedFilesTruncated") else "")
+            + ". The imported copy is the verified one, and nothing needs "
+              "doing to use it; the server's copy changed after it was verified.")
+
+    departs = said.get("departsFromVerified")
+    if isinstance(departs, dict):
+        missing = _strings(departs.get("missing"))
+        changed = _strings(departs.get("changed"))
+        missing_count = _count(departs.get("missingCount"), len(missing))
+        changed_count = _count(departs.get("changedCount"), len(changed))
+        files.update(missing)
+        files.update(changed)
+        facts["departsFromVerified"] = {key: departs[key] for key in (
+            "earlier", "missing", "changed", "missingCount", "changedCount",
+            "truncated", "since") if key in departs}
+        parts = []
+        if missing_count:
+            parts.append(f"it lacks {_named(missing, missing_count)}")
+        if changed_count:
+            parts.append(f"it holds {_named(changed, changed_count)} with "
+                         "other bytes")
+        messages.append(
+            "This imported archive differs from an earlier verified archive "
+            f"of the same run ({_archive_words(departs.get('earlier'))}): "
+            + "; ".join(parts or ["it does not hold all that one held"])
+            + f" ({missing_count} missing, {changed_count} changed). It is "
+              "the later version and was imported as the run's evidence. If "
+              "these files were not meant to change, compare the two archives.")
+
+    accepted = said.get("acceptedAsItStands")
+    if isinstance(accepted, dict):
+        facts["acceptedAsItStands"] = {key: accepted[key] for key in (
+            "at", "bundlePath", "bundleSha256", "decidedAt") if key in accepted}
+        messages.append(
+            "A person accepted this run as it stands on the server: the "
+            "imported archive is that accepted version, taken on their word "
+            "and not held to the evidence verified before it.")
+
+    uncompared = said.get("replacementNotCompared")
+    if isinstance(uncompared, dict):
+        facts["replacementNotCompared"] = {key: uncompared[key] for key in (
+            "recorded", "reason", "since") if key in uncompared}
+        messages.append(
+            "The archive the run's record first named "
+            f"({_archive_words(uncompared.get('recorded'))}) is no longer on "
+            "the server, and the archive now at its path could not be "
+            "compared with it, because the record lists no files for the "
+            "original. Nothing contradicts the imported copy, but it was not "
+            "checked against the original.")
+
+    gone: list[dict] = []
+    for place in (result, (result or {}).get("runResult"),
+                  (result or {}).get("result")):
+        for one in ((place or {}).get("unavailableEvidenceBundles") or []
+                    if isinstance(place, dict) else []):
+            if isinstance(one, dict) and isinstance(one.get("bundlePath"), str) \
+                    and not any(had.get("bundlePath") == one.get("bundlePath")
+                                and had.get("bundleSha256") == one.get("bundleSha256")
+                                for had in gone):
+                gone.append({key: one[key] for key in (
+                    "bundlePath", "bundleSha256", "since", "why") if key in one})
+    if gone:
+        facts["unavailableEvidenceBundles"] = gone
+        recorded = (facts.get("replacementNotCompared") or {}).get("recorded") or {}
+        others = [one for one in gone if not (
+            one.get("bundlePath") == recorded.get("bundlePath")
+            and one.get("bundleSha256") == recorded.get("bundleSha256"))]
+        if others:
+            messages.append(
+                ("An archive" if len(others) == 1 else f"{len(others)} archives")
+                + " the run's record named before "
+                + ("is" if len(others) == 1 else "are")
+                + " no longer on the server ("
+                + "; ".join(_archive_words(one) for one in others)
+                + "); the record keeps "
+                + ("it" if len(others) == 1 else "them")
+                + " as history, and the imported archive is the one the "
+                  "record names now.")
+    if not facts:
+        return None
+    return {"kinds": [kind for kind in EVIDENCE_ADVISORY_KINDS if kind in facts],
+            "files": sorted(files), "messages": messages, **facts}
+
+
 def evidence_conflict(record) -> dict | None:
     """``{"bundlePath", "bundleSha256": [digest, digest, …]}`` for a record
     that names one archive path under more than one digest with nothing to

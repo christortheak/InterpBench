@@ -19,7 +19,10 @@ and it grows from four places only:
 ``archive``   an archive was verified as the run's evidence: its members.
 ``parts``     a merged run was held to its retained parts: the files the
               parts prove byte for byte, and no other.
-``recorded``  the archive a record names, read as it is: its members.
+``recorded``  the archive a record names, read as it is: its members. Where
+              the bytes at its path are not the recorded ones, they are
+              held to the record's own receipt (``entries``) first, and
+              other members than it lists are not taken (``survey``).
 ``accepted``  a person packaged the run as it stands: that archive's
               members, exactly. Nothing else drops or changes a member.
 
@@ -132,6 +135,18 @@ class Survey:
     #: What the archive that is established departs from (``Baseline.over``):
     #: found by this survey, or kept with the account it was found for.
     over: dict | None = None
+    #: The archive at the path the record names has another digest than
+    #: recorded, and its members are not the ones the record's own receipt
+    #: lists (``entries``): ``{"recorded": pair, "missing": [...],
+    #: "changed": [...]}``, by file as every account names them. The
+    #: receipt's members are what the run is held to.
+    replaced: dict | None = None
+    #: The archive at the path the record names has another digest than
+    #: recorded, the record lists no members for the one it named, and the
+    #: one that is there was taken as the earlier word: ``{"recorded":
+    #: pair, "reason": sentence}``. Nothing contradicts it, and nothing
+    #: was compared.
+    uncompared: dict | None = None
 
     def archive(self, path: str) -> "_Archive":
         key = os.path.realpath(path)
@@ -197,6 +212,58 @@ class Decision:
     #: an account of an earlier one, and does not hold all of that one
     #: (``Baseline.over``). Nothing is blocked by it: it is said.
     over: dict | None = None
+    #: Ready only: the evidence rests on an archive put at the recorded
+    #: path in place of the one the record named, which could not be
+    #: compared with it (``Survey.uncompared``).
+    uncompared: dict | None = None
+
+
+def recorded_members(named: dict | None) -> dict | None:
+    """The members of runs that the record's own receipt lists for the
+    archive it names (``entries``: ``path``, ``sha256``, ``bytes``, which
+    the packager has written since before this controller kept any account;
+    release 0.9.26 did), by archive name. None where the receipt lists
+    none, or lists something that is not such an entry: then it says
+    nothing, rather than something wrong."""
+    entries = (named or {}).get("entries")
+    if not isinstance(entries, list) or not entries:
+        return None
+    found: dict = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            return None
+        path, digest = entry.get("path"), entry.get("sha256")
+        if not (isinstance(path, str) and path and isinstance(digest, str) and digest):
+            return None
+        if path.startswith("runs/"):
+            found[path] = digest
+    return found or None
+
+
+def _replacement_sentences(replaced: dict) -> tuple[list[str], list[str]]:
+    """What an archive put in place of the recorded one does not hold as
+    the record's receipt lists it, in sentences, and the files."""
+    path = (replaced.get("recorded") or {}).get("bundlePath")
+    reasons, files = [], []
+    for name in replaced.get("missing") or []:
+        reasons.append(f"the archive now at {path} is not the one the record "
+                       f"names, and does not hold '{name}', which the "
+                       "record's receipt lists")
+        files.append(name)
+    for name in replaced.get("changed") or []:
+        reasons.append(f"the archive now at {path} is not the one the record "
+                       f"names, and holds '{name}' with other bytes than the "
+                       "record's receipt lists")
+        files.append(name)
+    return reasons, files
+
+
+UNCOMPARED = (
+    "The archive at this path is not the one the record named: its digest "
+    "differs, and the record lists no members for the one it named, so the "
+    "archive that is there now could not be compared with it. Nothing on "
+    "record contradicts it, and it was taken as the run's evidence. The "
+    "archive the record named is not on this server.")
 
 
 def _against(reference: dict, members: dict, run_id: str) -> tuple[list, list, dict]:
@@ -412,12 +479,52 @@ def survey(packaged: str, *, baseline: Baseline | None = None,
     usable = speaks and theirs.error is None and theirs.is_of(run_id)
     behind = (speaks and baseline is not None and bool(baseline.bundle_path)
               and _is_behind(baseline, named, theirs, run_id, real))
+    # What the archive the record names says the run held: its members,
+    # as they are read from the bytes at its path. Where those bytes are
+    # not the ones recorded (``found.unavailable``), the archive there was
+    # put in place of the recorded one, and the record's own receipt is
+    # the earlier word on it: its members are compared with the receipt's
+    # list (``entries``) before they establish anything. The same members
+    # are a new wrapping of the same evidence (compressed again in place),
+    # and are taken in silence. Other members are not taken: the receipt's
+    # are what the run is held to. With no list there is nothing to
+    # compare, and that is said. (The archive at the path was taken
+    # whatever it held: one an earlier installation made again after the
+    # run had changed went on record as verified, read ready, and
+    # imported the changed file; an independent review, 2026-12-19, E4.)
+    said_by_it = run_members(theirs.carried) if usable else {}
+    the_replacements_own = (
+        usable and baseline is not None and bool(baseline.bundle_path)
+        and os.path.realpath(str(baseline.bundle_path)) == os.path.realpath(theirs.path)
+        and baseline.bundle_sha256 == theirs.sha256)
+    if (usable and found.unavailable is not None and not on_a_word
+            and (behind or baseline is None or not baseline.bundle_path
+                 or the_replacements_own)):
+        listed = recorded_members(named)
+        if listed is None:
+            found.uncompared = {"recorded": dict(found.unavailable),
+                                "reason": UNCOMPARED}
+        elif listed != said_by_it:
+            missing, changed, _held = _against(
+                {shown(member, run_id): digest for member, digest in listed.items()},
+                said_by_it, run_id)
+            gained = sorted(shown(member, run_id) for member in said_by_it
+                            if member not in listed)
+            found.replaced = {"recorded": dict(found.unavailable),
+                              "missing": missing, "changed": changed,
+                              "gained": gained}
+            said_by_it = dict(listed)
     unspoken: list[str] = []
-    if behind:
+    if found.replaced is not None and the_replacements_own and not behind:
+        # An account was taken from the replacement before it was compared
+        # with the receipt: the receipt is the earlier word.
+        found.established, found.basis = dict(said_by_it), RECORDED
+        found.of_path, found.of_sha256 = theirs.path, (named or {}).get("bundleSha256")
+    elif behind:
         # The account is of an earlier archive than the record's: the
         # record's is the later word, and all of what the run is held to.
         # Where it cannot be read, nothing is: see below.
-        found.established = dict(run_members(theirs.carried)) if usable else {}
+        found.established = dict(said_by_it) if usable else {}
         found.basis = ((ACCEPTED if on_a_word else RECORDED) if usable else None)
         found.of_path, found.of_sha256 = theirs.path, (named or {}).get("bundleSha256")
         if usable and not on_a_word:
@@ -430,7 +537,7 @@ def survey(packaged: str, *, baseline: Baseline | None = None,
             # Every member is compared: nothing in the code names the
             # files a job that ran on always rewrites, and a guess would
             # hide a changed file behind it.
-            carried = run_members(theirs.carried)
+            carried = said_by_it
             prior = baseline.over or {}
             known = prior.get("held")
             # Each file as it was verified: as the account's own archive
@@ -484,7 +591,7 @@ def survey(packaged: str, *, baseline: Baseline | None = None,
         # the directory as it is now, and a run that had lost its weights
         # was packaged beside the archive that held them (an independent
         # review, 2026-12-19).
-        for member, digest in run_members(theirs.carried).items():
+        for member, digest in said_by_it.items():
             found.established.setdefault(member, digest)
         found.basis = found.basis or (ACCEPTED if on_a_word else RECORDED)
         found.of_path, found.of_sha256 = theirs.path, (named or {}).get("bundleSha256")
@@ -581,16 +688,21 @@ def decide(found: Survey, *, must_hold=(), must_be_complete: bool = False,
                 # Two independent reviews, 2026-12-19.)
                 over = _departs(found.over, said.get("members"), found.run_id)
         return Decision(established=found.established, basis=found.basis,
-                        unavailable=found.unavailable, over=over, **said)
+                        unavailable=found.unavailable, over=over,
+                        uncompared=(found.uncompared if said.get("state")
+                                    == readiness.READY else None), **said)
 
     if found.nothing_to_go_by:
         return result(state=readiness.UNCONFIRMED, outcome=readiness.UNCONFIRMED,
                       reasons=[found.nothing_to_go_by], affected_files=[],
                       stale=[(None, found.nothing_to_go_by)])
 
+    replaced_reasons, replaced_files = (
+        _replacement_sentences(found.replaced) if found.replaced else ([], []))
     if not found.lost:
         stale = found.stale(must_hold=must_hold,
                             must_be_complete=must_be_complete)
+        stale = [*stale, *zip(replaced_files, replaced_reasons)]
         seen: dict = {}
         evidence, reused = evidence_publication.publish(
             real, must_hold=must_hold, must_be_complete=must_be_complete,
@@ -615,6 +727,10 @@ def decide(found: Survey, *, must_hold=(), must_be_complete: bool = False,
 
     # Rule 2: the directory does not hold what was verified.
     reasons, files = found.account()
+    # And where the archive at the recorded path was put in place of the
+    # one the record named, what it does not hold of the record's receipt.
+    reasons = [*reasons, *replaced_reasons]
+    files = [*files, *(one for one in replaced_files if one not in files)]
     # What the pipeline's ledger itself shows of the loss is said with it.
     try:
         ledger_says = evidence_publication._ledger_account(

@@ -784,8 +784,30 @@ def package_evidence_on_demand(run_directory: str, records, *,
         return (isinstance(reference, dict)
                 and evidence_readiness.names_only(job.result, evidence)
                 and bool(said.get("discrepancy")) == bool(decision.discrepancy)
-                and bool(said.get("departsFromVerified")) == bool(decision.over))
+                and bool(said.get("departsFromVerified")) == bool(decision.over)
+                and (not decision.uncompared
+                     or bool(said.get("replacementNotCompared"))))
     answer = {**evidence, "reused": decision.reused}
+    # An archive put at the recorded path in place of the one the record
+    # named, that could not be compared with it: said in the answer as the
+    # record says it, with the record's own time where it already does.
+    earlier_note = None
+    for job in naming:
+        try:
+            place, _directory = JobManager._evidence_place(job.result or {})
+            said = (place or {}).get(evidence_readiness.KEY)
+            if (evidence_readiness.is_ready(said)
+                    and evidence_readiness.names_only(job.result, evidence)
+                    and isinstance(said.get("replacementNotCompared"), dict)):
+                earlier_note = said["replacementNotCompared"]
+                break
+        except Exception:  # noqa: BLE001 - then it is said as of now
+            continue
+    note = evidence_readiness.replacement_not_compared(
+        decision.uncompared, earlier_note, now=time.time())
+    if note is not None and not (
+            decision.basis == evidence_decision.ACCEPTED and not decision.uncompared):
+        answer["replacementNotCompared"] = note
     if decision.discrepancy:
         answer["discrepancy"] = _evidence_discrepancy(decision, real)
     over = decision.over
@@ -6131,6 +6153,23 @@ class JobManager:
                 over, since=(before["since"] if still
                              else now if kept is None else kept))
             over = {**over, "since": departs["since"]}
+        # An archive put at the recorded path in place of the one the
+        # record named, with nothing to compare it with: said, and kept
+        # on the record for as long as it is ready, until a person takes
+        # the run as it stands (``evidence_decision``, E4).
+        uncompared = evidence_readiness.replacement_not_compared(
+            getattr(decision, "uncompared", None),
+            earlier.get("replacementNotCompared")
+            if evidence_readiness.is_ready(earlier) else None, now=now)
+        if uncompared is not None and accepted is None:
+            said["replacementNotCompared"] = uncompared
+            if uncompared["since"] == now:
+                job.log(f"the archive at {evidence.get('bundlePath')} has "
+                        "another digest than the record named, and the record "
+                        "lists no members for the archive it named: the one "
+                        "that is there could not be compared with it. Nothing "
+                        "contradicts it, and it is taken; the record says so "
+                        "(evidenceReadiness.replacementNotCompared)")
         if accepted is not None:
             said["acceptedAsItStands"] = {
                 "at": now, "bundlePath": evidence.get("bundlePath"),

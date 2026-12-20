@@ -1927,8 +1927,16 @@ public final class ExperimentPanel {
             remoteJobs.remoteImportedRunDirectory = imported.path
             let importedMessage = "evidence from job \(jobID) imported → "
                 + "runs/\(imported.lastPathComponent) (hashes verified)"
+            // What the record says of the archive is said with the import,
+            // never in place of it (an independent review, 2026-12-19, E5).
+            let advisory = EvidenceReadiness.advisory(jobResult: job.result)
             remoteJobs.remoteStatus = importedMessage
+                + (advisory.map { ". About this evidence: " + $0.summary } ?? "")
             note(importedMessage, severity: .success)
+            if let advisory {
+                note("About the evidence from job \(jobID): " + advisory.summary,
+                     severity: .warning)
+            }
             noteEvidenceRevisionAdoption(forImportedRun: imported, workspaceRoot: workspaceRoot)
             refreshResults(selecting: imported.lastPathComponent)
             // An imported chain appears under Imported / local immediately
