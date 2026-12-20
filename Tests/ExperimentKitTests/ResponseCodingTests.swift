@@ -407,6 +407,8 @@ import Testing
                         component: "coding-report.json")))
                 as? [String: Any])
         #expect(report["mode"] as? String == "perResponseCoding")
+        // A study that does not reason: the report gains no sideReading.
+        #expect(report["sideReading"] == nil)
         #expect(report["judges"] as? [String] == ["judge-1", "judge-2"])
         #expect(report["codings"] as? Int == 4)
         let reportConditions = try #require(

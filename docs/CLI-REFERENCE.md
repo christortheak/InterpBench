@@ -658,8 +658,8 @@ Four traps specific to this verb:
   `runs/<runID>/remote-execution.json`, so it is still there when the
   workspace is opened again. Where the record says nothing, the key is
   absent. The Mac app shows the same sentences with an import, keeps them
-  in the automatic import's ledger, and shows them again when the workspace
-  is opened
+  in the automatic import's ledger, and shows them again under the job's row
+  in Server Jobs when the workspace is opened again
   (`docs/EVIDENCE-CUSTODY.md`, "What an import says about the evidence").
 - **An archive is its path and its digest together.** A record can name its
   archive in more than one place. Where it says the evidence is ready, the
@@ -2219,16 +2219,16 @@ rendered command carries `--reread-choices`, or the in-process route echoes
 `rereadChoices: true`). The repair is to bring that engine up to date (for a
 cluster site, `steerlab-cli cluster push --site <id>`), then analyze again.
 An ordinary analysis whose run the current parser would read differently
-carries the non-blocking `storedChoicesReadDifferently` advisory. On the
-Python engine, an ordinary analysis of a reasoning run whose records hold
-stored choices but no `answerStatus` (an engine before 2026-12-19 read those
-choices from the whole reply, reasoning included) logs an `ADVISORY:` line
-naming `--reread-choices` as the repair and appends it to the analysis
-directory's `advisories.txt`. It uses the stored values as they are and
-changes nothing in the run.
+carries the non-blocking `storedChoicesReadDifferently` advisory. On either
+engine, an ordinary analysis of a reasoning run whose records hold stored
+choices but no `answerStatus` (an engine before 2026-12-19 read those choices
+from the whole reply, reasoning included) logs an `ADVISORY:` line naming
+`--reread-choices` as the repair and writes it to the analysis directory's
+`advisories.txt`. It uses the stored values as they are and changes nothing
+in the run.
 
 A reply that reasoned is re-read from its answer, never from its reasoning
-(on the Python engine since 2026-12-19): the `answer` the record carries,
+(on both engines since 2026-12-19): the `answer` the record carries,
 or, for a record an older engine wrote, the answer read from its text by the
 study's declared effort, the record's own `finishReason`, and its leading
 reasoning block. A reply with no answer is no choice. When any record was
@@ -2246,9 +2246,8 @@ prompt, so the reply may be all reasoning or a direct answer; probing the
 model settles it), and `agentReasoningUnknown`, an agent arm's reply written
 before agents recorded the level they ran at (`agentReasoningEffort`). Up to
 five of them are listed under `unsettled`. Neither is counted in
-`readFromAnswer`. The stored values stay in the run. The Mac's re-read still
-reads the whole reply, so the two engines' counts can differ on a reasoning
-run until the Mac's change lands.
+`readFromAnswer`. The stored values stay in the run. Both engines re-read
+this way and count the same kinds.
 
 **Which records an analysis read (0.9.18).** Every analysis writes
 `source-snapshot.json`: the source run's status when it was read

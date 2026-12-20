@@ -1134,6 +1134,9 @@ struct OptimizationRunsView: View {
         let selection = stampedSelection(concept: concept, optimization: optimization)
         let winner = selection?.sweepRun == run.runName ? selection?.winningCell : nil
         let criterion = gridCriterion(concept: concept, optimization: optimization)
+        // A reasoning sweep's answered counts (`sweep-answers.json`); nil on a
+        // sweep that does not reason, whose grid is unchanged.
+        let answers = run.answers[concept]
 
         VStack(alignment: .leading, spacing: 6) {
             Text(concept)
@@ -1143,9 +1146,23 @@ struct OptimizationRunsView: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
+            if let note = answers?.baseline.flatMap(SweepGridPresentation.baselineAnswerNote) {
+                Text(note)
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             gridTable(
                 concept: concept, rows: rows.filter { !$0.isBaseline },
-                baseline: baseline, criterion: criterion, winner: winner)
+                baseline: baseline, criterion: criterion, winner: winner,
+                answers: answers)
+            if let note = run.driftNotes[concept] {
+                Text(note)
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
             if let selection, selection.sweepRun != run.runName {
                 Text(
                     "recommendation on the manifest is from run "
@@ -1191,7 +1208,8 @@ struct OptimizationRunsView: View {
         rows: [SweepRunCatalog.Row],
         baseline: SweepRunCatalog.Row?,
         criterion: SweepSelectionRule.Resolved,
-        winner: ExperimentManifest.SelectionProvenance.Cell?
+        winner: ExperimentManifest.SelectionProvenance.Cell?,
+        answers: SweepRunCatalog.ConceptAnswers?
     ) -> some View {
         let layers = Set(rows.map(\.layer)).sorted()
         let alphas = Set(rows.map(\.alpha)).sorted()
@@ -1219,7 +1237,7 @@ struct OptimizationRunsView: View {
                                     $0.layer == layer && abs($0.alpha - alpha) < 1e-9
                                 },
                                 baseline: baseline, criterion: criterion,
-                                winner: winner)
+                                winner: winner, answers: answers)
                         }
                     }
                 }
@@ -1233,11 +1251,14 @@ struct OptimizationRunsView: View {
         row: SweepRunCatalog.Row?,
         baseline: SweepRunCatalog.Row?,
         criterion: SweepSelectionRule.Resolved,
-        winner: ExperimentManifest.SelectionProvenance.Cell?
+        winner: ExperimentManifest.SelectionProvenance.Cell?,
+        answers: SweepRunCatalog.ConceptAnswers?
     ) -> some View {
         if let row {
             let state = SweepRunCatalog.cellState(
-                row: row, baseline: baseline, criterion: criterion, winner: winner)
+                row: row, baseline: baseline, criterion: criterion, winner: winner,
+                answers: answers)
+            let counts = answers?.counts(layer: row.layer, alpha: row.alpha)
             let cellID = SelectedCell(
                 concept: concept, layer: row.layer, alpha: row.alpha)
             Button {
@@ -1249,13 +1270,17 @@ struct OptimizationRunsView: View {
                     // and a winner is badged in words.
                     Text(cellNumber(row, criterion: criterion))
                         .font(.caption.monospacedDigit())
-                        .strikethrough(state == .failedConstraint)
+                        .strikethrough(state == .failedConstraint || state == .unanswered)
                     if state == .winner {
                         Text("✓ winner")
                             .font(.caption2.weight(.bold))
                     }
                     if state == .failedConstraint {
                         Text("✕ fails")
+                            .font(.caption2.weight(.bold))
+                    }
+                    if state == .unanswered {
+                        Text("✕ no answer")
                             .font(.caption2.weight(.bold))
                     }
                 }
@@ -1272,7 +1297,7 @@ struct OptimizationRunsView: View {
             }
             .buttonStyle(.plain)
             .accessibilityAddTraits(selectedCell == cellID ? .isSelected : [])
-            .help(cellHelp(row, state: state, criterion: criterion))
+            .help(cellHelp(row, state: state, criterion: criterion, answers: counts))
         } else {
             Text("—")
                 .font(.caption)
@@ -1286,7 +1311,7 @@ struct OptimizationRunsView: View {
         switch state {
         case .winner: .green.opacity(0.3)
         case .pass: .secondary.opacity(0.1)
-        case .failedConstraint: .red.opacity(0.16)
+        case .failedConstraint, .unanswered: .red.opacity(0.16)
         case .baseline: .blue.opacity(0.12)
         }
     }
@@ -1307,7 +1332,8 @@ struct OptimizationRunsView: View {
 
     private func cellHelp(
         _ row: SweepRunCatalog.Row, state: SweepRunCatalog.CellState,
-        criterion: SweepSelectionRule.Resolved
+        criterion: SweepSelectionRule.Resolved,
+        answers: SweepRunCatalog.AnswerCounts? = nil
     ) -> String {
         // The RATIO is shown beside the raw distinct-2 whichever coherence
         // rule is in force, and the length flag beside them: a metric that
@@ -1325,8 +1351,12 @@ struct OptimizationRunsView: View {
             ? ""
             : "\(criterion.metric) "
                 + "\(row.objective.map(format) ?? "not recorded (pre-objective run)"), "
+        // A reasoning sweep says how many development generations answered.
+        let answerPart = answers.map {
+            ", answered \($0.answered) of \($0.generations) development generations"
+        } ?? ""
         return "L\(row.layer) α\(format(row.alpha)) — " + objectivePart + diagnostics
-            + " · \(stateLabel(state)). Click to read its replies and select "
+            + answerPart + " · \(stateLabel(state)). Click to read its replies and select "
             + "it for Create Agent."
     }
 
@@ -1335,6 +1365,7 @@ struct OptimizationRunsView: View {
         case .winner: "winner under the declared criterion"
         case .pass: "passes constraints"
         case .failedConstraint: "fails a declared constraint"
+        case .unanswered: "wrote no answer in any development generation, so it cannot be selected"
         case .baseline: "baseline"
         }
     }
@@ -1724,6 +1755,16 @@ struct OptimizationRunsView: View {
                         Text(controlLine(control))
                             .font(.caption2)
                             .foregroundStyle(.secondary)
+                    }
+                    // A sweep continued from a checkpoint under settings
+                    // other than its study's says so where its winner is
+                    // offered, in the run's own words.
+                    if let note = sweepRun?.driftNotes[concept] {
+                        Text(note)
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
                     }
                     // Promotion defensibility (Phase 2, item 11): does the
                     // effect track dose at the winning layer? Computed from

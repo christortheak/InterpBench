@@ -41,9 +41,11 @@ import SteeringKit
 ///   reply with no tag at all is all reasoning).
 ///
 /// The status (`answerStatus`) is `answered`, `noAnswer` (the model stopped
-/// without writing an answer), or `cutOffInReasoning` (a token cap ended the
-/// generation before its reasoning closed). Only `answered` carries an
-/// answer. A reply without one is never a parsed choice and never earns
+/// without writing an answer), `cutOffInReasoning` (a token cap ended the
+/// generation before its reasoning closed), or `unclear` (a message-channel
+/// generation the Python engine could not read; this engine never writes
+/// it, and reads it wherever a record carries it). Only `answered` carries
+/// an answer. A reply without one is never a parsed choice and never earns
 /// credit, whatever its finish reason was.
 ///
 /// Python twin: `steerlab_server/experiment/answer_reading.py`. The two are
@@ -61,6 +63,9 @@ public struct AnswerReading: Sendable, Equatable {
         case answered
         case noAnswer
         case cutOffInReasoning
+        /// Written only by the Python engine, for a message-channel reply it
+        /// could not read: no answer, for every reader.
+        case unclear
     }
 
     /// nil when there is no answer, or — for a generation that did not
@@ -70,10 +75,30 @@ public struct AnswerReading: Sendable, Equatable {
     /// nil for a generation that did not reason: nothing was split.
     public let status: Status?
 
-    public init(answer: String?, reasoning: String?, status: Status?) {
+    /// Why a stored record's reading is not settled by its text: an older
+    /// record of a study that reasons, written without its own reading.
+    /// Python twin: `answer_reading.UNSETTLED_KINDS`.
+    public enum Unsettled: String, Sendable, CaseIterable, Codable {
+        /// A reply with no reasoning tag at all, when no probed capability
+        /// record says whether the template opens the block in the prompt:
+        /// all reasoning, or a direct answer.
+        case promptFormUnknown
+        /// An agent arm's reply written before agents recorded the level
+        /// they ran at (`agentReasoningEffort`): it may not have reasoned.
+        case agentReasoningUnknown
+    }
+    /// For a stored record read from text: why its reading is not settled,
+    /// else nil. An unsettled reading carries the whole output, as every
+    /// earlier release read it, and no status.
+    public let unsettled: Unsettled?
+
+    public init(
+        answer: String?, reasoning: String?, status: Status?, unsettled: Unsettled? = nil
+    ) {
         self.answer = answer
         self.reasoning = reasoning
         self.status = status
+        self.unsettled = unsettled
     }
 
     /// Whether the generation reasoned and was read as such.
@@ -128,13 +153,19 @@ public struct AnswerReading: Sendable, Equatable {
                 return unanswered(
                     reasoning: found.reasoning ?? output, finishReason: finishReason)
             }
+            // The ids crossed the boundary, so they decide where the answer
+            // starts. The text's own split is used only when the ids cannot
+            // be decoded here; a literal `</think>` the reasoning wrote as
+            // text never moves the boundary.
+            if let decode {
+                return answered(
+                    decode(Array(ids[(at + 1)...])),
+                    reasoning: found.state == .closed ? found.reasoning : nil)
+            }
             if found.state == .closed {
                 return answered(found.answer, reasoning: found.reasoning)
             }
-            if let decode {
-                return answered(decode(Array(ids[(at + 1)...])), reasoning: nil)
-            }
-            return answered(found.answer, reasoning: found.reasoning)
+            return answered(output, reasoning: nil)
         }
         // Text alone.
         switch found.state {
@@ -212,21 +243,26 @@ public struct AnswerReading: Sendable, Equatable {
 
         /// The facts of a run from its own settings (the manifest snapshot in
         /// its `experiment.json`), with whether its template opens the block
-        /// in the prompt read from the workspace's probed capability record
-        /// when there is one. Never throws: what cannot be read stays
-        /// unknown, and the text decides. Python twin: `RunFacts.for_run`.
+        /// in the prompt read from the capability view a gate reads
+        /// (`ModelCapabilitiesStore.resolve`): the workspace's record when
+        /// there is one, else the id heuristic, which reads no template and
+        /// so says nothing here. Never throws: what cannot be read stays
+        /// unknown, and a record whose reading depends on it is flagged
+        /// unsettled (`ofRecord`). Python twin: `RunFacts.for_run`.
         public static func forRun(_ settings: [String: Any]?, workspaceRoot: URL?) -> RunFacts {
             guard let settings else { return RunFacts() }
             var opens: Bool?
-            if let workspaceRoot, let modelID = settings["modelID"] as? String, !modelID.isEmpty,
+            if let modelID = settings["modelID"] as? String, !modelID.isEmpty,
                 settings["promptMode"] as? String
-                    != ExperimentManifest.PromptMode.rawCompletion.rawValue,
-                let found = ModelCapabilitiesStore.lookup(
-                    modelID: modelID, revision: settings["modelRevision"] as? String,
-                    root: workspaceRoot),
-                found.isProbed
+                    != ExperimentManifest.PromptMode.rawCompletion.rawValue
             {
-                opens = found.thinkOpenInPrompt
+                let revision = settings["modelRevision"] as? String
+                opens =
+                    (workspaceRoot.map {
+                        ModelCapabilitiesStore.resolve(
+                            modelID: modelID, revision: revision, root: $0)
+                    } ?? ModelCapabilities.heuristicView(modelID: modelID, revision: revision))
+                    .thinkOpenInPrompt
             }
             return fromSettings(settings, opensInPrompt: opens)
         }
@@ -280,7 +316,9 @@ public struct AnswerReading: Sendable, Equatable {
     /// (`answerStatus`), written when it was generated, wins. An older record
     /// is read by text, with its own `finishReason`, under `facts`; without
     /// facts, or for a study that did not reason, the whole output is the
-    /// answer. Python twin: `answer_reading.of_record`.
+    /// answer. An older record whose text cannot settle its reading
+    /// (`Unsettled`) keeps the whole output and says why. Python twin:
+    /// `answer_reading.of_record`.
     public static func ofRecord(_ record: [String: Any], facts: RunFacts?) -> AnswerReading {
         let output = (record["output"] as? String) ?? ""
         if let raw = record[statusKey] as? String, let status = Status(rawValue: raw) {
@@ -292,9 +330,96 @@ public struct AnswerReading: Sendable, Equatable {
             return AnswerReading(answer: answer, reasoning: nil, status: .answered)
         }
         guard let facts, facts.reasons(record) else { return unstructured(output) }
+        if let unsettled = unsettled(record, facts: facts) {
+            return AnswerReading(answer: output, reasoning: nil, status: nil, unsettled: unsettled)
+        }
         return read(
             output, reasoning: true, finishReason: record["finishReason"] as? String,
             opensInPrompt: facts.opensInPrompt)
+    }
+
+    /// An agent arm's record names the artifact it was cast from; one
+    /// written before 2026-11-08 carries no `agentReasoningEffort` beside it.
+    static let agentArmKey = "variantArtifactPath"
+
+    /// Why a stored record of a reasoning study cannot be read from its text
+    /// alone, or nil: an agent arm's record without `agentReasoningEffort`
+    /// (it may have run with reasoning off), or a reply with no tag at all
+    /// when the prompt form is unknown (unless the record says it was cut
+    /// off inside its reasoning). Python twin: `answer_reading._unsettled`.
+    static func unsettled(_ record: [String: Any], facts: RunFacts) -> Unsettled? {
+        if record[agentArmKey] != nil, record["agentReasoningEffort"] == nil {
+            return .agentReasoningUnknown
+        }
+        if facts.opensInPrompt != nil { return nil }
+        if record["finishReason"] as? String == ExperimentTasks.FinishReason.lengthInReasoning {
+            return nil
+        }
+        let output = (record["output"] as? String) ?? ""
+        guard ReasoningSplit.split(output).state == .none else { return nil }
+        return .promptFormUnknown
+    }
+
+    /// What a reader that scores the answer reads from a stored record.
+    /// Python twin: `answer_reading.answer_text`.
+    public static func answerText(_ record: [String: Any], facts: RunFacts?) -> String {
+        ofRecord(record, facts: facts).text
+    }
+
+    // MARK: - What a run's records say about how they were read
+
+    /// How many sampled records hold a stored `parsedChoice` read from the
+    /// whole reply although the generation reasoned: records of a reasoning
+    /// study written without `answerStatus`. Panel turns and records that
+    /// did not reason never count. Python twin: `stored_choices_read_whole`.
+    public static func storedChoicesReadWhole(
+        _ records: [[String: Any]], facts: RunFacts?
+    ) -> Int {
+        guard let facts else { return 0 }
+        return records.count {
+            $0["parsedChoice"] != nil && $0["output"] != nil && $0["error"] == nil
+                && $0["instrument"] == nil && $0[statusKey] == nil && facts.reasons($0)
+        }
+    }
+
+    /// The advisory `analyze` gives when it reads such stored choices as
+    /// they are, naming the repair; nil when there are none. Python twin:
+    /// `stored_choices_advisory` (the same words, pinned by the shared
+    /// contract's `sentences`).
+    public static func storedChoicesAdvisory(
+        _ records: [[String: Any]], facts: RunFacts?
+    ) -> String? {
+        let count = storedChoicesReadWhole(records, facts: facts)
+        guard count > 0 else { return nil }
+        return "\(count) stored choice(s) in this reasoning run were read from the whole "
+            + "reply, reasoning included, by an engine that predates reading the answer "
+            + "alone (their records carry no answerStatus). This analysis uses them as "
+            + "stored. Re-run analyze with --reread-choices to read each one from its "
+            + "answer; the run itself is never changed."
+    }
+
+    /// Which reading a judged evaluation's sides used, on a study that
+    /// reasons (`sideReading` on the judge and coding reports; absent on a
+    /// study that does not reason). This engine judges answers only: it has
+    /// no resumed evaluation to continue under whole outputs. Python twins:
+    /// `SIDE_READING_KEY`, `SIDES_ANSWER`.
+    public static let sideReadingKey = "sideReading"
+    public static let sidesAnswer = "answer"
+
+    /// The line a judged evaluation of a reasoning study logs. Python twin:
+    /// `side_reading_note`.
+    public static let sideReadingNote =
+        "the judged sides are each record's answer alone, never its reasoning "
+        + "(sideReading: answer)"
+
+    /// Whether any sampled record of a run reasoned: one that carries its
+    /// own reading, or one the run's facts say reasoned. Python twin:
+    /// `run_reasons`.
+    public static func runReasons(_ records: [[String: Any]], facts: RunFacts?) -> Bool {
+        records.contains {
+            $0["output"] != nil && $0["instrument"] == nil && $0["error"] == nil
+                && ($0[statusKey] != nil || facts?.reasons($0) == true)
+        }
     }
 
     /// `ofRecord` for one JSONL line; a line that is not a JSON object reads

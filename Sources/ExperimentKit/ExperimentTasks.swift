@@ -545,13 +545,17 @@ public enum ExperimentTasks {
             endpoints: endpoints, answerText: answerText)
     }
 
-    /// What the attention check grades for one stored record when it
-    /// carries its own answer reading (`answerStatus`): the answer, or the
-    /// empty string when it wrote none; nil (grade the whole output) for
-    /// every other record. Read without the run's facts, as the server's
-    /// exclusions read it (`answer_reading.answer_text(record)`).
-    static func recordedAnswerText(jsonLine: Data) -> String? {
-        let reading = AnswerReading.ofRecord(jsonLine: jsonLine, facts: nil)
+    /// What the attention check grades for one stored record: its answer,
+    /// or the empty string when it wrote none, for a record that carries its
+    /// own reading (`answerStatus`) or that an older engine wrote in a study
+    /// that reasoned, read under the run's `facts`; nil (grade the whole
+    /// output) for every other record, an unsettled one included. Server
+    /// twin: `answer_reading.answer_text(record, facts)` in
+    /// `exclusions._fired_rules`.
+    static func recordedAnswerText(
+        jsonLine: Data, facts: AnswerReading.RunFacts?
+    ) -> String? {
+        let reading = AnswerReading.ofRecord(jsonLine: jsonLine, facts: facts)
         return reading.structured ? reading.text : nil
     }
 
@@ -2898,7 +2902,8 @@ public enum ExperimentTasks {
             let score = try await battery.scoreItem(
                 item, arming: arming,
                 templateAlwaysReasons: backends.alwaysReasons(arming),
-                generate: backends.generate, choice: backends.choice)
+                generate: backends.generate, generateReading: backends.generateReading,
+                choice: backends.choice)
             if score.correct { correct += 1 }
         }
         return Float(correct) / Float(battery.items.count)
@@ -6143,7 +6148,8 @@ public enum ExperimentTasks {
                         output: entry.record.output,
                         endpoints: analysisEndpoints(
                             jsonLine: entry.line, names: endpointNames),
-                        answerText: Self.recordedAnswerText(jsonLine: entry.line))
+                        answerText: Self.recordedAnswerText(
+                            jsonLine: entry.line, facts: answerFacts))
                 },
                 note: ExclusionEngine.evaluateNote,
                 scope: ExclusionEngine.scopeSampledRecords)
@@ -6214,6 +6220,12 @@ public enum ExperimentTasks {
             // beats half-executing a correct-looking command line.
             throw EvaluateSubsample.pairedRefusal(program: "steerlab-cli")
         }
+        // Which reading the sides use, recorded for a study that reasons; nil
+        // on every other study, whose report is unchanged. This engine
+        // always judges answers (it resumes no evaluation judged under the
+        // whole output). Server twin: `side_reading` in `evaluation_workflow`.
+        let sideReading = EvaluationGeneration.sideReading(generations, facts: answerFacts)
+        if sideReading != nil { print(AnswerReading.sideReadingNote) }
         // Join rule (cross-engine, external review 2026-07-22): pairs join
         // on (promptID, sampleIndex) — never the seed, which under derived
         // seeding differs between baseline and variant by design. Server
@@ -6617,7 +6629,8 @@ public enum ExperimentTasks {
             judgeUsage: judgeUsageTotals(records: records),
             // Nonzero-only: a clean evaluation's report is unchanged.
             noncompliantJudgments: noncompliantJudgments > 0
-                ? noncompliantJudgments : nil)
+                ? noncompliantJudgments : nil,
+            sideReading: sideReading)
         try encoder.encode(report).write(to: runDirectory.appending(component: "judge-report.json"))
         print("evaluation artifacts: \(runDirectory.path)")
         return runDirectory
@@ -6832,6 +6845,9 @@ public enum ExperimentTasks {
         /// corpus was coded, which is what every report written before this
         /// existed means.
         var sampling: EvaluateSubsample.Stamp? = nil
+        /// Which reading the coder read, on a study that reasons: `answer`
+        /// (cross-engine key `sideReading`); nil ⇒ key omitted.
+        var sideReading: String? = nil
     }
 
     /// The per-response coding evaluate body (server twin:
@@ -7182,7 +7198,8 @@ public enum ExperimentTasks {
             // every report written before this existed reads back unchanged,
             // and a report that CARRIES the block cannot be mistaken for a
             // full-corpus coding by a reader who only looks at `codings`.
-            sampling: sampling)
+            sampling: sampling,
+            sideReading: EvaluationGeneration.sideReading(generations, facts: answerFacts))
         try encoder.encode(report).write(
             to: runDirectory.appending(component: "coding-report.json"))
         if let sampling {

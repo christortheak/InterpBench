@@ -526,6 +526,16 @@ struct ServerJobsPanelView: View {
                                 .help(Self.commandLineHelp(source))
                         }
                     }
+                    // What the record said about the archive when it was
+                    // imported, kept in the ledger and said again here, so a
+                    // workspace opened later still says it.
+                    if let advisory = jobEvidenceAdvisory(job) {
+                        Text("About this evidence: " + advisory.summary)
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     Text(jobTimeSummary(job))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -1337,6 +1347,17 @@ struct ServerJobsPanelView: View {
             let candidate = EvidenceAutoImportService.candidate(fromJob: job)
         else { return false }
         return importer.isImported(candidate: candidate, origin: origin)
+    }
+
+    /// What the record said about this job's imported archive, as the
+    /// ledger kept it; nil when it said nothing or the archive is not
+    /// imported.
+    private func jobEvidenceAdvisory(_ job: RemoteJobRecord) -> EvidenceAdvisory? {
+        guard let origin = jobsOrigin, service.cluster.evidenceImportOrigin == origin,
+            let importer = service.cluster.evidenceAutoImport,
+            let candidate = EvidenceAutoImportService.candidate(fromJob: job)
+        else { return nil }
+        return importer.advisory(ofImported: candidate, origin: origin)
     }
 
     /// Import through the auto-import service when it can see the bundle

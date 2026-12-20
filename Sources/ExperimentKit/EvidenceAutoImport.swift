@@ -407,6 +407,22 @@ public final class EvidenceAutoImportService {
         }.compactMap(\.runId))
     }
 
+    /// What the record said about this archive when it was imported, as
+    /// the ledger keeps it; nil when it said nothing, or the archive is not
+    /// imported from this origin. The latest import of the same bytes wins.
+    /// The Server Jobs row shows it again beside "imported ✓", so a
+    /// workspace opened later still says it.
+    public func advisory(
+        ofImported candidate: EvidenceCandidate, origin: EvidenceImportOrigin
+    ) -> EvidenceAdvisory? {
+        guard origin.isComplete, origin.workspaceRoot == workspaceRoot,
+            let stamp = candidate.sha256, !stamp.isEmpty else { return nil }
+        return ledgerEntries.last {
+            $0.bundlePath == candidate.bundlePath && $0.contentsVerified
+                && $0.origin == origin && $0.sha256 == stamp
+        }?.evidenceAdvisory
+    }
+
     /// `withheld` is the server's list of archives it keeps and does not
     /// offer (those of a run whose evidence is not ready,
     /// `EvidenceReadiness`). The engine's `bundles` already leaves them

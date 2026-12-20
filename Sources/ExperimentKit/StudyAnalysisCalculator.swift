@@ -19,6 +19,20 @@ enum StudyAnalysisCalculator {
         let clustered = manifest.studyKind == .multiAgent
         var diagnostics: [StudyAnalysisDiagnostic] = []
         func log(_ text: String) { diagnostics.append(StudyAnalysisDiagnostic(text: text)) }
+        // A reasoning run's stored choices that an older engine read from the
+        // whole reply, reasoning included: analyze reads them as stored
+        // unless the re-read is asked for, and says so. Advisory only:
+        // nothing is overwritten or refused. Server twin:
+        // `answer_reading.stored_choices_advisory` in `analysis_workflow`.
+        let storedChoicesAdvisory: String? =
+            input.choiceRereadStamp != nil
+            ? nil
+            : AnswerReading.storedChoicesAdvisory(
+                ChoiceReread.lines(of: text).compactMap {
+                    (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any]
+                },
+                facts: input.answerFacts)
+        if let storedChoicesAdvisory { log("ADVISORY: \(storedChoicesAdvisory)") }
         let exclusionEndpoints = Set(
             exclusionRules
                 .filter { $0.rule != ExclusionEngine.ruleFailedAttentionCheck }
@@ -158,7 +172,7 @@ enum StudyAnalysisCalculator {
                         output: record.output ?? "",
                         endpoints: endpoints,
                         answerText: ExperimentTasks.recordedAnswerText(
-                            jsonLine: Data(line.utf8))))
+                            jsonLine: Data(line.utf8), facts: input.answerFacts)))
             }
             let markerDensity = record.markerDensity ?? [:]
             conceptSet.formUnion(markerDensity.keys)
@@ -337,6 +351,7 @@ enum StudyAnalysisCalculator {
             sampledCount: rows.count, ordinalCount: ordinalReadouts.count,
             exclusions: exclusionStamp, choiceDeltas: ChoiceDeltas.table(choiceReadouts),
             margins: marginReports, outcomes: outcomes, transcriptUnit: transcriptUnit,
+            storedChoicesAdvisory: storedChoicesAdvisory,
             diagnostics: diagnostics)
     }
 

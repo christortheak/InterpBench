@@ -79,6 +79,11 @@ enum StudyAnalysisRendering {
             try artifacts.add(ChoiceReread.stampFile, json: stamp)
             artifacts.log("choice re-read: " + ChoiceReread.sentence(stamp))
         }
+        // Stamped where every run's advisories are (`advisories.txt`), as the
+        // server writes it.
+        if let advisory = result.storedChoicesAdvisory {
+            artifacts.add("advisories.txt", text: advisory + "\n")
+        }
         // Per-item choice deltas (server twin: choice-deltas.csv +
         // choice-deltas.json). Absence over empty artifacts: a run with no
         // non-baseline choice readouts grows no table implying it had some.

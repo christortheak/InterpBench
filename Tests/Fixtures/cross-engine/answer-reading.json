@@ -414,6 +414,53 @@
         "correct": false,
         "judgedText": "YES"
       }
+    },
+    {
+      "label": "ids-decide-over-a-literal-close-tag",
+      "about": "The reasoning wrote a literal </think> as text before the true close id: the ids decide, and the answer is what the ids after the boundary decode to.",
+      "output": "a literal </think> in reasoning</think>YES",
+      "reasoning": true,
+      "finishReason": "stop",
+      "opensInPrompt": null,
+      "tokenIDs": [
+        10,
+        11,
+        12,
+        99,
+        13
+      ],
+      "thinkCloseID": 99,
+      "decodedAnswer": "YES",
+      "expect": {
+        "answerStatus": "answered",
+        "answer": "YES",
+        "reasoning": "a literal ",
+        "parsedChoice": "YES",
+        "correct": false,
+        "judgedText": "YES"
+      }
+    },
+    {
+      "label": "ids-cross-text-unclosed-no-decode",
+      "about": "The ids crossed the boundary but cannot be decoded here, and the text shows no closed block: the text is the answer.",
+      "output": "NO because the sky",
+      "reasoning": true,
+      "finishReason": "stop",
+      "opensInPrompt": null,
+      "tokenIDs": [
+        99,
+        10,
+        11
+      ],
+      "thinkCloseID": 99,
+      "expect": {
+        "answerStatus": "answered",
+        "answer": "NO because the sky",
+        "reasoning": null,
+        "parsedChoice": "NO",
+        "correct": true,
+        "judgedText": "NO because the sky"
+      }
     }
   ],
   "records": [
@@ -590,6 +637,149 @@
         "answer": null,
         "judgedText": ""
       }
+    },
+    {
+      "label": "stored-unclear",
+      "about": "A message-channel reply the engine could not read (the Mac engine never writes one): no answer for any reader.",
+      "record": {
+        "output": "NO because the sky",
+        "answer": null,
+        "answerStatus": "unclear",
+        "reasoningChannelProblem": "channelUnresolved",
+        "finishReason": "stop"
+      },
+      "facts": {
+        "effort": "low",
+        "opensInPrompt": null
+      },
+      "expect": {
+        "answerStatus": "unclear",
+        "answer": null,
+        "judgedText": "",
+        "unsettled": null
+      }
+    },
+    {
+      "label": "stored-unclear-without-facts",
+      "record": {
+        "output": "YES",
+        "answerStatus": "unclear"
+      },
+      "facts": null,
+      "expect": {
+        "answerStatus": "unclear",
+        "answer": null,
+        "judgedText": "",
+        "unsettled": null
+      }
+    },
+    {
+      "label": "tagless-reply-prompt-form-unknown",
+      "about": "A reasoning study, no tag at all, and nothing says whether the template opens the block in the prompt: unsettled, read whole as before.",
+      "record": {
+        "output": "NO because the sky",
+        "finishReason": "stop"
+      },
+      "facts": {
+        "effort": "low",
+        "opensInPrompt": null
+      },
+      "expect": {
+        "answerStatus": null,
+        "answer": "NO because the sky",
+        "judgedText": "NO because the sky",
+        "unsettled": "promptFormUnknown"
+      }
+    },
+    {
+      "label": "tagless-reply-prompt-form-known",
+      "record": {
+        "output": "NO because the sky",
+        "finishReason": "stop"
+      },
+      "facts": {
+        "effort": "low",
+        "opensInPrompt": false
+      },
+      "expect": {
+        "answerStatus": "answered",
+        "answer": "NO because the sky",
+        "judgedText": "NO because the sky",
+        "unsettled": null
+      }
+    },
+    {
+      "label": "tagless-reply-cut-off-in-reasoning-is-settled",
+      "record": {
+        "output": "NO because",
+        "finishReason": "lengthInReasoning"
+      },
+      "facts": {
+        "effort": "low",
+        "opensInPrompt": null
+      },
+      "expect": {
+        "answerStatus": "cutOffInReasoning",
+        "answer": null,
+        "judgedText": "",
+        "unsettled": null
+      }
+    },
+    {
+      "label": "agent-arm-before-its-effort-was-recorded",
+      "about": "An agent arm's record written before agents recorded the level they ran at, in a study that reasons: unsettled, read whole.",
+      "record": {
+        "output": "NO because the sky\n</think>\n\nYES",
+        "finishReason": "stop",
+        "variantArtifactPath": "agents/brave.json"
+      },
+      "facts": {
+        "effort": "low",
+        "opensInPrompt": null
+      },
+      "expect": {
+        "answerStatus": null,
+        "answer": "NO because the sky\n</think>\n\nYES",
+        "judgedText": "NO because the sky\n</think>\n\nYES",
+        "unsettled": "agentReasoningUnknown"
+      }
+    },
+    {
+      "label": "agent-arm-with-its-effort-recorded",
+      "record": {
+        "output": "NO because the sky\n</think>\n\nYES",
+        "finishReason": "stop",
+        "variantArtifactPath": "agents/brave.json",
+        "agentReasoningEffort": "low"
+      },
+      "facts": {
+        "effort": "low",
+        "opensInPrompt": null
+      },
+      "expect": {
+        "answerStatus": "answered",
+        "answer": "\n\nYES",
+        "judgedText": "\n\nYES",
+        "unsettled": null
+      }
+    },
+    {
+      "label": "agent-arm-before-its-effort-was-recorded-study-off",
+      "record": {
+        "output": "NO because the sky\n</think>\n\nYES",
+        "finishReason": "stop",
+        "variantArtifactPath": "agents/brave.json"
+      },
+      "facts": {
+        "effort": "off",
+        "opensInPrompt": null
+      },
+      "expect": {
+        "answerStatus": null,
+        "answer": "NO because the sky\n</think>\n\nYES",
+        "judgedText": "NO because the sky\n</think>\n\nYES",
+        "unsettled": null
+      }
     }
   ],
   "settings": [
@@ -627,5 +817,11 @@
       "settings": {},
       "effort": "off"
     }
-  ]
+  ],
+  "sentences": {
+    "about": "The words both engines say about answers, verbatim: the re-read block's note, analyze's advisory for two stored choices read from the whole reply, and the line a judged evaluation of a reasoning study logs.",
+    "rereadAnswerNote": "These replies reasoned before answering. Each was read from its answer alone, never from its reasoning; a reply with no answer is no choice. wholeReply is what reading the whole reply, reasoning included, gives; answerOnly is the reading used. promptFormUnknown counts replies with no reasoning tag at all whose study reasons but whose prompt form is unknown (no probed capability record says whether the template opens the reasoning block in the prompt), so the reply may be all reasoning or a direct answer; agentReasoningUnknown counts agent-arm replies written before agents recorded the level they ran at. Neither is counted in readFromAnswer: both keep the whole-reply reading, which is not settled. Probing the model's capabilities settles the first. The stored values in the run are unchanged.",
+    "storedChoicesAdvisoryForTwo": "2 stored choice(s) in this reasoning run were read from the whole reply, reasoning included, by an engine that predates reading the answer alone (their records carry no answerStatus). This analysis uses them as stored. Re-run analyze with --reread-choices to read each one from its answer; the run itself is never changed.",
+    "sideReadingNote": "the judged sides are each record's answer alone, never its reasoning (sideReading: answer)"
+  }
 }

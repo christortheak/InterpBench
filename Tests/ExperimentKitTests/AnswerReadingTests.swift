@@ -111,6 +111,9 @@ import Testing
             let reading = AnswerReading.ofRecord(record, facts: facts)
             #expect(reading.status?.rawValue == string(expect["answerStatus"]), "\(label)")
             #expect(reading.answer == string(expect["answer"]), "\(label)")
+            // Why an older record's text cannot settle its reading (nil when
+            // it can, and on the cases written before the kinds existed).
+            #expect(reading.unsettled?.rawValue == string(expect["unsettled"]), "\(label)")
             let judged = try #require(expect["judgedText"] as? String)
             #expect(reading.text == judged, "\(label)")
 
@@ -126,14 +129,11 @@ import Testing
                 ExperimentTasks.EvaluationGeneration.self, from: data)
             #expect(generation.answerText(facts: facts) == judged, "\(label)")
 
-            // The attention check reads a record's OWN reading, never the
-            // run's facts (as the server's exclusions do).
-            let own = ExperimentTasks.recordedAnswerText(jsonLine: data)
-            if record["answerStatus"] != nil {
-                #expect(own == judged, "\(label)")
-            } else {
-                #expect(own == nil, "\(label)")
-            }
+            // The attention check grades the same text, read under the run's
+            // facts as the server's exclusions read it (nil grades the whole
+            // output).
+            let graded = ExperimentTasks.recordedAnswerText(jsonLine: data, facts: facts)
+            #expect((graded ?? (record["output"] as? String ?? "")) == judged, "\(label)")
         }
     }
 
@@ -307,7 +307,70 @@ import Testing
         let object = try #require(
             try JSONSerialization.jsonObject(with: JSONEncoder().encode(row))
                 as? [String: Any])
-        #expect(object["answerStatus"] == nil)
+        // …with one addition where the reading reasoned: it was graded on
+        // its answer, and says whether it wrote one (the Python engine's
+        // legacy row, since 2026-12-19).
+        #expect(Set(object.keys) == [
+            "condition", "promptIndex", "prompt", "expected", "output", "correct",
+            "answerStatus",
+        ])
+        #expect(object["answerStatus"] as? String == "noAnswer")
+        // A reading that did not reason keeps the exact six keys.
+        let plainRow = ExperimentTasks.batteryRecord(
+            condition: "baseline", promptIndex: 1, item: item,
+            score: BatteryItemScore(scoring: .generatedText, output: "x", correct: false),
+            battery: battery, arming: arming(thinking: false))
+        let plainObject = try #require(
+            try JSONSerialization.jsonObject(with: JSONEncoder().encode(plainRow))
+                as? [String: Any])
+        #expect(Set(plainObject.keys) == [
+            "condition", "promptIndex", "prompt", "expected", "output", "correct",
+        ])
+    }
+
+    /// A generated item is read the way the run's arm reads its own
+    /// generation (`BatteryBackends.generateReading`, from the sampled ids
+    /// when there are any), never from its text when the arm has a reading.
+    /// Server twin: `generate_fn.generate_reading` in `battery.score_item`.
+    @Test func theBatteryReadsEachItemAsItsArmGenerates() async throws {
+        let battery = try battery()
+        let item = try #require(battery.items.first)
+        // The text alone would read the answer as YES (after the literal
+        // tag); the arm's ids say the answer is NO.
+        let text = "NO because the sky</think> YES"
+        let armReading = AnswerReading(answer: "NO", reasoning: nil, status: .answered)
+        let read = try await battery.scoreItem(
+            item, arming: arming(thinking: true),
+            generate: { _, _ in
+                Issue.record("an arm that reads its generation is never asked for text alone")
+                return ""
+            },
+            generateReading: { _, _ in (text, armReading) },
+            choice: { _, _, _ in ("", [:]) })
+        #expect(read.correct)
+        #expect(read.answerStatus == "answered")
+        #expect(read.output == text)
+        // An arm that leaves the reading to the text is read from it, as
+        // before, and an arm that does not reason makes the same score.
+        for (thinking, output) in [(true, Self.inlineRows[0]), (false, "NO </think> YES")] {
+            let before = try await battery.scoreItem(
+                item, arming: arming(thinking: thinking),
+                generate: { _, _ in output }, choice: { _, _, _ in ("", [:]) })
+            let now = try await battery.scoreItem(
+                item, arming: arming(thinking: thinking),
+                generate: { _, _ in
+                    Issue.record("one call per item")
+                    return ""
+                },
+                generateReading: { _, _ in (output, nil) },
+                choice: { _, _, _ in ("", [:]) })
+            #expect(now == before)
+        }
+        let plain = try await battery.scoreItem(
+            item, arming: arming(thinking: false),
+            generate: { _, _ in "" }, generateReading: { _, _ in ("NO </think> YES", nil) },
+            choice: { _, _, _ in ("", [:]) })
+        #expect(plain.answerStatus == nil)
     }
 
     // MARK: - The attention check
@@ -428,6 +491,209 @@ import Testing
         #expect(advisory.changed == 2)
     }
 
+    // MARK: - What a reread and an analysis say about older records
+
+    private func jsonLine(_ record: [String: Any]) -> String {
+        String(
+            decoding: try! JSONSerialization.data(withJSONObject: record, options: [.sortedKeys]),
+            as: UTF8.self)
+    }
+
+    /// An older record whose text cannot settle its reading keeps the whole
+    /// reply, and the re-read says how many and which. Server twin:
+    /// `choice_reread.reread`'s unsettled counts.
+    @Test func theRereadCountsWhatItsTextCannotSettle() throws {
+        let text = [
+            // A study that reasons, an unknown prompt form, a reply with no
+            // tag at all: all reasoning or a direct answer.
+            jsonLine([
+                "condition": "baseline", "promptID": "q1", "sampleIndex": 0,
+                "output": Self.reasoning, "finishReason": "stop", "parsedChoice": "NO",
+            ]),
+            // An agent arm's reply from before agents recorded their level.
+            jsonLine([
+                "condition": "agent", "promptID": "q1", "sampleIndex": 1,
+                "output": Self.inlineRows[0], "finishReason": "stop", "parsedChoice": "NO",
+                "variantArtifactPath": "agents/brave.json",
+            ]),
+        ].joined(separator: "\n") + "\n"
+        let result = try ChoiceReread.reread(
+            generations: text, options: ["q1": Self.options], promptsHash: nil,
+            facts: AnswerReading.RunFacts(effort: "low"))
+        // Both keep the whole-reply reading.
+        #expect(result.fresh[1] == .some("NO"))
+        #expect(result.fresh[2] == .some("NO"))
+        #expect(result.total.unchanged == 2)
+        let block = try #require(result.answerReading)
+        #expect(block.total.readFromAnswer == 0)
+        #expect(block.total.promptFormUnknown == 1)
+        #expect(block.total.agentReasoningUnknown == 1)
+        #expect(block.conditions["baseline"]?.promptFormUnknown == 1)
+        #expect(block.conditions["agent"]?.agentReasoningUnknown == 1)
+        let shown = try #require(block.examples["unsettled"])
+        #expect(shown.map(\.line) == [1, 2])
+        #expect(shown.map(\.unsettled) == ["promptFormUnknown", "agentReasoningUnknown"])
+        let encoded = try #require(
+            try JSONSerialization.jsonObject(with: JSONEncoder().encode(shown[0]))
+                as? [String: Any])
+        #expect(Set(encoded.keys) == [
+            "line", "condition", "promptID", "sampleIndex", "stored", "wholeReply", "unsettled",
+        ])
+        #expect(block.note == ChoiceReread.answerNote)
+        // A known prompt form settles the first; the agent arm stays open.
+        let known = try ChoiceReread.reread(
+            generations: text, options: ["q1": Self.options], promptsHash: nil,
+            facts: AnswerReading.RunFacts(effort: "low", opensInPrompt: false))
+        let settled = try #require(known.answerReading)
+        #expect(settled.total.readFromAnswer == 1)
+        #expect(settled.total.promptFormUnknown == 0)
+        #expect(settled.total.agentReasoningUnknown == 1)
+        // A stamp written before the counts existed still reads.
+        let older = try JSONDecoder().decode(
+            ChoiceReread.AnswerCounts.self,
+            from: Data(#"{"readFromAnswer": 1, "noAnswer": 0, "answerDiffersFromWholeReply": 0}"#.utf8))
+        #expect(older.readFromAnswer == 1)
+        #expect(older.promptFormUnknown == 0)
+    }
+
+    /// The words both engines say about answers (the shared contract's
+    /// `sentences`).
+    @Test func theWordsAboutAnswersAreTheContracts() throws {
+        let words = try #require(try contract()["sentences"] as? [String: Any])
+        #expect(ChoiceReread.answerNote == words["rereadAnswerNote"] as? String)
+        let records: [[String: Any]] = Array(
+            repeating: ["output": "x", "parsedChoice": "YES", "condition": "baseline"], count: 2)
+        #expect(
+            AnswerReading.storedChoicesAdvisory(
+                records, facts: AnswerReading.RunFacts(effort: "low", opensInPrompt: false))
+                == words["storedChoicesAdvisoryForTwo"] as? String)
+        #expect(AnswerReading.sideReadingNote == words["sideReadingNote"] as? String)
+    }
+
+    /// An analysis reads an older record of a reasoning run under the run's
+    /// facts (the attention check grades its answer), and, when it uses the
+    /// stored choices as they are, advises the re-read in its log and in
+    /// `advisories.txt`. Server twin: `analysis_workflow.analyze`.
+    @Test func anAnalysisReadsOlderRecordsUnderTheRunsFactsAndAdvisesTheReread() throws {
+        let words = try #require(try contract()["sentences"] as? [String: Any])
+        let advisory = try #require(words["storedChoicesAdvisoryForTwo"] as? String)
+        var manifest = ExperimentManifest(
+            name: "answers", description: "", modelID: "test/model",
+            createdAt: Date(timeIntervalSince1970: 0))
+        manifest.reasoningEffort = "low"
+        manifest.exclusionRules = [ExclusionRule(rule: ExclusionEngine.ruleFailedAttentionCheck)]
+        // Written before answers were read: no answerStatus. The baseline's
+        // reasoning says NO and its answer YES; the check expects NO.
+        let text = [
+            jsonLine([
+                "condition": "baseline", "seed": 1, "promptID": "p", "wordCount": 10,
+                "distinct2": 0.5, "output": Self.inlineRows[0], "finishReason": "stop",
+                "parsedChoice": "NO",
+            ]),
+            jsonLine([
+                "condition": "steered", "seed": 1, "promptID": "p", "wordCount": 12,
+                "distinct2": 0.5, "output": Self.inlineRows[1], "finishReason": "stop",
+                "parsedChoice": "NO",
+            ]),
+        ].joined(separator: "\n") + "\n"
+        func analysis(
+            effort: String, reread: Bool = false
+        ) throws -> (StudyAnalysisResult, StudyAnalysisArtifacts) {
+            var input = StudyAnalysisInput(
+                manifest: manifest, sourceRunName: "captured", sourceRunExperimentHash: nil,
+                epoch: .init(unverified: true), generations: text, style: nil,
+                exclusionChecks: ["p": AttentionCheck(expected: "NO", grading: .yesNo)])
+            input.answerFacts = AnswerReading.RunFacts(effort: effort, opensInPrompt: false)
+            if reread {
+                input.choiceRereadStamp = ChoiceReread.Stamp(
+                    parserVersion: "x", sourceRun: "captured", runUnchanged: true,
+                    taskPrompts: .init(file: "f", sha256: "s", readFrom: "r", location: "pinned"),
+                    total: .init(), conditions: [:], examples: [:], note: "")
+            }
+            let result = try StudyAnalysisCalculator.analyze(input)
+            return (result, try StudyAnalysisRendering.analyze(input: input, result: result))
+        }
+        let (result, artifacts) = try analysis(effort: "low")
+        #expect(result.exclusions?.excludedRecords == 1)
+        #expect(result.diagnostics.contains { $0.text == "ADVISORY: " + advisory })
+        #expect(artifacts.files["advisories.txt"] == Data((advisory + "\n").utf8))
+        // Asked for the re-read: nothing to advise.
+        let (_, reread) = try analysis(effort: "low", reread: true)
+        #expect(reread.files["advisories.txt"] == nil)
+        // A study that does not reason: read whole, nothing to advise.
+        let (plain, plainArtifacts) = try analysis(effort: "off")
+        #expect(plain.exclusions?.excludedRecords == 0)
+        #expect(!plain.diagnostics.contains { $0.text.hasPrefix("ADVISORY:") })
+        #expect(plainArtifacts.files["advisories.txt"] == nil)
+    }
+
+    /// The per-response coder's report says which reading it coded, on a
+    /// study that reasons. Server twin: `_evaluate_response_coding`.
+    @Test func theCodersReportSaysItCodedAnswers() async throws {
+        ExperimentRootOverrideLock.acquire()
+        let temp = FileManager.default.temporaryDirectory
+            .appending(component: "answer-coding-\(UUID().uuidString)")
+        ExperimentStore.rootOverride = temp
+        let seen = SeenResponses()
+        ExperimentTasks.codingOverrideForTesting = { _, prompt in
+            await seen.add(prompt, "")
+            return "{\"codes\": {\"mentionsLegalRule\": true, "
+                + "\"mentionsEquity\": false}, \"brief_reason\": \"r\"}"
+        }
+        defer {
+            ExperimentTasks.codingOverrideForTesting = nil
+            ExperimentStore.rootOverride = nil
+            try? FileManager.default.removeItem(at: temp)
+            ExperimentRootOverrideLock.release()
+        }
+        let study = "answer-coding"
+        var manifest = try ExperimentStore.create(
+            name: study, description: "d", modelID: "test/model")
+        manifest.concepts.append(
+            .init(
+                name: "french",
+                stimulusSetHash: try StimulusSet(
+                    directory: VectorCatalog.conceptsDirectory.appending(component: "french")
+                ).hash,
+                options: .init()))
+        manifest.judges = [.init(name: "judge-1", kind: "local", model: nil)]
+        try ExperimentStore.save(manifest)
+        let source = ExperimentStore.runsDirectory.appending(
+            component: "20261219T000000000Z-exp-\(study)-run")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try ExperimentStore.manifestHash(manifest).write(
+            to: source.appending(component: "experiment-hash.txt"),
+            atomically: true, encoding: .utf8)
+        let rows = [
+            jsonLine([
+                "experiment": study, "condition": "baseline", "seed": 1, "promptID": "p0",
+                "prompt": "q", "output": Self.inlineRows[1], "answer": "\n\nNO",
+                "answerStatus": "answered", "finishReason": "stop",
+            ]),
+            jsonLine([
+                "experiment": study, "condition": "fear", "seed": 2, "promptID": "p0",
+                "prompt": "q", "output": Self.inlineRows[0], "answer": "\n\nYES",
+                "answerStatus": "answered", "finishReason": "stop",
+            ]),
+        ]
+        try (rows.joined(separator: "\n") + "\n").write(
+            to: source.appending(component: "generations.jsonl"),
+            atomically: true, encoding: .utf8)
+        let out = try await ExperimentTasks.evaluatePairedJudge(
+            experimentName: study, sourceRunDirectory: source,
+            evaluation: ExperimentManifest.EvaluationSpec(
+                kind: .pairedJudge, judgeModel: "",
+                judgePrompt: ResponseCodingTests.codingRubric))
+        let report = try #require(
+            try JSONSerialization.jsonObject(
+                with: Data(contentsOf: out.appending(component: "coding-report.json")))
+                as? [String: Any])
+        #expect(report["sideReading"] as? String == "answer")
+        let prompts = await seen.pairs.map(\.0)
+        #expect(prompts.count == 2)
+        #expect(!prompts.contains { $0.contains("because the sky") })
+    }
+
     // MARK: - The paired judge
 
     @Test func bothSidesOfTheJudgeReadTheAnswer() async throws {
@@ -501,11 +767,17 @@ import Testing
         try (rows.joined(separator: "\n") + "\n").write(
             to: source.appending(component: "generations.jsonl"),
             atomically: true, encoding: .utf8)
-        _ = try await ExperimentTasks.evaluatePairedJudge(
+        let out = try await ExperimentTasks.evaluatePairedJudge(
             experimentName: study, sourceRunDirectory: source,
             evaluation: ExperimentManifest.EvaluationSpec(
                 kind: .pairedJudge, judgeModel: "claude-test",
                 judgePrompt: "prefer the better response"))
+        // The report says which reading the sides were: answers.
+        let report = try #require(
+            try JSONSerialization.jsonObject(
+                with: Data(contentsOf: out.appending(component: "judge-report.json")))
+                as? [String: Any])
+        #expect(report["sideReading"] as? String == "answer")
         let pairs = await seen.pairs
         #expect(pairs.count == 2)
         let sides = Set(pairs.flatMap { [$0.0, $0.1] })

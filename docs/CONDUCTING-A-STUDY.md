@@ -566,6 +566,9 @@ record: a selection block as `generationDriftAtContinuation` and a sentence,
 `generationDriftNote`, and a reason string ends with that sentence. An agent
 promoted from such a sweep thinks at the level its cells ran at, and its
 certificate carries the same record and says where it differs from the study.
+The Mac reads such a sweep once it is in the workspace: the app shows the
+sentence beside the recommendation and under the grid, and a promotion on the
+Mac stamps the agent the same way.
 
 **On a sweep that reasons, a cell must answer to win.** Each development text is
 read for its answer, from the tokens the model generated, and its row in
@@ -590,7 +593,10 @@ completion scores them the same way. A reasoning sweep also writes
 `sweep-answers.json` beside `sweep.csv`: for each concept, the baseline's and
 every cell's answered and total counts (`answeredDevGenerations`,
 `devGenerations`) and the cells none of whose texts answered
-(`excludedUnanswered`), whether or not a cell was selected. The text
+(`excludedUnanswered`), whether or not a cell was selected. The Mac app reads
+that file, locally or from the server: a cell that never answered is struck
+through and marked "✕ no answer", a cell's hover gives its counts, and a
+baseline that did not always answer is said above the grid. The text
 metrics (marker density, distinct-2, and words) still cover the whole output, as
 a run's do, so on a reasoning sweep they measure reasoning and answer together.
 A sweep that does not reason records none of this, and its rows and selection

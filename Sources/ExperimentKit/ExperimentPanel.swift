@@ -1681,8 +1681,8 @@ public final class ExperimentPanel {
 
     /// Newest sweep run for a SERVER experiment: match the run id with the
     /// same naming rule as local discovery, fetch `sweep.csv` +
-    /// `recommendations.json` over the run-file route, and parse with the
-    /// same entry points. Returns nil (with a status line) when absent or
+    /// `recommendations.json` (and a reasoning sweep's `sweep-answers.json`)
+    /// over the run-file route, and parse with the same entry points. Returns nil (with a status line) when absent or
     /// unreadable — the grid renders its empty state either way.
     public func loadRemoteSweepRun(experiment: String) async -> SweepRunCatalog.SweepRun? {
         let environment = operationEnvironment
@@ -1700,11 +1700,19 @@ public final class ExperimentPanel {
                 recommendations = try await client.runFile(
                     runID: record.id, name: "recommendations.json")
             }
+            // Optional, as the local loader treats it: a counts file that
+            // cannot be fetched leaves the grid without counts, never empty.
+            var answers: Data?
+            if record.files.contains(SweepRunCatalog.answersFile) {
+                answers = try? await client.runFile(
+                    runID: record.id, name: SweepRunCatalog.answersFile)
+            }
             guard environment.isCurrent(context) else { return nil }
             return try SweepRunCatalog.remoteSweepRun(
                 runPath: record.path,
                 csvText: String(decoding: csv, as: UTF8.self),
-                recommendationsData: recommendations)
+                recommendationsData: recommendations,
+                answersData: answers)
         } catch {
             guard environment.isCurrent(context) else { return nil }
             let substrate = cluster?.substrateLabel ?? "server"

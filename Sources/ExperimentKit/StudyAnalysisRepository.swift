@@ -311,6 +311,12 @@ struct StudyAnalysisRepository {
             numericParser: numericParser(for: manifest))
         input.sourceSnapshot = SourceSnapshot.stamp(
             runDirectory: sourceRun, status: sourceStatus, generations: bytes)
+        // How this run's reasoning records are read where they do not carry
+        // their own answer: the study's settings, read once and handed to
+        // every reader that scores the answer. Server twin: `answer_facts` in
+        // `analysis_workflow.analyze` (`RunFacts.for_run(manifest.raw)`).
+        input.answerFacts = AnswerReading.RunFacts.forManifest(
+            manifest, workspaceRoot: workspaceRoot)
         if rereadChoices {
             // Every stored choice read again with the current parser, against
             // the hash-verified task prompts the run names; refuses rather

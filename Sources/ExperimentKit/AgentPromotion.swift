@@ -396,7 +396,7 @@ public enum AgentPromotion {
                     + "poleProvenance")
         }
 
-        let promotion = ModelVariantArtifact.Promotion(
+        var promotion = ModelVariantArtifact.Promotion(
             experiment: experimentName,
             experimentHash: experimentHash,
             promotedAt: ISO8601DateFormatter().string(from: Date()),
@@ -420,6 +420,15 @@ public enum AgentPromotion {
             vectorArtifactHash: artifactHash,
             promotionKey: key,
             poleProvenance: poleProvenance)
+        // A sweep continued under settings other than its study's says so on
+        // the agent's certificate, in the sweep's own words, with the level
+        // the agent took. Server twin: `promote._stamp_promotion_drift`.
+        if let drift = Self.promotionDrift(
+            sweepRun: selection?.sweepRun ?? failureSweepRun, sweptEffort: swept.effort)
+        {
+            promotion.generationDriftAtContinuation = drift.entries
+            promotion.generationDriftNote = drift.note
+        }
 
         let variant = ModelVariantArtifact(
             name: variantName,
@@ -519,8 +528,46 @@ public enum AgentPromotion {
                     + "is not a level SteerLab knows, so the agent's level cannot be read from it",
                 repair: sweepThenPromoteRepair(experimentName, concept))
         }
+        // A sweep continued from a checkpoint under the settings its
+        // completed cells ran under ran at THAT level, not the one its
+        // snapshot declares: the agent takes it. Server twin:
+        // `promote._sweep_run_continued_effort`.
+        if let continued = SweepGenerationDrift.continuedEffort(
+            sweepRunGenerationDrift(runDirectory))
+        {
+            return (continued, true)
+        }
         if spelled == ranAt, level.isOn { return (level, true) }
         return (nil, level.isOn)
+    }
+
+    /// The drift record a sweep run's `config.json` notes carry for a
+    /// continuation under settings other than its study's (an empty array
+    /// when none, or when it cannot be read).
+    static func sweepRunGenerationDrift(_ runDirectory: URL) -> JSONValue {
+        guard let data = try? Data(contentsOf: runDirectory.appending(component: "config.json")),
+            let config = try? JSONDecoder().decode(JSONValue.self, from: data),
+            case .object(let object) = config, case .object(let notes)? = object["notes"],
+            case .array(let entries)? = notes[SweepGenerationDrift.entriesKey]
+        else { return .array([]) }
+        return .array(entries)
+    }
+
+    /// What a promoted agent's certificate carries when its sweep was
+    /// continued under settings other than its study's: the sweep's drift
+    /// entries, and their note with the level the agent took. nil when the
+    /// sweep records none. Server twin: `promote._stamp_promotion_drift`.
+    static func promotionDrift(
+        sweepRun: String?, sweptEffort: ReasoningEffort?
+    ) -> (entries: JSONValue, note: String)? {
+        guard let sweepRun, !sweepRun.isEmpty else { return nil }
+        let entries = sweepRunGenerationDrift(
+            ExperimentStore.runsDirectory.appending(component: sweepRun))
+        guard let note = SweepGenerationDrift.note(entries) else { return nil }
+        return (
+            entries,
+            note + SweepGenerationDrift.certificateTail(entries, sweptEffort: sweptEffort)
+        )
     }
 
     /// `experiment promote` as the request was made, with `agentName`: the

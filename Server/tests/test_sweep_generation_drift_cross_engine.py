@@ -1,0 +1,50 @@
+"""Both engines read a continued sweep's drift record the same way.
+
+``Tests/Fixtures/cross-engine/sweep-generation-drift.json`` holds a sweep
+run's ``generationDriftAtContinuation`` entries, the note a recommendation
+carries for them, and what promoting from that run gives: the agent's
+reasoning level and the note its birth certificate carries. This module
+checks every case against ``sweep_workflow.generation_drift_note`` and
+``promote``; the Mac engine checks the same cases in
+``Tests/ExperimentKitTests/SweepGenerationDriftTests.swift``
+(``SweepGenerationDrift`` and ``AgentPromotion``).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+
+import pytest
+
+from steerlab_server.experiment import promote
+from steerlab_server.experiment import sweep_workflow as sw
+
+FIXTURE = os.path.join(os.path.dirname(__file__), "..", "..", "Tests", "Fixtures",
+                       "cross-engine", "sweep-generation-drift.json")
+
+with open(FIXTURE, encoding="utf-8") as _handle:
+    CONTRACT = json.load(_handle)
+
+
+@pytest.mark.parametrize("case", CONTRACT["cases"], ids=lambda c: c["label"])
+def test_a_continued_sweep_reads_as_the_contract_says(case, tmp_path):
+    expect = case["expect"]
+    assert sw.generation_drift_note(case["entries"]) == expect["note"]
+    run = CONTRACT["sweepRun"]
+    run_dir = tmp_path / "runs" / run
+    run_dir.mkdir(parents=True)
+    (run_dir / "experiment.json").write_text(
+        json.dumps({"reasoningEffort": case["snapshotEffort"]}), encoding="utf-8")
+    (run_dir / "config.json").write_text(
+        json.dumps({"notes": {sw.GENERATION_DRIFT_KEY: case["entries"]}}),
+        encoding="utf-8")
+    effort, thinking = promote._sweep_run_level(run, "pr", "fear", str(tmp_path))
+    assert effort == expect["agentReasoningEffort"]
+    assert thinking is expect["agentThinking"]
+    promotion = {"sweepRun": run}
+    promote._stamp_promotion_drift(promotion, str(tmp_path), effort)
+    assert promotion.get(sw.GENERATION_DRIFT_NOTE_KEY) == expect["certificateNote"]
+    assert (sw.GENERATION_DRIFT_KEY in promotion) is expect["certificateCarriesEntries"]
+    if expect["certificateCarriesEntries"]:
+        assert promotion[sw.GENERATION_DRIFT_KEY] == case["entries"]

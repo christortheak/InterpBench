@@ -227,19 +227,29 @@ public enum SweepRunCatalog {
         case winner
         case pass
         case failedConstraint
+        /// A reasoning sweep's cell that wrote no answer in any development
+        /// generation: measured, and not eligible.
+        case unanswered
     }
 
     public static func cellState(
         row: Row,
         baseline: Row?,
         criterion: SweepSelectionRule.Resolved,
-        winner: ExperimentManifest.SelectionProvenance.Cell?
+        winner: ExperimentManifest.SelectionProvenance.Cell?,
+        answers: ConceptAnswers? = nil
     ) -> CellState {
         if row.isBaseline { return .baseline }
         if let winner, winner.layer == row.layer,
             abs(winner.alpha - row.alpha) < 1e-9
         {
             return .winner
+        }
+        // On a sweep whose generations reason, a cell none of whose
+        // development generations wrote an answer is not eligible, whatever
+        // its objective (Python twin: `sweep_selection.cell_eligible`).
+        if answers?.isUnanswered(layer: row.layer, alpha: row.alpha) == true {
+            return .unanswered
         }
         if let baseline {
             let eligible =
@@ -265,8 +275,134 @@ public enum SweepRunCatalog {
         public var directory: URL
         public var rows: [Row]
         public var recommendations: [String: Recommendation]
+        public var answers: [String: ConceptAnswers] = [:]
+        public var driftNotes: [String: String] = [:]
 
         public var runName: String { directory.lastPathComponent }
+    }
+
+    // MARK: Answered counts (a sweep whose generations reason)
+
+    /// How many of a cell's (or the baseline's) development generations
+    /// wrote an answer, out of how many. Python twin: `SweepCell.answered` /
+    /// `generations`.
+    public struct AnswerCounts: Sendable, Equatable {
+        public var answered: Int
+        public var generations: Int
+        public init(answered: Int, generations: Int) {
+            self.answered = answered
+            self.generations = generations
+        }
+
+        /// None of its development generations wrote an answer: the cell
+        /// cannot be selected (the baseline: nothing can be).
+        public var unanswered: Bool { generations > 0 && answered == 0 }
+        /// Some, but not all, wrote one. Such a cell stays eligible.
+        public var partlyAnswered: Bool { answered > 0 && answered < generations }
+    }
+
+    public struct CellAnswers: Sendable, Equatable {
+        public var layer: Int
+        public var alpha: Double
+        public var counts: AnswerCounts
+    }
+
+    /// One concept's counts from `sweep-answers.json`.
+    public struct ConceptAnswers: Sendable, Equatable {
+        public var baseline: AnswerCounts?
+        public var cells: [CellAnswers] = []
+        /// The cells none of whose development generations wrote an answer,
+        /// as the run names them.
+        public var excludedUnanswered: [ExperimentManifest.SelectionProvenance.Cell] = []
+
+        public func counts(layer: Int, alpha: Double) -> AnswerCounts? {
+            cells.first { $0.layer == layer && abs($0.alpha - alpha) < 1e-9 }?.counts
+        }
+
+        /// Whether a cell wrote no answer in any development generation: by
+        /// its counts, or as the run names it.
+        public func isUnanswered(layer: Int, alpha: Double) -> Bool {
+            counts(layer: layer, alpha: alpha)?.unanswered == true
+                || excludedUnanswered.contains {
+                    $0.layer == layer && abs($0.alpha - alpha) < 1e-9
+                }
+        }
+    }
+
+    /// The file a reasoning sweep's per-cell answered counts are written to,
+    /// beside `sweep.csv` (whose columns both engines share). Only the Python
+    /// engine writes it; a sweep that does not reason has none. Python twin:
+    /// `sweep_workflow.ANSWERS_FILE` / `ANSWERS_SCHEMA`.
+    public static let answersFile = "sweep-answers.json"
+    static let answersSchema = 1
+
+    /// Every concept's counts from `sweep-answers.json`. Never throws: a file
+    /// of another schema, or content that is not shaped as the engine writes
+    /// it, is read for what it does say, and an entry that cannot be read is
+    /// no counts.
+    public static func parseAnswers(_ data: Data) -> [String: ConceptAnswers] {
+        guard let decoded = try? JSONDecoder().decode(JSONValue.self, from: data),
+            case .object(let top) = decoded,
+            case .number(let schema)? = top["schema"], schema == Double(answersSchema),
+            case .object(let concepts)? = top["concepts"]
+        else { return [:] }
+        func count(_ value: JSONValue?) -> Int? {
+            guard case .number(let number)? = value, number.isFinite, number >= 0,
+                number == number.rounded(), number <= 9_007_199_254_740_991
+            else { return nil }
+            return Int(number)
+        }
+        func counts(_ value: JSONValue?) -> AnswerCounts? {
+            guard case .object(let object)? = value,
+                let answered = count(object["answeredDevGenerations"]),
+                let generations = count(object["devGenerations"]), answered <= generations
+            else { return nil }
+            return AnswerCounts(answered: answered, generations: generations)
+        }
+        func cell(_ value: JSONValue) -> (layer: Int, alpha: Double)? {
+            guard case .object(let object) = value,
+                case .number(let layer)? = object["layer"], layer == layer.rounded(),
+                abs(layer) < 1e9, case .number(let alpha)? = object["alpha"], alpha.isFinite
+            else { return nil }
+            return (Int(layer), alpha)
+        }
+        var out: [String: ConceptAnswers] = [:]
+        for (concept, value) in concepts {
+            guard case .object(let entry) = value else { continue }
+            var answers = ConceptAnswers(baseline: counts(entry["baseline"]))
+            if case .array(let cells)? = entry["cells"] {
+                for one in cells {
+                    guard let at = cell(one), let counted = counts(one) else { continue }
+                    answers.cells.append(
+                        CellAnswers(layer: at.layer, alpha: at.alpha, counts: counted))
+                }
+            }
+            if case .array(let excluded)? = entry["excludedUnanswered"] {
+                answers.excludedUnanswered = excluded.compactMap(cell).map {
+                    .init(layer: $0.layer, alpha: $0.alpha)
+                }
+            }
+            out[concept] = answers
+        }
+        return out
+    }
+
+    /// Each recommendation's `generationDriftNote` (a sweep continued from a
+    /// checkpoint under settings other than its study's), keyed by concept.
+    /// A failure string carries the note inside its own words already, so
+    /// only a selection block contributes. Never throws.
+    public static func driftNotes(_ data: Data) -> [String: String] {
+        guard let decoded = try? JSONDecoder().decode(JSONValue.self, from: data),
+            case .object(let recommendations) = decoded
+        else { return [:] }
+        var notes: [String: String] = [:]
+        for (concept, block) in recommendations {
+            guard case .object(let object) = block,
+                case .string(let note)? = object[SweepGenerationDrift.noteKey], !note.isEmpty
+            else { continue }
+            notes[concept] = note
+        }
+        return notes
     }
 
     /// True when a run-directory NAME belongs to this experiment's sweep
@@ -328,7 +464,8 @@ public enum SweepRunCatalog {
     }
 
     /// Loads a sweep run directory: `sweep.csv` is required;
-    /// `recommendations.json` is optional (older runs may predate it).
+    /// `recommendations.json` is optional (older runs may predate it), and so
+    /// is `sweep-answers.json` (`parseAnswers`), which is read tolerantly.
     public static func load(directory: URL) throws -> SweepRun {
         let csvURL = directory.appending(component: "sweep.csv")
         guard let csvText = try? String(contentsOf: csvURL, encoding: .utf8) else {
@@ -336,12 +473,20 @@ public enum SweepRunCatalog {
         }
         let rows = try parseCSV(csvText)
         var recommendations: [String: Recommendation] = [:]
+        var notes: [String: String] = [:]
         let recURL = directory.appending(component: "recommendations.json")
         if let data = try? Data(contentsOf: recURL) {
             recommendations = try parseRecommendations(data)
+            notes = driftNotes(data)
         }
+        // Optional, and never a reason not to load: absent on a sweep that
+        // does not reason and on every run written before it.
+        let answers =
+            (try? Data(contentsOf: directory.appending(component: answersFile)))
+            .map(parseAnswers) ?? [:]
         return SweepRun(
-            directory: directory, rows: rows, recommendations: recommendations)
+            directory: directory, rows: rows, recommendations: recommendations,
+            answers: answers, driftNotes: notes)
     }
 
     public static func newestSweepRun(

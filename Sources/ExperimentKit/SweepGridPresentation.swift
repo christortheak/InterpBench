@@ -29,6 +29,13 @@ public enum SweepGridPresentation {
         public var lengthInflated: Bool = false
         public var batteryAccuracy: Double
         public var state: SweepRunCatalog.CellState
+        /// On a sweep whose generations reason: how many of the cell's
+        /// development generations wrote an answer, out of how many. nil on
+        /// a sweep that does not reason.
+        public var answers: SweepRunCatalog.AnswerCounts? = nil
+        /// Said only when not every development generation answered
+        /// (`SweepGridPresentation.answerDetail`).
+        public var answerDetail: String? = nil
 
         public var id: String { "\(layer)-\(alpha)" }
 
@@ -40,7 +47,9 @@ public enum SweepGridPresentation {
         /// A constraint-failed cell is struck through: it was measured, and
         /// it is not eligible. Hiding it would misrepresent the sweep;
         /// showing it plain would misrepresent the result.
-        public var isStruckThrough: Bool { state == .failedConstraint }
+        public var isStruckThrough: Bool {
+            state == .failedConstraint || state == .unanswered
+        }
     }
 
     public struct Grid: Sendable, Equatable {
@@ -54,6 +63,15 @@ public enum SweepGridPresentation {
         /// none. A sweep that selected nothing is a RESULT, not an empty grid.
         public var outcome: Outcome
         public var control: ControlStatus
+        /// The baseline's answered counts, on a sweep whose generations
+        /// reason.
+        public var baselineAnswers: SweepRunCatalog.AnswerCounts? = nil
+        /// What the grid says about the baseline's answers, when not every
+        /// development generation answered.
+        public var answerNotes: [String] = []
+        /// The run's note when it was continued from a checkpoint under
+        /// settings other than its study's (`generationDriftNote`).
+        public var driftNote: String? = nil
 
         public func cell(layer: Int, alpha: Double) -> Cell? {
             cells.first { $0.layer == layer && abs($0.alpha - alpha) < 1e-9 }
@@ -112,7 +130,9 @@ public enum SweepGridPresentation {
         concept: String,
         rows: [SweepRunCatalog.Row],
         recommendation: SweepRunCatalog.Recommendation?,
-        criterion: SweepRunCatalog.Row? = nil
+        criterion: SweepRunCatalog.Row? = nil,
+        answers: SweepRunCatalog.ConceptAnswers? = nil,
+        driftNote: String? = nil
     ) -> Grid {
         let conceptRows = rows.filter { $0.concept == concept }
         let baselineRow = conceptRows.first(where: \.isBaseline)
@@ -153,35 +173,42 @@ public enum SweepGridPresentation {
             row.objective ?? row.markerDensity
         }
 
+        func state(_ row: SweepRunCatalog.Row) -> SweepRunCatalog.CellState {
+            SweepRunCatalog.cellState(
+                row: row, baseline: baselineRow, criterion: resolvedCriterion,
+                winner: winner, answers: answers)
+        }
+        func isEligible(_ state: SweepRunCatalog.CellState) -> Bool {
+            state != .failedConstraint && state != .unanswered
+        }
+
         // The ramp spans only ELIGIBLE cells: a constraint-failed cell's
         // score is not a contender, and letting it set the range would
         // wash out the cells that are.
-        let eligible = gridRows.filter {
-            SweepRunCatalog.cellState(
-                row: $0, baseline: baselineRow, criterion: resolvedCriterion,
-                winner: winner) != .failedConstraint
-        }
+        let eligible = gridRows.filter { isEligible(state($0)) }
         let scores = eligible.map(score)
         let low = scores.min()
         let high = scores.max()
 
         let cells = gridRows.map { row -> Cell in
-            let state = SweepRunCatalog.cellState(
-                row: row, baseline: baselineRow, criterion: resolvedCriterion,
-                winner: winner)
+            let cellState = state(row)
             var intensity: Double?
-            if state != .failedConstraint, let low, let high {
+            if isEligible(cellState), let low, let high {
                 intensity = high > low ? (score(row) - low) / (high - low) : 0.5
             }
+            let counts = answers?.counts(layer: row.layer, alpha: row.alpha)
             return Cell(
                 layer: row.layer, alpha: row.alpha, score: score(row),
                 distinct2: row.distinct2, distinct2Ratio: row.distinct2Ratio,
                 lengthInflated: row.lengthInflated,
                 batteryAccuracy: row.batteryAccuracy,
-                state: state, intensity: intensity)
+                state: cellState, answers: counts,
+                answerDetail: cellState == .unanswered
+                    ? unansweredDetail(counts) : counts.flatMap(answerDetail),
+                intensity: intensity)
         }
 
-        return Grid(
+        var grid = Grid(
             concept: concept,
             layers: Array(Set(gridRows.map(\.layer))).sorted(),
             alphas: Array(Set(gridRows.map(\.alpha))).sorted(),
@@ -197,6 +224,44 @@ public enum SweepGridPresentation {
             objective: resolvedCriterion.metric,
             outcome: outcome,
             control: control)
+        grid.baselineAnswers = answers?.baseline
+        grid.answerNotes = answers?.baseline.flatMap(baselineAnswerNote).map { [$0] } ?? []
+        grid.driftNote = driftNote
+        return grid
+    }
+
+    // MARK: Answered counts, in words
+
+    /// A cell that did not answer in every development generation; nil when
+    /// every one answered. Python twin of the counts:
+    /// `sweep_selection.SweepCell.unanswered` / `partly_answered`.
+    public static func answerDetail(_ counts: SweepRunCatalog.AnswerCounts) -> String? {
+        if counts.unanswered { return unansweredDetail(counts) }
+        guard counts.partlyAnswered else { return nil }
+        return "answered in \(counts.answered) of \(counts.generations) development generations"
+    }
+
+    static func unansweredDetail(_ counts: SweepRunCatalog.AnswerCounts?) -> String {
+        guard let counts, counts.generations > 0 else {
+            return "wrote no answer in any development generation, so it cannot be selected"
+        }
+        return "wrote no answer in any of its \(counts.generations) development "
+            + "generation(s), so it cannot be selected"
+    }
+
+    /// The baseline, when not every development generation answered. A
+    /// baseline that answered nothing leaves the comparison without a
+    /// reference, so no cell can be selected (Python twin:
+    /// `sweep_selection.unanswered_baseline_reason`).
+    public static func baselineAnswerNote(_ counts: SweepRunCatalog.AnswerCounts) -> String? {
+        if counts.unanswered {
+            return "the baseline wrote no answer in any of its \(counts.generations) "
+                + "development generation(s), so the comparison has no reference and no "
+                + "cell can be selected"
+        }
+        guard counts.partlyAnswered else { return nil }
+        return "the baseline answered in \(counts.answered) of \(counts.generations) "
+            + "development generations"
     }
 
     /// Every concept a sweep run covers, in a stable order.

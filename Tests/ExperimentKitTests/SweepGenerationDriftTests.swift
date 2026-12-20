@@ -1,0 +1,126 @@
+import Foundation
+import Testing
+
+@testable import ExperimentKit
+
+/// A sweep continued from a checkpoint under settings other than its
+/// study's says so (`generationDriftAtContinuation` in its `config.json`
+/// notes), and an agent promoted from it takes the level its cells ran at and
+/// carries the note on its birth certificate.
+///
+/// The cases are `Tests/Fixtures/cross-engine/sweep-generation-drift.json`,
+/// generated from the Python engine and checked there by
+/// `Server/tests/test_sweep_generation_drift_cross_engine.py`.
+@Suite(.serialized) struct SweepGenerationDriftTests {
+
+    private static let fixtureURL = CodeResources.compiledCheckoutPath.appending(
+        components: "Tests", "Fixtures", "cross-engine", "sweep-generation-drift.json")
+
+    private struct Contract: Decodable {
+        struct Case: Decodable {
+            struct Expect: Decodable {
+                let note: String?
+                let agentReasoningEffort: String?
+                let agentThinking: Bool
+                let certificateNote: String?
+                let certificateCarriesEntries: Bool
+            }
+            let label: String
+            let snapshotEffort: String
+            let entries: JSONValue
+            let expect: Expect
+        }
+        let sweepRun: String
+        let cases: [Case]
+    }
+
+    private func contract() throws -> Contract {
+        try JSONDecoder().decode(Contract.self, from: Data(contentsOf: Self.fixtureURL))
+    }
+
+    private func withWorkspace(_ body: (URL) throws -> Void) throws {
+        let temp = FileManager.default.temporaryDirectory
+            .appending(component: "sweep-drift-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+        ExperimentRootOverrideLock.acquire()
+        WorkspaceRoot.programmaticOverride = temp
+        defer {
+            WorkspaceRoot.programmaticOverride = nil
+            ExperimentRootOverrideLock.release()
+            try? FileManager.default.removeItem(at: temp)
+        }
+        try body(temp)
+    }
+
+    @Test func aContinuedSweepReadsAsTheContractSays() throws {
+        let contract = try contract()
+        #expect(contract.cases.count >= 6)
+        try withWorkspace { _ in
+            for entry in contract.cases {
+                let label = entry.label
+                #expect(SweepGenerationDrift.note(entry.entries) == entry.expect.note, "\(label)")
+                let run = ExperimentStore.runsDirectory.appending(component: contract.sweepRun)
+                try? FileManager.default.removeItem(at: run)
+                try FileManager.default.createDirectory(
+                    at: run, withIntermediateDirectories: true)
+                try JSONSerialization.data(
+                    withJSONObject: ["reasoningEffort": entry.snapshotEffort]
+                ).write(to: run.appending(component: "experiment.json"))
+                let config: [String: JSONValue] = [
+                    "notes": .object([SweepGenerationDrift.entriesKey: entry.entries])
+                ]
+                try JSONEncoder().encode(config).write(
+                    to: run.appending(component: "config.json"))
+                let level = try AgentPromotion.sweepRunLevel(
+                    sweepRun: contract.sweepRun, experimentName: "pr", concept: "fear")
+                #expect(level.effort?.rawValue == entry.expect.agentReasoningEffort, "\(label)")
+                #expect(level.thinking == entry.expect.agentThinking, "\(label)")
+                let stamp = AgentPromotion.promotionDrift(
+                    sweepRun: contract.sweepRun, sweptEffort: level.effort)
+                #expect(stamp?.note == entry.expect.certificateNote, "\(label)")
+                #expect((stamp != nil) == entry.expect.certificateCarriesEntries, "\(label)")
+                if let stamp { #expect(stamp.entries == entry.entries, "\(label)") }
+            }
+        }
+    }
+
+    /// A drift record the engine cannot read is no drift: the level comes
+    /// from the snapshot and the certificate carries nothing.
+    @Test func aDriftRecordThatCannotBeReadIsNoDrift() throws {
+        try withWorkspace { _ in
+            let name = "20261219T000000000-exp-pr-sweep"
+            let run = ExperimentStore.runsDirectory.appending(component: name)
+            try FileManager.default.createDirectory(at: run, withIntermediateDirectories: true)
+            try Data(#"{"reasoningEffort": "low"}"#.utf8).write(
+                to: run.appending(component: "experiment.json"))
+            for config in [
+                "not json", #"{"notes": 3}"#, #"{"notes": {"generationDriftAtContinuation": 3}}"#,
+                #"{"notes": {"generationDriftAtContinuation": [3, {"kind": "checkpointPredatesRecord"}]}}"#,
+            ] {
+                try Data(config.utf8).write(to: run.appending(component: "config.json"))
+                let level = try AgentPromotion.sweepRunLevel(
+                    sweepRun: name, experimentName: "pr", concept: "fear")
+                #expect(level.effort == .low, "\(config)")
+                #expect(
+                    AgentPromotion.promotionDrift(sweepRun: name, sweptEffort: level.effort)?.note
+                        == nil, "\(config)")
+            }
+        }
+    }
+
+    /// The note a recommendation carries is read for the app beside the
+    /// recommendation, whichever shape it has.
+    @Test func theRecommendationsNoteIsReadForDisplay() throws {
+        let data = Data(
+            #"""
+            {"fear": {"sweepRun": "r", "generationDriftNote": "This sweep's cells ran under x."},
+             "calm": "no cell passed the gates — note: This sweep's cells ran under x.",
+             "joy": {"sweepRun": "r"}}
+            """#.utf8)
+        let notes = SweepRunCatalog.driftNotes(data)
+        #expect(notes["fear"] == "This sweep's cells ran under x.")
+        #expect(notes["calm"] == nil)
+        #expect(notes["joy"] == nil)
+        #expect(SweepRunCatalog.driftNotes(Data("not json".utf8)).isEmpty)
+    }
+}

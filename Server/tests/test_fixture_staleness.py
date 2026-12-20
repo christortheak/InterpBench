@@ -479,6 +479,12 @@ def test_every_committed_fixture_has_a_staleness_test():
         # score the answer read from it. Never regenerated; checked inline in
         # test_answer_reading_cross_engine.py and AnswerReadingTests.swift.
         "answer-reading.json",
+        # Generated once from the Python engine (2026-12-19): a continued
+        # sweep's drift entries, the note a recommendation carries, and what
+        # promoting from the run gives. Checked inline in
+        # test_sweep_generation_drift_cross_engine.py and
+        # SweepGenerationDriftTests.swift.
+        "sweep-generation-drift.json",
         # Hand-authored contract (2026-10-25): which records of its source run
         # an analysis read, the source's status, and each comparison with the
         # run as it stands, with its sentence. Never regenerated; checked

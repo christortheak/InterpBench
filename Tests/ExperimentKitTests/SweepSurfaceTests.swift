@@ -179,6 +179,125 @@ struct SweepGridPresentationTests {
         #expect(grid.control.detail.contains("any direction of its size"))
     }
 
+    // MARK: answered counts (a sweep whose generations reason)
+
+    private static let answersJSON = #"""
+        {"schema": 1, "concepts": {"pw": {
+          "baseline": {"answeredDevGenerations": 3, "devGenerations": 4},
+          "cells": [
+            {"layer": 31, "alpha": 0.05, "answeredDevGenerations": 2, "devGenerations": 4},
+            {"layer": 31, "alpha": 0.1, "answeredDevGenerations": 0, "devGenerations": 4},
+            {"layer": 41, "alpha": 0.05, "answeredDevGenerations": 4, "devGenerations": 4}],
+          "excludedUnanswered": [{"layer": 31, "alpha": 0.1}]}}}
+        """#
+
+    @Test func aCellThatNeverAnsweredIsNotEligibleAndSaysWhy() throws {
+        let answers = try #require(
+            SweepRunCatalog.parseAnswers(Data(Self.answersJSON.utf8))["pw"])
+        let rows = [
+            baseline,
+            row(31, 0.05, objective: 0.4),
+            row(31, 0.1, objective: 0.9),  // the best score, and no answer
+            row(41, 0.05, objective: 0.2),
+        ]
+        let grid = SweepGridPresentation.grid(
+            concept: "pw", rows: rows, recommendation: nil, answers: answers)
+        let silent = try #require(grid.cell(layer: 31, alpha: 0.1))
+        #expect(silent.state == .unanswered)
+        #expect(silent.isStruckThrough)
+        #expect(silent.intensity == nil)
+        #expect(
+            silent.answerDetail
+                == "wrote no answer in any of its 4 development generation(s), so it "
+                + "cannot be selected")
+        // A partly answered cell stays eligible and says how many answered.
+        let partly = try #require(grid.cell(layer: 31, alpha: 0.05))
+        #expect(partly.state == .pass)
+        #expect(partly.answerDetail == "answered in 2 of 4 development generations")
+        #expect(grid.cell(layer: 41, alpha: 0.05)?.answerDetail == nil)
+        // The ramp spans the eligible cells only.
+        #expect(partly.intensity == 1.0)
+        #expect(grid.cell(layer: 41, alpha: 0.05)?.intensity == 0.0)
+        #expect(grid.baselineAnswers == .init(answered: 3, generations: 4))
+        #expect(grid.answerNotes == ["the baseline answered in 3 of 4 development generations"])
+    }
+
+    @Test func aBaselineThatNeverAnsweredSaysNothingCanBeSelected() throws {
+        let text = Self.answersJSON.replacingOccurrences(
+            of: #""answeredDevGenerations": 3"#, with: #""answeredDevGenerations": 0"#)
+        let answers = try #require(SweepRunCatalog.parseAnswers(Data(text.utf8))["pw"])
+        let grid = SweepGridPresentation.grid(
+            concept: "pw", rows: [baseline, row(31, 0.05, objective: 0.4)],
+            recommendation: .failure("no cell is selected"), answers: answers)
+        #expect(grid.answerNotes == [
+            "the baseline wrote no answer in any of its 4 development generation(s), so the "
+                + "comparison has no reference and no cell can be selected"
+        ])
+    }
+
+    @Test func aSweepThatDoesNotReasonShowsNoCounts() {
+        let grid = SweepGridPresentation.grid(
+            concept: "pw", rows: [baseline, row(31, 0.05, objective: 0.4)],
+            recommendation: nil)
+        #expect(grid.cells.allSatisfy { $0.answerDetail == nil && $0.answers == nil })
+        #expect(grid.baselineAnswers == nil)
+        #expect(grid.answerNotes.isEmpty)
+        #expect(grid.driftNote == nil)
+    }
+
+    @Test func theAnswersFileIsReadWhereverTheRunIsAndToleratedWhenOdd() throws {
+        // Malformed or foreign content is no counts, never a load failure.
+        for odd in [
+            "not json", "[]", #"{"schema": 2, "concepts": {}}"#, #"{"schema": 1}"#,
+            #"{"schema": 1, "concepts": {"pw": 3}}"#,
+            #"{"schema": 1, "concepts": {"pw": {"cells": [{"layer": "x"}], "baseline": 3}}}"#,
+        ] {
+            let parsed = SweepRunCatalog.parseAnswers(Data(odd.utf8))
+            #expect(parsed.values.allSatisfy { $0.cells.isEmpty && $0.baseline == nil }, "\(odd)")
+        }
+        let csv = "concept,layer,alpha,markerDensity,distinct2,batteryAccuracy\n"
+            + "pw,-1,0,0,0.99,0.9\npw,31,0.1,0,0.9,0.9\n"
+        // A selection block that carries a reasoning sweep's evidence decodes.
+        let recommendations = Data(
+            #"""
+            {"pw": {"sweepRun": "r", "criterion": {"objective": {"metric": "markerDensity"}},
+                    "devPromptsHash": "d", "winningCell": {"layer": 31, "alpha": 0.05},
+                    "metrics": {"markerDensity": 0.4},
+                    "devAnswers": {"answered": 2, "generations": 4},
+                    "baselineDevAnswers": {"answered": 3, "generations": 4},
+                    "excludedUnanswered": [{"layer": 31, "alpha": 0.1}],
+                    "generationDriftAtContinuation": [],
+                    "generationDriftNote": "This sweep's cells ran under x."}}
+            """#.utf8)
+        let local = FileManager.default.temporaryDirectory
+            .appending(component: "sweep-answers-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: local, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: local) }
+        try Data(csv.utf8).write(to: local.appending(component: "sweep.csv"))
+        try recommendations.write(to: local.appending(component: "recommendations.json"))
+        // Absent: no counts.
+        #expect(try SweepRunCatalog.load(directory: local).answers.isEmpty)
+        try Data("{".utf8).write(to: local.appending(component: SweepRunCatalog.answersFile))
+        #expect(try SweepRunCatalog.load(directory: local).answers.isEmpty)
+        try Data(Self.answersJSON.utf8).write(
+            to: local.appending(component: SweepRunCatalog.answersFile))
+        let run = try SweepRunCatalog.load(directory: local)
+        #expect(run.answers["pw"]?.baseline == .init(answered: 3, generations: 4))
+        #expect(run.driftNotes["pw"] == "This sweep's cells ran under x.")
+        if case .selected = run.recommendations["pw"] {} else {
+            Issue.record("the selection block must decode")
+        }
+        let remote = try SweepRunCatalog.remoteSweepRun(
+            runPath: "/srv/runs/r", csvText: csv, recommendationsData: recommendations,
+            answersData: Data(Self.answersJSON.utf8))
+        #expect(remote.answers == run.answers)
+        #expect(remote.driftNotes == run.driftNotes)
+        let grid = SweepGridPresentation.grid(
+            concept: "pw", rows: run.rows, recommendation: run.recommendations["pw"],
+            answers: run.answers["pw"], driftNote: run.driftNotes["pw"])
+        #expect(grid.driftNote == "This sweep's cells ran under x.")
+    }
+
     @Test func theBaselineIsShownSeparatelyFromTheGrid() {
         let grid = SweepGridPresentation.grid(
             concept: "pw", rows: [baseline, row(31, 0.05, objective: 0.4)],

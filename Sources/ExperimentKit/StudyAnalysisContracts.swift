@@ -154,6 +154,11 @@ struct StudyAnalysisInput {
     /// Which records of the source were read: written as
     /// `source-snapshot.json` (`SourceSnapshot`).
     var sourceSnapshot: SourceSnapshot.Stamp? = nil
+    /// How this run's reasoning records are read where they do not carry
+    /// their own answer (`AnswerReading.RunFacts`, from the study's settings
+    /// and the workspace's capability view): the attention check and the
+    /// re-read advisory read under them. nil reads every such record whole.
+    var answerFacts: AnswerReading.RunFacts? = nil
 }
 
 struct StudyAnalysisDiagnostic {
@@ -174,6 +179,9 @@ struct StudyAnalysisResult {
     /// A multi-agent study's unit of analysis (`unit-of-analysis.json`);
     /// nil for every other study kind, whose unit is the item.
     var transcriptUnit: StudyAnalysisStatistics.TranscriptUnit? = nil
+    /// The re-read advisory (`AnswerReading.storedChoicesAdvisory`), written
+    /// as `advisories.txt`; nil when there is nothing to advise.
+    var storedChoicesAdvisory: String? = nil
     let diagnostics: [StudyAnalysisDiagnostic]
 }
 

@@ -827,6 +827,9 @@ extension ExperimentTasks {
         var answerStatus: String? = nil
         var finishReason: String? = nil
         var agentReasoningEffort: String? = nil
+        /// Present on an agent arm's record (the artifact it was cast from);
+        /// read for its presence, so any JSON value decodes.
+        var variantArtifactPath: JSONValue? = nil
         /// Present only on a panel turn, whose `output` is already its
         /// answer; read for their presence, so any JSON value decodes.
         var reasoningStatus: JSONValue? = nil
@@ -837,14 +840,31 @@ extension ExperimentTasks {
         /// reply that reasoned wrote none, the whole output when it did not
         /// reason. Server twin: `answer_reading.answer_text`.
         func answerText(facts: AnswerReading.RunFacts?) -> String {
+            AnswerReading.ofRecord(readingRecord, facts: facts).text
+        }
+
+        /// The keys `AnswerReading` reads, as the record carried them.
+        var readingRecord: [String: Any] {
             var record: [String: Any] = ["output": output]
             if let answer { record["answer"] = answer }
             if let answerStatus { record["answerStatus"] = answerStatus }
             if let finishReason { record["finishReason"] = finishReason }
             if let agentReasoningEffort { record["agentReasoningEffort"] = agentReasoningEffort }
+            if variantArtifactPath != nil { record[AnswerReading.agentArmKey] = true }
             if reasoningStatus != nil { record["reasoningStatus"] = true }
             if turnID != nil { record["turnID"] = true }
-            return AnswerReading.ofRecord(record, facts: facts).text
+            return record
+        }
+
+        /// Which reading a judged evaluation of these records records
+        /// (`sideReading`): its answers, when any record reasoned; nil on a
+        /// study that does not reason, whose reports keep their bytes. Server
+        /// twin: `answer_reading.run_reasons` in `evaluation_workflow`.
+        static func sideReading(
+            _ generations: [EvaluationGeneration], facts: AnswerReading.RunFacts?
+        ) -> String? {
+            AnswerReading.runReasons(generations.map(\.readingRecord), facts: facts)
+                ? AnswerReading.sidesAnswer : nil
         }
     }
 
@@ -1091,6 +1111,11 @@ extension ExperimentTasks {
         /// how much. nil ⇒ key omitted, so a clean report is byte-identical
         /// to before.
         var noncompliantJudgments: Int? = nil
+        /// Which reading the judged sides were, on a study that reasons:
+        /// `answer`, each record's answer alone (cross-engine key
+        /// `sideReading`). nil ⇒ key omitted, on a study that does not
+        /// reason, whose report keeps its bytes.
+        var sideReading: String? = nil
     }
 
     /// One row of the pinned human-validation subset

@@ -75,8 +75,17 @@ public enum ChoiceReread {
         "These replies reasoned before answering. Each was read from its "
         + "answer alone, never from its reasoning; a reply with no answer "
         + "is no choice. wholeReply is what reading the whole reply, "
-        + "reasoning included, gives; answerOnly is the reading used. The "
-        + "stored values in the run are unchanged."
+        + "reasoning included, gives; answerOnly is the reading used. "
+        + "promptFormUnknown counts replies with no reasoning tag at all "
+        + "whose study reasons but whose prompt form is unknown (no "
+        + "probed capability record says whether the template opens the "
+        + "reasoning block in the prompt), so the reply may be all "
+        + "reasoning or a direct answer; agentReasoningUnknown counts "
+        + "agent-arm replies written before agents recorded the level "
+        + "they ran at. Neither is counted in readFromAnswer: both keep "
+        + "the whole-reply reading, which is not settled. Probing the "
+        + "model's capabilities settles the first. The stored values in "
+        + "the run are unchanged."
 
     // MARK: - The stamp (cross-engine shape)
 
@@ -152,18 +161,51 @@ public enum ChoiceReread {
     /// reasoning replies read from their answer, `noAnswer` those of them
     /// with no answer (no choice), and `answerDiffersFromWholeReply` those
     /// whose answer-only reading differs from the reading of the whole
-    /// reply. Python twin: `ANSWER_COUNT_KEYS`.
+    /// reply. `promptFormUnknown` and `agentReasoningUnknown`
+    /// (`AnswerReading.Unsettled`) count replies whose reading their text
+    /// cannot settle; they keep the whole-reply reading and are not in
+    /// `readFromAnswer`. Python twin: `ANSWER_COUNT_KEYS`.
     public struct AnswerCounts: Codable, Equatable, Sendable {
         public var readFromAnswer = 0
         public var noAnswer = 0
         public var answerDiffersFromWholeReply = 0
+        public var promptFormUnknown = 0
+        public var agentReasoningUnknown = 0
 
         public init() {}
+
+        enum CodingKeys: String, CodingKey {
+            case readFromAnswer, noAnswer, answerDiffersFromWholeReply, promptFormUnknown,
+                agentReasoningUnknown
+        }
+
+        /// A stamp written before the unsettled counts existed reads them
+        /// as zero.
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            func read(_ key: CodingKeys) throws -> Int {
+                try container.decodeIfPresent(Int.self, forKey: key) ?? 0
+            }
+            readFromAnswer = try read(.readFromAnswer)
+            noAnswer = try read(.noAnswer)
+            answerDiffersFromWholeReply = try read(.answerDiffersFromWholeReply)
+            promptFormUnknown = try read(.promptFormUnknown)
+            agentReasoningUnknown = try read(.agentReasoningUnknown)
+        }
+
+        mutating func count(_ unsettled: AnswerReading.Unsettled) {
+            switch unsettled {
+            case .promptFormUnknown: promptFormUnknown += 1
+            case .agentReasoningUnknown: agentReasoningUnknown += 1
+            }
+        }
     }
 
     /// One reasoning reply to look at: what was stored, what reading the
     /// whole reply gives, what its answer alone gives (the reading used),
-    /// and its answer status.
+    /// and its answer status. An unsettled example (listed under
+    /// `unsettled`) carries why instead of `answerOnly` and `answerStatus`:
+    /// it keeps the whole-reply reading.
     public struct AnswerExample: Codable, Equatable, Sendable {
         public let line: Int
         public let condition: String
@@ -171,12 +213,13 @@ public enum ChoiceReread {
         public let sampleIndex: Int?
         public let stored: String?
         public let wholeReply: String?
-        public let answerOnly: String?
-        public let answerStatus: String
+        public var answerOnly: String? = nil
+        public var answerStatus: String? = nil
+        public var unsettled: String? = nil
 
         enum CodingKeys: String, CodingKey {
             case line, condition, promptID, sampleIndex, stored, wholeReply, answerOnly,
-                answerStatus
+                answerStatus, unsettled
         }
 
         public func encode(to encoder: Encoder) throws {
@@ -187,20 +230,25 @@ public enum ChoiceReread {
             try container.encodeIfPresent(sampleIndex, forKey: .sampleIndex)
             try container.encode(stored, forKey: .stored)
             try container.encode(wholeReply, forKey: .wholeReply)
-            try container.encode(answerOnly, forKey: .answerOnly)
-            try container.encode(answerStatus, forKey: .answerStatus)
+            if let unsettled {
+                try container.encode(unsettled, forKey: .unsettled)
+            } else {
+                try container.encode(answerOnly, forKey: .answerOnly)
+                try container.encode(answerStatus, forKey: .answerStatus)
+            }
         }
     }
 
     /// The additive `answerReading` block: present only when some record
-    /// was read from its answer. Python twin: the block `reread` adds.
+    /// was read from its answer, or some record's reading is unsettled.
+    /// Python twin: the block `reread` adds.
     public struct AnswerReadingBlock: Codable, Equatable, Sendable {
         public var total = AnswerCounts()
         public var conditions: [String: AnswerCounts] = [:]
-        /// `noAnswer` and `answerDiffersFromWholeReply`, the first few of
-        /// each in file order.
+        /// `noAnswer`, `answerDiffersFromWholeReply`, and `unsettled`, the
+        /// first few of each in file order.
         public var examples: [String: [AnswerExample]] = [
-            "noAnswer": [], "answerDiffersFromWholeReply": [],
+            "noAnswer": [], "answerDiffersFromWholeReply": [], "unsettled": [],
         ]
         public var note = ChoiceReread.answerNote
 
@@ -464,6 +512,17 @@ public enum ChoiceReread {
             {
                 sampleIndex = number.intValue
             }
+            if let unsettled = reading.unsettled {
+                answerBlock.total.count(unsettled)
+                answerBlock.conditions[condition, default: AnswerCounts()].count(unsettled)
+                if answerBlock.examples["unsettled", default: []].count < examplesPerKind {
+                    answerBlock.examples["unsettled", default: []].append(
+                        AnswerExample(
+                            line: line, condition: condition, promptID: promptID,
+                            sampleIndex: sampleIndex, stored: stored, wholeReply: whole,
+                            unsettled: unsettled.rawValue))
+                }
+            }
             if let status = reading.status {
                 let differs = fresh != whole
                 func tally(_ counts: inout AnswerCounts) {
@@ -539,7 +598,10 @@ public enum ChoiceReread {
             }
             result.examples[kind.rawValue] = picked
         }
-        if answerBlock.total.readFromAnswer > 0 {
+        let total = answerBlock.total
+        if total.readFromAnswer > 0 || total.promptFormUnknown > 0
+            || total.agentReasoningUnknown > 0
+        {
             result.answerReading = answerBlock
         }
         return result
