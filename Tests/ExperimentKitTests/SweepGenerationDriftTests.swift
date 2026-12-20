@@ -148,7 +148,7 @@ import Testing
             Issue.record("the answer-rules contract cannot be read")
             return
         }
-        #expect(cases.count >= 12)
+        #expect(cases.count >= 14)
         for entry in cases {
             guard case .object(let fields) = entry, case .string(let label)? = fields["label"],
                 case .string(let config)? = fields["config"],
@@ -164,8 +164,15 @@ import Testing
                 substrate = parsed["substrate"]
             }
             let snapshot: JSONValue? = fields["snapshot"] == .null ? nil : fields["snapshot"]
+            // Where the run's entry is not a block (a deferred sweep's run
+            // says "awaiting judgment"), the judged selection stands in.
+            var block = fields["block"]
+            if case .object? = block {
+            } else {
+                block = fields["selection"]
+            }
             let rules = AgentPromotion.answerRulesDecision(
-                block: fields["block"], snapshot: snapshot, substrate: substrate)
+                block: block, snapshot: snapshot, substrate: substrate)
             #expect(
                 expect["criterion"] == .string(rules.scoredBefore ? "refused" : "promoted"),
                 "\(label)")

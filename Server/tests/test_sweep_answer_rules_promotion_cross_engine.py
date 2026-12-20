@@ -43,7 +43,8 @@ def _outcome(case, root, *, cell):
                     else (winning["layer"], winning["alpha"]))
     try:
         stamp = promote._require_established_answers(
-            {"sweepRun": CONTRACT["sweepRun"]}, layer=layer, alpha=alpha,
+            case.get("selection") or {"sweepRun": CONTRACT["sweepRun"]},
+            layer=layer, alpha=alpha,
             manual_override=cell is not None, name="pr", concept="fear",
             root=root, request=None, agent_name=None)
     except promote.PromoteError as refusal:
@@ -55,7 +56,8 @@ def _outcome(case, root, *, cell):
 
 def test_the_contract_covers_every_shape():
     labels = " ".join(c["label"] for c in CONTRACT["cases"])
-    for shape in ("completed", "continued", "current engine", "Mac", "not reason"):
+    for shape in ("completed", "continued", "current engine", "Mac", "not reason",
+                  "awaiting string"):
         assert shape in labels
     assert len(CONTRACT["cases"]) >= 12
 

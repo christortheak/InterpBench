@@ -652,7 +652,9 @@ rule, and they keep their meaning.
   `scoredBeforeAnswerRulesNote`. The sweep logs a warning when it finds such
   rows.
 - **A completed sweep.** A recommendation with no answer counts
-  (`devAnswers`), from a study that reasons, was scored before the rules. On
+  (`devAnswers`), from a study that reasons, was scored before the rules. On a
+  deferred (Mac-judged) sweep, whose own run says it is awaiting judgment,
+  this is read from the judgment's recommendation. On
   the engine, a refusal says so specifically when the retained texts show
   that the winning cell or the baseline never answered.
 - **Both.** The grid and the recommendation stay readable. To use a cell from
