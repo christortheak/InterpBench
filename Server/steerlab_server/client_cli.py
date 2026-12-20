@@ -4026,7 +4026,7 @@ def _runner_verb(client, invocation: Invocation, common: dict) -> CLIResult:
             destination=destination, temp_path=temp_path,
             max_bytes=_runner_int(invocation, "--max-bytes", None))
         digest = downloaded["sha256"]
-        advisory = runner_api.evidence_advisory(record)
+        advisory = _evidence_advisory(record, "evidence")
         for sentence in (advisory or {}).get("messages") or []:
             _note("evidence", f"about this evidence: {sentence}")
         import_command = (f"{PROGRAM} bundle import {downloaded['path']} "
@@ -4088,6 +4088,21 @@ def _runner_verb(client, invocation: Invocation, common: dict) -> CLIResult:
 # 3. **Never kill work you did not do.** The wait deadline bounds this
 #    client's patience, never the runner's job; SIGINT during the wait detaches
 #    and prints the follow-ups. Nothing here ever calls cancel.
+
+
+def _evidence_advisory(record, stage: str) -> dict | None:
+    """What the record says about the archive it offers
+    (``runner_api.evidence_advisory``). That reading is advice and never
+    stops a verb: where it fails, there is no advisory, and one line on
+    stderr says the record's note could not be read."""
+    try:
+        from .client import runner as runner_api
+        return runner_api.evidence_advisory(record)
+    except Exception as exc:  # noqa: BLE001 - advice never fails a verb
+        _note(stage, "the record's note about this evidence could not be read "
+                     f"({type(exc).__name__}); the archive is imported as the "
+                     "record names it")
+        return None
 
 
 def _stage_table(recorded: dict) -> list:
@@ -5563,7 +5578,7 @@ def _run_wire(client, invocation: Invocation, *, stages: dict, common: dict,
         # one it replaced): said on stderr, in the document, and in the
         # provenance the import writes (an independent review, 2026-12-19,
         # E5: the import succeeded and said nothing of it).
-        evidence_advisory = (runner_api.evidence_advisory(record)
+        evidence_advisory = (_evidence_advisory(record, "import")
                              if reference is not None else None)
         if not_ready is not None or conflict is not None:
             # The record says the run's evidence is not ready: nothing is

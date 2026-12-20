@@ -581,8 +581,8 @@ def with_its_receipt(reference, result) -> dict | None:
         return reference
     for place in places(result):
         said = place.get(KEY) if isinstance(place.get(KEY), dict) else {}
-        for one in (*(said.get("withheld") or []), *(place.get(UNAVAILABLE) or []),
-                    *(place.get(SUPERSEDED) or [])):
+        for one in (place.get(REFERENCE), *_listed(said.get("withheld")),
+                    *_listed(place.get(UNAVAILABLE)), *_listed(place.get(SUPERSEDED))):
             if not isinstance(one, dict) or one.get("bundleSha256") != reference[
                     "bundleSha256"] or not receipt_of(one):
                 continue
@@ -593,6 +593,23 @@ def with_its_receipt(reference, result) -> dict | None:
             if same:
                 return {**reference, **receipt_of(one)}
     return reference
+
+
+def _listed(value) -> list:
+    return value if isinstance(value, list) else []
+
+
+def share_receipts(result) -> None:
+    """Every place of ``result`` that names an archive without the list of
+    what it held gets the list another place keeps for the same path and
+    digest (a record names one archive in up to three places, and a list
+    left on one of them is still the record's word on those bytes)."""
+    for place in places(result):
+        reference = place.get(REFERENCE)
+        if isinstance(reference, dict) and not receipt_of(reference):
+            found = with_its_receipt(reference, result)
+            if found is not reference and receipt_of(found):
+                reference.update(receipt_of(found))
 
 
 def gained_since_recorded(gained: dict | None, before, *, now: float,
@@ -674,10 +691,15 @@ def replacement_not_compared(uncompared: dict | None, before, *,
     if not uncompared:
         return None
     recorded = uncompared.get("recorded") or {}
-    return {"recorded": {"bundlePath": recorded.get("bundlePath"),
+    said = {"recorded": {"bundlePath": recorded.get("bundlePath"),
                          "bundleSha256": recorded.get("bundleSha256")},
             "reason": str(uncompared.get("reason") or ""),
             "since": now}
+    if uncompared.get("listUnusable"):
+        # The record has a list for the archive it named, and it could not
+        # be used: why, distinct from a record that lists nothing.
+        said["listUnusable"] = str(uncompared["listUnusable"])
+    return said
 
 
 def for_listing(said: dict) -> dict:

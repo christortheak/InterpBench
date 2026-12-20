@@ -5610,7 +5610,8 @@ class JobManager:
         ``unavailable``: the parts are not all on this server. ``held``:
         the run is what its parts rebuild, and that is on record.
         ``contradicted``: it is not; the error says how."""
-        from ..experiment import sharding
+        from ..experiment import evidence_readiness, sharding
+        evidence_readiness.share_receipts(job.result)
         baseline = self._evidence_baseline(packaged)
         verified, lost, taken_with = self._verified_files_of(
             place, packaged, merged, hashed=hashed)
@@ -5822,6 +5823,7 @@ class JobManager:
         ``first_word``: the run has only now ended."""
         from ..experiment import (evidence_decision, evidence_publication,
                                   evidence_readiness)
+        evidence_readiness.share_receipts(job.result)
         reference = evidence_readiness.last_named(place)
         named = reference.get("bundlePath") if reference else None
         referenced = isinstance(place.get(evidence_readiness.REFERENCE), dict)
