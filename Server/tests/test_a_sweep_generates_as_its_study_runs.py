@@ -355,7 +355,12 @@ def test_a_format_two_battery_keeps_its_own_declared_settings(
         assert call["kwargs"]["reasoning_effort"] == "low"
 
 
-# --- a checkpointed sweep resumes only under the settings its cells ran at ---
+# --- a checkpointed sweep continues under the settings its cells ran at ------
+#
+# A submitted sweep is never refused for its generation settings after compute
+# was spent: it continues under the settings its completed cells ran under
+# where they can be reproduced, else under the current ones, loudly, and is
+# stamped so the comparison can be judged later.
 
 
 def _parked(root, name, monkeypatch, **keys):
@@ -396,22 +401,169 @@ def test_a_checkpoint_from_before_the_record_resumes_when_nothing_changed(
                        run_directory=run_dir, log=lambda *_: None) == run_dir
 
 
-def test_a_checkpoint_whose_cells_ran_under_other_settings_is_refused(
-        tmp_path, monkeypatch):
-    from steerlab_server.experiment import lifecycle_gates
-    root = str(tmp_path)
-    run_dir = _parked(root, "low", monkeypatch, reasoningEffort="low",
-                      reasoningMaxTokens=REASONING_BUDGET)
+DROP = "dread filled the quiet town before dawn broke 2"
+CALM = "the town woke slowly to a bright morning 2"
+
+
+def _graded_study(root, name, **keys):
+    """A model-free study of three cells (each one development text and one
+    battery item) that reasons at ``low`` under its own budget."""
+    _sweep_workspace(root, name)
+    d = es.load_raw(name, root)
+    d["sweep"]["alphas"] = [0.2, 0.4, 0.6]
+    d.update({"reasoningEffort": "low", "reasoningMaxTokens": REASONING_BUDGET,
+              **keys})
+    es.save_raw(d, root)
+    return Manifest.load(name, root)
+
+
+def _graded_sweep(root, name, monkeypatch, *, park_after=None, run_directory=None,
+                  logs=None, steered_battery=DROP):
+    """Run (or continue) the graded study on a fake that records every call's
+    keywords; ``park_after`` calls in, a checkpoint is requested."""
+    from steerlab_server.experiment import resume
+    from test_sweep_promote import _fake_bundle
+    stimulus = Manifest.load(name, root).concepts[0].stimulus_set_hash
+    calls: list[dict] = []
+    flag = resume.CheckpointFlag()
+
+    def generate(model, prompt, **kwargs):
+        calls.append({"prompt": prompt, **kwargs})
+        if park_after is not None and len(calls) == park_after:
+            flag.request()
+        if not kwargs.get("injections"):
+            return CALM
+        return steered_battery if prompt == "What is 1+1?" else DROP
+
+    monkeypatch.setattr(_owner_vector_materialization, "extract_all",
+                        lambda model, manifest, root: {"fear": _fake_bundle(stimulus)})
+    monkeypatch.setattr(_owner_generate, "generate", generate)
+    kwargs = dict(model_provider=_plain_model, run_directory=run_directory,
+                  log=(logs.append if logs is not None else lambda *_: None))
+    if park_after is not None:
+        from steerlab_server.experiment import resume as _resume
+        with pytest.raises(_resume.CheckpointRequested) as caught:
+            tasks.sweep(name, root, checkpoint=flag, **kwargs)
+        return caught.value.run_directory, calls
+    return tasks.sweep(name, root, **kwargs), calls
+
+
+def _notes(run_dir):
     with open(os.path.join(run_dir, "config.json"), encoding="utf-8") as handle:
-        original = handle.read()
-    # Parked by an engine that generated under the legacy switch alone.
+        return json.load(handle)["notes"]
+
+
+def _recommendation(run_dir):
+    with open(os.path.join(run_dir, "recommendations.json"), encoding="utf-8") as handle:
+        return json.load(handle)["fear"]
+
+
+def test_a_checkpoint_from_before_the_record_continues_under_the_legacy_switch(
+        tmp_path, monkeypatch):
+    """Parked by an engine that generated under the legacy switch alone: the
+    rest of the grid, the battery, and the record follow its completed cells,
+    loudly, and the recommendation and the promoted agent say so."""
+    from steerlab_server.experiment import promote as promote_mod
+    root = str(tmp_path)
+    _graded_study(root, "low")
+    # Baseline (one text, one battery item) and the first cell.
+    run_dir, _ = _graded_sweep(root, "low", monkeypatch, park_after=4)
+    declared = _settings(run_dir)
     _forget_settings(run_dir)
-    with pytest.raises(lifecycle_gates.LifecycleError,
-                       match="legacy thinking switch alone"):
-        tasks.sweep("low", root, model_provider=_plain_model,
-                    run_directory=run_dir, log=lambda *_: None)
-    # Under the record it wrote itself, it resumes.
-    with open(os.path.join(run_dir, "config.json"), "w", encoding="utf-8") as handle:
-        handle.write(original)
-    assert tasks.sweep("low", root, model_provider=_plain_model,
-                       run_directory=run_dir, log=lambda *_: None) == run_dir
+    logs: list[str] = []
+    # A second checkpoint after one more cell, then the end.
+    _graded_sweep(root, "low", monkeypatch, park_after=2, run_directory=run_dir,
+                  logs=logs)
+    assert [line for line in logs if "CONTINUING UNDER THE CHECKPOINT" in line]
+    _, calls = _graded_sweep(root, "low", monkeypatch, run_directory=run_dir)
+    assert calls
+    for call in calls:
+        assert not any(key in call for key in REASONING_KEYS), call
+        assert call["qwen_thinking_enabled"] is True
+    notes = _notes(run_dir)
+    used = notes["sweepGeneration"]
+    assert used["devPrompts"]["reasoningEffort"] == "xhigh"
+    assert used["devPrompts"]["reasoningMaxTokens"] is None
+    assert used["battery"]["reasoningMaxTokens"] is None
+    drift = notes["generationDriftAtContinuation"]
+    # One entry, however many continuations found the same difference.
+    assert len(drift) == 1
+    assert drift[0]["kind"] == "checkpointPredatesRecord"
+    assert drift[0]["ranUnder"] == used
+    assert drift[0]["studySettings"] == declared
+    block = _recommendation(run_dir)
+    assert block["generationDriftAtContinuation"] == drift
+    note = block["generationDriftNote"]
+    assert "reasoning effort xhigh" in note and "reasoning effort low" in note
+    assert "shared by reasoning and answer" in note
+    out = promote_mod.promote("low", "fear", root=root, log=lambda *_: None)
+    variant = out["variant"]
+    assert variant["reasoningEffort"] == "xhigh"
+    assert variant["promotion"]["generationDriftAtContinuation"] == drift
+    assert "thinks at reasoning effort xhigh" in \
+        variant["promotion"]["generationDriftNote"]
+
+
+def test_a_reason_string_carries_the_continuation_note(tmp_path, monkeypatch):
+    root = str(tmp_path)
+    _graded_study(root, "none")
+    d = es.load_raw("none", root)
+    d["sweep"]["selection"] = {"constraints": {"capabilityTolerance": 0.0}}
+    es.save_raw(d, root)
+    # No steered cell keeps the battery: nothing is selected.
+    run_dir, _ = _graded_sweep(root, "none", monkeypatch, park_after=4,
+                               steered_battery="no idea")
+    _forget_settings(run_dir)
+    _graded_sweep(root, "none", monkeypatch, run_directory=run_dir,
+                  steered_battery="no idea")
+    reason = _recommendation(run_dir)
+    assert isinstance(reason, str)
+    assert reason.startswith("no cell passed")
+    assert "— note: This sweep's cells ran under reasoning effort xhigh" in reason
+
+
+def test_recorded_settings_that_cannot_be_reproduced_continue_as_a_mixed_grid(
+        tmp_path, monkeypatch):
+    root = str(tmp_path)
+    _graded_study(root, "mix")
+    run_dir, _ = _graded_sweep(root, "mix", monkeypatch, park_after=4)
+    current = _settings(run_dir)
+    # Recorded by an engine whose template rendered the level differently.
+    path = os.path.join(run_dir, "config.json")
+    with open(path, encoding="utf-8") as handle:
+        config = json.load(handle)
+    config["notes"]["sweepGeneration"]["devPrompts"]["renderedReasoningEffort"] = "medium"
+    previous = config["notes"]["sweepGeneration"]
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(config, handle)
+    logs: list[str] = []
+    _, calls = _graded_sweep(root, "mix", monkeypatch, run_directory=run_dir,
+                             logs=logs)
+    assert [line for line in logs if "MIXED GRID" in line]
+    for call in calls:
+        assert call["reasoning_effort"] == "low"
+        assert call["reasoning_max_tokens"] == REASONING_BUDGET
+    notes = _notes(run_dir)
+    assert notes["sweepGeneration"] == current
+    (entry,) = notes["generationDriftAtContinuation"]
+    assert entry["kind"] == "mixedGrid"
+    assert entry["previous"] == previous
+    assert entry["continuedUnder"] == current
+    assert entry["cellsUnderPrevious"] == [
+        {"concept": "fear", "layer": -1, "alpha": 0.0},
+        {"concept": "fear", "layer": 2, "alpha": 0.2}]
+    assert entry["baselineRegenerated"] is False
+    block = _recommendation(run_dir)
+    assert "mixed" in block["generationDriftNote"]
+    assert "rendered as medium" in block["generationDriftNote"]
+
+
+def test_a_continuation_that_changes_nothing_stamps_nothing(tmp_path, monkeypatch):
+    root = str(tmp_path)
+    _graded_study(root, "same")
+    run_dir, _ = _graded_sweep(root, "same", monkeypatch, park_after=4)
+    _, calls = _graded_sweep(root, "same", monkeypatch, run_directory=run_dir)
+    assert all(call["reasoning_effort"] == "low" for call in calls)
+    assert "generationDriftAtContinuation" not in _notes(run_dir)
+    block = _recommendation(run_dir)
+    assert "generationDriftNote" not in block

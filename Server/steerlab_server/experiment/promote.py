@@ -854,6 +854,10 @@ def _mint(manifest, ref, name: str, concept: str, *, layer: int,
     # what the sweep measured.
     swept_effort, swept_thinking = _sweep_run_level(
         promotion.get("sweepRun"), name, concept, root)
+    # A sweep continued under settings other than its study's says so on the
+    # agent's certificate, in the sweep's own words, with the level the
+    # agent took.
+    _stamp_promotion_drift(promotion, root, swept_effort)
 
     key = promotion_key(
         experiment=name, experiment_hash=promotion["experimentHash"],
@@ -990,10 +994,75 @@ def _sweep_run_level(sweep_run, name: str, concept: str,
             "not a level SteerLab knows, so the agent's level cannot be read from it",
             gate=lifecycle_gates.PROMOTION_EVIDENCE,
             repair=_sweep_again_repair(name, concept))
+    # A sweep continued from a checkpoint under the settings its completed
+    # cells ran under (``sweep_workflow.GENERATION_DRIFT_KEY``) ran at THAT
+    # level, not the one its snapshot declares: the agent takes it.
+    continued = _sweep_run_continued_effort(run_dir)
+    if continued is not None:
+        return continued, True
     declared = snapshot.get(prompt_render.REASONING_EFFORT_KEY)
     if declared == ran_at and ran_at != prompt_render.REASONING_OFF:
         return ran_at, True
     return None, ran_at != prompt_render.REASONING_OFF
+
+
+def _sweep_run_generation_drift(run_dir: str) -> list:
+    """The drift entries a sweep run's ``config.json`` records for a
+    continuation under settings other than its study's (empty when none)."""
+    from . import sweep_workflow
+    try:
+        with open(os.path.join(run_dir, "config.json"), encoding="utf-8") as handle:
+            notes = json.load(handle).get("notes")
+    except (OSError, ValueError, AttributeError):
+        return []
+    entries = (notes.get(sweep_workflow.GENERATION_DRIFT_KEY)
+               if isinstance(notes, dict) else None)
+    return entries if isinstance(entries, list) else []
+
+
+def _sweep_run_continued_effort(run_dir: str) -> str | None:
+    """The thinking level every cell of a sweep continued under its
+    checkpoint's settings ran at, when that differs from what its snapshot
+    declares; None otherwise (including a mixed grid, whose effort the
+    manifest pins and only its rendering differs)."""
+    from . import prompt_render, sweep_workflow
+    whole = [e for e in _sweep_run_generation_drift(run_dir)
+             if e.get("kind") in (sweep_workflow.DRIFT_PREDATES_RECORD,
+                                  sweep_workflow.DRIFT_RECORDED_KEPT)]
+    if not whole:
+        return None
+    effort = ((whole[-1].get("ranUnder") or {}).get("devPrompts") or {}).get(
+        "reasoningEffort")
+    if effort not in prompt_render.REASONING_EFFORTS or \
+            effort == prompt_render.REASONING_OFF:
+        return None
+    return effort
+
+
+def _stamp_promotion_drift(promotion: dict, root, swept_effort) -> None:
+    from . import sweep_workflow
+    sweep_run = promotion.get("sweepRun")
+    if not isinstance(sweep_run, str) or not sweep_run:
+        return
+    entries = _sweep_run_generation_drift(
+        os.path.join(paths.runs_directory(root), sweep_run))
+    note = sweep_workflow.generation_drift_note(entries)
+    if note is None:
+        return
+    whole = [e for e in entries if e.get("kind") != sweep_workflow.DRIFT_MIXED]
+    if whole and swept_effort:
+        shared = not ((whole[-1].get("ranUnder") or {}).get("devPrompts")
+                      or {}).get("reasoningMaxTokens")
+        tail = (f" The agent thinks at reasoning effort {swept_effort}, the "
+                "level its cells ran at"
+                + ("; in a run of this study it reasons under the study's own "
+                   "reasoning budget, where its cells shared one budget "
+                   "between reasoning and answer." if shared else "."))
+    else:
+        tail = (" The agent thinks at the study's level; the winning cell may "
+                "have run under either setting.")
+    promotion[sweep_workflow.GENERATION_DRIFT_KEY] = entries
+    promotion[sweep_workflow.GENERATION_DRIFT_NOTE_KEY] = note + tail
 
 
 def _promote_command(name: str, concept: str, request: dict | None, *,

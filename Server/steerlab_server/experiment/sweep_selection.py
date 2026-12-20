@@ -876,11 +876,38 @@ class BaselineCell:
     metric: float
     distinct2: float
     battery_accuracy: float
+    #: On a sweep whose generations reason: how many of the baseline's
+    #: development generations wrote an answer, out of how many. Both None on
+    #: a sweep that does not reason.
+    answered: int | None = None
+    generations: int | None = None
+
+    @property
+    def unanswered(self) -> bool:
+        """True when none of the baseline's development generations wrote an
+        answer: the comparison has no reference, so nothing is selected
+        (:func:`select_cell`)."""
+        return (self.generations is not None and self.generations > 0
+                and not self.answered)
+
+    @property
+    def partly_answered(self) -> bool:
+        return (self.generations is not None and self.answered is not None
+                and 0 < self.answered < self.generations)
 
 
 #: What to change when a reasoning sweep's cells write no answer.
 UNANSWERED_REPAIR = ("raise reasoningMaxTokens or the sweep's maxTokens, or "
                      "lower the strengths")
+
+
+def unanswered_baseline_reason(baseline: BaselineCell) -> str:
+    """Why a reasoning sweep whose baseline wrote no answer selects nothing."""
+    return (f"no cell is selected: the baseline wrote no answer in any of its "
+            f"{baseline.generations} development generation(s), so the "
+            "comparison has no reference — the reasoning used the budget "
+            "before an answer began; raise reasoningMaxTokens or the sweep's "
+            "maxTokens")
 
 
 def cell_eligible(cell: SweepCell, baseline: BaselineCell,
@@ -895,16 +922,20 @@ def cell_eligible(cell: SweepCell, baseline: BaselineCell,
             and not cell.unanswered)
 
 
-def answer_evidence(best: SweepCell | None, cells: list[SweepCell]) -> dict:
+def answer_evidence(best: SweepCell | None, cells: list[SweepCell],
+                    baseline: BaselineCell | None = None) -> dict:
     """What a selection block adds on a sweep whose generations reason: the
-    winning cell's answered count (``devAnswers``) and every cell left out
-    because none of its development generations answered
-    (``excludedUnanswered``). Empty on a sweep that does not reason, so its
-    block keeps the keys it always had."""
+    winning cell's answered count (``devAnswers``), the baseline's
+    (``baselineDevAnswers``), and every cell left out because none of its
+    development generations answered (``excludedUnanswered``). Empty on a
+    sweep that does not reason, so its block keeps the keys it always had."""
     out: dict = {}
     if best is not None and best.generations is not None:
         out["devAnswers"] = {"answered": best.answered,
                              "generations": best.generations}
+    if baseline is not None and baseline.generations is not None:
+        out["baselineDevAnswers"] = {"answered": baseline.answered,
+                                     "generations": baseline.generations}
     excluded = [{"layer": c.layer, "alpha": c.alpha} for c in cells if c.unanswered]
     if excluded:
         out["excludedUnanswered"] = excluded
@@ -921,8 +952,12 @@ def select_cell(cells: list[SweepCell], baseline: BaselineCell,
     wins — and must actually EXCEED the baseline metric (matching the Swift
     rule: a "winner" that expresses no more than baseline is no winner).
     On a sweep whose generations reason, a cell none of whose development
-    generations wrote an answer is not eligible (:func:`cell_eligible`).
+    generations wrote an answer is not eligible (:func:`cell_eligible`), and
+    when the baseline itself wrote no answer nothing is selected: the
+    comparison has no reference.
     """
+    if baseline.unanswered:
+        return None
     best: SweepCell | None = None
     for cell in cells:
         if not cell_eligible(cell, baseline, criterion):
@@ -952,6 +987,8 @@ def no_selection_reason(cells: list[SweepCell], baseline: BaselineCell,
     """
     if not cells:
         return "the sweep measured no cells"
+    if baseline.unanswered:
+        return unanswered_baseline_reason(baseline)
     eligible = [c for c in cells if cell_eligible(c, baseline, criterion)]
     unanswered = [c for c in cells if c.unanswered]
     gates = ("the capability/coherence gates "
@@ -991,6 +1028,8 @@ def ranked_candidates(cells: list[SweepCell], baseline: BaselineCell,
     exactly the cells ``select_cell`` would pick if the ones above them
     vanished. The topK control walks this list and promotes the first cell
     that beats its OWN matched-norm control."""
+    if baseline.unanswered:
+        return []
     eligible = [
         c for c in cells
         if cell_eligible(c, baseline, criterion) and c.metric > baseline.metric]

@@ -51,6 +51,9 @@ ANSWERED = TO_SELF + ["sky", "the", "blue", "scatters"] * 3 + ANSWER_HEADER + ["
 #: budget, dense with the marker, cut off before the answer message opens.
 UNANSWERED = TO_SELF + ["sky", "sky", "the", "sky"] * 12 + ANSWER_HEADER + ["YES", "<|eot|>"]
 
+#: Unsteered, and never answered: plain reasoning longer than its budget.
+SILENT = TO_SELF + ["because", "the", "blue", "scatters"] * 12 + ANSWER_HEADER + ["YES", "<|eot|>"]
+
 TOWN = "Write about the town."
 SEA = "Write about the sea."
 
@@ -261,6 +264,7 @@ def test_a_sweep_that_does_not_reason_keeps_its_keys(tmp_path, monkeypatch):
     assert set(_recommendations(run_dir)["fear"]) == {
         "sweepRun", "criterion", "devPromptsHash", "devMaxTokens",
         "winningCell", "metrics"}
+    assert not os.path.exists(os.path.join(run_dir, "sweep-answers.json"))
 
 
 # --- the rule itself -------------------------------------------------------------
@@ -334,5 +338,204 @@ def test_the_judge_reads_each_side_s_answer_not_its_reasoning(
     _sweep(root, "j", family, monkeypatch, _by_alpha({
         None: lambda p: PLAIN, 0.2: lambda p: ANSWERED,
         0.4: lambda p: UNANSWERED}))
+    # A pair whose steered side wrote no answer never reaches the judge: it
+    # scores 0.0, the baseline preferred, without a call.
     sides = {side.strip() for pair in seen for side in pair}
-    assert sides == {"YES", ""}
+    assert sides == {"YES"}
+    assert len(seen) == 1
+    progress, _ = sweep_evidence.load_sweep_progress(_last_run(root))
+    objective = {r["alpha"]: float(r["objective"]) for r in progress}
+    assert objective[0.4] == 0.0
+
+
+def _last_run(root):
+    runs = os.path.join(root, "runs")
+    return os.path.join(runs, sorted(n for n in os.listdir(runs) if "sweep" in n)[-1])
+
+
+def _judged_study(root, name, *, alphas, prompts=(TOWN,), judges=None):
+    _reasoning_study(root, name, alphas=alphas, prompts=prompts)
+    d = es.load_raw(name, root)
+    d["sweep"]["selection"] = {"objective": {"metric": "judgeScore"},
+                               "constraints": {"coherenceFloor": 0.0}}
+    d["judgeRubricFile"] = "prompts/rubrics/r.md"
+    d["judgeRubricHash"] = _write(os.path.join(root, "prompts", "rubrics", "r.md"),
+                                  "Which response is better?\n")
+    d["judges"] = judges or [{"name": "j1", "kind": "local", "model": "org/judge"}]
+    es.save_raw(d, root)
+
+
+def _answers_file(run_dir):
+    with open(os.path.join(run_dir, "sweep-answers.json"), encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+# --- the baseline is held to its answers too ------------------------------------
+
+
+def test_a_baseline_that_never_answered_selects_nothing(tmp_path, family, monkeypatch):
+    root = str(tmp_path)
+    _reasoning_study(root, "b", alphas=[0.2])
+    logs: list[str] = []
+    run_dir = _sweep(root, "b", family, monkeypatch, _by_alpha({
+        None: lambda p: SILENT, 0.2: lambda p: ANSWERED}), logs=logs)
+    reason = _recommendations(run_dir)["fear"]
+    assert isinstance(reason, str)
+    assert "baseline wrote no answer" in reason
+    assert "no reference" in reason
+    assert "reasoningMaxTokens" in reason
+    d = es.load_raw("b", root)
+    assert not any(c["name"] == "fear-recommended" for c in d.get("conditions", []))
+    assert [line for line in logs if "baseline" in line and "no reference" in line]
+    assert _answers_file(run_dir)["concepts"]["fear"]["baseline"] == {
+        "answeredDevGenerations": 0, "devGenerations": 1}
+
+
+def test_a_partly_answered_baseline_is_recorded(tmp_path, family, monkeypatch):
+    root = str(tmp_path)
+    _reasoning_study(root, "pb", alphas=[0.4], prompts=(TOWN, SEA))
+    logs: list[str] = []
+    run_dir = _sweep(root, "pb", family, monkeypatch, _by_alpha({
+        None: lambda p: PLAIN if p == TOWN else SILENT,
+        0.4: lambda p: ANSWERED}), logs=logs)
+    block = _recommendations(run_dir)["fear"]
+    assert block["winningCell"]["alpha"] == 0.4
+    assert block["baselineDevAnswers"] == {"answered": 1, "generations": 2}
+    named = [line for line in logs
+             if "baseline" in line and "1 of 2" in line and "no answer" in line]
+    assert len(named) == 1
+
+
+def test_the_selection_rule_needs_an_answered_baseline():
+    criterion = sel.SelectionCriterion()
+    silent = sel.BaselineCell(metric=0.0, distinct2=0.8, battery_accuracy=0.9,
+                              answered=0, generations=2)
+    cell = _cell(0.2, 0.9, answered=2, generations=2)
+    assert sel.select_cell([cell], silent, criterion) is None
+    assert sel.ranked_candidates([cell], silent, criterion, 3) == []
+    reason = sel.no_selection_reason([cell], silent, criterion)
+    assert "baseline wrote no answer in any of its 2" in reason
+    # A baseline with no counts (a sweep that does not reason) is unchanged.
+    assert sel.select_cell([cell], BASE, criterion) == cell
+
+
+def test_the_judge_leaves_out_pairs_whose_baseline_wrote_no_answer(
+        tmp_path, family, monkeypatch):
+    import steerlab_server.experiment.judge_resources as judge_resources
+    root = str(tmp_path)
+    _judged_study(root, "jb", alphas=[0.2, 0.4], prompts=(TOWN, SEA))
+    seen: list = []
+
+    def judge(model, rubric, a, b, structured, task_prompt=None):
+        seen.append(task_prompt)
+        return {"winner": "tie"}
+
+    monkeypatch.setattr(
+        judge_resources, "judge_callable",
+        lambda ref, provider, *, study_model=None, study_revision=None, stack=None:
+            (judge, "fake-judge", {"actual": ref.model}))
+    run_dir = _sweep(root, "jb", family, monkeypatch, _by_alpha({
+        None: lambda p: PLAIN if p == TOWN else SILENT,
+        0.2: lambda p: ANSWERED, 0.4: lambda p: UNANSWERED}))
+    # Only the town item, where the baseline answered, of the cell that
+    # answered: the sea item has no reference, and the silent cell's town
+    # pair scores 0.0 without a call.
+    assert seen == [TOWN]
+    progress, _ = sweep_evidence.load_sweep_progress(run_dir)
+    objective = {r["alpha"]: float(r["objective"]) for r in progress}
+    assert objective[0.2] == 0.5
+    assert objective[0.4] == 0.0
+
+
+def _deferred_judged(root, name, monkeypatch, *, alphas, prompts):
+    _judged_study(root, name, alphas=alphas, prompts=prompts,
+                  judges=[{"name": "opus-judge", "kind": "claude"}])
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.setenv("STEERLAB_JUDGE_KEY_FILE",
+                       os.path.join(root, "no-such-judge-key"))
+
+
+def test_a_deferred_sweep_sends_only_answered_pairs_and_scores_the_rest(
+        tmp_path, family, monkeypatch):
+    from steerlab_server.experiment import paired_judge
+    root = str(tmp_path)
+    # The silent-at-sea cell comes first in the grid: were its missing pair
+    # dropped instead of scored, it would tie the other at 1.0 and win.
+    _deferred_judged(root, "dj", monkeypatch, alphas=[0.4, 0.2], prompts=(TOWN, SEA))
+    run_dir = _sweep(root, "dj", family, monkeypatch, _by_alpha({
+        None: lambda p: PLAIN, 0.2: lambda p: ANSWERED,
+        0.4: lambda p: ANSWERED if p == TOWN else UNANSWERED}))
+    with open(os.path.join(run_dir, "judging-manifest.json"), encoding="utf-8") as h:
+        assert json.load(h)["packetCount"] == 3
+    with open(os.path.join(run_dir, "judging-map.json"), encoding="utf-8") as h:
+        packet_map = json.load(h)["packets"]
+    judgments = [{"packetID": pid, "judge": "opus-judge",
+                  "winner": "B" if meta["baselineIsA"] else "A",
+                  "model": paired_judge.DEFAULT_JUDGE_MODEL}
+                 for pid, meta in packet_map.items()]
+    judgment_dir = tasks.complete_sweep_judgment(
+        "dj", os.path.basename(run_dir), judgments, root, log=lambda *_: None)
+    with open(os.path.join(judgment_dir, "recommendations.json"), encoding="utf-8") as h:
+        block = json.load(h)["fear"]
+    assert block["winningCell"]["alpha"] == 0.2
+    assert block["metrics"]["judgeScore"] == 1.0
+    assert block["baselineDevAnswers"] == {"answered": 2, "generations": 2}
+
+
+def test_a_deferred_sweep_whose_baseline_never_answered_emits_nothing(
+        tmp_path, family, monkeypatch):
+    root = str(tmp_path)
+    _deferred_judged(root, "dn", monkeypatch, alphas=[0.2], prompts=(TOWN,))
+    run_dir = _sweep(root, "dn", family, monkeypatch, _by_alpha({
+        None: lambda p: SILENT, 0.2: lambda p: ANSWERED}))
+    assert not os.path.exists(os.path.join(run_dir, "judging-manifest.json"))
+    reason = _recommendations(run_dir)["fear"]
+    assert "baseline wrote no answer" in reason
+
+
+# --- the counts a grid needs, in a file the app reads beside sweep.csv ----------
+
+
+def test_every_cell_s_counts_are_written_beside_the_grid(tmp_path, family, monkeypatch):
+    root = str(tmp_path)
+    _reasoning_study(root, "g", alphas=[0.2, 0.4], prompts=(TOWN, SEA))
+    run_dir = _sweep(root, "g", family, monkeypatch, _by_alpha({
+        None: lambda p: PLAIN, 0.2: lambda p: ANSWERED if p == TOWN else UNANSWERED,
+        0.4: lambda p: UNANSWERED}))
+    assert _answers_file(run_dir) == {
+        "schema": 1,
+        "concepts": {"fear": {
+            "baseline": {"answeredDevGenerations": 2, "devGenerations": 2},
+            "cells": [
+                {"layer": 1, "alpha": 0.2, "answeredDevGenerations": 1,
+                 "devGenerations": 2},
+                {"layer": 1, "alpha": 0.4, "answeredDevGenerations": 0,
+                 "devGenerations": 2}],
+            "excludedUnanswered": [{"layer": 1, "alpha": 0.4}]}}}
+
+
+def test_the_counts_file_is_written_when_no_cell_wins_and_after_a_resume(
+        tmp_path, family, monkeypatch):
+    root = str(tmp_path)
+    _reasoning_study(root, "gr", alphas=[0.4, 0.2])
+    choose = _by_alpha({None: lambda p: PLAIN, 0.2: lambda p: UNANSWERED,
+                        0.4: lambda p: UNANSWERED})
+    flag = resume.CheckpointFlag()
+
+    def trip(calls):
+        if len(calls) == 4:
+            flag.request()
+
+    with pytest.raises(resume.CheckpointRequested) as caught:
+        _sweep(root, "gr", family, monkeypatch, choose, checkpoint=flag,
+               after_call=trip)
+    run_dir = caught.value.run_directory
+    assert not os.path.exists(os.path.join(run_dir, "sweep-answers.json"))
+    _sweep(root, "gr", family, monkeypatch, choose, run_directory=run_dir)
+    assert isinstance(_recommendations(run_dir)["fear"], str)
+    summary = _answers_file(run_dir)["concepts"]["fear"]
+    assert [(c["alpha"], c["answeredDevGenerations"]) for c in summary["cells"]] == [
+        (0.4, 0), (0.2, 0)]
+    assert summary["excludedUnanswered"] == [{"layer": 1, "alpha": 0.4},
+                                             {"layer": 1, "alpha": 0.2}]
