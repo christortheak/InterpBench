@@ -745,9 +745,33 @@ def score_item(spec: BatterySpec, item: dict, arming: BatteryArming, *,
                 "output": selected,
                 "correct": selected == item["answer"]}
     text = generate_fn(item["prompt"], arming)
-    return {"scoring": SCORING_GENERATED,
-            "output": text,
-            "correct": is_correct(text, item["answer"], item.get("grading"))}
+    # Graded on the ANSWER (``answer_reading``): a reasoning reading's
+    # reasoning block is never graded, and a reply that wrote no answer is
+    # incorrect whatever its reasoning said. ``output`` stays the whole text;
+    # a reading that did not reason keeps its historical fields exactly.
+    from . import answer_reading
+    reading = answer_reading.read(text, reasoning=_reads_reasoning(arming, generate_fn))
+    fields = {"scoring": SCORING_GENERATED,
+              "output": text,
+              "correct": (reading.has_answer and is_correct(
+                  reading.text(), item["answer"], item.get("grading")))}
+    if reading.structured:
+        fields["answerStatus"] = reading.status
+    return fields
+
+
+def _reads_reasoning(arming: BatteryArming, generate_fn) -> bool:
+    """Whether a battery generation reasons: its arming switches thinking on
+    (or names a non-off level), or the back-end says its template reasons
+    whatever is declared (``generate_fn.always_reasons``)."""
+    from . import prompt_render
+    if bool(getattr(arming, "qwen_thinking_enabled", False)):
+        return True
+    effort = getattr(arming, "reasoning_effort", None)
+    if isinstance(effort, str) and effort and effort != prompt_render.REASONING_OFF:
+        return True
+    always = getattr(generate_fn, "always_reasons", None)
+    return bool(always(arming) if callable(always) else always)
 
 
 def item_prompt_id(item: dict, index: int) -> str:

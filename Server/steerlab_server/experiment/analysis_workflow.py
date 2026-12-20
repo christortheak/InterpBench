@@ -159,8 +159,16 @@ def analyze(name: str, root: str | None = None, source_run: str | None = None,
                     if "error" not in r and "instrument" not in r
                     and "output" in r and r.get("parsedMonths", 0.0) is None]
         rescued = 0
+        # Re-parsed from each record's ANSWER (``answer_reading``), as the
+        # run-time parse now is: a reasoning reply's reasoning is never its
+        # number, and a reply with no answer stays unparsed.
+        from . import answer_reading
+        answer_facts = answer_reading.RunFacts.for_run(manifest.raw, root)
         for record in unparsed:
-            fresh = rescue_parse(record.get("output") or "")
+            reading = answer_reading.of_record(record, answer_facts)
+            if reading.structured and not reading.has_answer:
+                continue
+            fresh = rescue_parse(reading.text())
             if fresh is not None:
                 record["parsedMonths"] = fresh
                 rescued += 1

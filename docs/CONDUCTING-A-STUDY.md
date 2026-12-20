@@ -172,6 +172,26 @@ effort (`--reasoning-max-tokens`); `--max-tokens` is then the answer budget,
 and a generation that spends the reasoning cap without ever closing its block
 is recorded `lengthInReasoning`, which the truncation gate counts as cut off.
 
+**What a sampled answer is scored from, when the study reasons.** The record
+keeps the whole text in `output`, reasoning included. On the Python engine it
+also carries `answerStatus` (`answered`, `noAnswer`, or `cutOffInReasoning`)
+and `answer`, the text after the leading reasoning block, found at the
+boundary the sampled tokens mark. The parsed choice, a numeric endpoint,
+generated-text battery grading, the failed-attention-check exclusion, the
+paired judge, the per-response coder, and the choice re-read all read the
+answer, so a reasoning block that tries out "NO" before the model answers
+"YES" is scored as YES. A reply with no answer has no choice and earns no
+credit, even when the model stopped on its own. Ask for the answer in JSON or
+after "Final answer:" anyway: a short, marked answer is the reading least
+likely to be cut off. The text measures (`wordCount`, `distinct2`,
+`markerDensity`) and the reader scores keep their meaning, the whole output,
+as in every study analysed before this change; a deliberate study of the
+reasoning itself reads them there, and a study of the answer's length reads
+`answer`. A study whose reasoning is off is scored exactly as before. The
+Mac engine does not yet separate the answer, so prefer the Python engine for
+a reasoning study scored from sampled answers until it does (CLI-REFERENCE
+§4.4).
+
 **Two declarations that scope what an instrument reads.** Both are draft-only,
 both exist on the cross-platform client under the same spelling, and both
 *derive* their pin from a workspace file rather than taking it as an argument —

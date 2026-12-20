@@ -495,10 +495,22 @@ def test_the_channel_is_built_from_the_record_and_only_from_a_complete_one(view)
     partial = SimpleNamespace(reasoning_channel=incomplete)
     assert rc.channel_of(partial) is None
 
+    # With a tokenizer in hand every marker is ITS id, never the record's
+    # (a record is shared by every tokenizer with this template): all three
+    # resolve, or there is no channel.
+    class OwnIds:
+        ids = {"<|start|>": 97, "<|message|>": 98, "<|eom|>": 99}
+
+        def encode(self, text, add_special_tokens=False):
+            return [self.ids[text]] if text in self.ids else [1, 2]
+    assert rc.channel_of(view, OwnIds(), stop_ids=[EOT]) == rc.Channel(
+        97, 98, 99, "self", frozenset({EOT}))
+    assert rc.channel_of(partial, OwnIds()).message_id == 98
+
     class OneToken:
         def encode(self, text, add_special_tokens=False):
             return [99] if text == "<|message|>" else [1, 2]
-    assert rc.channel_of(partial, OneToken()).message_id == 99
+    assert rc.channel_of(partial, OneToken()) is None
 
 
 # --- 6. the budget and the finish reason -------------------------------------
@@ -702,8 +714,9 @@ def test_a_raw_completion_on_the_same_model_is_decoded_as_it_always_was(family):
 def test_a_model_without_a_message_channel_never_gets_one():
     plain = SimpleNamespace(model_id="Qwen/Qwen3-14B", revision=None,
                             tokenizer=SimpleNamespace(chat_template=None))
-    assert rc.for_model(plain) is None
-    assert rc.for_model(SimpleNamespace(model_id="x", tokenizer=None)) is None
+    assert rc.for_model(plain, prompt_mode="chatAssistant") is None
+    assert rc.for_model(SimpleNamespace(model_id="x", tokenizer=None),
+                        prompt_mode="chatAssistant") is None
     assert rc.boundary_factory(plain, "chatAssistant") is None
 
 

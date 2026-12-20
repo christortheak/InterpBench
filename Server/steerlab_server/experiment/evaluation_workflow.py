@@ -54,7 +54,11 @@ def _evaluate_response_coding(name: str, manifest: manifest_module.Manifest, sch
     rides in the run config and the coding report while every human line
     says ``N of M (seeded subsample)``.
     """
-    from . import evaluate_subsample, response_coding
+    from . import answer_reading, evaluate_subsample, response_coding
+    # The coder reads each record's ANSWER (``answer_reading``), never the
+    # reasoning a reasoning record carries before it; ``wordCount`` below
+    # keeps its meaning, the whole output.
+    answer_facts = answer_reading.RunFacts.for_run(manifest.raw, root)
     codeable = [g for g in generations
                 if "instrument" not in g and "error" not in g
                 and "output" in g]
@@ -125,7 +129,8 @@ def _evaluate_response_coding(name: str, manifest: manifest_module.Manifest, sch
                         sample_index = g.get("sampleIndex") or 0
                         try:
                             result = response_coding.valid_codes(
-                                complete_fn, schema, g.get("output", ""),
+                                complete_fn, schema,
+                                answer_reading.answer_text(g, answer_facts),
                                 g.get("prompt") or None,
                                 judge_label=f"'{ref.name}'",
                                 item_label=(f"record {g.get('condition')}/"
@@ -590,6 +595,11 @@ def evaluate(name: str, root: str | None = None, source_run: str | None = None,
     # so inline and deferred paths refuse identically.
     if not paired_judge._pair_generations(generations):
         raise RuntimeError(paired_judge.NO_PAIRS_MESSAGE)
+    # Each side a judge reads is the record's ANSWER, never its reasoning
+    # (``answer_reading``); the run's facts read a record an older engine
+    # wrote without the answer beside it.
+    from . import answer_reading
+    answer_facts = answer_reading.RunFacts.for_run(manifest.raw, root)
     # Judge fan-out deferral (2026-07-23): the caller (the pipeline chain,
     # which holds ONE model) declared that local judges needing OTHER models
     # must not judge inline. The whole LOCAL panel becomes blinded,
@@ -614,7 +624,7 @@ def evaluate(name: str, root: str | None = None, source_run: str | None = None,
             name, manifest, spec, run_dir, generations, rubric, rubric_hash,
             rubric_file, root, epoch_unverified, measurement_drift, _log,
             exclusion_stamp=exclusion_stamp,
-            evaluation_source=evaluation_source)
+            evaluation_source=evaluation_source, answer_facts=answer_facts)
     # Custody fork (seamless pipeline stage 2, 2026-07-19): external judges
     # without a credential DEFER — the run's paired generations become
     # blinded, hash-pinned packets the Mac judges; complete-judgment
@@ -635,7 +645,7 @@ def evaluate(name: str, root: str | None = None, source_run: str | None = None,
             name, manifest, spec, run_dir, generations, rubric, rubric_hash,
             rubric_file, root, epoch_unverified, measurement_drift, _log,
             exclusion_stamp=exclusion_stamp,
-            evaluation_source=evaluation_source)
+            evaluation_source=evaluation_source, answer_facts=answer_facts)
     # Retention (2026-07-24): the evaluate run directory is created BEFORE
     # the first judge call, and every judgment is written as it is produced
     # — the Swift path's shape, ported. The old code created the directory
@@ -729,7 +739,7 @@ def evaluate(name: str, root: str | None = None, source_run: str | None = None,
                         structured_prompt=spec.structured_prompt, judge=judge_fn,
                         on_judgment=_persist,
                         on_invalid=status.note_invalid_response,
-                        existing=reusable or None)
+                        existing=reusable or None, facts=answer_facts)
                     if judge_report.get("reusedJudgments"):
                         _log(f"judge '{ref.name}': reused "
                              f"{judge_report['reusedJudgments']} judgment(s) from "

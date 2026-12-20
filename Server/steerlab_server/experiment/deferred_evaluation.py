@@ -21,7 +21,8 @@ def emit_evaluate_judging(name, manifest, spec, source_run_dir, generations,
                            rubric, rubric_hash, rubric_file, root,
                            epoch_unverified, measurement_drift, _log, *,
                            exclusion_stamp=None,
-                           evaluation_source=None) -> str:
+                           evaluation_source=None,
+                           answer_facts=None) -> str:
     """Deferred evaluate, phase 1: pair the source run's generations with
     their baselines, blind them with EXACTLY the inline convention
     (``paired_judge._baseline_first`` over (promptID, condition)), and emit
@@ -31,7 +32,9 @@ def emit_evaluate_judging(name, manifest, spec, source_run_dir, generations,
     filtered by any declared exclusion rules (no packet is emitted for an
     excluded record); the caller's stamp is recorded as exclusions.json."""
     from . import paired_judge
-    pairs = paired_judge._pair_generations(generations)
+    # Packets carry each side's ANSWER, never its reasoning, exactly as the
+    # inline judge reads it (``paired_judge._pair_generations``).
+    pairs = paired_judge._pair_generations(generations, facts=answer_facts)
     if not pairs:
         # Belt-and-braces: evaluate() already refused before the custody
         # fork; the shared message keeps the two paths in one family.

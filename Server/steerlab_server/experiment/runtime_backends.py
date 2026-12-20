@@ -60,4 +60,13 @@ def battery_backends(model, model_id: str, injections, latent_edits=None, *,
             qwen_thinking_enabled=arming.qwen_thinking_enabled)
         return result.selected, result.probability
 
+    def always_reasons(arming) -> bool:
+        # A template that takes a level and has no off reasons whatever the
+        # arming declares; the grader then reads its answer
+        # (``battery._reads_reasoning``). A raw completion bypasses it.
+        from .prompt_render import RAW_COMPLETION, template_always_reasons
+        return (arming.prompt_mode != RAW_COMPLETION
+                and template_always_reasons(model))
+
+    generate_fn.always_reasons = always_reasons
     return generate_fn, choice_fn

@@ -1183,13 +1183,23 @@ _MEMO: dict[tuple, Capabilities] = {}
 def for_tokenizer(tokenizer, *, model_id: str, revision: str | None = None,
                   config=None) -> Capabilities:
     """The capabilities of a tokenizer in hand: probed and memoized per
-    (model id, template sha256) when it carries a real template, else the
-    heuristic. This is what the renderers call when no record was passed —
-    the template itself answers, so a render can never disagree with the
-    template it renders through."""
+    (model id, revision, template sha256) when it carries a real template,
+    else the heuristic. This is what the renderers call when no record was
+    passed — the template itself answers, so a render can never disagree with
+    the template it renders through.
+
+    The memoized record carries token ids (``thinkTokens``, the
+    ``reasoningChannel`` markers' ``tokenIDs``) that belong to the tokenizer
+    probed FIRST. Two tokenizers with one template can number their tokens
+    differently, and with no revision named they share an entry, so nothing
+    that decodes reads those ids from here: ``reasoning_channel.channel_of``
+    resolves every marker against the live tokenizer, and the ``</think>``
+    boundary is read from the live tokenizer
+    (``truncation_gate.think_close_token_id``)."""
     if not looks_probeable(tokenizer):
         return effective(heuristic(model_id, revision))
-    key = (model_id, template_sha256(getattr(tokenizer, "chat_template", None)))
+    key = (model_id, revision,
+           template_sha256(getattr(tokenizer, "chat_template", None)))
     cached = _MEMO.get(key)
     if cached is not None:
         return cached
