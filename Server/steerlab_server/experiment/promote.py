@@ -997,9 +997,9 @@ def _sweep_run_level(sweep_run, name: str, concept: str,
     # A sweep continued from a checkpoint under the settings its completed
     # cells ran under (``sweep_workflow.GENERATION_DRIFT_KEY``) ran at THAT
     # level, not the one its snapshot declares: the agent takes it.
-    continued = _sweep_run_continued_effort(run_dir)
+    continued = _sweep_run_continued_level(run_dir)
     if continued is not None:
-        return continued, True
+        return continued
     declared = snapshot.get(prompt_render.REASONING_EFFORT_KEY)
     if declared == ran_at and ran_at != prompt_render.REASONING_OFF:
         return ran_at, True
@@ -1018,28 +1018,48 @@ def _sweep_run_generation_drift(run_dir: str) -> list:
     entries = (notes.get(sweep_workflow.GENERATION_DRIFT_KEY)
                if isinstance(notes, dict) else None)
     # Only entries of the shape the engine writes: a damaged one is passed
-    # over (``sweep_workflow._readable_drift_entry``), never an error.
-    return ([e for e in entries if sweep_workflow._readable_drift_entry(e)]
+    # over (``sweep_workflow.readable_drift_entry``), never an error.
+    return ([e for e in entries if sweep_workflow.readable_drift_entry(e)]
             if isinstance(entries, list) else [])
 
 
-def _sweep_run_continued_effort(run_dir: str) -> str | None:
-    """The thinking level every cell of a sweep continued under its
-    checkpoint's settings ran at, when that differs from what its snapshot
-    declares; None otherwise (including a mixed grid, whose effort the
-    manifest pins and only its rendering differs)."""
+def _sweep_run_continued_level(run_dir: str) -> tuple[str | None, bool] | None:
+    """The level every cell of a sweep continued under its checkpoint's
+    settings ran at, as a promoted agent spells it (``(reasoningEffort,
+    qwenThinkingEnabled)``), when the run's drift record says the whole grid
+    ran under settings other than its snapshot's; None otherwise (including a
+    mixed grid, whose effort the manifest pins and only its rendering
+    differs).
+
+    The level is what the cells' input actually CARRIED, the record's
+    ``renderedReasoningEffort`` (``agent_identity.rendered_effort``): a
+    checkpoint from before the record ran under the legacy switch, which
+    means ``xhigh``, but a template with a thinking switch and no levels
+    rendered that as ``on``, and an agent declared at ``xhigh`` there would be
+    a level the template ignores. ``off`` (the input carried no thinking)
+    gives an agent that does not think. A record with no readable rendered
+    value falls back to its ``reasoningEffort``; with neither, None, and the
+    certificate says the level could not be read. Never a refusal."""
     from . import prompt_render, sweep_workflow
     whole = [e for e in _sweep_run_generation_drift(run_dir)
              if e.get("kind") in (sweep_workflow.DRIFT_PREDATES_RECORD,
                                   sweep_workflow.DRIFT_RECORDED_KEPT)]
     if not whole:
         return None
-    effort = ((whole[-1].get("ranUnder") or {}).get("devPrompts") or {}).get(
-        "reasoningEffort")
-    if effort not in prompt_render.REASONING_EFFORTS or \
-            effort == prompt_render.REASONING_OFF:
-        return None
-    return effort
+    dev = whole[-1]["ranUnder"]["devPrompts"]
+    for key in ("renderedReasoningEffort", "reasoningEffort"):
+        effort = dev.get(key)
+        if isinstance(effort, str) and effort in prompt_render.REASONING_EFFORTS:
+            if effort == prompt_render.REASONING_OFF:
+                return None, False
+            return effort, True
+    return None
+
+
+def _sweep_run_continued_effort(run_dir: str) -> str | None:
+    """The thinking level of :func:`_sweep_run_continued_level`, or None."""
+    level = _sweep_run_continued_level(run_dir)
+    return None if level is None else level[0]
 
 
 def _stamp_promotion_drift(promotion: dict, root, swept_effort) -> None:
@@ -1047,15 +1067,19 @@ def _stamp_promotion_drift(promotion: dict, root, swept_effort) -> None:
     sweep_run = promotion.get("sweepRun")
     if not isinstance(sweep_run, str) or not sweep_run:
         return
-    entries = _sweep_run_generation_drift(
-        os.path.join(paths.runs_directory(root), sweep_run))
+    run_dir = os.path.join(paths.runs_directory(root), sweep_run)
+    entries = _sweep_run_generation_drift(run_dir)
     note = sweep_workflow.generation_drift_note(entries)
     if note is None:
         return
     whole = [e for e in entries if e.get("kind") != sweep_workflow.DRIFT_MIXED]
-    if whole and swept_effort:
-        shared = not ((whole[-1].get("ranUnder") or {}).get("devPrompts")
-                      or {}).get("reasoningMaxTokens")
+    continued = _sweep_run_continued_level(run_dir)
+    if whole and continued is None:
+        tail = (" The level its cells ran at could not be read from the "
+                "record; the agent takes the level the sweep's snapshot "
+                "declares.")
+    elif whole and swept_effort:
+        shared = not whole[-1]["ranUnder"]["devPrompts"].get("reasoningMaxTokens")
         tail = (f" The agent thinks at reasoning effort {swept_effort}, the "
                 "level its cells ran at"
                 + ("; in a run of this study it reasons under the study's own "
