@@ -5,7 +5,7 @@ This owner never imports the task compatibility facade.
 from __future__ import annotations
 import os
 from typing import Callable
-from . import lifecycle_gates, paths
+from . import agent_identity, lifecycle_gates, paths
 from . import resume as resume_mod
 from . import sharding as sharding_mod
 from . import cancellation
@@ -782,11 +782,15 @@ def _run_capability_battery(model, name, manifest, bundles, conditions, root,
         log=_log, filename="battery.jsonl")
     cancelled = False
     advised: set[str] = set()
+    # The study's own arms' reasoning protocol, which a format-1 reading of
+    # those arms is generated with (empty when the study does not reason).
+    study_reasoning = agent_identity.study_arm_reasoning_kwargs(manifest)
 
     def _score_condition(condition_name, injections, prompt_mode, system_prompt,
                          thinking, latent_edits=None,
                          intervention_state=None,
-                         agent_system_prompt=None) -> bool:
+                         agent_system_prompt=None,
+                         reasoning_kwargs=None) -> bool:
         """Emit one battery record per item under the given arming. Returns
         False when a cancel was observed (partial condition kept, resumable).
 
@@ -802,11 +806,17 @@ def _run_capability_battery(model, name, manifest, bundles, conditions, root,
         STUDY frame reaches a format-2 reading through neither channel
         (2026-08-24 battery-isolation ruling). Baseline therefore reads the
         battery bare, which is what makes it the control for the agent arms.
+
+        ``reasoning_kwargs`` is the arm's own reasoning protocol (the keywords
+        its generations are handed): a format-1 reading is generated with it,
+        so it renders the arm's level and gives the reasoning the study's
+        budget; a format-2 reading ignores it.
         """
         arming = battery_mod.resolve_arming(
             spec, prompt_mode=prompt_mode, system_prompt=system_prompt,
             qwen_thinking_enabled=thinking,
-            agent_system_prompt=agent_system_prompt)
+            agent_system_prompt=agent_system_prompt,
+            reasoning_kwargs=reasoning_kwargs)
         advisory = battery_mod.contamination_advisory(spec, arming)
         if advisory and advisory not in advised:
             advised.add(advisory)
@@ -859,9 +869,12 @@ def _run_capability_battery(model, name, manifest, bundles, conditions, root,
             else:
                 # Legacy records keep their exact historical key set and
                 # order — an old battery.jsonl and a new one must diff clean.
+                # A reading armed with the arm's reasoning protocol says so
+                # after them (only then).
                 record["output"] = fields["output"]
                 record["batteryHash"] = digest
                 record["correct"] = fields["correct"]
+                record.update(arming.reasoning_record_fields())
             writer.emit(record)
         return True
 
@@ -873,7 +886,8 @@ def _run_capability_battery(model, name, manifest, bundles, conditions, root,
             injections = condition_execution.condition_injections(condition, bundles)
             if not _score_condition(condition.name, injections,
                                     manifest.prompt_mode, manifest.system_prompt,
-                                    manifest.qwen_thinking_enabled):
+                                    manifest.qwen_thinking_enabled,
+                                    reasoning_kwargs=study_reasoning):
                 cancelled = True
                 break
         if not cancelled:
@@ -910,7 +924,9 @@ def _run_capability_battery(model, name, manifest, bundles, conditions, root,
                     completed = _score_condition(
                         vc.name, injections, variant.prompt_mode,
                         variant.system_prompt, variant.qwen_thinking_enabled,
-                        agent_system_prompt=variant.system_prompt)
+                        agent_system_prompt=variant.system_prompt,
+                        reasoning_kwargs=agent_identity.agent_arm_reasoning_kwargs(
+                            variant, manifest))
                 finally:
                     model_variant.remove_adapter(model, adapter)
                 if not completed:
@@ -932,7 +948,8 @@ def _run_capability_battery(model, name, manifest, bundles, conditions, root,
                         eff.name, eff.injections, eff.prompt_mode,
                         eff.system_prompt, eff.qwen_thinking_enabled,
                         latent_edits=eff.latent_edits,
-                        intervention_state=eff.intervention_state):
+                        intervention_state=eff.intervention_state,
+                        reasoning_kwargs=eff.reasoning_kwargs()):
                     cancelled = True
                     break
         if cancelled:

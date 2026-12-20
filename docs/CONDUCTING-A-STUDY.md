@@ -535,6 +535,28 @@ and both budgets, for the development prompts and for the battery), and a
 checkpointed sweep resumes only under the same settings. A sweep run on the Mac
 does not yet follow this rule, so sweep a study that reasons on the engine.
 
+**On a sweep that reasons, a cell must answer to win.** Each development text is
+read for its answer, from the tokens the model generated, and its row in
+`dev-generations.jsonl` records `answerStatus` (`answered`, `noAnswer`, or
+`cutOffInReasoning`). Each cell's evidence counts how many of its development
+texts answered out of how many: the selection block names the winner's counts
+(`devAnswers`) and every cell left out because none of its texts answered
+(`excludedUnanswered`). A cell none of whose development texts answered is never
+selected or ranked as a candidate, whatever its objective. A cell where only
+some texts answered stays eligible, and the sweep log names it. When no cell is
+left, the sweep says so and recommends nothing. To fix that, raise
+`reasoningMaxTokens` or the sweep's `maxTokens`, or lower the strengths. A
+`judgeScore` objective judges each text's answer, not its reasoning. The text
+metrics (marker density, distinct-2, and words) still cover the whole output, as
+a run's do, so on a reasoning sweep they measure reasoning and answer together.
+A sweep that does not reason records none of this, and its rows and selection
+are unchanged.
+
+The same rule reaches a run's and a validation's capability battery: a format-1
+battery reads each arm at that arm's own level and with the study's reasoning
+budget (an agent arm at the agent's level), and its `battery.jsonl` rows then
+record `armingReasoningEffort` and `armingReasoningMaxTokens`.
+
 ### 4.5 `promote` — arms are born from evidence
 
 ```bash

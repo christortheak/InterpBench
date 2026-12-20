@@ -12,6 +12,7 @@ from ..steering import vector_math as vm
 from . import lifecycle_gates, paths
 from . import resume as resume_mod
 from . import agent_identity
+from . import answer_reading
 from . import cancellation
 from . import choice_scoring
 from . import condition_execution
@@ -28,6 +29,7 @@ from . import run_artifacts
 from . import run_status
 from . import scoring
 from . import study_admission
+from . import truncation_gate
 from . import sweep_evidence
 from . import sweep_judging
 from . import vector_materialization
@@ -179,6 +181,10 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
     # spells only the legacy boolean with no budget: those calls are
     # unchanged.
     study_reasoning = agent_identity.study_arm_reasoning_kwargs(manifest)
+    # How each development generation's answer is told from its reasoning,
+    # or None for a sweep whose generations do not reason (its calls, rows,
+    # and selection are then exactly what they always were).
+    answers = sweep_answers(model, manifest, study_reasoning)
     # The sweep's capability constraint is armed by the battery's FORMAT, not
     # by the study's prompt config (2026-08-13 repair). A legacy battery is
     # still armed from the manifest — which is exactly how a cell can win by
@@ -389,13 +395,27 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
         raise resume_mod.CheckpointRequested(
             run_directory, "sweep", completed)
 
-    def _gen(prompt_text: str, injections, tokens: int) -> str:
-        return generate.generate(model, prompt_text, model_id=manifest.model_id,
-                        max_tokens=tokens, temperature=0.0, injections=injections,
-                        prompt_mode=manifest.prompt_mode,
-                        system_prompt=manifest.system_prompt,
-                        qwen_thinking_enabled=manifest.qwen_thinking_enabled,
-                        **study_reasoning)
+    def _gen(prompt_text: str, injections, tokens: int):
+        """One development generation and, on a sweep whose generations
+        reason, its answer reading (else None, and the call is the call it
+        always was)."""
+        if answers is None:
+            return generate.generate(
+                model, prompt_text, model_id=manifest.model_id,
+                max_tokens=tokens, temperature=0.0, injections=injections,
+                prompt_mode=manifest.prompt_mode,
+                system_prompt=manifest.system_prompt,
+                qwen_thinking_enabled=manifest.qwen_thinking_enabled,
+                **study_reasoning), None
+        ids: list = []
+        text = generate.generate(
+            model, prompt_text, model_id=manifest.model_id,
+            max_tokens=tokens, temperature=0.0, injections=injections,
+            prompt_mode=manifest.prompt_mode,
+            system_prompt=manifest.system_prompt,
+            qwen_thinking_enabled=manifest.qwen_thinking_enabled,
+            token_ids_out=ids, **study_reasoning)
+        return text, answers.read(text, ids, tokens, prompt_text)
 
     def _battery_accuracy(injections, label: str) -> float:
         """Battery accuracy under the given injections, armed by the battery
@@ -415,26 +435,29 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                 correct += 1
         return correct / total
 
-    def _dev_texts(injections, label: str, record=None) -> list[str]:
+    def _dev_texts(injections, label: str, record=None) -> "DevTexts":
         """Dev-prompt generations under the given injections. A cancel is
         observed between prompts (``TaskCancelled``), every generation logs
         a one-line preview so decoherence is visible live, and ``record``
         — ``(kind, concept, layer, alpha)`` — names the cell each text is
         durably appended to ``dev-generations.jsonl`` under, AS GENERATED,
-        so the prose evidence survives a later kill."""
-        texts: list[str] = []
+        so the prose evidence survives a later kill. On a sweep whose
+        generations reason, each text's answer reading rides with it, and
+        its row records the ``answerStatus``."""
+        texts = DevTexts()
         total = len(dev.texts)
         for i, prompt_text in enumerate(dev.texts, start=1):
             cancellation.cancel_checkpoint(should_cancel, _log, f"{label} dev {i}/{total}")
-            text = _gen(prompt_text, injections, max_tokens)
+            text, reading = _gen(prompt_text, injections, max_tokens)
             _log(f'{label} dev {i}/{total}: "{execution_reporting.preview_line(text)}"')
             if record is not None:
                 kind, concept, layer, alpha = record
                 sweep_evidence.append_dev_generation(
                     run_directory, kind=kind, concept=concept, layer=layer,
                     alpha=alpha, prompt_index=i - 1, text=text,
-                    seen=dev_generation_keys)
-            texts.append(text)
+                    seen=dev_generation_keys,
+                    answer_status=None if reading is None else reading.status)
+            texts.add(text, reading)
         return texts
 
     def _text_stats(texts, rubric) -> tuple[float, float, float]:
@@ -461,7 +484,8 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
             if deferred_judging:
                 return None  # judged on the Mac; complete-judgment selects
             return sweep_judging.judge_preference(judge_panel, judge_rubric, condition_tag,
-                                     texts, baseline_texts, prompts=dev.texts,
+                                     answer_texts(texts),
+                                     answer_texts(baseline_texts), prompts=dev.texts,
                                      should_cancel=should_cancel, log=_log)
         return density
 
@@ -563,6 +587,7 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                             "batteryAccuracy": baseline_accuracy}
             if extra_metric:
                 baseline_row["objective"] = baseline_objective
+            baseline_row.update(answer_count_fields(baseline_texts))
             rows.append(baseline_row)
             _append_progress({"kind": "row", "row": baseline_row})
         _log(f"{concept_name} baseline: density {baseline_density:.4g}, "
@@ -599,7 +624,8 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                         # stamp is then absent rather than invented.
                         words=(float(done["words"])
                                if done.get("words") not in (None, "")
-                               else None)))
+                               else None),
+                        **resumed_answer_counts(done)))
                     continue
                 _checkpoint_if_requested(
                     f"concept={concept_name} L{layer} α{alpha:g}")
@@ -635,17 +661,28 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                        "batteryAccuracy": accuracy}
                 if extra_metric:
                     row["objective"] = metric_value
+                row.update(answer_count_fields(texts))
                 rows.append(row)
                 _append_progress({"kind": "row", "row": row})
-                cells.append(sel.SweepCell(layer=layer, alpha=alpha,
-                                           metric=metric_value, distinct2=distinct,
-                                           battery_accuracy=accuracy,
-                                           words=words))
+                new_cell = sel.SweepCell(layer=layer, alpha=alpha,
+                                         metric=metric_value, distinct2=distinct,
+                                         battery_accuracy=accuracy,
+                                         words=words, **texts.counts())
+                cells.append(new_cell)
+                if new_cell.unanswered:
+                    _log(f"{concept_name} L{layer} α{alpha:g}: none of its "
+                         f"{new_cell.generations} development generation(s) "
+                         "wrote an answer — it cannot be selected")
+                elif new_cell.partly_answered:
+                    _log(f"{concept_name} L{layer} α{alpha:g}: "
+                         f"{new_cell.generations - new_cell.answered} of "
+                         f"{new_cell.generations} development generations "
+                         "wrote no answer; it stays eligible")
                 if deferred_judging:
                     sweep_judging.emit_judging_packets(
                         deferred_packets, deferred_map, concept_name, "cell",
-                        layer, alpha, dev.texts, texts, baseline_texts,
-                        judge_rubric_hash)
+                        layer, alpha, dev.texts, answer_texts(texts),
+                        answer_texts(baseline_texts), judge_rubric_hash)
                     if criterion.matched_norm_random_margin is not None:
                         # The control belongs to the WINNER — unknown until
                         # the Mac judges — so a deferred sweep with a margin
@@ -672,7 +709,8 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                         sweep_judging.emit_judging_packets(
                             deferred_packets, deferred_map, concept_name,
                             "control", layer, alpha, dev.texts,
-                            control_texts, baseline_texts, judge_rubric_hash)
+                            answer_texts(control_texts),
+                            answer_texts(baseline_texts), judge_rubric_hash)
                 _log(f"{concept_name} L{layer} α{alpha:g}: density {density:.4g}, "
                      f"distinct2 {distinct:.4g}"
                      + ("" if ratio is None else f" ({ratio:.4g}× baseline)")
@@ -695,7 +733,8 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                 "cells": [{"layer": c.layer, "alpha": c.alpha,
                            "distinct2": c.distinct2,
                            "words": c.words,
-                           "batteryAccuracy": c.battery_accuracy}
+                           "batteryAccuracy": c.battery_accuracy,
+                           **cell_count_fields(c)}
                           for c in cells],
             }
             recommendations[concept_name] = (
@@ -770,7 +809,8 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                                 judge_panel, judge_rubric,
                                 f"sweep-control:{concept_name}:"
                                 f"L{candidate.layer}:a{candidate.alpha:g}",
-                                control_texts, baseline_texts,
+                                answer_texts(control_texts),
+                                answer_texts(baseline_texts),
                                 prompts=dev.texts,
                                 should_cancel=should_cancel, log=_log)
                 except cancellation.TaskCancelled:
@@ -866,6 +906,7 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                 if credential is not None:
                     selection_block["judgeCredential"] = {
                         "kind": credential.kind, "source": credential.source}
+        selection_block.update(sel.answer_evidence(best, cells))
         if control_info is not None:
             selection_block["control"] = control_info
         if criterion.control_apply_to == "topK":
@@ -878,7 +919,11 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
 
     csv_path = os.path.join(run_directory, "sweep.csv")
     with open(csv_path, "w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        # A reasoning sweep's rows also carry their answered counts, which
+        # live in the progress journal and the selection evidence, never in
+        # the CSV: its columns are the ones both engines share.
+        writer = csv.DictWriter(handle, fieldnames=fieldnames,
+                                extrasaction="ignore")
         writer.writeheader()
         writer.writerows(rows)
     from . import resume as resume_mod
@@ -961,6 +1006,116 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
              "checkpointed by an earlier attempt, now says completed")
     _log(f"sweep ({len(rows)} cells) → {run_directory}")
     return run_directory
+
+
+class SweepAnswers:
+    """How a reasoning sweep reads each development generation's answer, by
+    the rule a run's arm reads its own (``answer_reading.live_reader``, from
+    the sampled ids, with the finish reason read against the same two
+    budgets and whether the rendered prompt opens the reasoning block, once
+    per prompt)."""
+
+    def __init__(self, reader, model, manifest, reasoning: dict):
+        self.reader = reader
+        self.stop_ids = truncation_gate.stop_token_ids(model)
+        self.reasoning_max_tokens = condition_execution.study_arm_budget(manifest)
+        self.think_close_id = None
+        self.boundary = None
+        if self.reasoning_max_tokens:
+            from . import reasoning_channel
+            self.think_close_id = truncation_gate.think_close_token_id(
+                getattr(model, "tokenizer", None))
+            self.boundary = reasoning_channel.boundary_factory(
+                model, manifest.prompt_mode)
+        self.system_prompt = manifest.system_prompt
+        self.effort = reasoning.get("reasoning_effort")
+        self._opens: dict = {}
+
+    def read(self, text: str, token_ids: list, max_tokens: int,
+             prompt: str) -> answer_reading.AnswerReading:
+        finish = truncation_gate.finish_reason(
+            token_ids, max_tokens=max_tokens, stop_ids=self.stop_ids,
+            reasoning_max_tokens=self.reasoning_max_tokens,
+            think_close_id=self.think_close_id,
+            reasoning_boundary=self.boundary)
+        if prompt not in self._opens:
+            self._opens[prompt] = self.reader.opens_in_prompt(
+                prompt, system_prompt=self.system_prompt,
+                reasoning_effort=self.effort)
+        return self.reader.read(text, token_ids=token_ids, finish_reason=finish,
+                                opens_in_prompt=self._opens[prompt])
+
+
+def sweep_answers(model, manifest, reasoning: dict) -> SweepAnswers | None:
+    """The answer reader for a sweep's study generations, or None when they
+    do not reason: the study declares no reasoning and its template does not
+    reason anyway (``answer_reading.live_reader``'s own rule)."""
+    reader = answer_reading.live_reader(
+        model, prompt_mode=manifest.prompt_mode,
+        thinking=manifest.qwen_thinking_enabled)
+    return None if reader is None else SweepAnswers(reader, model, manifest, reasoning)
+
+
+class DevTexts(list):
+    """A cell's development texts as generated (the whole output, which the
+    text metrics read), with each one's answer reading on a sweep whose
+    generations reason (None otherwise)."""
+
+    def __init__(self):
+        super().__init__()
+        self.readings: list | None = None
+
+    def add(self, text: str, reading) -> None:
+        self.append(text)
+        if reading is not None:
+            if self.readings is None:
+                self.readings = []
+            self.readings.append(reading)
+
+    def counts(self) -> dict:
+        """``SweepCell`` keywords: answered out of generated, or nothing."""
+        if self.readings is None:
+            return {}
+        return {"answered": sum(1 for r in self.readings if r.has_answer),
+                "generations": len(self.readings)}
+
+
+def answer_texts(texts) -> list:
+    """What a reader that scores answers (the judge, inline or deferred)
+    reads: each text's answer (empty when it wrote none) on a sweep whose
+    generations reason, else the texts themselves."""
+    readings = getattr(texts, "readings", None)
+    if readings is None:
+        return texts
+    return [r.text() for r in readings]
+
+
+#: The progress-journal row keys a reasoning sweep's counts are kept under
+#: (never ``sweep.csv`` columns).
+ANSWERED_KEY = "answeredDevGenerations"
+GENERATIONS_KEY = "devGenerations"
+
+
+def answer_count_fields(texts) -> dict:
+    counts = texts.counts() if isinstance(texts, DevTexts) else {}
+    if not counts:
+        return {}
+    return {ANSWERED_KEY: counts["answered"], GENERATIONS_KEY: counts["generations"]}
+
+
+def cell_count_fields(cell) -> dict:
+    if cell.generations is None:
+        return {}
+    return {ANSWERED_KEY: cell.answered, GENERATIONS_KEY: cell.generations}
+
+
+def resumed_answer_counts(row: dict) -> dict:
+    """A journal row's counts as ``SweepCell`` keywords; none for a row of a
+    sweep that does not reason, or written before the counts existed."""
+    if row.get(GENERATIONS_KEY) in (None, ""):
+        return {}
+    return {"answered": int(row[ANSWERED_KEY]),
+            "generations": int(row[GENERATIONS_KEY])}
 
 
 #: The ``config.json`` notes key a sweep records the settings its
@@ -1049,6 +1204,7 @@ def _sweep_impl(name, manifest, model, root, layer_fractions, alphas, prompt,
     run_directory = paths.make_unique_run_directory(f"exp-{name}-sweep", root)
     # The run's own arms' reasoning protocol (see ``_sweep_with_spec``).
     study_reasoning = agent_identity.study_arm_reasoning_kwargs(manifest)
+    answers = sweep_answers(model, manifest, study_reasoning)
     run_artifacts.write_config_snapshot(
         manifest, run_directory, "sweep", model=model, root=root, log=_log,
         notes=_sweep_notes(model, {
@@ -1078,17 +1234,25 @@ def _sweep_impl(name, manifest, model, root, layer_fractions, alphas, prompt,
                 bundle.vectors, legacy_layers, _log):
             for alpha in alphas:
                 cell = generate.CellInjection(layer=layer, vector=bundle.vectors.per_layer[layer], alpha=alpha)
+                # On a sweep whose generations reason, the sampled ids are
+                # kept so the text's answer can be read from them; every
+                # other call is the call it always was.
+                ids_kwargs = {"token_ids_out": []} if answers is not None else {}
                 text = generate.generate(model, sweep_prompt, model_id=manifest.model_id,
                                 max_tokens=manifest.max_tokens, temperature=0.0,
                                 injections=[cell], prompt_mode=manifest.prompt_mode,
                                 system_prompt=manifest.system_prompt,
                                 qwen_thinking_enabled=manifest.qwen_thinking_enabled,
-                                **study_reasoning)
+                                **ids_kwargs, **study_reasoning)
+                reading = (answers.read(text, ids_kwargs["token_ids_out"],
+                                        manifest.max_tokens, sweep_prompt)
+                           if answers is not None else None)
                 # Same qualitative-record rule as the spec'd sweep: the text
                 # this row was scored on is evidence, not disposable.
                 sweep_evidence.append_dev_generation(
                     run_directory, kind="cell", concept=concept_name,
-                    layer=layer, alpha=alpha, prompt_index=0, text=text)
+                    layer=layer, alpha=alpha, prompt_index=0, text=text,
+                    answer_status=None if reading is None else reading.status)
                 rows.append({
                     "concept": concept_name, "layer": layer, "alpha": alpha,
                     "markerDensity": rubric.density(text) if rubric else "",

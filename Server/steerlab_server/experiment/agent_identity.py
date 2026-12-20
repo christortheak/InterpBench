@@ -148,6 +148,21 @@ def study_arm_reasoning_kwargs(manifest) -> dict:
         agent_backed=False)
 
 
+def agent_arm_reasoning_kwargs(variant: ModelVariant, manifest) -> dict:
+    """The reasoning keywords an agent arm is handed: the agent's own level
+    (:func:`variant_reasoning_effort`) and the study's reasoning budget when
+    that level reasons, exactly as
+    ``condition_execution.effective_variant_condition`` sets the arm's
+    ``EffectiveCondition`` and its ``reasoning_kwargs`` hands them on. A
+    capability battery reading for the arm calls this, so it is generated
+    the way the arm generates."""
+    effort = variant_reasoning_effort(variant)
+    thinking = effort != prompt_render.REASONING_OFF
+    return generation_reasoning_kwargs(
+        effort, manifest.reasoning_max_tokens if thinking else None,
+        agent_backed=True)
+
+
 def variant_effort_violations(variant: ModelVariant, capabilities=None) -> list[str]:
     """The template rule a study's ``set-sampling --reasoning-effort``
     applies, for this agent's declared effort: a non-off effort needs a

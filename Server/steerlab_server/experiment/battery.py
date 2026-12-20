@@ -316,6 +316,16 @@ class BatteryArming:
             out["reasoning_max_tokens"] = self.reasoning_max_tokens
         return out
 
+    def reasoning_record_fields(self) -> dict:
+        """The reasoning protocol a reading ran under, for its record: only
+        what is set, so a reading without one keeps its exact key set."""
+        out: dict = {}
+        if self.reasoning_effort is not None:
+            out["armingReasoningEffort"] = self.reasoning_effort
+        if self.reasoning_max_tokens is not None:
+            out["armingReasoningMaxTokens"] = self.reasoning_max_tokens
+        return out
+
     def as_record_fields(self) -> dict:
         """JSON-safe provenance for a battery.jsonl record. Only the system
         prompt's PRESENCE is stamped as a bool (the text itself is the
@@ -342,7 +352,8 @@ class BatteryArming:
                     system_prompt_mod.composition(
                         self.agent_system_prompt, self.declared_system_prompt,
                         frame_key="battery"),
-                "armingMaxTokens": self.max_tokens}
+                "armingMaxTokens": self.max_tokens,
+                **self.reasoning_record_fields()}
 
 
 def resolve_arming(spec: BatterySpec, *, prompt_mode: str | None = None,

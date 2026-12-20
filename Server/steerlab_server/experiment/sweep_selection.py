@@ -846,6 +846,27 @@ class SweepCell:
     #: row or deferred context), in which case the flag is simply not
     #: stamped. Selection never reads it.
     words: float | None = None
+    #: On a sweep whose generations reason: how many of the cell's
+    #: development generations wrote an answer (``answer_reading``), out of
+    #: how many. Both None on a sweep that does not reason, whose cells are
+    #: judged exactly as before.
+    answered: int | None = None
+    generations: int | None = None
+
+    @property
+    def unanswered(self) -> bool:
+        """True when none of the cell's development generations wrote an
+        answer: the cell cannot be selected or ranked, whatever its
+        objective (:func:`cell_eligible`)."""
+        return (self.generations is not None and self.generations > 0
+                and not self.answered)
+
+    @property
+    def partly_answered(self) -> bool:
+        """True when some, but not all, of its generations wrote an answer.
+        Such a cell stays eligible; its counts travel with its evidence."""
+        return (self.generations is not None and self.answered is not None
+                and 0 < self.answered < self.generations)
 
 
 @dataclass(frozen=True)
@@ -857,6 +878,39 @@ class BaselineCell:
     battery_accuracy: float
 
 
+#: What to change when a reasoning sweep's cells write no answer.
+UNANSWERED_REPAIR = ("raise reasoningMaxTokens or the sweep's maxTokens, or "
+                     "lower the strengths")
+
+
+def cell_eligible(cell: SweepCell, baseline: BaselineCell,
+                  criterion: SelectionCriterion) -> bool:
+    """The ONE eligibility rule ``select_cell``, ``ranked_candidates``, and
+    ``no_selection_reason`` share: battery accuracy within
+    ``capability_tolerance`` of the baseline, distinct-2 passing the
+    coherence rule, and, on a sweep whose generations reason, at least one
+    development generation that wrote an answer."""
+    return (cell.battery_accuracy >= baseline.battery_accuracy - criterion.capability_tolerance
+            and coherence_passes(cell.distinct2, baseline.distinct2, criterion)
+            and not cell.unanswered)
+
+
+def answer_evidence(best: SweepCell | None, cells: list[SweepCell]) -> dict:
+    """What a selection block adds on a sweep whose generations reason: the
+    winning cell's answered count (``devAnswers``) and every cell left out
+    because none of its development generations answered
+    (``excludedUnanswered``). Empty on a sweep that does not reason, so its
+    block keeps the keys it always had."""
+    out: dict = {}
+    if best is not None and best.generations is not None:
+        out["devAnswers"] = {"answered": best.answered,
+                             "generations": best.generations}
+    excluded = [{"layer": c.layer, "alpha": c.alpha} for c in cells if c.unanswered]
+    if excluded:
+        out["excludedUnanswered"] = excluded
+    return out
+
+
 def select_cell(cells: list[SweepCell], baseline: BaselineCell,
                 criterion: SelectionCriterion) -> SweepCell | None:
     """The winning cell, or None when nothing passes.
@@ -866,13 +920,12 @@ def select_cell(cells: list[SweepCell], baseline: BaselineCell,
     ``coherence_floor``; the best eligible cell by highest objective metric
     wins — and must actually EXCEED the baseline metric (matching the Swift
     rule: a "winner" that expresses no more than baseline is no winner).
+    On a sweep whose generations reason, a cell none of whose development
+    generations wrote an answer is not eligible (:func:`cell_eligible`).
     """
     best: SweepCell | None = None
     for cell in cells:
-        eligible = (
-            cell.battery_accuracy >= baseline.battery_accuracy - criterion.capability_tolerance
-            and coherence_passes(cell.distinct2, baseline.distinct2, criterion))
-        if not eligible:
+        if not cell_eligible(cell, baseline, criterion):
             continue
         floor = best.metric if best is not None else baseline.metric
         if cell.metric > floor:
@@ -899,19 +952,31 @@ def no_selection_reason(cells: list[SweepCell], baseline: BaselineCell,
     """
     if not cells:
         return "the sweep measured no cells"
-    eligible = [
-        c for c in cells
-        if c.battery_accuracy >= baseline.battery_accuracy - criterion.capability_tolerance
-        and coherence_passes(c.distinct2, baseline.distinct2, criterion)]
+    eligible = [c for c in cells if cell_eligible(c, baseline, criterion)]
+    unanswered = [c for c in cells if c.unanswered]
+    gates = ("the capability/coherence gates "
+             f"(tolerance {criterion.capability_tolerance:g}, "
+             f"{criterion.coherence_summary})")
     if not eligible:
-        return ("no cell passed the capability/coherence gates "
-                f"(tolerance {criterion.capability_tolerance:g}, "
-                f"{criterion.coherence_summary})")
+        if not unanswered:
+            return f"no cell passed {gates}"
+        others = len(cells) - len(unanswered)
+        return (f"no cell is eligible: {len(unanswered)} of {len(cells)} cells "
+                "wrote no answer in any development generation, so they "
+                "cannot be selected"
+                + (f", and the other {others} failed {gates}" if others else "")
+                + " — the reasoning used the budget before an answer began; "
+                + UNANSWERED_REPAIR)
     best = max(c.metric for c in eligible)
     blocked = len(cells) - len(eligible)
-    detail = (f"; {blocked} of {len(cells)} cells also failed the "
-              "capability/coherence gates" if blocked else
-              f"; all {len(cells)} cells were inside both constraints")
+    if unanswered:
+        detail = (f"; {blocked} of {len(cells)} cells were not eligible "
+                  f"({len(unanswered)} wrote no answer in any development "
+                  "generation)")
+    else:
+        detail = (f"; {blocked} of {len(cells)} cells also failed the "
+                  "capability/coherence gates" if blocked else
+                  f"; all {len(cells)} cells were inside both constraints")
     direction = (" — the objective moved the OPPOSITE way from the declared "
                  "direction" if best < baseline.metric else "")
     return (f"no eligible cell beat the baseline {criterion.metric} "
@@ -928,9 +993,7 @@ def ranked_candidates(cells: list[SweepCell], baseline: BaselineCell,
     that beats its OWN matched-norm control."""
     eligible = [
         c for c in cells
-        if c.battery_accuracy >= baseline.battery_accuracy - criterion.capability_tolerance
-        and coherence_passes(c.distinct2, baseline.distinct2, criterion)
-        and c.metric > baseline.metric]
+        if cell_eligible(c, baseline, criterion) and c.metric > baseline.metric]
     # Tie-break is CONTRACT, not accident (review 2026-08-03): objective
     # descending, then declared grid order. Python's sort is documented
     # stable (reverse included), so equal metrics keep the order `cells`
