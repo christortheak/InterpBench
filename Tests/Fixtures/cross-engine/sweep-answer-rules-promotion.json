@@ -1,5 +1,5 @@
 {
-  "about": "Generated from the Python engine (2026-12-20): whether a sweep's recommendation may be promoted by the criterion, and what the birth certificate of a cell promoted by hand gains, under the rule that a reasoning sweep whose grid was scored, in whole or in part, before the answer rules is never promoted by the criterion (promote._require_established_answers, Swift AgentPromotion.answerRulesDecision and answerRulesCertificate). Each case is the sweep run's own recommendations.json entry for 'fear' (block), its manifest snapshot (null: none), and its config.json text. expect.criterion is refused or promoted; byHand is the certificate fields a promotion of the winning cell by hand gains, byHandOtherCell those of another cell. No text is read: the Python engine's reading of retained texts only words a refusal more specifically. A retry that returns an agent already minted is never refused (each engine's own test). Checked by test_sweep_answer_rules_promotion_cross_engine.py and SweepGenerationDriftTests.swift.",
+  "about": "Generated from the Python engine (2026-12-20): whether a sweep's recommendation may be promoted by the criterion, and what the birth certificate of a cell promoted by hand gains, under the rule that a reasoning sweep whose grid was scored, in whole or in part, before the answer rules is never promoted by the criterion (promote._require_established_answers, Swift AgentPromotion.answerRulesDecision and answerRulesCertificate). Each case is the sweep run's own recommendations.json entry for 'fear' (block), its manifest snapshot (null: none), and its config.json text. Where that entry is not a block (a deferred sweep's run says 'awaiting judgment'), the selection promote holds (selection: the judgment's block, or the manifest's projection of it) is read in its place, with the snapshot and engine still the sweep run's own. expect.criterion is refused or promoted; byHand is the certificate fields a promotion of the winning cell by hand gains, byHandOtherCell those of another cell. No text is read: the Python engine's reading of retained texts only words a refusal more specifically. A retry that returns an agent already minted is never refused (each engine's own test). Checked by test_sweep_answer_rules_promotion_cross_engine.py and SweepGenerationDriftTests.swift.",
   "sweepRun": "20261220T000000000-exp-pr-sweep",
   "winningCell": {
     "layer": 2,
@@ -392,6 +392,72 @@
         "reasoningMaxTokens": 64
       },
       "config": "{\"substrate\": \"python-hf-transformers\", \"notes\": {}}",
+      "expect": {
+        "criterion": "promoted",
+        "byHand": {},
+        "byHandOtherCell": {}
+      }
+    },
+    {
+      "label": "a deferred grid judged before the answer rules: the run's entry is an awaiting string",
+      "block": "awaiting judgment — blinded packets emitted; judge them on the Mac, then complete-judgment computes the selection",
+      "snapshot": {
+        "modelID": "example-org/example-model",
+        "reasoningEffort": "low",
+        "reasoningMaxTokens": 64
+      },
+      "config": "{\"substrate\": \"python-hf-transformers\", \"notes\": {}}",
+      "selection": {
+        "sweepRun": "20261220T000000000-exp-pr-sweep",
+        "winningCell": {
+          "layer": 2,
+          "alpha": 0.4
+        },
+        "metrics": {
+          "markerDensity": 0.3
+        },
+        "judgedOn": "client"
+      },
+      "expect": {
+        "criterion": "refused",
+        "byHand": {
+          "scoredBeforeAnswerRules": true,
+          "scoredBeforeAnswerRulesNote": "A person accepted this cell from a sweep whose grid was scored, in whole or in part, before the answer rules: there, judge scores and battery accuracies were earned on whole replies and are not comparable with a grid scored on answers, so the criterion did not promote it."
+        },
+        "byHandOtherCell": {
+          "scoredBeforeAnswerRules": true,
+          "scoredBeforeAnswerRulesNote": "A person accepted this cell from a sweep whose grid was scored, in whole or in part, before the answer rules: there, judge scores and battery accuracies were earned on whole replies and are not comparable with a grid scored on answers, so the criterion did not promote it."
+        }
+      }
+    },
+    {
+      "label": "a deferred grid judged under the answer rules: the run's entry is an awaiting string",
+      "block": "awaiting judgment — blinded packets emitted; judge them on the Mac, then complete-judgment computes the selection",
+      "snapshot": {
+        "modelID": "example-org/example-model",
+        "reasoningEffort": "low",
+        "reasoningMaxTokens": 64
+      },
+      "config": "{\"substrate\": \"python-hf-transformers\", \"notes\": {}}",
+      "selection": {
+        "sweepRun": "20261220T000000000-exp-pr-sweep",
+        "winningCell": {
+          "layer": 2,
+          "alpha": 0.4
+        },
+        "metrics": {
+          "markerDensity": 0.3
+        },
+        "devAnswers": {
+          "answered": 1,
+          "generations": 1
+        },
+        "baselineDevAnswers": {
+          "answered": 1,
+          "generations": 1
+        },
+        "judgedOn": "client"
+      },
       "expect": {
         "criterion": "promoted",
         "byHand": {},

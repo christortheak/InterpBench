@@ -1011,6 +1011,52 @@ extension ExperimentStoreTests {
         }
     }
 
+    /// A deferred (client-judged) sweep's own run says "awaiting judgment";
+    /// its selection lives in the judgment run. A judgment of a grid scored
+    /// before the answer rules (no `devAnswers`) is held back, and a cell
+    /// taken by hand is marked; one judged under them is not. Server twin:
+    /// `test_a_deferred_sweep_judged_before_the_rules_is_held_back`.
+    @Test(arguments: [false, true])
+    func aDeferredSweepIsDecidedFromItsJudgmentRun(judgedUnderTheRules: Bool) throws {
+        try withTempWorkspace { root in
+            let provenance = try promotableExperiment(name: "dj")
+            let runs = ExperimentStore.runsDirectory
+            let run = runs.appending(component: provenance.sweepRun)
+            try Self.plantLevelSnapshot(in: run, effort: "low")
+            _ = try plantVectorArtifact(in: root)
+            let recommendations = run.appending(component: "recommendations.json")
+            var block = try #require(
+                try JSONSerialization.jsonObject(with: Data(contentsOf: recommendations))
+                    as? [String: Any])["fear"] as? [String: Any] ?? [:]
+            try JSONSerialization.data(withJSONObject: [
+                "fear": "awaiting judgment — blinded packets emitted; judge them on "
+                    + "the Mac, then complete-judgment computes the selection"
+            ]).write(to: recommendations)
+            let judgment = runs.appending(component: "20990101T000000000-exp-dj-sweep-judgment")
+            try FileManager.default.createDirectory(at: judgment, withIntermediateDirectories: true)
+            block["judgedOn"] = "client"
+            if judgedUnderTheRules {
+                block["devAnswers"] = ["answered": 1, "generations": 1]
+                block["baselineDevAnswers"] = ["answered": 1, "generations": 1]
+            }
+            try JSONSerialization.data(withJSONObject: ["fear": block])
+                .write(to: judgment.appending(component: "recommendations.json"))
+            try Data("{}".utf8).write(to: judgment.appending(component: "judgment-source.json"))
+            let cell = try #require(block["winningCell"] as? [String: Any])
+            let layer = try #require(cell["layer"] as? Int)
+            let alpha = try #require(cell["alpha"] as? Double)
+            let rules = AgentPromotion.answerRulesDecision(
+                sweepRun: provenance.sweepRun, concept: "fear", experimentName: "dj",
+                heldCell: .object(["layer": .number(Double(layer)), "alpha": .number(alpha)]))
+            #expect(rules.scoredBefore == !judgedUnderTheRules)
+            let minted = try AgentPromotion.promote(
+                experimentName: "dj", concept: "fear", cell: (layer: layer, alpha: alpha),
+                overrideReason: "read the judged grid by hand", log: { _ in })
+            let promotion = try #require(minted.artifact.promotion)
+            #expect(promotion.scoredBeforeAnswerRules == (judgedUnderTheRules ? nil : true))
+        }
+    }
+
     // MARK: mirrored-pole inheritance (promotion.poleProvenance)
 
     private static let parentStimulusHash = String(repeating: "p", count: 64)

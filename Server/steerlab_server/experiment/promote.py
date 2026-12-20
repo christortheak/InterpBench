@@ -1122,6 +1122,31 @@ def _sweep_run_answer_inputs(selection, concept: str, root):
     return entries.get(concept), read("experiment.json"), config.get("substrate")
 
 
+def _judged_selection(selection: dict, concept: str, root) -> dict:
+    """The selection block a deferred (client-judged) sweep's recommendation
+    rests on, for a sweep run whose own entry for ``concept`` is the
+    "awaiting judgment" string: the judgment run's block when the selection
+    promote holds names one (``judgmentRun``) that reads as a block for the
+    same sweep, else that selection itself (both carry what the judgment
+    computed: ``devAnswers`` on a grid judged under the answer rules). Its
+    ``sweepRun`` is kept, so the source run's retained texts can still be
+    read."""
+    judgment_run = selection.get("judgmentRun")
+    if isinstance(judgment_run, str) and judgment_run \
+            and os.path.basename(judgment_run) == judgment_run \
+            and judgment_run not in (".", ".."):
+        try:
+            with open(os.path.join(paths.runs_directory(root), judgment_run,
+                                   "recommendations.json"), encoding="utf-8") as handle:
+                found = json.load(handle)
+        except (OSError, ValueError):
+            found = None
+        block = found.get(concept) if isinstance(found, dict) else None
+        if isinstance(block, dict) and block.get("sweepRun") == selection.get("sweepRun"):
+            return block
+    return selection
+
+
 def _require_established_answers(selection, *, layer: int, alpha: float,
                                  manual_override: bool, name: str, concept: str,
                                  root, request, agent_name) -> dict:
@@ -1148,6 +1173,11 @@ def _require_established_answers(selection, *, layer: int, alpha: float,
     if not isinstance(selection, dict):
         return {}
     block, snapshot, substrate = _sweep_run_answer_inputs(selection, concept, root)
+    if not isinstance(block, dict):
+        # A deferred sweep's run says "awaiting judgment": its selection was
+        # computed in a judgment run, and the same rule reads that block,
+        # with the snapshot and engine still the sweep run's own.
+        block = _judged_selection(selection, concept, root)
     decision = answer_rules_decision(block, snapshot, substrate)
     if not decision["scoredBefore"]:
         return {}
@@ -1173,7 +1203,11 @@ def _require_established_answers(selection, *, layer: int, alpha: float,
         name, concept, accept, agent_name=agent_name or f"{name}-{concept}-agent")
         + "; or " + _sweep_again_repair(name, concept))
     if decision["completedBefore"]:
-        found = _retained_selection_answers(block, concept, root)
+        # A block an older engine wrote without naming its run still reads
+        # the run promote resolved.
+        found = _retained_selection_answers(
+            {**block, "sweepRun": block.get("sweepRun") or selection.get("sweepRun")},
+            concept, root)
         if found is not None and found[0] is not None and found[1] is not None \
                 and (not found[0]["answered"] or not found[1]["answered"]):
             never = "the winning cell" if not found[0]["answered"] else "the baseline"

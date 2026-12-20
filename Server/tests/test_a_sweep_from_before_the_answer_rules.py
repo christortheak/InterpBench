@@ -721,3 +721,106 @@ def test_a_completed_grid_of_an_engine_that_scored_whole_replies(
                                  battery_prompt=YES_NO, battery=YES_NO_REPLIES)
     block = _held_back_and_accepted_by_hand(root, "cg", run_dir)
     assert sel.SCORED_BEFORE_RULES_KEY not in block   # written before the marker
+
+
+# --- a deferred (client-judged) sweep: its run says "awaiting judgment" ---------
+
+
+def _awaiting_sweep_run(root, run, *, cell_text):
+    """A deferred reasoning sweep's run from before the answer rules: its
+    own entry is the awaiting string, and its kept texts are the baseline's
+    answer and the winning cell's ``cell_text``."""
+    run_dir = os.path.join(root, "runs", run)
+    os.makedirs(run_dir)
+    with open(os.path.join(run_dir, "recommendations.json"), "w", encoding="utf-8") as h:
+        json.dump({"fear": "awaiting judgment — blinded packets emitted; judge them "
+                           "on the Mac, then complete-judgment computes the "
+                           "selection"}, h)
+    with open(os.path.join(run_dir, "experiment.json"), "w", encoding="utf-8") as h:
+        json.dump({"modelID": "example-org/example-model", "reasoningEffort": "low"}, h)
+    with open(os.path.join(run_dir, "config.json"), "w", encoding="utf-8") as h:
+        json.dump({"substrate": "python-hf-transformers",
+                   "notes": {"modelCapabilities": {"thinkOpenInPrompt": True}}}, h)
+    with open(os.path.join(run_dir, "dev-generations.jsonl"), "w", encoding="utf-8") as h:
+        h.write(json.dumps({"kind": "baseline", "concept": None, "layer": -1,
+                            "alpha": 0.0, "promptIndex": 0,
+                            "text": "<think>calm</think>the town woke"}) + "\n")
+        h.write(json.dumps({"kind": "cell", "concept": "fear", "layer": 2,
+                            "alpha": 0.4, "promptIndex": 0, "text": cell_text}) + "\n")
+
+
+@pytest.mark.parametrize("held_in", ["selection", "judgment run"])
+def test_a_deferred_sweep_judged_before_the_rules_is_held_back(tmp_path, held_in):
+    """The reviewer's probe: the sweep run's own entry is the awaiting
+    string, so the rule reads the selection promote holds (or the judgment
+    run it names), with the snapshot and engine still the sweep run's. Its
+    winning cell never left its reasoning: the refusal says so; by hand, the
+    certificate is marked."""
+    root = str(tmp_path)
+    run = "20261001T000000000-exp-d-sweep"
+    _awaiting_sweep_run(root, run, cell_text="<think>PRIZE PRIZE PRIZE")
+    block = {"sweepRun": run, "judgedOn": "client",
+             "winningCell": {"layer": 2, "alpha": 0.4},
+             "metrics": {"judgeScore": 1.0}}
+    selection = block
+    if held_in == "judgment run":
+        judgment = "20261001T000000001-exp-d-sweep-judgment"
+        os.makedirs(os.path.join(root, "runs", judgment))
+        with open(os.path.join(root, "runs", judgment, "recommendations.json"), "w",
+                  encoding="utf-8") as h:
+            json.dump({"fear": {**block, "judgmentRun": judgment}}, h)
+        # The manifest's projection, without the keys the block carries.
+        selection = {"sweepRun": run, "judgmentRun": judgment,
+                     "winningCell": {"layer": 2, "alpha": 0.4},
+                     "devAnswers": {"answered": 1, "generations": 1}}
+    kwargs = dict(layer=2, alpha=0.4, name="d", concept="fear", root=root,
+                  request={}, agent_name=None)
+    with pytest.raises(promote_mod.PromoteError, match="wrote no answer") as refused:
+        promote_mod._require_established_answers(selection, manual_override=False,
+                                                 **kwargs)
+    assert refused.value.gate == "promotionEvidence"
+    stamp = promote_mod._require_established_answers(selection, manual_override=True,
+                                                     **kwargs)
+    assert stamp[sel.SCORED_BEFORE_RULES_KEY] is True
+
+
+def test_a_deferred_sweep_judged_under_the_rules_is_not_held_back(
+        tmp_path, monkeypatch):
+    """A deferred reasoning sweep judged wholly by this engine: its judgment
+    block carries the counts a current block carries (``devAnswers``), so
+    nothing is held back and nothing is stamped."""
+    from steerlab_server.experiment import paired_judge
+    from test_a_sweep_generates_as_its_study_runs import _graded_sweep
+    root = str(tmp_path)
+    _study(root, "dj")
+    d = es.load_raw("dj", root)
+    from test_sweep_promote import _write
+    d["sweep"]["selection"] = {"objective": {"metric": "judgeScore"},
+                               "constraints": {"coherenceFloor": 0.0}}
+    d["judgeRubricFile"] = "prompts/rubrics/r.md"
+    d["judgeRubricHash"] = _write(os.path.join(root, "prompts", "rubrics", "r.md"),
+                                  "Which response is better?\n")
+    d["judges"] = [{"name": "opus-judge", "kind": "claude"}]
+    es.save_raw(d, root)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.setenv("STEERLAB_JUDGE_KEY_FILE", os.path.join(root, "no-such-key"))
+    run_dir, _ = _graded_sweep(root, "dj", monkeypatch)
+    assert isinstance(_json(run_dir, "recommendations.json")["fear"], str)
+    packets = _json(run_dir, "judging-map.json")["packets"]
+    judgments = [{"packetID": pid, "judge": "opus-judge",
+                  "winner": "B" if meta["baselineIsA"] else "A",
+                  "model": paired_judge.DEFAULT_JUDGE_MODEL}
+                 for pid, meta in packets.items()]
+    judgment_dir = tasks.complete_sweep_judgment(
+        "dj", os.path.basename(run_dir), judgments, root, log=lambda *_: None)
+    block = _json(judgment_dir, "recommendations.json")["fear"]
+    assert "devAnswers" in block and block["sweepRun"] == os.path.basename(run_dir)
+    selection = next(c["selection"] for c in es.load_raw("dj", root)["conditions"]
+                     if c["name"] == "fear-recommended")
+    cell = block["winningCell"]
+    for manual in (False, True):
+        assert promote_mod._require_established_answers(
+            selection, layer=cell["layer"], alpha=cell["alpha"],
+            manual_override=manual, name="dj", concept="fear", root=root,
+            request={}, agent_name=None) == {}

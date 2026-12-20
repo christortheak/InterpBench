@@ -330,7 +330,15 @@ public enum AgentPromotion {
         // person accepts a cell with an explicit cell and reason, and the
         // certificate says so. Decided from what the run carries, as the
         // engine decides it. Server twin: `promote._require_established_answers`.
-        let rules = Self.answerRulesDecision(sweepRun: selection?.sweepRun, concept: concept)
+        let rules = Self.answerRulesDecision(
+            sweepRun: selection?.sweepRun, concept: concept,
+            experimentName: experimentName,
+            heldCell: selection.map {
+                .object([
+                    "layer": .number(Double($0.winningCell.layer)),
+                    "alpha": .number($0.winningCell.alpha),
+                ])
+            })
         // Held, not thrown here: a retry of a promotion that already minted
         // its agent returns that agent unchanged (the reuse check below).
         var heldBack: ExperimentError?
@@ -818,7 +826,10 @@ public enum AgentPromotion {
         var winningCell: JSONValue?
     }
 
-    static func answerRulesDecision(sweepRun: String?, concept: String) -> AnswerRulesDecision {
+    static func answerRulesDecision(
+        sweepRun: String?, concept: String, experimentName: String? = nil,
+        heldCell: JSONValue? = nil
+    ) -> AnswerRulesDecision {
         guard let sweepRun, !sweepRun.isEmpty, !sweepRun.contains("/"),
             sweepRun != ".", sweepRun != ".."
         else { return AnswerRulesDecision() }
@@ -829,10 +840,68 @@ public enum AgentPromotion {
         }
         var block: JSONValue?
         if case .object(let all)? = read("recommendations.json") { block = all[concept] }
+        if case .object? = block {
+        } else {
+            // A deferred sweep's run says "awaiting judgment": its selection
+            // was computed in a judgment run, and the same rule reads that
+            // block, with the snapshot and engine still the sweep run's own.
+            block = judgedSelection(
+                sweepRun: sweepRun, concept: concept, experimentName: experimentName,
+                heldCell: heldCell)
+        }
         var substrate: JSONValue?
         if case .object(let config)? = read("config.json") { substrate = config["substrate"] }
         return answerRulesDecision(block: block, snapshot: read("experiment.json"),
                                    substrate: substrate)
+    }
+
+    /// The selection block a deferred (client-judged) sweep's recommendation
+    /// rests on, for a sweep run whose own entry is the "awaiting judgment"
+    /// string: the newest completed judgment run's block for the same sweep
+    /// and the same cell, else the manifest's own projection of it, read as
+    /// raw JSON (the typed selection keeps no answer counts). Nil when
+    /// neither is found. Server twin: `promote._judged_selection`, which
+    /// reads the selection promote holds.
+    static func judgedSelection(
+        sweepRun: String, concept: String, experimentName: String?, heldCell: JSONValue?
+    ) -> JSONValue? {
+        func decode(_ url: URL) -> JSONValue? {
+            (try? Data(contentsOf: url))
+                .flatMap { try? JSONDecoder().decode(JSONValue.self, from: $0) }
+        }
+        func matches(_ block: JSONValue?) -> Bool {
+            guard case .object(let fields)? = block,
+                fields["sweepRun"] == .string(sweepRun)
+            else { return false }
+            return heldCell == nil || fields["winningCell"] == heldCell
+        }
+        let runs = ExperimentStore.runsDirectory
+        let names =
+            (try? FileManager.default.contentsOfDirectory(atPath: runs.path(percentEncoded: false)))
+            ?? []
+        for name in names.sorted().reversed() where name.contains("-sweep-judgment") {
+            let dir = runs.appending(component: name)
+            guard
+                FileManager.default.fileExists(
+                    atPath: dir.appending(component: "judgment-source.json")
+                        .path(percentEncoded: false)),
+                case .object(let all)? = decode(dir.appending(component: "recommendations.json")),
+                matches(all[concept])
+            else { continue }
+            return all[concept]
+        }
+        guard let experimentName,
+            case .object(let manifest)? = decode(ExperimentStore.manifestURL(experimentName)),
+            case .array(let conditions)? = manifest["conditions"]
+        else { return nil }
+        for condition in conditions {
+            guard case .object(let fields) = condition,
+                fields["name"] == .string("\(concept)-recommended"),
+                matches(fields["selection"])
+            else { continue }
+            return fields["selection"]
+        }
+        return nil
     }
 
     static func answerRulesDecision(
