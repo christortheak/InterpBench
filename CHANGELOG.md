@@ -685,7 +685,9 @@ migration that rewrites frozen bytes.
     the grid stays one comparable grid. It logs one warning and is stamped
     (`generationDriftAtContinuation`), every recommendation carries a sentence
     saying what the cells ran under, and an agent promoted from it is recorded
-    at the level its cells' prompts actually carried. A settings record that
+    at the level its cells' prompts actually carried. Where those prompts
+    carried no thinking, the certificate says the agent does not think. A
+    settings record that
     is damaged or cannot be reproduced does not stop the sweep either: it
     continues under the current settings, and the stamp says the grid is
     mixed and keeps the record it could not read.
@@ -727,7 +729,10 @@ migration that rewrites frozen bytes.
   the run's `remote-execution.json`. The app shows the same sentences with an
   import and keeps them in its import ledger. The note never stops or fails
   an import, lists are capped at 200 with the true count beside them, and
-  text taken from a record is made safe to print.
+  text taken from a record is made safe to print. A job record that holds a
+  name with half of a surrogate pair no longer fails the app's whole job
+  list: the app reads the record and shows that character as `?`, as the
+  Python client does.
 - **Muse Glimmer 1.5: a readout's scores are not the model's logits**
   (recorded limit; fifth review, finding E6). This family applies a final
   transform to its output scores that the residual readout and the J-lens
