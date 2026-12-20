@@ -214,6 +214,32 @@ def test_a_partial_that_recorded_no_sample_says_it_cannot_be_compared(tmp_path, 
         "resumedFrom": partial, "firstAttemptRecorded": False, "now": 2}
 
 
+@pytest.mark.parametrize("damaged", [
+    {"count": 2, "keys": [[["p0"], 0, "fear"], ["p1", 0, "fear"]]},
+    {"count": 2, "keys": [["p0", {"sample": 0}, "fear"], ["p1", 0, "fear"]]},
+    {"count": 2, "keys": [{"promptID": "p0"}, ["p1", 0, "fear"]]},
+    {"count": 2, "keys": "p0,p1"},
+    {"count": 2, "keys": [["p0", 0], ["p1", 0, "fear"]]},
+    {"count": [2], "keys": [["p0", "0", "fear"]]},
+    "not a record",
+], ids=["nested-list-part", "dict-part", "dict-key", "keys-not-a-list",
+        "short-key", "string-sample-index", "record-not-an-object"])
+def test_a_damaged_saved_sample_is_said_unreadable_never_raised(
+        tmp_path, monkeypatch, damaged):
+    root = _judge_fixture(tmp_path, reasons=True)
+    _rewrite(root, _first_untagged)
+    _with_checks(root, {"p0": {"expected": "pondering NO", "grading": "exact_normalized"}})
+    partial, _ = _partial(root, monkeypatch)
+    _edit_context(root, partial, lambda c: c.__setitem__("eligiblePairs", damaged))
+    out, events = _resume(root, partial, monkeypatch)
+    loud = [line for line in _logged(events) if "cannot be read" in line]
+    assert len(loud) == 1 and loud[0].startswith("WARNING")
+    report = _json(os.path.join(out, "judge-report.json"))
+    assert report["eligibleSampleChange"] == {
+        "resumedFrom": partial, "firstAttemptRecorded": False, "now": 2}
+    assert report["judgingSessions"]["reusedJudgments"] == 2
+
+
 def test_an_evaluation_without_exclusion_rules_records_no_sample(tmp_path, monkeypatch):
     root = _judge_fixture(tmp_path, reasons=True)
     partial, _ = _partial(root, monkeypatch)

@@ -5814,8 +5814,9 @@ the counts before any judge is called, verdicts on pairs still eligible are
 reused, those on removed pairs stay in the partial run, and the context and
 the report record `eligibleSampleChange` (`firstAttempt`, `now`, and `added`
 and `removed`, each a `count` with at most 20 `keys`). A partial that saved no
-such record says its sample cannot be compared (`firstAttemptRecorded:
-false`).
+such record, or one whose record cannot be read, says its sample cannot be
+compared (`firstAttemptRecorded: false`), and a resume that cannot compare
+refuses when no pair is eligible, as a fresh evaluation does.
 Deferred packets carry the same keys in `judging-manifest.json` (and the
 flag in `judging-map.json`), and packets emitted before they existed complete
 with the report stamped `wholeOutput`. The per-response coder's report
