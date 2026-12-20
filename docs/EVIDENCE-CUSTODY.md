@@ -510,9 +510,13 @@ It comes from four places only:
 - an archive that was verified as the run's evidence (`archive`);
 - a merged run that was held to its retained parts (`parts`), for the files
   the parts prove byte for byte and for no others;
-- the archive a record names (`recorded`), read as it is on disk, even where
-  the file at that path has another digest than the record gives (an archive
-  that was compressed again in place still says what the run held); and
+- the archive a record names (`recorded`), read as it is on disk. Where the
+  file at that path has another digest than the record gives, its members
+  are first compared with the list the record's own receipt carries
+  (`evidenceBundle.entries`, which every release since 0.9.26 wrote). The
+  same members are taken (an archive compressed again in place still says
+  what the run held); other members are not, and the receipt's list is what
+  the run is held to (see "An archive put in place of the recorded one"); and
 - an archive a person accepted as it stands (`accepted`), which is the only
   way a member is ever dropped or changed.
 
@@ -648,8 +652,9 @@ run, its retry first adds back what the retained parts prove.
 
 An archive is its path and its digest together. Where the file at the path a
 record names has another digest than the record gives, the file is read as
-what it is. If it holds the verified evidence, the record is brought to the
-digest that is on disk, and the pair it named before is listed under
+what it is, and held to the record's own list of members where the record
+has one (below). If it holds the verified evidence, the record is brought to
+the digest that is on disk, and the pair it named before is listed under
 `result.unavailableEvidenceBundles` (`bundlePath`, `bundleSha256`, `since`,
 and `why`). That list is history: the bytes it names are not on the server
 and cannot be downloaded, and it is never mixed with
@@ -674,6 +679,59 @@ engine that starts also looks for such records by itself, at the end of its
 first pass, so the command is rarely needed. The one record it leaves is a
 succeeded job's that names an archive kept outside the run it is of, which
 the engine has no run to decide for.
+
+#### An archive put in place of the recorded one
+
+An earlier installation could package a run again on demand over the usual
+name, so the path a record names may hold an archive made after the record
+was written. Where nothing else is on record of the run (a record an earlier
+release wrote, before the engine kept an account), that archive is compared
+with the list of members the record's own receipt carries
+(`evidenceBundle.entries`: `path`, `sha256`, and `bytes` for each file),
+before anything is taken from it:
+
+- **The same members.** The archive was compressed again, and holds the same
+  evidence. The record is brought to the digest that is on disk, in silence,
+  as above.
+- **Other members.** The receipt's list is the earlier word, and the run is
+  held to it. The archive at the path is not taken, and is left exactly as it
+  is. A missing file that the retained parts of a split run rebuild byte for
+  byte, as the receipt lists it, is put back by the repair that only adds,
+  and an archive of the run as it was verified is published beside it.
+  Otherwise the evidence is `incomplete` (files are only missing) or
+  `unconfirmed` (a file has other bytes), and `reasons` and `affectedFiles`
+  name each file the directory, or the archive at the path, does not hold as
+  the receipt lists it. The way through is a person's word,
+  `--as-it-stands`, as for any run that lost what was verified.
+- **No list.** A record from before the list has nothing to compare, and
+  nothing contradicts the archive at the path: it is taken, and the record
+  says that it was not compared, under
+  `evidenceReadiness.replacementNotCompared` (`recorded`, the pair the record
+  named, `reason`, and `since`). The note stays on the record while the
+  evidence is ready, through later archives of the run, until a person takes
+  the run as it stands.
+
+In every case the pair the record named is kept as history under
+`result.unavailableEvidenceBundles` (or under `withheld`, where the evidence
+is not ready), nothing is deleted, and nothing asks for the study to be run
+again. The comparison is made where the evidence is decided: on demand over
+HTTP and by the command, and by the engine's pass, before and after a
+restart.
+
+#### Which word the engine takes, and what the researcher sees
+
+| Case | What the engine records | What the researcher sees on import |
+| --- | --- | --- |
+| First decision for a record an earlier release wrote, archive as recorded | `ready`, and an account of that archive's members (`basis` `recorded`) | The archive imports as it always did, with no advisory |
+| Recompression: the archive at the path has another digest and the same members as the receipt lists | `ready`; the record names the digest on disk; the recorded pair is under `unavailableEvidenceBundles` | The archive imports; an advisory that an archive the record named before is no longer on the server |
+| An archive at the path with other members than the receipt lists | `incomplete` or `unconfirmed`, the files named, the recorded pair under `withheld`; or, where the parts put a lost file back, `ready` on a new archive, with the replacement under `supersededEvidenceBundles` | No archive is offered until a person decides; or the archive of the run as it was verified imports |
+| An archive at the path, and no list on the record to compare it with | `ready`, with `replacementNotCompared` and the recorded pair under `unavailableEvidenceBundles` | The archive imports, with an advisory that it could not be compared with the archive the record first named |
+| Supersession: a later archive of the run lacks or changes a file an earlier verified archive held | `ready` on the later archive, with `departsFromVerified` | The archive imports, with an advisory that names the files and the earlier archive |
+| The run's directory changed after its archive was verified | `ready` on the verified archive, with `discrepancy` | The verified archive imports, with an advisory that the server's copy differs, naming the files |
+| Explicit acceptance (`--as-it-stands`) | `ready` on exactly the accepted archive, with `acceptedAsItStands` | The archive imports, with an advisory that a person accepted the run as it stands |
+
+How each client shows these is in "What an import says about the evidence"
+below.
 
 A record that names one path under one digest, where the file at that path
 has other bytes, is not found when an engine starts. Finding it would mean
