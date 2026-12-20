@@ -400,7 +400,7 @@ def stream_generate(model: SteeredModel, prompt: str, *, model_id: str | None = 
         injections=injections, latent_edits=latent_edits,
         should_stop=should_stop,
         token_ids_out=token_ids_out, observers=observers,
-        reasoning_max_tokens=reasoning_max_tokens)
+        reasoning_max_tokens=reasoning_max_tokens, prompt_mode=prompt_mode)
 
 
 def stream_generate_messages(model: SteeredModel, messages: list[dict], *,
@@ -437,7 +437,7 @@ def stream_generate_messages(model: SteeredModel, messages: list[dict], *,
         injections=injections, latent_edits=latent_edits,
         should_stop=should_stop,
         token_ids_out=token_ids_out, observers=observers,
-        reasoning_max_tokens=reasoning_max_tokens)
+        reasoning_max_tokens=reasoning_max_tokens, prompt_mode=prompt_mode)
 
 
 def _stream_rendered(model: SteeredModel, rendered: prompt_render.RenderedPrompt, *,
@@ -447,7 +447,8 @@ def _stream_rendered(model: SteeredModel, rendered: prompt_render.RenderedPrompt
                      should_stop: "threading.Event | None" = None,
                      token_ids_out: list | None = None,
                      observers: list | None = None,
-                     reasoning_max_tokens: int | None = None) -> Iterator[str]:
+                     reasoning_max_tokens: int | None = None,
+                     prompt_mode: str | None = None) -> Iterator[str]:
     """Stream decoded chunks; optionally retain the sampled ids and observers.
 
     Both new keywords are additive and default to off, so every existing caller
@@ -472,7 +473,13 @@ def _stream_rendered(model: SteeredModel, rendered: prompt_render.RenderedPrompt
     # that reasoning as the ``<think>`` block every reader expects, and the
     # reasoning budget ends where the first visible message opens. None for
     # every other model, whose decode below is the one it always had.
-    channel = reasoning_channel.for_model(model, rendered.input_ids)
+    # The REQUESTED prompt mode decides it (``prompt_mode``), never whether
+    # the prompt's ids happen to contain the start marker: a raw completion
+    # that quotes the marker is still a raw completion. A caller that does
+    # not name the mode is a raw caller of this private seam and gets the
+    # plain decode.
+    channel = reasoning_channel.for_model(
+        model, prompt_mode=prompt_mode or prompt_render.RAW_COMPLETION)
 
     budget = None
     if reasoning_max_tokens:

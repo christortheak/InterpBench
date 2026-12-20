@@ -1,5 +1,5 @@
 """Reasoning a model writes as a SEPARATE MESSAGE, read as the ``<think>``
-block every other reader already understands (2026-12-18).
+block the engine's readers understand (2026-12-18).
 
 Most reasoning models write one stream: a ``<think>`` block, a ``</think>``,
 then the answer. Muse Glimmer 1.5 writes MESSAGES instead. Its generation
@@ -23,8 +23,8 @@ record already agree on::
 
     …answer…
 
-so :mod:`.reasoning_split`, the paired judge, the panel runner, the choice
-parsers and re-reads need no second rule. Nothing is added to or removed from
+so :mod:`.reasoning_split`, the panel runner, and :mod:`.answer_reading`
+(which every scorer of the answer reads) need no second rule. Nothing is added to or removed from
 what the model wrote inside a message; only the message markers become tags.
 The sampled ids are kept beside the text wherever they already were
 (``token_ids_out``), so the literal record is not lost.
@@ -32,8 +32,11 @@ The sampled ids are kept beside the text wherever they already were
 WHERE THE GRAMMAR COMES FROM. Not from the model id: the capability probe
 (:func:`model_capabilities.reasoning_channel_of`) reads the three marker
 tokens and the two message headers off a render of the pinned template, and
-:class:`Channel` is built from that record. A template without the record
-key is never touched by anything here.
+:class:`Channel` is built from that record, with every marker's id resolved
+against the LIVE tokenizer (:func:`channel_of`). A template without the
+record key is never touched by anything here, and neither is a raw
+completion: the requested prompt mode decides whether a generation is read
+through the channel (:func:`for_model`), never a marker in the prompt.
 
 THE RULES, all in :class:`ChannelParser` (pure: integers in, events out):
 
@@ -127,7 +130,14 @@ def channel_of(capabilities, tokenizer=None, stop_ids=()) -> Channel | None:
     """The :class:`Channel` a capability record describes, or None — for a
     record without a ``reasoningChannel``, and for one whose markers are not
     single tokens in this tokenizer (then no id marks a message boundary and
-    the plain decode stands)."""
+    the plain decode stands).
+
+    With a tokenizer in hand, every marker id is resolved against THAT
+    tokenizer, never taken from the record: a record is shared by every
+    tokenizer whose template has the same hash (``model_capabilities`` keeps
+    one per template), and the ids it recorded belong to whichever tokenizer
+    was probed first, which may be another revision's vocabulary. The
+    recorded ids are read only when no tokenizer is given."""
     block = getattr(capabilities, "reasoning_channel", None)
     if not isinstance(block, dict):
         return None
@@ -139,10 +149,12 @@ def channel_of(capabilities, tokenizer=None, stop_ids=()) -> Channel | None:
     recorded = block.get("tokenIDs") if isinstance(block.get("tokenIDs"), dict) else {}
     ids = {}
     for key in mc.CHANNEL_TOKEN_KEYS:
-        value = recorded.get(key)
-        if isinstance(value, bool) or not isinstance(value, int):
-            value = (_single_token_id(tokenizer, str(block.get(key) or ""))
-                     if tokenizer is not None else None)
+        if tokenizer is not None:
+            value = _single_token_id(tokenizer, str(block.get(key) or ""))
+        else:
+            value = recorded.get(key)
+            if isinstance(value, bool) or not isinstance(value, int):
+                value = None
         if value is None:
             return None
         ids[key] = int(value)
@@ -152,32 +164,72 @@ def channel_of(capabilities, tokenizer=None, stop_ids=()) -> Channel | None:
                    stop_ids=frozenset(int(i) for i in stop_ids or ()))
 
 
-def for_model(model, prompt_ids=None) -> Channel | None:
-    """The channel a loaded model's OWN template describes, when this
-    generation is one it applies to: the prompt was rendered through that
-    template (it carries the start marker). None for every model whose
-    template has no message channel, for a raw completion, and for a test
-    double with no template to probe."""
+def _record_for(model):
     tokenizer = getattr(model, "tokenizer", None)
     if tokenizer is None:
         return None
     from . import model_capabilities as mc
-    from . import prompt_render, truncation_gate
+    from . import prompt_render
     if not mc.looks_probeable(tokenizer):
         return None
     try:
-        record = prompt_render.capabilities_for(
+        return prompt_render.capabilities_for(
             getattr(model, "model_id", "") or "", tokenizer=tokenizer,
             revision=getattr(model, "revision", None))
     except Exception:  # noqa: BLE001 - unprobeable: the plain decode stands
         return None
-    channel = channel_of(record, tokenizer, truncation_gate.stop_token_ids(model))
-    if channel is None:
+
+
+def for_model(model, *, prompt_mode: str | None) -> Channel | None:
+    """The channel a loaded model's OWN template describes, when this
+    generation is one it applies to: its prompt was rendered through that
+    template, which the REQUESTED prompt mode says (``prompt_mode``). A raw
+    completion is never read through the channel, even when its text quotes a
+    marker; the mode is passed, never inferred from the prompt's ids. None
+    for every model whose template has no message channel, for a raw
+    completion, and for a test double with no template to probe. The marker
+    ids are the LIVE tokenizer's (:func:`channel_of`)."""
+    from . import prompt_render, truncation_gate
+    if prompt_mode == prompt_render.RAW_COMPLETION:
         return None
-    if prompt_ids is not None and channel.start_id not in set(
-            int(i) for i in prompt_ids):
+    record = _record_for(model)
+    if record is None:
         return None
-    return channel
+    return channel_of(record, model.tokenizer, truncation_gate.stop_token_ids(model))
+
+
+def declared_but_unresolved(model, *, prompt_mode: str | None) -> bool:
+    """True when the model's template is KNOWN to write its reasoning as a
+    separate message (its capability record carries ``reasoningChannel``)
+    and this generation renders through it, but the live tokenizer cannot
+    resolve the markers to single ids — so the decode could not tell the
+    reasoning from the answer. A reader that passes text on (a panel) then
+    withholds the turn instead of passing the plain decode, which would carry
+    the private reasoning."""
+    from . import prompt_render
+    if prompt_mode == prompt_render.RAW_COMPLETION:
+        return False
+    record = _record_for(model)
+    if record is None or not isinstance(getattr(record, "reasoning_channel", None), dict):
+        return False
+    return channel_of(record, model.tokenizer) is None
+
+
+def opened_a_message(channel: Channel, tokenizer, token_ids, *, prompt_ids=None) -> bool:
+    """Whether a generation's sampled ids opened any message at all. A
+    structured generation that opened none (a header the model never closed
+    with the message marker, however long) wrote text the grammar does not
+    describe, and its plain decode may be reasoning."""
+    parser = ChannelParser(channel, _decoder(tokenizer))
+    if prompt_ids is not None:
+        parser.prime(prompt_ids)
+    if parser.opened:
+        return True
+    for token_id in token_ids or ():
+        parser.feed(token_id)
+        if parser.opened:
+            return True
+    return False
 
 
 def boundary_factory(model, prompt_mode: str | None = None):
@@ -189,7 +241,7 @@ def boundary_factory(model, prompt_mode: str | None = None):
     from . import prompt_render
     if prompt_mode == prompt_render.RAW_COMPLETION:
         return None
-    channel = for_model(model)
+    channel = for_model(model, prompt_mode=prompt_mode)
     if channel is None:
         return None
     decode = _decoder(model.tokenizer)
@@ -376,8 +428,8 @@ class ChannelWriter:
         """End of the generation. Only an answer message closes the
         reasoning block: a generation that ends before one opens — cut off
         in its reasoning, cut off in the header that follows it, or stopped
-        with no answer at all — leaves the block open, which every reader
-        takes as "no answer was written" and passes nothing on."""
+        with no answer at all — leaves the block open, which the readers
+        take as "no answer was written" and pass nothing on."""
         self._flush()
 
 

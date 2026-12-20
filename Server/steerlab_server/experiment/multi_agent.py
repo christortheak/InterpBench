@@ -1188,6 +1188,27 @@ def turn_text(output: str, *, thinking: bool, finish: str | None,
                     status=REASONING_COMPLETE)
 
 
+#: ``reasoningChannelProblem`` values: why a turn on a message-channel
+#: template was withheld.
+CHANNEL_UNRESOLVED = "markersUnresolved"
+CHANNEL_NO_MESSAGE = "noMessageOpened"
+
+
+def structured_turn_problem(model, *, prompt_mode: str, token_ids) -> str | None:
+    """Why this turn's text cannot be read as reasoning and answer although
+    its template writes them as separate messages, or None. Python-only: the
+    Mac has no implementation of a message-channel model."""
+    from . import reasoning_channel
+    if reasoning_channel.declared_but_unresolved(model, prompt_mode=prompt_mode):
+        return CHANNEL_UNRESOLVED
+    channel = reasoning_channel.for_model(model, prompt_mode=prompt_mode)
+    if channel is None or not token_ids:
+        return None
+    if not reasoning_channel.opened_a_message(channel, model.tokenizer, token_ids):
+        return CHANNEL_NO_MESSAGE
+    return None
+
+
 def seat_template(model, root: str | None = None) -> bool:
     """Whether a seat that asks to think is taken to think on the template a
     turn renders through. Only a PROBE can say no: the loaded tokenizer's own
@@ -2026,6 +2047,15 @@ def run_scenario(model, scenario: Scenario, *, run_dir: str,
                     else None),
                 think_close_id=think_close_id,
                 reasoning_boundary=reasoning_boundary)
+            # A seat whose template writes its reasoning as a separate
+            # message is read by token id (``reasoning_channel``). When that
+            # reading could not be done — the markers do not resolve in this
+            # tokenizer, or the generation never opened a message (a header
+            # the model never closed) — the text is the plain decode, which
+            # may be private reasoning: the turn is withheld below and its
+            # text kept for diagnosis.
+            channel_problem = structured_turn_problem(
+                active_model, prompt_mode=prompt_mode, token_ids=turn_token_ids)
 
         policy_fields = {'interventionDecisions': policy.result(turn_token_ids)} if policy is not None else {}
         if policy is not None or measurement is not None:
@@ -2037,9 +2067,16 @@ def run_scenario(model, scenario: Scenario, *, run_dir: str,
         # path also uses. `output` on the record is the answer, which is what
         # was routed; the reasoning is kept beside it and reaches no other
         # seat (issue #15). The endpoint and the voice lint read the answer.
-        outcome = play_turn(scenario, turn, index, text=output,
-                            thinking=thinking, finish=finish,
-                            opens_in_prompt=opens_in_prompt)
+        if channel_problem is not None:
+            outcome = turn_outcome(scenario, turn, index, TurnText(
+                answer="", withheld_text=output,
+                status=(REASONING_CUT_OFF
+                        if finish in truncation_gate.CUT_OFF_REASONS
+                        else REASONING_UNCLEAR)))
+        else:
+            outcome = play_turn(scenario, turn, index, text=output,
+                                thinking=thinking, finish=finish,
+                                opens_in_prompt=opens_in_prompt)
         apply(outcome)
         result = {**policy_fields, **measurement_fields, "turnID": turn.id, "turnIndex": index + 1, "title": turn.title,
                   "speakerAgentID": speaker.id, "speakerName": speaker.name,
@@ -2089,6 +2126,10 @@ def run_scenario(model, scenario: Scenario, *, run_dir: str,
                   # is how the split then read it.
                   **({"reasoningOpenedInPrompt": opens_in_prompt is not False}
                      if thinking else {}),
+                  # Why a structured turn was withheld (additive, present only
+                  # then): the text is in ``withheldText``.
+                  **({"reasoningChannelProblem": channel_problem}
+                     if channel_problem is not None else {}),
                   # Null for greedy turns: no RNG was consulted, so naming a
                   # seed would imply a stream that was never drawn.
                   "seed": turn_seed if turn_temperature > 0 else None}
