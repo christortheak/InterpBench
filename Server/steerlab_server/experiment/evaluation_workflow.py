@@ -634,8 +634,9 @@ def evaluate(name: str, root: str | None = None, source_run: str | None = None,
     # A resume whose first attempt recorded its eligible pairs continues even
     # when none survive now: the change is said and recorded below, never a
     # refusal that would strand the verdicts already paid for.
-    resumed_eligible = bool(resume_from and isinstance(
-        (resumed_before or {}).get(evaluation_evidence.ELIGIBLE_PAIRS_KEY), dict))
+    resumed_eligible = bool(
+        resume_from
+        and evaluation_evidence.recorded_eligible_keys(resumed_before) is not None)
     if not paired_judge._pair_generations(generations) and not resumed_eligible:
         raise RuntimeError(paired_judge.NO_PAIRS_MESSAGE)
     # Each side a judge reads is the record's ANSWER, never its reasoning

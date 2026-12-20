@@ -589,21 +589,45 @@ def eligible_pairs(pairs) -> dict:
     return {"count": len(keys), "sha256": digest, "keys": keys}
 
 
+def _scalar(value) -> bool:
+    return value is None or (isinstance(value, (str, int, float))
+                             and not isinstance(value, bool))
+
+
+def recorded_eligible_keys(before) -> list[tuple] | None:
+    """The first attempt's eligible pair keys from its judging context, or
+    None when it saved none or what it saved cannot be read: ``keys`` must
+    be a list of ``[promptID, sampleIndex, condition]`` with scalar parts
+    and an integer ``sampleIndex``. Never raises."""
+    recorded = before.get(ELIGIBLE_PAIRS_KEY) if isinstance(before, dict) else None
+    if not isinstance(recorded, dict) or not isinstance(recorded.get("keys"), list):
+        return None
+    keys = []
+    for key in recorded["keys"]:
+        if not (isinstance(key, list) and len(key) == 3 and all(map(_scalar, key))
+                and isinstance(key[1], int) and not isinstance(key[1], bool)):
+            return None
+        keys.append(tuple(key))
+    return keys
+
+
 def eligible_sample_change(resume_from: str, before: dict | None, now: dict):
     """``(change, line)`` for a resume: ``change`` is the record for
     :data:`ELIGIBLE_CHANGE_KEY` (None when the eligible pairs are the
     first attempt's), ``line`` the one loud line to log (None when there is
-    nothing to say). A first attempt that saved no record cannot be
-    compared, and says so."""
-    recorded = (before or {}).get(ELIGIBLE_PAIRS_KEY)
-    if not isinstance(recorded, dict) or not isinstance(recorded.get("keys"), list):
+    nothing to say). A first attempt that saved no record, or one that
+    cannot be read, cannot be compared, and says which."""
+    first = recorded_eligible_keys(before)
+    if first is None:
+        saved = isinstance(before, dict) and ELIGIBLE_PAIRS_KEY in before
+        why = ("saved a record of the pairs it found eligible that cannot be "
+               "read" if saved else "saved no record of the pairs it found "
+               "eligible (earlier engines saved none)")
         return ({"resumedFrom": resume_from, "firstAttemptRecorded": False,
                  "now": now["count"]},
-                f"WARNING: '{resume_from}' saved no record of the pairs it "
-                "found eligible (earlier engines saved none), so "
-                "this resume cannot compare its sample with the first "
-                f"attempt's; {now['count']} pair(s) are eligible now.")
-    first = [tuple(k) for k in recorded["keys"] if isinstance(k, list)]
+                f"WARNING: '{resume_from}' {why}, so this resume cannot "
+                "compare its sample with the first attempt's; "
+                f"{now['count']} pair(s) are eligible now.")
     current = [tuple(k) for k in now["keys"]]
     first_set, current_set = set(first), set(current)
     if first_set == current_set:
