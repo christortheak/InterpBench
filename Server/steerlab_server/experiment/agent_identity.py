@@ -129,6 +129,25 @@ def generation_reasoning_kwargs(effort: str, reasoning_max_tokens: int | None,
     return {}
 
 
+def study_arm_reasoning_kwargs(manifest) -> dict:
+    """The reasoning keywords the study's OWN arms (baseline, concept, and
+    SAE latent arms) are handed: :func:`generation_reasoning_kwargs` for the
+    study's effort under the budget those arms carry
+    (``condition_execution.study_arm_budget``), exactly as
+    ``EffectiveCondition.reasoning_kwargs`` resolves them for a run.
+
+    A sweep's baseline and steered generations, and a legacy battery armed
+    from the manifest inside it, call this, so a sweep renders the level a
+    run of its study renders and gives the reasoning its own budget beside
+    the answer's. Empty for a study whose effort is off and for a manifest
+    that spells only the legacy boolean with no budget, so those calls stay
+    the calls they always were."""
+    from . import condition_execution
+    return generation_reasoning_kwargs(
+        manifest.reasoning_effort, condition_execution.study_arm_budget(manifest),
+        agent_backed=False)
+
+
 def variant_effort_violations(variant: ModelVariant, capabilities=None) -> list[str]:
     """The template rule a study's ``set-sampling --reasoning-effort``
     applies, for this agent's declared effort: a non-off effort needs a

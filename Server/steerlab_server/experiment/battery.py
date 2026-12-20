@@ -294,6 +294,27 @@ class BatteryArming:
     #: format-1 reading, whose arming has no composition to describe.
     agent_system_prompt: str | None = None
     declared_system_prompt: str | None = None
+    #: The reasoning protocol a format-1 reading is generated under when the
+    #: manifest that arms it declares one: the study arms' effort and their
+    #: reasoning budget (``agent_identity.study_arm_reasoning_kwargs``), so the
+    #: battery's own ``max_tokens`` is the ANSWER budget beside it. Both None
+    #: on a format-2 reading (the file declares its own arming, and nothing
+    #: from the study reaches it), on a reading whose caller passes none, and
+    #: wherever the study does not reason: those generations are the calls
+    #: they always were.
+    reasoning_effort: str | None = None
+    reasoning_max_tokens: int | None = None
+
+    def reasoning_kwargs(self) -> dict:
+        """The reasoning keywords a generated item is handed beside the
+        thinking boolean: only those that are set, so an arming without a
+        declared protocol hands ``generate`` nothing new."""
+        out: dict = {}
+        if self.reasoning_effort is not None:
+            out["reasoning_effort"] = self.reasoning_effort
+        if self.reasoning_max_tokens is not None:
+            out["reasoning_max_tokens"] = self.reasoning_max_tokens
+        return out
 
     def as_record_fields(self) -> dict:
         """JSON-safe provenance for a battery.jsonl record. Only the system
@@ -327,7 +348,8 @@ class BatteryArming:
 def resolve_arming(spec: BatterySpec, *, prompt_mode: str | None = None,
                    system_prompt: str | None = None,
                    qwen_thinking_enabled: bool = False,
-                   agent_system_prompt: str | None = None) -> BatteryArming:
+                   agent_system_prompt: str | None = None,
+                   reasoning_kwargs: dict | None = None) -> BatteryArming:
     """The arming a battery is scored under.
 
     Format 2 ignores the caller's *instrument* context entirely and uses what
@@ -351,6 +373,14 @@ def resolve_arming(spec: BatterySpec, *, prompt_mode: str | None = None,
     included (it is ignored): the surrounding instrument's rendering context
     leaks in, so its readings stay reproducible and its pinned hash keeps its
     meaning.
+
+    ``reasoning_kwargs`` is the rest of that context when the caller's study
+    reasons under a declared protocol: the keywords its own arms generate
+    with (``agent_identity.study_arm_reasoning_kwargs``). A format-1 reading
+    takes them, so it renders the study's level and gives the reasoning the
+    study's budget beside the battery's answer budget, rather than the
+    highest level under one shared budget. A format-2 reading ignores them,
+    as it ignores the rest of the caller's context.
     """
     if spec.isolated:
         from . import system_prompt as system_prompt_mod
@@ -363,11 +393,14 @@ def resolve_arming(spec: BatterySpec, *, prompt_mode: str | None = None,
             isolated=True,
             agent_system_prompt=agent_system_prompt,
             declared_system_prompt=spec.system_prompt)
+    reasoning = reasoning_kwargs or {}
     return BatteryArming(prompt_mode=prompt_mode or _DEFAULT_PROMPT_MODE,
                          system_prompt=system_prompt,
                          qwen_thinking_enabled=bool(qwen_thinking_enabled),
                          max_tokens=BATTERY_MAX_TOKENS,
-                         isolated=False)
+                         isolated=False,
+                         reasoning_effort=reasoning.get("reasoning_effort"),
+                         reasoning_max_tokens=reasoning.get("reasoning_max_tokens"))
 
 
 def contamination_advisory(spec: BatterySpec,
