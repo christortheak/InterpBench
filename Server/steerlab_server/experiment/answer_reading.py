@@ -556,33 +556,84 @@ def answer_text(record: dict, facts: RunFacts | None = None) -> str:
     return of_record(record, facts).text()
 
 
+def _stored_choice_read_whole(record, facts: RunFacts) -> bool:
+    return (isinstance(record, dict) and "parsedChoice" in record
+            and "output" in record and "error" not in record
+            and "instrument" not in record and STATUS_KEY not in record
+            and facts.reasons(record))
+
+
 def stored_choices_read_whole(records, facts: RunFacts | None) -> int:
     """How many sampled records hold a stored ``parsedChoice`` that was read
     from the whole reply although the record's generation reasoned: records
     of a reasoning study written without ``answerStatus`` (an engine before
-    2026-12-19). Panel turns and records that did not reason never count."""
+    2026-12-19). Panel turns and records that did not reason never count.
+    Both kinds :func:`stored_choices_counts` tells apart are counted."""
     if facts is None:
         return 0
     return sum(1 for record in records or ()
-               if isinstance(record, dict) and "parsedChoice" in record
-               and "output" in record and "error" not in record
-               and "instrument" not in record and STATUS_KEY not in record
-               and facts.reasons(record))
+               if _stored_choice_read_whole(record, facts))
+
+
+def stored_choices_counts(records, facts: RunFacts | None) -> dict:
+    """The stored choices :func:`stored_choices_read_whole` counts, told
+    apart: ``rereadable``, the ones ``--reread-choices`` reads from their
+    answer, and, per :data:`UNSETTLED_KINDS`, the ones whose text cannot
+    settle the reading, which the re-read keeps as stored. Swift twin:
+    ``AnswerReading.storedChoicesCounts``."""
+    counts = {"rereadable": 0, **{kind: 0 for kind in UNSETTLED_KINDS}}
+    if facts is None:
+        return counts
+    for record in records or ():
+        if not _stored_choice_read_whole(record, facts):
+            continue
+        kind = _unsettled(record, facts)
+        counts[kind or "rereadable"] += 1
+    return counts
 
 
 def stored_choices_advisory(records, facts: RunFacts | None) -> str | None:
     """The advisory ``analyze`` gives when it reads such stored choices as
-    they are (:func:`stored_choices_read_whole`), naming the repair; None
-    when there are none."""
-    count = stored_choices_read_whole(records, facts)
-    if not count:
-        return None
-    return (f"{count} stored choice(s) in this reasoning run were read from "
-            "the whole reply, reasoning included, by an engine that predates "
-            "reading the answer alone (their records carry no answerStatus). "
-            "This analysis uses them as stored. Re-run analyze with "
-            "--reread-choices to read each one from its answer; the run "
+    they are, one part per kind with a nonzero count
+    (:func:`stored_choices_counts`): the ones the re-read reads from their
+    answer, naming ``--reread-choices``; the ones whose prompt form is
+    unknown, naming the capability probe that settles them; and an agent
+    arm's from before agents recorded their level, which nothing settles.
+    None when there are none. Advisory only. Swift twin:
+    ``AnswerReading.storedChoicesAdvisory`` (the same words, pinned by the
+    shared contract's ``sentences``)."""
+    counts = stored_choices_counts(records, facts)
+    parts = []
+    if counts["rereadable"]:
+        parts.append(
+            f"{counts['rereadable']} stored choice(s) in this reasoning run were "
+            "read from the whole reply, reasoning included, by an engine that "
+            "predates reading the answer alone (their records carry no "
+            "answerStatus). This analysis uses them as stored. Re-run analyze "
+            "with --reread-choices to read each one from its answer; the run "
             "itself is never changed.")
+    if counts[UNSETTLED_PROMPT_FORM]:
+        parts.append(
+            f"{counts[UNSETTLED_PROMPT_FORM]} stored choice(s) in this reasoning "
+            "run were read from the whole reply, and their text cannot settle "
+            "the reading: each reply has no reasoning tag at all, and no "
+            "capability record says whether the model's template opens the "
+            "reasoning block in the prompt, so the reply may be all reasoning "
+            "or a direct answer. This analysis uses them as stored, and "
+            "--reread-choices keeps them as they are. Probe the model "
+            "(model capabilities --probe) so a capability record says whether "
+            "its template opens the reasoning block in the prompt, then "
+            "analyze again.")
+    if counts[UNSETTLED_AGENT_ARM]:
+        parts.append(
+            f"{counts[UNSETTLED_AGENT_ARM]} stored choice(s) of agent arms in "
+            "this reasoning run were read from the whole reply, and their text "
+            "cannot settle the reading: they were written before agents "
+            "recorded the level they ran at (agentReasoningEffort), so they may "
+            "not have reasoned. This analysis uses them as stored, and "
+            "--reread-choices keeps them as they are; nothing settles them, "
+            "so read their results knowing it.")
+    return " ".join(parts) or None
 
 
 def run_reasons(generations, facts: RunFacts | None) -> bool:

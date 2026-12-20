@@ -368,34 +368,91 @@ public struct AnswerReading: Sendable, Equatable {
 
     // MARK: - What a run's records say about how they were read
 
+    private static func storedChoiceReadWhole(_ record: [String: Any], facts: RunFacts) -> Bool {
+        record["parsedChoice"] != nil && record["output"] != nil && record["error"] == nil
+            && record["instrument"] == nil && record[statusKey] == nil && facts.reasons(record)
+    }
+
     /// How many sampled records hold a stored `parsedChoice` read from the
     /// whole reply although the generation reasoned: records of a reasoning
     /// study written without `answerStatus`. Panel turns and records that
-    /// did not reason never count. Python twin: `stored_choices_read_whole`.
+    /// did not reason never count. Both kinds `storedChoicesCounts` tells
+    /// apart are counted. Python twin: `stored_choices_read_whole`.
     public static func storedChoicesReadWhole(
         _ records: [[String: Any]], facts: RunFacts?
     ) -> Int {
         guard let facts else { return 0 }
-        return records.count {
-            $0["parsedChoice"] != nil && $0["output"] != nil && $0["error"] == nil
-                && $0["instrument"] == nil && $0[statusKey] == nil && facts.reasons($0)
+        return records.count { storedChoiceReadWhole($0, facts: facts) }
+    }
+
+    /// The stored choices `storedChoicesReadWhole` counts, told apart: the
+    /// ones `--reread-choices` reads from their answer, and, per
+    /// `Unsettled` kind, the ones whose text cannot settle the reading,
+    /// which the re-read keeps as stored. Python twin:
+    /// `stored_choices_counts`.
+    public struct StoredChoiceCounts: Equatable, Sendable {
+        public var rereadable = 0
+        public var promptFormUnknown = 0
+        public var agentReasoningUnknown = 0
+    }
+
+    public static func storedChoicesCounts(
+        _ records: [[String: Any]], facts: RunFacts?
+    ) -> StoredChoiceCounts {
+        var counts = StoredChoiceCounts()
+        guard let facts else { return counts }
+        for record in records where storedChoiceReadWhole(record, facts: facts) {
+            switch unsettled(record, facts: facts) {
+            case nil: counts.rereadable += 1
+            case .promptFormUnknown: counts.promptFormUnknown += 1
+            case .agentReasoningUnknown: counts.agentReasoningUnknown += 1
+            }
         }
+        return counts
     }
 
     /// The advisory `analyze` gives when it reads such stored choices as
-    /// they are, naming the repair; nil when there are none. Python twin:
-    /// `stored_choices_advisory` (the same words, pinned by the shared
-    /// contract's `sentences`).
+    /// they are, one part per kind with a nonzero count: the ones the
+    /// re-read reads from their answer, naming `--reread-choices`; the ones
+    /// whose prompt form is unknown, naming the capability probe that
+    /// settles them; and an agent arm's from before agents recorded their
+    /// level, which nothing settles. nil when there are none. Advisory
+    /// only. Python twin: `stored_choices_advisory` (the same words, pinned
+    /// by the shared contract's `sentences.storedChoicesAdvisoryCases`).
     public static func storedChoicesAdvisory(
         _ records: [[String: Any]], facts: RunFacts?
     ) -> String? {
-        let count = storedChoicesReadWhole(records, facts: facts)
-        guard count > 0 else { return nil }
-        return "\(count) stored choice(s) in this reasoning run were read from the whole "
-            + "reply, reasoning included, by an engine that predates reading the answer "
-            + "alone (their records carry no answerStatus). This analysis uses them as "
-            + "stored. Re-run analyze with --reread-choices to read each one from its "
-            + "answer; the run itself is never changed."
+        let counts = storedChoicesCounts(records, facts: facts)
+        var parts: [String] = []
+        if counts.rereadable > 0 {
+            parts.append(
+                "\(counts.rereadable) stored choice(s) in this reasoning run were read from "
+                    + "the whole reply, reasoning included, by an engine that predates reading "
+                    + "the answer alone (their records carry no answerStatus). This analysis "
+                    + "uses them as stored. Re-run analyze with --reread-choices to read each "
+                    + "one from its answer; the run itself is never changed.")
+        }
+        if counts.promptFormUnknown > 0 {
+            parts.append(
+                "\(counts.promptFormUnknown) stored choice(s) in this reasoning run were read "
+                    + "from the whole reply, and their text cannot settle the reading: each "
+                    + "reply has no reasoning tag at all, and no capability record says whether "
+                    + "the model's template opens the reasoning block in the prompt, so the "
+                    + "reply may be all reasoning or a direct answer. This analysis uses them "
+                    + "as stored, and --reread-choices keeps them as they are. Probe the model "
+                    + "(model capabilities --probe) so a capability record says whether its "
+                    + "template opens the reasoning block in the prompt, then analyze again.")
+        }
+        if counts.agentReasoningUnknown > 0 {
+            parts.append(
+                "\(counts.agentReasoningUnknown) stored choice(s) of agent arms in this "
+                    + "reasoning run were read from the whole reply, and their text cannot "
+                    + "settle the reading: they were written before agents recorded the level "
+                    + "they ran at (agentReasoningEffort), so they may not have reasoned. This "
+                    + "analysis uses them as stored, and --reread-choices keeps them as they "
+                    + "are; nothing settles them, so read their results knowing it.")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 
     /// Which reading a judged evaluation's sides used, on a study that

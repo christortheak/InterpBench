@@ -46,8 +46,8 @@ def test_a_continued_sweep_reads_as_the_contract_says(case, tmp_path):
     promote._stamp_promotion_drift(promotion, str(tmp_path), effort)
     assert promotion.get(sw.GENERATION_DRIFT_NOTE_KEY) == expect["certificateNote"]
     assert (sw.GENERATION_DRIFT_KEY in promotion) is expect["certificateCarriesEntries"]
-    if expect["certificateCarriesEntries"]:
-        assert promotion[sw.GENERATION_DRIFT_KEY] == case["entries"]
+    # Only the entries every reader saw (``_readable_drift_entry``).
+    assert promotion.get(sw.GENERATION_DRIFT_KEY) == expect["certificateEntries"]
 
 
 @pytest.mark.parametrize("config", [

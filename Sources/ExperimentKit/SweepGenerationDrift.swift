@@ -27,18 +27,15 @@ public enum SweepGenerationDrift {
     static let mixed = "mixedGrid"
 
     /// The entries as sentences a reader of a recommendation sees, or nil
-    /// when there are none.
+    /// when there are none. Only readable entries (`readable`) are phrased.
+    /// Python twin: `sweep_workflow.generation_drift_note`.
     public static func note(_ entries: JSONValue?) -> String? {
-        guard case .array(let list)? = entries else { return nil }
         var sentences: [String] = []
-        for entry in list {
-            guard case .object(let e) = entry, case .string(let kind)? = e["kind"] else {
-                continue
-            }
-            if kind == predatesRecord || kind == recordedKept {
-                guard let ran = devPrompts(e["ranUnder"]),
-                    let study = devPrompts(e["studySettings"])
-                else { continue }
+        for e in readableEntries(entries) {
+            guard case .string(let kind)? = e["kind"] else { continue }
+            if kind == predatesRecord || kind == recordedKept,
+                let ran = devPrompts(e["ranUnder"]), let study = devPrompts(e["studySettings"])
+            {
                 sentences.append(
                     "This sweep's cells ran under " + settingsPhrase(ran)
                         + ", not the study's declared " + settingsPhrase(study)
@@ -48,10 +45,10 @@ public enum SweepGenerationDrift {
                                 + "completed cells ran under."
                             : ": it continued under the settings recorded at its "
                                 + "checkpoint."))
-            } else if kind == mixed {
-                guard let previous = devPrompts(e["previous"]),
-                    let continued = devPrompts(e["continuedUnder"])
-                else { continue }
+            } else if kind == mixed, let previous = devPrompts(e["previous"]),
+                let continued = devPrompts(e["continuedUnder"])
+            {
+                // A `cellsUnderPrevious` that is not a list names no rows.
                 var cells = 0
                 if case .array(let named)? = e["cellsUnderPrevious"] { cells = named.count }
                 sentences.append(
@@ -65,11 +62,47 @@ public enum SweepGenerationDrift {
         return sentences.isEmpty ? nil : sentences.joined(separator: " ")
     }
 
+    /// Whether a drift entry has the settings its kind's sentence reads: an
+    /// object of a known kind whose settings objects (`ranUnder` and
+    /// `studySettings` for a whole-grid kind, `previous` and
+    /// `continuedUnder` for a mixed grid) each carry a `devPrompts` object.
+    /// Every reader here (the note, the continued level, the certificate's
+    /// tail, and the entries the certificate copies) sees only these.
+    /// Python twin: `sweep_workflow._readable_drift_entry`.
+    static func readable(_ entry: JSONValue) -> Bool {
+        guard case .object(let e) = entry, case .string(let kind)? = e["kind"] else {
+            return false
+        }
+        let needed: [String]
+        switch kind {
+        case predatesRecord, recordedKept: needed = ["ranUnder", "studySettings"]
+        case mixed: needed = ["previous", "continuedUnder"]
+        default: return false
+        }
+        return needed.allSatisfy { devPrompts(e[$0]) != nil }
+    }
+
+    /// The readable entries of a drift record, in order; none when the
+    /// record is not a list. Python twin: `promote._sweep_run_generation_drift`.
+    static func readableEntries(_ entries: JSONValue?) -> [[String: JSONValue]] {
+        guard case .array(let list)? = entries else { return [] }
+        return list.filter(readable).compactMap {
+            if case .object(let e) = $0 { return e }
+            return nil
+        }
+    }
+
+    /// The readable entries as the record a certificate copies.
+    static func readableRecord(_ entries: JSONValue?) -> JSONValue {
+        .array(readableEntries(entries).map(JSONValue.object))
+    }
+
     /// The level every cell of a sweep continued under its checkpoint's
-    /// settings ran at, when an entry says so: the last whole-grid entry's
-    /// `ranUnder.devPrompts.reasoningEffort`, when it is a level and not off.
-    /// nil otherwise, a mixed grid included (its effort is the study's; only
-    /// its rendering differs). Python twin: `promote._sweep_run_continued_effort`.
+    /// settings ran at, when an entry says so: the last readable whole-grid
+    /// entry's `ranUnder.devPrompts.reasoningEffort`, when it is a level and
+    /// not off. nil otherwise, a mixed grid included (its effort is the
+    /// study's; only its rendering differs). Python twin:
+    /// `promote._sweep_run_continued_effort`.
     static func continuedEffort(_ entries: JSONValue?) -> ReasoningEffort? {
         guard let last = wholeEntries(entries).last,
             case .string(let spelled)? = devPrompts(last["ranUnder"])?["reasoningEffort"],
@@ -81,18 +114,10 @@ public enum SweepGenerationDrift {
     /// The tail a promoted agent's certificate adds to the note: the level
     /// the agent took, and, when its cells shared one budget between
     /// reasoning and answer, that a run of the study reasons under the
-    /// study's own budget. Python twin: the tail in
-    /// `promote._stamp_promotion_drift`.
+    /// study's own budget. Read from the readable entries only. Python twin:
+    /// the tail in `promote._stamp_promotion_drift`.
     static func certificateTail(_ entries: JSONValue?, sweptEffort: ReasoningEffort?) -> String {
-        var notMixed: [[String: JSONValue]] = []
-        if case .array(let list)? = entries {
-            for entry in list {
-                guard case .object(let e) = entry else { continue }
-                if case .string(let kind)? = e["kind"], kind == mixed { continue }
-                notMixed.append(e)
-            }
-        }
-        guard let last = notMixed.last, let sweptEffort else {
+        guard let last = wholeEntries(entries).last, let sweptEffort else {
             return " The agent thinks at the study's level; the winning cell may have run "
                 + "under either setting."
         }
@@ -105,13 +130,12 @@ public enum SweepGenerationDrift {
                 : ".")
     }
 
+    /// The readable whole-grid entries (every readable entry that is not a
+    /// mixed grid), in order.
     static func wholeEntries(_ entries: JSONValue?) -> [[String: JSONValue]] {
-        guard case .array(let list)? = entries else { return [] }
-        return list.compactMap { entry in
-            guard case .object(let e) = entry, case .string(let kind)? = e["kind"],
-                kind == predatesRecord || kind == recordedKept
-            else { return nil }
-            return e
+        readableEntries(entries).filter {
+            if case .string(let kind)? = $0["kind"] { return kind != mixed }
+            return false
         }
     }
 

@@ -24,6 +24,8 @@ import Testing
                 let agentThinking: Bool
                 let certificateNote: String?
                 let certificateCarriesEntries: Bool
+                /// What the certificate copies: only the readable entries.
+                let certificateEntries: JSONValue?
             }
             let label: String
             let snapshotEffort: String
@@ -79,7 +81,9 @@ import Testing
                     sweepRun: contract.sweepRun, sweptEffort: level.effort)
                 #expect(stamp?.note == entry.expect.certificateNote, "\(label)")
                 #expect((stamp != nil) == entry.expect.certificateCarriesEntries, "\(label)")
-                if let stamp { #expect(stamp.entries == entry.entries, "\(label)") }
+                // Only the entries every reader saw, as the Python engine
+                // copies them (`_readable_drift_entry`).
+                #expect(stamp?.entries == entry.expect.certificateEntries, "\(label)")
             }
         }
     }

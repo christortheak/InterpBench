@@ -570,6 +570,57 @@ import Testing
         #expect(AnswerReading.sideReadingNote == words["sideReadingNote"] as? String)
     }
 
+    /// The Mac battery generates under the thinking switch alone: no study
+    /// level and no reasoning budget reach its generation, and its arming
+    /// has no field to carry them. `docs/CLI-REFERENCE.md` §4.4 and
+    /// `docs/CONDUCTING-A-STUDY.md` say so (a study that declares a level or
+    /// a reasoning budget runs its capability battery on the Python engine);
+    /// if this changes, change those sentences with it.
+    @Test func theMacBatteryGeneratesUnderTheThinkingSwitchAlone() {
+        for thinking in [false, true] {
+            let arming = BatteryArming(
+                promptModeName: "chatAssistant", systemPrompt: nil,
+                qwenThinkingEnabled: thinking, maxTokens: 64, isolated: false)
+            let settings = ExperimentTasks.batteryReasoningSettings(arming)
+            #expect(settings.effort == nil)
+            #expect(settings.maxTokens == nil)
+        }
+        let fields = Mirror(
+            reflecting: BatteryArming(
+                promptModeName: "chatAssistant", systemPrompt: nil,
+                qwenThinkingEnabled: true, maxTokens: 64, isolated: false)
+        ).children.compactMap(\.label)
+        #expect(!fields.contains { $0.lowercased().contains("effort") })
+        #expect(!fields.contains { $0.lowercased().contains("reasoning") })
+        #expect(fields.contains("qwenThinkingEnabled"))
+    }
+
+    /// The analyze advisory tells apart the stored choices the re-read reads
+    /// from an answer and those whose text cannot settle the reading, says
+    /// each kind only when it has a count, and says nothing when both are
+    /// zero. The same cases and words as the Python client's
+    /// `test_the_analyze_advisory_tells_apart_what_the_reread_settles`.
+    @Test func theAnalyzeAdvisoryTellsApartWhatTheRereadSettles() throws {
+        let words = try #require(try contract()["sentences"] as? [String: Any])
+        let cases = try #require(words["storedChoicesAdvisoryCases"] as? [[String: Any]])
+        #expect(cases.count == 5)
+        for entry in cases {
+            let label = entry["label"] as? String ?? "?"
+            let records = try #require(entry["records"] as? [[String: Any]])
+            let facts = AnswerReading.RunFacts(
+                effort: entry["effort"] as? String ?? "off",
+                opensInPrompt: entry["opensInPrompt"] as? Bool)
+            let counts = try #require(entry["counts"] as? [String: Int])
+            let found = AnswerReading.storedChoicesCounts(records, facts: facts)
+            #expect(found.rereadable == counts["rereadable"], "\(label)")
+            #expect(found.promptFormUnknown == counts["promptFormUnknown"], "\(label)")
+            #expect(found.agentReasoningUnknown == counts["agentReasoningUnknown"], "\(label)")
+            #expect(
+                AnswerReading.storedChoicesAdvisory(records, facts: facts)
+                    == entry["advisory"] as? String, "\(label)")
+        }
+    }
+
     /// An analysis reads an older record of a reasoning run under the run's
     /// facts (the attention check grades its answer), and, when it uses the
     /// stored choices as they are, advises the re-read in its log and in

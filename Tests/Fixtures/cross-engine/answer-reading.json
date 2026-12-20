@@ -822,6 +822,138 @@
     "about": "The words both engines say about answers, verbatim: the re-read block's note, analyze's advisory for two stored choices read from the whole reply, and the line a judged evaluation of a reasoning study logs.",
     "rereadAnswerNote": "These replies reasoned before answering. Each was read from its answer alone, never from its reasoning; a reply with no answer is no choice. wholeReply is what reading the whole reply, reasoning included, gives; answerOnly is the reading used. promptFormUnknown counts replies with no reasoning tag at all whose study reasons but whose prompt form is unknown (no probed capability record says whether the template opens the reasoning block in the prompt), so the reply may be all reasoning or a direct answer; agentReasoningUnknown counts agent-arm replies written before agents recorded the level they ran at. Neither is counted in readFromAnswer: both keep the whole-reply reading, which is not settled. Probing the model's capabilities settles the first. The stored values in the run are unchanged.",
     "storedChoicesAdvisoryForTwo": "2 stored choice(s) in this reasoning run were read from the whole reply, reasoning included, by an engine that predates reading the answer alone (their records carry no answerStatus). This analysis uses them as stored. Re-run analyze with --reread-choices to read each one from its answer; the run itself is never changed.",
-    "sideReadingNote": "the judged sides are each record's answer alone, never its reasoning (sideReading: answer)"
+    "sideReadingNote": "the judged sides are each record's answer alone, never its reasoning (sideReading: answer)",
+    "storedChoicesAdvisoryCases": [
+      {
+        "label": "two choices the re-read reads from their answer",
+        "effort": "low",
+        "opensInPrompt": false,
+        "records": [
+          {
+            "condition": "steered",
+            "promptID": "q1",
+            "output": "x",
+            "parsedChoice": "YES"
+          },
+          {
+            "condition": "steered",
+            "promptID": "q1",
+            "output": "x",
+            "parsedChoice": "YES"
+          }
+        ],
+        "counts": {
+          "rereadable": 2,
+          "promptFormUnknown": 0,
+          "agentReasoningUnknown": 0
+        },
+        "advisory": "2 stored choice(s) in this reasoning run were read from the whole reply, reasoning included, by an engine that predates reading the answer alone (their records carry no answerStatus). This analysis uses them as stored. Re-run analyze with --reread-choices to read each one from its answer; the run itself is never changed."
+      },
+      {
+        "label": "every kind at once",
+        "effort": "low",
+        "opensInPrompt": null,
+        "records": [
+          {
+            "condition": "steered",
+            "promptID": "q1",
+            "output": "<think>maybe NO</think>YES",
+            "parsedChoice": "YES"
+          },
+          {
+            "condition": "steered",
+            "promptID": "q1",
+            "output": "YES",
+            "parsedChoice": "YES"
+          },
+          {
+            "condition": "steered",
+            "promptID": "q1",
+            "output": "YES",
+            "parsedChoice": "YES"
+          },
+          {
+            "condition": "steered",
+            "promptID": "q1",
+            "output": "<think>a</think>YES",
+            "parsedChoice": "YES",
+            "variantArtifactPath": "agents/fear-l12.json"
+          }
+        ],
+        "counts": {
+          "rereadable": 1,
+          "promptFormUnknown": 2,
+          "agentReasoningUnknown": 1
+        },
+        "advisory": "1 stored choice(s) in this reasoning run were read from the whole reply, reasoning included, by an engine that predates reading the answer alone (their records carry no answerStatus). This analysis uses them as stored. Re-run analyze with --reread-choices to read each one from its answer; the run itself is never changed. 2 stored choice(s) in this reasoning run were read from the whole reply, and their text cannot settle the reading: each reply has no reasoning tag at all, and no capability record says whether the model's template opens the reasoning block in the prompt, so the reply may be all reasoning or a direct answer. This analysis uses them as stored, and --reread-choices keeps them as they are. Probe the model (model capabilities --probe) so a capability record says whether its template opens the reasoning block in the prompt, then analyze again. 1 stored choice(s) of agent arms in this reasoning run were read from the whole reply, and their text cannot settle the reading: they were written before agents recorded the level they ran at (agentReasoningEffort), so they may not have reasoned. This analysis uses them as stored, and --reread-choices keeps them as they are; nothing settles them, so read their results knowing it."
+      },
+      {
+        "label": "only replies whose prompt form is unknown",
+        "effort": "low",
+        "opensInPrompt": null,
+        "records": [
+          {
+            "condition": "steered",
+            "promptID": "q1",
+            "output": "YES",
+            "parsedChoice": "YES"
+          }
+        ],
+        "counts": {
+          "rereadable": 0,
+          "promptFormUnknown": 1,
+          "agentReasoningUnknown": 0
+        },
+        "advisory": "1 stored choice(s) in this reasoning run were read from the whole reply, and their text cannot settle the reading: each reply has no reasoning tag at all, and no capability record says whether the model's template opens the reasoning block in the prompt, so the reply may be all reasoning or a direct answer. This analysis uses them as stored, and --reread-choices keeps them as they are. Probe the model (model capabilities --probe) so a capability record says whether its template opens the reasoning block in the prompt, then analyze again."
+      },
+      {
+        "label": "only agent arms from before their level was recorded",
+        "effort": "low",
+        "opensInPrompt": false,
+        "records": [
+          {
+            "condition": "steered",
+            "promptID": "q1",
+            "output": "<think>a</think>YES",
+            "parsedChoice": "YES",
+            "variantArtifactPath": "agents/fear-l12.json"
+          },
+          {
+            "condition": "steered",
+            "promptID": "q1",
+            "output": "<think>a</think>YES",
+            "parsedChoice": "YES",
+            "variantArtifactPath": "agents/fear-l12.json"
+          }
+        ],
+        "counts": {
+          "rereadable": 0,
+          "promptFormUnknown": 0,
+          "agentReasoningUnknown": 2
+        },
+        "advisory": "2 stored choice(s) of agent arms in this reasoning run were read from the whole reply, and their text cannot settle the reading: they were written before agents recorded the level they ran at (agentReasoningEffort), so they may not have reasoned. This analysis uses them as stored, and --reread-choices keeps them as they are; nothing settles them, so read their results knowing it."
+      },
+      {
+        "label": "choices that carry their own reading advise nothing",
+        "effort": "low",
+        "opensInPrompt": null,
+        "records": [
+          {
+            "condition": "steered",
+            "promptID": "q1",
+            "output": "<think>a</think>YES",
+            "parsedChoice": "YES",
+            "answer": "YES",
+            "answerStatus": "answered"
+          }
+        ],
+        "counts": {
+          "rereadable": 0,
+          "promptFormUnknown": 0,
+          "agentReasoningUnknown": 0
+        },
+        "advisory": null
+      }
+    ]
   }
 }
