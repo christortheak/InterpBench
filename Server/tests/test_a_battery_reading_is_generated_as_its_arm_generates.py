@@ -183,8 +183,13 @@ def test_a_run_whose_battery_did_not_change_makes_the_same_calls_and_rows(
     assert len(battery) == 4
     for kwargs in battery:
         assert set(kwargs) == LEGACY_KEYS
+    # The calls are the historical ones in every case. The rows keep the
+    # exact historical keys too, with one addition where the reading
+    # reasoned (the legacy thinking switch): it was graded on its answer,
+    # and says whether it wrote one.
+    reasoned = bool(study.get("qwenThinkingEnabled"))
     for row in rows:
-        assert list(row) == LEGACY_ROW
+        assert list(row) == LEGACY_ROW + (["answerStatus"] if reasoned else [])
 
 
 # --- a validation ----------------------------------------------------------------------
