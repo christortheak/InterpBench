@@ -34,11 +34,23 @@ def emit_evaluate_judging(name, manifest, spec, source_run_dir, generations,
     from . import paired_judge
     # Packets carry each side's ANSWER, never its reasoning, exactly as the
     # inline judge reads it (``paired_judge._pair_generations``).
+    # A pair whose side is not settled carries both whole outputs; what the
+    # packets carry is counted and said before any packet is written.
     pairs = paired_judge._pair_generations(generations, facts=answer_facts)
     if not pairs:
         # Belt-and-braces: evaluate() already refused before the custody
         # fork; the shared message keeps the two paths in one family.
         raise RuntimeError(paired_judge.NO_PAIRS_MESSAGE)
+    side_readings = None
+    if side_reading is not None:
+        from . import answer_reading
+        side_readings = answer_reading.pairs_summary(pairs)
+        side_reading = answer_reading.summary_side_reading(side_readings)
+        warning = answer_reading.whole_output_warning(side_readings)
+        if warning is not None:
+            _log(warning)
+        elif side_reading == answer_reading.SIDES_ANSWER:
+            _log(answer_reading.side_reading_note())
     frozen_needs = manifest.status != "draft"
     if frozen_needs and not (manifest.judge_rubric_file
                              and manifest.judge_rubric_hash):
@@ -66,7 +78,10 @@ def emit_evaluate_judging(name, manifest, spec, source_run_dir, generations,
             # "seed" field cannot exist on a pair.
             "baselineSeed": pair["baselineSeed"],
             "variantSeed": pair["variantSeed"],
-            "condition": pair["condition"], "baselineIsA": baseline_is_a}
+            "condition": pair["condition"], "baselineIsA": baseline_is_a,
+            # A pair read whole because a side is not settled says so; the
+            # completed rows carry it (absent on every other pair).
+            **pair["sides"].row_fields()}
 
     run_directory = paths.make_unique_run_directory(
         f"exp-{name}-evaluate", root)
@@ -140,6 +155,9 @@ def emit_evaluate_judging(name, manifest, spec, source_run_dir, generations,
         # it. Absent on every other study.
         from . import answer_reading
         judging_manifest[answer_reading.SIDE_READING_KEY] = side_reading
+        judging_manifest[answer_reading.SIDE_READINGS_KEY] = side_readings
+        if answer_facts is not None:
+            judging_manifest[answer_reading.READING_FACTS_KEY] = answer_facts.saved()
     if evaluation_source is not None:
         # Spec provenance rides with the packets so the COMPLETED report
         # carries the same "evaluationSource" stamp the inline path writes.
@@ -727,9 +745,11 @@ def complete_evaluate_judgment(name: str, evaluate_run: str, judgments: list,
                 # intake. None on rows from older clients.
                 "judgment": verdict, "judge": judge, "judgeModel": model,
             }
-            for seed_key in ("baselineSeed", "variantSeed"):
+            for seed_key in ("baselineSeed", "variantSeed",
+                             "sideReading", "unsettled"):
                 # Both sides' seed provenance, exactly as emitted into the
-                # map (cross-engine keys; absent only on legacy maps).
+                # map (cross-engine keys; absent only on legacy maps), and a
+                # pair read whole because a side is not settled.
                 if seed_key in meta:
                     judge_row[seed_key] = meta[seed_key]
             if annotator_model:
@@ -794,6 +814,10 @@ def complete_evaluate_judgment(name: str, evaluate_run: str, judgments: list,
     if side_reading is not None:
         from . import answer_reading
         report[answer_reading.SIDE_READING_KEY] = side_reading
+        if isinstance(jm.get(answer_reading.SIDE_READINGS_KEY), dict):
+            # What the packets carried, counted at emission.
+            report[answer_reading.SIDE_READINGS_KEY] = \
+                jm[answer_reading.SIDE_READINGS_KEY]
     if jm.get("epochUnverified"):
         report["epochUnverified"] = True
     if jm.get("measurementDrift"):
@@ -881,4 +905,3 @@ def _emitted_side_reading(jm: dict, manifest, source_generations: str,
     log(answer_reading.continued_whole_output_warning(
         f"the packets of '{jm.get('evaluateRun')}'"))
     return answer_reading.SIDES_WHOLE_OUTPUT
-

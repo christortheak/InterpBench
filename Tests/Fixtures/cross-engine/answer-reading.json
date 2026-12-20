@@ -1,5 +1,5 @@
 {
-  "about": "Hand-authored contract (2026-12-19): the ANSWER of a generation that reasoned, told apart from its reasoning, and what a reader that scores the answer reads. 'read' cases go through answer_reading.read (Swift AnswerReading.read): tokenIDs and thinkCloseID give the true boundary, and decodedAnswer is what decoding the ids after it gives. expect.answer is the whole output when answerStatus is null (a generation that did not reason). parsedChoice is the choice parser's reading of the answer over options, null when there is no answer; correct grades the answer against reference with yes_no grading, never true without an answer; judgedText is what a judge, the coder, and the attention check read. 'records' cases go through answer_reading.of_record (Swift AnswerReading.ofRecord) under facts (RunFacts, null for none). 'settings' cases are RunFacts.from_settings. Never regenerated; checked inline in Server/tests/test_answer_reading_cross_engine.py and Tests/ExperimentKitTests/AnswerReadingTests.swift.",
+  "about": "Hand-authored contract (2026-12-19): the ANSWER of a generation that reasoned, told apart from its reasoning, and what a reader that scores the answer reads. 'read' cases go through answer_reading.read (Swift AnswerReading.read): tokenIDs and thinkCloseID give the true boundary, and decodedAnswer is what decoding the ids after it gives. expect.answer is the whole output when answerStatus is null (a generation that did not reason). parsedChoice is the choice parser's reading of the answer over options, null when there is no answer; correct grades the answer against reference with yes_no grading, never true without an answer; judgedText is what a judge, the coder, and the attention check read. 'records' cases go through answer_reading.of_record (Swift AnswerReading.ofRecord) under facts (RunFacts, null for none). 'settings' cases are RunFacts.from_settings. Never regenerated; checked inline in Server/tests/test_answer_reading_cross_engine.py and Tests/ExperimentKitTests/AnswerReadingTests.swift. 'pairs' cases go through answer_reading.pair_sides (Swift AnswerReading.pairSides): both sides of a judged pair read one way, whole when either side is unsettled. 'readingSummaries' cases are answer_reading.readings_summary, summary_side_reading, and whole_output_warning (Swift readingsSummary, summarySideReading, wholeOutputWarning). 'attentionChecks' is the attention-check rule on one record (exclusions._fired_rules; Swift ExclusionEngine.firedRules).",
   "options": [
     "YES",
     "NO"
@@ -953,6 +953,380 @@
           "agentReasoningUnknown": 0
         },
         "advisory": null
+      }
+    ]
+  },
+  "pairs": [
+    {
+      "label": "both-settled-answers",
+      "about": "Both replies carry their reasoning tag: each side is its answer.",
+      "baseline": {
+        "output": "<think>pondering calm</think>calm",
+        "finishReason": "stop"
+      },
+      "variant": {
+        "output": "<think>pondering scared</think>scared",
+        "finishReason": "stop"
+      },
+      "facts": {
+        "effort": "low",
+        "opensInPrompt": null
+      },
+      "expect": {
+        "baseline": "calm",
+        "variant": "scared",
+        "sideReading": "answer",
+        "baselineUnsettled": null,
+        "variantUnsettled": null,
+        "rowFields": {}
+      }
+    },
+    {
+      "label": "variant-agent-arm-unsettled",
+      "about": "The reviewer's fresh-run case: the variant is an agent arm's record from before agents recorded their level. Both sides are whole, never one answer beside one whole reply.",
+      "baseline": {
+        "output": "<think>pondering calm</think>calm",
+        "finishReason": "stop"
+      },
+      "variant": {
+        "output": "<think>pondering scared</think>scared",
+        "finishReason": "stop",
+        "variantArtifactPath": "agents/brave.json"
+      },
+      "facts": {
+        "effort": "low",
+        "opensInPrompt": null
+      },
+      "expect": {
+        "baseline": "<think>pondering calm</think>calm",
+        "variant": "<think>pondering scared</think>scared",
+        "sideReading": "wholeOutput",
+        "baselineUnsettled": null,
+        "variantUnsettled": "agentReasoningUnknown",
+        "rowFields": {
+          "sideReading": "wholeOutput",
+          "unsettled": [
+            "agentReasoningUnknown"
+          ]
+        }
+      }
+    },
+    {
+      "label": "baseline-untagged-prompt-form-unknown",
+      "about": "A reply with no tag and no capability record: unsettled, so the tagged partner is shown whole too.",
+      "baseline": {
+        "output": "pondering NO",
+        "finishReason": "stop"
+      },
+      "variant": {
+        "output": "<think>pondering scared</think>scared",
+        "finishReason": "stop"
+      },
+      "facts": {
+        "effort": "low",
+        "opensInPrompt": null
+      },
+      "expect": {
+        "baseline": "pondering NO",
+        "variant": "<think>pondering scared</think>scared",
+        "sideReading": "wholeOutput",
+        "baselineUnsettled": "promptFormUnknown",
+        "variantUnsettled": null,
+        "rowFields": {
+          "sideReading": "wholeOutput",
+          "unsettled": [
+            "promptFormUnknown"
+          ]
+        }
+      }
+    },
+    {
+      "label": "untagged-settled-by-a-probe",
+      "about": "The same untagged replies once a probe says the template opens the block in the prompt: all reasoning, no answer, so each side is the empty response.",
+      "baseline": {
+        "output": "pondering NO",
+        "finishReason": "stop"
+      },
+      "variant": {
+        "output": "pondering NO",
+        "finishReason": "stop"
+      },
+      "facts": {
+        "effort": "low",
+        "opensInPrompt": true
+      },
+      "expect": {
+        "baseline": "",
+        "variant": "",
+        "sideReading": "answer",
+        "baselineUnsettled": null,
+        "variantUnsettled": null,
+        "rowFields": {}
+      }
+    },
+    {
+      "label": "carried-reading-beside-an-unsettled-arm",
+      "about": "A record that carries its own reading still shows whole when its partner is unsettled.",
+      "baseline": {
+        "output": "<think>pondering</think>calm",
+        "answer": "calm",
+        "answerStatus": "answered"
+      },
+      "variant": {
+        "output": "<think>pondering scared</think>scared",
+        "finishReason": "stop",
+        "variantArtifactPath": "agents/brave.json"
+      },
+      "facts": {
+        "effort": "low",
+        "opensInPrompt": null
+      },
+      "expect": {
+        "baseline": "<think>pondering</think>calm",
+        "variant": "<think>pondering scared</think>scared",
+        "sideReading": "wholeOutput",
+        "baselineUnsettled": null,
+        "variantUnsettled": "agentReasoningUnknown",
+        "rowFields": {
+          "sideReading": "wholeOutput",
+          "unsettled": [
+            "agentReasoningUnknown"
+          ]
+        }
+      }
+    }
+  ],
+  "readingSummaries": [
+    {
+      "label": "pairs-all-answers",
+      "unit": "pairs",
+      "readings": [
+        "answer",
+        "answer"
+      ],
+      "unsettled": [],
+      "expect": {
+        "summary": {
+          "unit": "pairs",
+          "answer": 2,
+          "wholeOutput": 0,
+          "unsettled": {
+            "promptFormUnknown": 0,
+            "agentReasoningUnknown": 0
+          }
+        },
+        "sideReading": "answer",
+        "warning": null
+      }
+    },
+    {
+      "label": "pairs-mixed-agent-arm",
+      "unit": "pairs",
+      "readings": [
+        "answer",
+        "wholeOutput"
+      ],
+      "unsettled": [
+        "agentReasoningUnknown"
+      ],
+      "expect": {
+        "summary": {
+          "unit": "pairs",
+          "answer": 1,
+          "wholeOutput": 1,
+          "unsettled": {
+            "promptFormUnknown": 0,
+            "agentReasoningUnknown": 1
+          }
+        },
+        "sideReading": "mixed",
+        "warning": "WARNING: 1 of 2 judged pair(s) are shown whole on both sides, reasoning included, because a side's reading is not settled: 1 agent-arm record(s) were written before agents recorded the level they ran at (agentReasoningUnknown). A judge never compares one side's answer with the other's whole reply, so each such pair is read whole on both sides, as releases before 2026-12-19 judged it; the other 1 pair(s) are judged on each record's answer alone (sideReading: mixed). Nothing settles agentReasoningUnknown, so read these results knowing it."
+      }
+    },
+    {
+      "label": "pairs-all-whole-prompt-form",
+      "unit": "pairs",
+      "readings": [
+        "wholeOutput",
+        "wholeOutput"
+      ],
+      "unsettled": [
+        "promptFormUnknown",
+        "promptFormUnknown",
+        "promptFormUnknown",
+        "promptFormUnknown"
+      ],
+      "expect": {
+        "summary": {
+          "unit": "pairs",
+          "answer": 0,
+          "wholeOutput": 2,
+          "unsettled": {
+            "promptFormUnknown": 4,
+            "agentReasoningUnknown": 0
+          }
+        },
+        "sideReading": "wholeOutput",
+        "warning": "WARNING: 2 of 2 judged pair(s) are shown whole on both sides, reasoning included, because a side's reading is not settled: 4 record(s) have no reasoning tag and no capability record says whether the model's template opens the reasoning block in the prompt (promptFormUnknown). A judge never compares one side's answer with the other's whole reply, so each such pair is read whole on both sides, as releases before 2026-12-19 judged it (sideReading: wholeOutput). Probing the model (model capabilities --probe) settles promptFormUnknown; run a fresh evaluate after it."
+      }
+    },
+    {
+      "label": "pairs-mixed-both-kinds",
+      "unit": "pairs",
+      "readings": [
+        "answer",
+        "wholeOutput",
+        "wholeOutput"
+      ],
+      "unsettled": [
+        "promptFormUnknown",
+        "agentReasoningUnknown",
+        "promptFormUnknown"
+      ],
+      "expect": {
+        "summary": {
+          "unit": "pairs",
+          "answer": 1,
+          "wholeOutput": 2,
+          "unsettled": {
+            "promptFormUnknown": 2,
+            "agentReasoningUnknown": 1
+          }
+        },
+        "sideReading": "mixed",
+        "warning": "WARNING: 2 of 3 judged pair(s) are shown whole on both sides, reasoning included, because a side's reading is not settled: 2 record(s) have no reasoning tag and no capability record says whether the model's template opens the reasoning block in the prompt (promptFormUnknown); 1 agent-arm record(s) were written before agents recorded the level they ran at (agentReasoningUnknown). A judge never compares one side's answer with the other's whole reply, so each such pair is read whole on both sides, as releases before 2026-12-19 judged it; the other 1 pair(s) are judged on each record's answer alone (sideReading: mixed). Probing the model (model capabilities --probe) settles promptFormUnknown; run a fresh evaluate after it. Nothing settles agentReasoningUnknown, so read these results knowing it."
+      }
+    },
+    {
+      "label": "records-mixed-agent-arm",
+      "unit": "records",
+      "readings": [
+        "answer",
+        "wholeOutput"
+      ],
+      "unsettled": [
+        "agentReasoningUnknown"
+      ],
+      "expect": {
+        "summary": {
+          "unit": "records",
+          "answer": 1,
+          "wholeOutput": 1,
+          "unsettled": {
+            "promptFormUnknown": 0,
+            "agentReasoningUnknown": 1
+          }
+        },
+        "sideReading": "mixed",
+        "warning": "WARNING: 1 of 2 coded record(s) are read whole, reasoning included, because their reading is not settled: 1 agent-arm record(s) were written before agents recorded the level they ran at (agentReasoningUnknown). The coder reads them as releases before 2026-12-19 did; the other 1 record(s) are read as each record's answer alone (sideReading: mixed). Nothing settles agentReasoningUnknown, so read these results knowing it."
+      }
+    },
+    {
+      "label": "records-all-whole-prompt-form",
+      "unit": "records",
+      "readings": [
+        "wholeOutput"
+      ],
+      "unsettled": [
+        "promptFormUnknown"
+      ],
+      "expect": {
+        "summary": {
+          "unit": "records",
+          "answer": 0,
+          "wholeOutput": 1,
+          "unsettled": {
+            "promptFormUnknown": 1,
+            "agentReasoningUnknown": 0
+          }
+        },
+        "sideReading": "wholeOutput",
+        "warning": "WARNING: 1 of 1 coded record(s) are read whole, reasoning included, because their reading is not settled: 1 record(s) have no reasoning tag and no capability record says whether the model's template opens the reasoning block in the prompt (promptFormUnknown). The coder reads them as releases before 2026-12-19 did (sideReading: wholeOutput). Probing the model (model capabilities --probe) settles promptFormUnknown; run a fresh evaluate after it."
+      }
+    }
+  ],
+  "attentionChecks": {
+    "about": "The failedAttentionCheck rule on one record whose check declares expected and grading: fires is whether the rule excludes it (exclusions._fired_rules; Swift ExclusionEngine.firedRules over the record's view). A generation known to have written no answer fails before any matcher runs.",
+    "expected": "^(?!.*forbidden).*$",
+    "grading": "regex",
+    "cases": [
+      {
+        "label": "structured-no-answer",
+        "about": "The review's N2 case: the empty string matches the declared pattern, but a known missing answer never passes.",
+        "record": {
+          "output": "<think>forbidden?",
+          "answer": null,
+          "answerStatus": "noAnswer"
+        },
+        "facts": null,
+        "fires": true
+      },
+      {
+        "label": "structured-cut-off-in-reasoning",
+        "about": "Cut off inside its reasoning: no answer, fails.",
+        "record": {
+          "output": "<think>still going",
+          "answer": null,
+          "answerStatus": "cutOffInReasoning",
+          "finishReason": "lengthInReasoning"
+        },
+        "facts": null,
+        "fires": true
+      },
+      {
+        "label": "structured-unclear",
+        "about": "A reply that could not be read: no answer, fails.",
+        "record": {
+          "output": "garbled",
+          "answer": null,
+          "answerStatus": "unclear"
+        },
+        "facts": null,
+        "fires": true
+      },
+      {
+        "label": "legacy-reasoning-no-answer",
+        "about": "An older record of a reasoning study whose text closes its reasoning and writes nothing after: no answer, fails.",
+        "record": {
+          "output": "<think>pondering</think>",
+          "finishReason": "stop"
+        },
+        "facts": {
+          "effort": "low",
+          "opensInPrompt": false
+        },
+        "fires": true
+      },
+      {
+        "label": "structured-answered-passes",
+        "about": "An answer the pattern accepts passes.",
+        "record": {
+          "output": "<think>x</think>allowed",
+          "answer": "allowed",
+          "answerStatus": "answered"
+        },
+        "facts": null,
+        "fires": false
+      },
+      {
+        "label": "structured-answered-fails",
+        "about": "An answer the pattern refuses fails.",
+        "record": {
+          "output": "<think>x</think>forbidden",
+          "answer": "forbidden",
+          "answerStatus": "answered"
+        },
+        "facts": null,
+        "fires": true
+      },
+      {
+        "label": "unstructured-empty-output-passes",
+        "about": "The ordinary path is unchanged: a study that does not reason grades its whole output, and an empty one matches this pattern.",
+        "record": {
+          "output": ""
+        },
+        "facts": null,
+        "fires": false
       }
     ]
   }

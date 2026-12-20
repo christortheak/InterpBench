@@ -109,6 +109,20 @@ UNSETTLED_KINDS: tuple[str, ...] = (UNSETTLED_PROMPT_FORM, UNSETTLED_AGENT_ARM)
 SIDE_READING_KEY = "sideReading"
 SIDES_ANSWER = "answer"
 SIDES_WHOLE_OUTPUT = "wholeOutput"
+#: ``sideReading`` of an evaluation whose units were read both ways: some
+#: pairs (or coded records) on answers, the rest whole because a record's
+#: reading is not settled (:func:`pair_sides`). Never a pair read two ways.
+SIDES_MIXED = "mixed"
+
+#: What actually happened, counted (the judging context's, the judging
+#: manifest's, and the report's ``sideReadings``; absent on a study that
+#: does not reason): units by reading, and the unresolved records by kind
+#: (:func:`readings_summary`).
+SIDE_READINGS_KEY = "sideReadings"
+#: The facts an evaluation read its records under, saved with its own
+#: judging context at the first attempt (``readingFacts``) so a resume reads
+#: them as the first attempt did (:meth:`RunFacts.saved`).
+READING_FACTS_KEY = "readingFacts"
 
 
 @dataclass(frozen=True)
@@ -482,6 +496,22 @@ class RunFacts:
                 opens = None
         return cls.from_settings(settings, opens_in_prompt=opens)
 
+    def saved(self) -> dict:
+        """These facts as an evaluation saves them (``readingFacts``)."""
+        return {"reasoningEffort": self.effort, "opensInPrompt": self.opens_in_prompt}
+
+    @classmethod
+    def from_saved(cls, saved) -> "RunFacts | None":
+        """Facts an evaluation saved (:meth:`saved`), or None when there are
+        none or they cannot be read."""
+        if not isinstance(saved, dict):
+            return None
+        effort = saved.get("reasoningEffort")
+        opens = saved.get("opensInPrompt")
+        if not isinstance(effort, str) or not (opens is None or isinstance(opens, bool)):
+            return None
+        return cls(effort=effort, opens_in_prompt=opens)
+
     def reasons(self, record: dict) -> bool:
         """Whether this record's generation reasoned: an agent arm by the
         level it ran at (``agentReasoningEffort``), every other arm by the
@@ -669,3 +699,166 @@ def continued_whole_output_warning(source: str) -> str:
             f"question; the report is stamped {SIDE_READING_KEY}: "
             f"{SIDES_WHOLE_OUTPUT}. Run a fresh evaluate to judge answers alone.")
 
+
+def _whole(record) -> str:
+    output = record.get("output") if isinstance(record, dict) else None
+    return output if isinstance(output, str) else ""
+
+
+@dataclass(frozen=True)
+class PairSides:
+    """What a paired judge is shown for one pair, and why."""
+
+    baseline: str
+    variant: str
+    #: :data:`SIDES_ANSWER` or :data:`SIDES_WHOLE_OUTPUT`, for both sides.
+    reading: str
+    #: Per side, why its record's reading is not settled, else None.
+    baseline_unsettled: str | None = None
+    variant_unsettled: str | None = None
+
+    def row_fields(self) -> dict:
+        """The keys a judgment row (and a packet map entry) carries for a
+        pair read whole because a side is not settled; empty otherwise, so
+        every other row keeps its bytes."""
+        kinds = [k for k in (self.baseline_unsettled, self.variant_unsettled) if k]
+        if not kinds:
+            return {}
+        return {SIDE_READING_KEY: SIDES_WHOLE_OUTPUT,
+                "unsettled": sorted(set(kinds))}
+
+
+def pair_sides(baseline: dict, variant: dict, facts: RunFacts | None, *,
+               whole_outputs: bool = False) -> PairSides:
+    """Both sides of one judged pair, read ONE way: each record's answer
+    when both readings are settled, else both whole outputs, reasoning
+    included (the reading of every release before 2026-12-19). A judge
+    never compares one side's answer with the other's whole reply: an
+    unsettled side (:data:`UNSETTLED_KINDS`) keeps its whole output, so its
+    partner does too. ``whole_outputs`` reads every pair whole (an
+    evaluation continued under that reading). Swift twin:
+    ``AnswerReading.pairSides``."""
+    if whole_outputs:
+        return PairSides(_whole(baseline), _whole(variant), SIDES_WHOLE_OUTPUT)
+    b, v = of_record(baseline, facts), of_record(variant, facts)
+    if b.unsettled is not None or v.unsettled is not None:
+        return PairSides(_whole(baseline), _whole(variant), SIDES_WHOLE_OUTPUT,
+                         b.unsettled, v.unsettled)
+    return PairSides(b.text(), v.text(), SIDES_ANSWER)
+
+
+def readings_summary(unit: str, readings, unsettled_kinds) -> dict:
+    """What an evaluation actually read (:data:`SIDE_READINGS_KEY`):
+    ``unit`` (``pairs`` or ``records``), how many units were read on
+    answers and how many whole, and ``unsettled``, the unresolved records
+    by kind (each record once, however many pairs it sits in). Swift twin:
+    ``AnswerReading.readingsSummary``."""
+    readings = list(readings)
+    unsettled = {kind: 0 for kind in UNSETTLED_KINDS}
+    for kind in unsettled_kinds:
+        if kind in unsettled:
+            unsettled[kind] += 1
+    return {"unit": unit,
+            SIDES_ANSWER: sum(1 for r in readings if r == SIDES_ANSWER),
+            SIDES_WHOLE_OUTPUT: sum(1 for r in readings if r == SIDES_WHOLE_OUTPUT),
+            "unsettled": unsettled}
+
+
+def summary_side_reading(summary: dict) -> str:
+    """The one ``sideReading`` a summary earns: ``answer`` when every unit
+    was read on answers, ``wholeOutput`` when every unit was read whole, and
+    ``mixed`` when the units were read both ways."""
+    if not summary.get(SIDES_WHOLE_OUTPUT):
+        return SIDES_ANSWER
+    if not summary.get(SIDES_ANSWER):
+        return SIDES_WHOLE_OUTPUT
+    return SIDES_MIXED
+
+
+def pairs_summary(pairs) -> dict:
+    """:func:`readings_summary` over paired-judge pairs, each carrying its
+    ``sides`` (:class:`PairSides`) and its records' cell keys."""
+    unsettled: dict = {}
+    for pair in pairs:
+        sides = pair["sides"]
+        for key, kind in ((pair["baselineKey"], sides.baseline_unsettled),
+                          (pair["variantKey"], sides.variant_unsettled)):
+            if kind is not None:
+                unsettled[key] = kind
+    return readings_summary("pairs", (p["sides"].reading for p in pairs),
+                            unsettled.values())
+
+
+def records_summary(records, facts: RunFacts | None) -> dict:
+    """:func:`readings_summary` over records coded one by one: a record
+    whose reading is not settled is read whole."""
+    kinds = [of_record(record, facts).unsettled for record in records]
+    return readings_summary(
+        "records", (SIDES_WHOLE_OUTPUT if k else SIDES_ANSWER for k in kinds),
+        (k for k in kinds if k))
+
+
+def whole_output_warning(summary: dict) -> str | None:
+    """The loud line an evaluation gives BEFORE any input reaches a judge or
+    a coder, when some of its units are read whole because a record's
+    reading is not settled: the counts, the reasons, and the repair. None
+    when every unit is read on answers (:func:`side_reading_note` says so)
+    or when nothing is unsettled. Swift twin:
+    ``AnswerReading.wholeOutputWarning``."""
+    whole = int(summary.get(SIDES_WHOLE_OUTPUT) or 0)
+    unsettled = summary.get("unsettled") or {}
+    form = int(unsettled.get(UNSETTLED_PROMPT_FORM) or 0)
+    arm = int(unsettled.get(UNSETTLED_AGENT_ARM) or 0)
+    if not whole or not (form or arm):
+        return None
+    answered = int(summary.get(SIDES_ANSWER) or 0)
+    total = whole + answered
+    reasons = []
+    if form:
+        reasons.append(
+            f"{form} record(s) have no reasoning tag and no capability record "
+            "says whether the model's template opens the reasoning block in "
+            f"the prompt ({UNSETTLED_PROMPT_FORM})")
+    if arm:
+        reasons.append(
+            f"{arm} agent-arm record(s) were written before agents recorded "
+            f"the level they ran at ({UNSETTLED_AGENT_ARM})")
+    if summary.get("unit") == "records":
+        head = (f"WARNING: {whole} of {total} coded record(s) are read whole, "
+                "reasoning included, because their reading is not settled: "
+                + "; ".join(reasons) + ". The coder reads them as releases "
+                "before 2026-12-19 did")
+        rest = (f"; the other {answered} record(s) are read as each "
+                "record's answer alone" if answered else "")
+    else:
+        head = (f"WARNING: {whole} of {total} judged pair(s) are shown whole "
+                "on both sides, reasoning included, because a side's reading "
+                "is not settled: " + "; ".join(reasons) + ". A judge never "
+                "compares one side's answer with the other's whole reply, so "
+                "each such pair is read whole on both sides, as releases "
+                "before 2026-12-19 judged it")
+        rest = (f"; the other {answered} pair(s) are judged on each record's "
+                "answer alone" if answered else "")
+    repairs = []
+    if form:
+        repairs.append(
+            "Probing the model (model capabilities --probe) settles "
+            f"{UNSETTLED_PROMPT_FORM}; run a fresh evaluate after it.")
+    if arm:
+        repairs.append(
+            f"Nothing settles {UNSETTLED_AGENT_ARM}, so read these results "
+            "knowing it.")
+    return (head + rest + f" ({SIDE_READING_KEY}: {summary_side_reading(summary)}). "
+            + " ".join(repairs))
+
+
+def unsaved_facts_warning(source: str) -> str:
+    """The loud line for a resumed evaluation whose first attempt saved no
+    reading facts (an engine before this record existed): the rest is read
+    under the facts the workspace gives now."""
+    return (f"WARNING: {source} saved no {READING_FACTS_KEY} (engines "
+            "before 2026-12-20 saved none), so this resume reads the source "
+            "records under the facts the workspace gives now; a capability "
+            "record added since the first attempt can change how a reply "
+            "with no reasoning tag is read. Its verdicts are kept. Run a "
+            "fresh evaluate for one reading throughout.")

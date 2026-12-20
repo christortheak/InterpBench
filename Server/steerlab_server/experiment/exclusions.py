@@ -382,12 +382,16 @@ def _fired_rules(record: dict, rules: list[dict],
             # it carries, else — for a record an older engine wrote — the
             # answer read from its text under the run's ``facts``. A
             # reasoning reply's reasoning never passes a check, and a reply
-            # with no answer fails it. A record that did not reason is graded
-            # whole, as always.
+            # with no answer fails it, before any matcher runs: an empty
+            # string can match a declared pattern (``^(?!.*x).*$``), and a
+            # known missing answer never passes (as ``battery`` grades). A
+            # record that did not reason is graded whole, as always.
             from . import answer_reading
-            if check is not None and not scoring.is_correct(
-                    answer_reading.answer_text(record, facts), check["expected"],
-                    check.get("grading")):
+            if check is None:
+                continue
+            reading = answer_reading.of_record(record, facts)
+            if not (reading.has_answer and scoring.is_correct(
+                    reading.text(), check["expected"], check.get("grading"))):
                 fired.append(rule_id)
         elif _endpoint_rule_fired(record, rule):
             fired.append(rule_id)

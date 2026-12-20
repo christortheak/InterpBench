@@ -627,7 +627,8 @@ def _as_written_before(root, partial):
     """The partial's context as an engine before this change wrote it."""
     path = os.path.join(root, "runs", partial, evaluation_evidence.JUDGING_CONTEXT_FILENAME)
     context = _json(path)
-    context.pop("sideReading", None)
+    for key in ("sideReading", "sideReadings", "readingFacts"):
+        context.pop(key, None)
     with open(path, "w", encoding="utf-8") as handle:
         json.dump(context, handle, indent=2, sort_keys=True)
 

@@ -74,6 +74,14 @@ def _evaluate_response_coding(name: str, manifest: manifest_module.Manifest, sch
         codeable, sampling = evaluate_subsample.select(
             codeable, subsample, program="steerlab-server")
     coded_phrase = evaluate_subsample.coded_phrase(sampling, source_total)
+    # What the coder will read, counted and said before the first record
+    # reaches it: a record whose reading is not settled is read whole.
+    side_readings = None
+    if answer_reading.run_reasons(codeable, answer_facts):
+        side_readings = answer_reading.records_summary(codeable, answer_facts)
+        warning = answer_reading.whole_output_warning(side_readings)
+        if warning is not None:
+            _log(warning)
     out = paths.make_unique_run_directory(f"exp-{name}-evaluate", root)
     notes: dict = {}
     if epoch_unverified:
@@ -266,10 +274,13 @@ def _evaluate_response_coding(name: str, manifest: manifest_module.Manifest, sch
         report["fieldAgreementAbsentReason"] = \
             response_coding.SINGLE_CODER_AGREEMENT_ABSENT_REASON
     noncompliant_total = sum(1 for r in rows if r.get("noncompliant"))
-    if answer_reading.run_reasons(codeable, answer_facts):
-        # Which reading the coder read, on a study that reasons: each
-        # record's answer (absent on every other study).
-        report[answer_reading.SIDE_READING_KEY] = answer_reading.SIDES_ANSWER
+    if side_readings is not None:
+        # Which reading the coder read, on a study that reasons (absent on
+        # every other study): each record's answer, or whole where a
+        # record's reading is not settled, counted.
+        report[answer_reading.SIDE_READING_KEY] = \
+            answer_reading.summary_side_reading(side_readings)
+        report[answer_reading.SIDE_READINGS_KEY] = side_readings
     if noncompliant_total:
         # Nonzero-only, like the paired judge's noncompliantJudgments: these
         # rows carry no codes and sit outside every aggregate — the report
@@ -608,8 +619,11 @@ def evaluate(name: str, root: str | None = None, source_run: str | None = None,
     answer_facts = answer_reading.RunFacts.for_run(manifest.raw, root)
     # Which reading the sides use, recorded for a study that reasons (the
     # judging context, the judging manifest, and the report); None on every
-    # other study, whose artifacts are unchanged. A fresh evaluation reads
-    # answers; a resumed one continues under its verdicts' reading below.
+    # other study, whose artifacts are unchanged. Provisional here: a pair
+    # whose side is not settled is read whole on both sides, and the
+    # counted result (``answer_reading.pairs_summary``) settles the label
+    # below and at emission; a resumed one continues under its verdicts'
+    # reading.
     side_reading = (answer_reading.SIDES_ANSWER
                     if answer_reading.run_reasons(generations, answer_facts)
                     else None)
@@ -670,7 +684,8 @@ def evaluate(name: str, root: str | None = None, source_run: str | None = None,
     # partial directory is marked by run-status.json and the ABSENCE of
     # judge-report.json — a partial panel is never summarized as a report.
     context = evaluation_evidence.judging_context(manifest, spec, run_dir, rubric_hash,
-                               rubric_file, roster, side_reading=side_reading)
+                               rubric_file, roster, side_reading=side_reading,
+                               reading_facts=answer_facts)
     resumable: dict = {}
     if resume_from:
         resumable = evaluation_evidence.load_resumable_judgments(
@@ -689,13 +704,30 @@ def evaluate(name: str, root: str | None = None, source_run: str | None = None,
                      "have changed the model between sessions. The report "
                      "stamps this as a multi-session evaluation")
 
-    # A resumed evaluation may continue under its verdicts' reading
-    # (``evaluation_evidence._continue_side_reading``), which the context
-    # now says.
+    # A resumed evaluation reads as its first attempt read
+    # (``evaluation_evidence._continue_side_reading``): under the facts it
+    # saved, or whole outputs throughout, as the context now says.
+    saved_facts = answer_reading.RunFacts.from_saved(
+        context.get(answer_reading.READING_FACTS_KEY))
+    if saved_facts is not None:
+        answer_facts = saved_facts
     side_reading = context.get(answer_reading.SIDE_READING_KEY)
-    if side_reading == answer_reading.SIDES_ANSWER:
-        _log(answer_reading.side_reading_note())
     whole_outputs = side_reading == answer_reading.SIDES_WHOLE_OUTPUT
+    side_readings = None
+    if side_reading is not None:
+        # What the judges will actually be shown, counted and said BEFORE
+        # the first input reaches a judge.
+        side_readings = answer_reading.pairs_summary(
+            paired_judge._pair_generations(generations, facts=answer_facts,
+                                           whole_outputs=whole_outputs))
+        side_reading = answer_reading.summary_side_reading(side_readings)
+        context[answer_reading.SIDE_READING_KEY] = side_reading
+        context[answer_reading.SIDE_READINGS_KEY] = side_readings
+        warning = answer_reading.whole_output_warning(side_readings)
+        if warning is not None:
+            _log(warning)
+        elif side_reading == answer_reading.SIDES_ANSWER:
+            _log(answer_reading.side_reading_note())
 
     out = paths.make_unique_run_directory(f"exp-{name}-evaluate", root)
     run_config.write_run_config(out, "evaluate", model_id=manifest.model_id,
@@ -909,8 +941,10 @@ def evaluate(name: str, root: str | None = None, source_run: str | None = None,
     # + rubric file. Cross-engine key — the Swift report stamps the same.
     report["evaluationSource"] = evaluation_source
     if side_reading is not None:
-        # Which reading the judges' sides used, on a study that reasons.
+        # Which reading the judges' sides used, on a study that reasons,
+        # and what was read, counted.
         report[answer_reading.SIDE_READING_KEY] = side_reading
+        report[answer_reading.SIDE_READINGS_KEY] = side_readings
     if resume_from:
         # A multi-session evaluation is a DIFFERENT evidentiary object from
         # one judged in a single sitting, and the report says so rather than
