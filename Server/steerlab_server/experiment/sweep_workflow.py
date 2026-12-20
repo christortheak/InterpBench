@@ -1733,6 +1733,8 @@ def answers_summary(rows: list[dict]) -> dict | None:
         unknown = r.get(unknown_key) is True
         if r.get(GENERATIONS_KEY) in (None, "") and not unknown:
             continue
+        if r.get("concept") is not None and not isinstance(r.get("concept"), str):
+            continue  # a damaged journal row names no concept to list it under
         entry = concepts.setdefault(r["concept"], {"baseline": None,
                                                    "cells": [],
                                                    "excludedUnanswered": []})

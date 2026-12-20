@@ -427,3 +427,125 @@ def test_a_row_whose_retained_text_was_capped_is_unknown(tmp_path, monkeypatch):
     sweep_evidence.settle_resumed_answers(run_dir, rows_now, 1)
     assert rows_now[1]["answersUnknown"] is True
     assert "answeredDevGenerations" not in rows_now[1]
+
+
+# --- what this gate never does --------------------------------------------------
+
+
+def test_a_retried_promotion_returns_the_agent_it_minted(tmp_path, monkeypatch):
+    """A promotion that already minted its agent is returned unchanged on a
+    retry (a resubmitted pipeline stage after the engine upgrade), even when
+    its recommendation was made before the answer rules and nothing retained
+    establishes its answers: the gate holds back a NEW agent only."""
+    from test_agent_round2 import _promotable_at
+    root = str(tmp_path)
+    sweep = _promotable_at(root, "medium")
+    run_dir = os.path.join(root, "runs", sweep.SELECTION_BLOCK["sweepRun"])
+    entries = _json(run_dir, "recommendations.json")
+    for entry in entries.values():
+        entry.pop("devAnswers", None)
+        entry.pop("baselineDevAnswers", None)
+    with open(os.path.join(run_dir, "recommendations.json"), "w",
+              encoding="utf-8") as handle:
+        json.dump(entries, handle)
+    raw = es.load_raw("pr", root)
+    for condition in raw["conditions"]:
+        if isinstance(condition.get("selection"), dict):
+            condition["selection"].pop("devAnswers", None)
+            condition["selection"].pop("baselineDevAnswers", None)
+    es.save_raw(raw, root)
+    # Minted by an engine before the gate existed.
+    with monkeypatch.context() as earlier:
+        earlier.setattr(promote_mod, "_require_established_answers",
+                        lambda *args, **kwargs: {})
+        minted = promote_mod.promote("pr", "fear", root=root, log=lambda *_: None)
+    with open(minted["path"], "rb") as handle:
+        certificate = handle.read()
+    again = promote_mod.promote("pr", "fear", root=root, log=lambda *_: None)
+    assert again.get("idempotentReuse") is True
+    assert again["path"] == minted["path"]
+    with open(minted["path"], "rb") as handle:
+        assert handle.read() == certificate
+    # A new agent from the same recommendation is still held back.
+    with pytest.raises(promote_mod.PromoteError, match="could not be established"):
+        promote_mod.promote("pr", "fear", root=root, log=lambda *_: None,
+                            agent_name="another")
+
+
+#: Lines a damaged ``dev-generations.jsonl`` may hold: a kind or concept that
+#: is a list or an object makes no key.
+DAMAGED_LINES = [
+    {"kind": "cell", "concept": ["fear"], "layer": 2, "alpha": 0.2,
+     "promptIndex": 0, "text": PLAIN},
+    {"kind": {"cell": True}, "concept": "fear", "layer": 2, "alpha": 0.2,
+     "promptIndex": 0, "text": PLAIN},
+    {"kind": "cell", "concept": {"name": "fear"}, "layer": 2, "alpha": 0.4,
+     "promptIndex": 0, "text": PLAIN},
+]
+
+
+def _damage(run_dir, *, journal_row=False):
+    with open(os.path.join(run_dir, "dev-generations.jsonl"), "a",
+              encoding="utf-8") as handle:
+        handle.writelines(json.dumps(line) + "\n" for line in DAMAGED_LINES)
+    if journal_row:
+        with open(os.path.join(run_dir, "sweep-progress.jsonl"), "a",
+                  encoding="utf-8") as handle:
+            handle.write(json.dumps({"kind": "row", "row": {
+                "concept": ["fear"], "layer": 9, "alpha": 0.8,
+                "markerDensity": 0.0}}) + "\n")
+
+
+def test_damaged_retained_lines_are_skipped(tmp_path):
+    run_dir = str(tmp_path)
+    good = {"kind": "cell", "concept": "fear", "layer": 2, "alpha": 0.2,
+            "promptIndex": 0, "text": ANSWERED}
+    with open(os.path.join(run_dir, "dev-generations.jsonl"), "w",
+              encoding="utf-8") as handle:
+        handle.writelines(json.dumps(line) + "\n"
+                          for line in [*DAMAGED_LINES, good])
+    generations = sweep_evidence.load_dev_generations(run_dir)
+    assert list(generations.values()) == [good]
+    facts = sweep_evidence.retained_reading_facts(run_dir)
+    assert sweep_evidence.retained_answer_counts(
+        generations, kind="cell", concept=["fear"], layer=2, alpha=0.2,
+        prompt_count=1, facts=facts) is None
+
+
+def test_a_journal_row_naming_no_concept_is_unknown_and_never_raises(tmp_path):
+    rows = [{"concept": ["fear"], "layer": 2, "alpha": 0.2},
+            {"concept": {"name": "fear"}, "layer": 2, "alpha": 0.4}]
+    concepts = sweep_evidence.settle_resumed_answers(str(tmp_path), rows, 1)
+    assert concepts == set()
+    assert all(row["answersUnknown"] is True for row in rows)
+
+
+def test_a_status_recorded_at_generation_reads_a_capped_text(tmp_path):
+    """A retained text was capped, but the reply was read whole when it was
+    generated: its recorded ``answerStatus`` settles it."""
+    generations = {("cell", "fear", 2, 0.2, 0): {
+        "text": "<think>xx", "truncated": True, "answerStatus": "answered"}}
+    facts = sweep_evidence.retained_reading_facts(str(tmp_path))
+    assert sweep_evidence.retained_answer_counts(
+        generations, kind="cell", concept="fear", layer=2, alpha=0.2,
+        prompt_count=1, facts=facts) == {"answered": 1, "generations": 1}
+
+
+def test_damaged_retained_lines_never_stop_a_continuation(
+        tmp_path, monkeypatch, earlier_engine):
+    root = str(tmp_path)
+    _study(root, "d")
+    run_dir = _earlier_sweep(earlier_engine, root, "d", steered=[ANSWERED],
+                             park_after=4)
+    _damage(run_dir, journal_row=True)
+    _continue(root, "d", run_dir, monkeypatch)
+    assert "fear" in _json(run_dir, "recommendations.json")
+
+
+def test_damaged_retained_lines_never_crash_a_promotion(tmp_path, earlier_engine):
+    root = str(tmp_path)
+    _study(root, "e", model_id=THINKING_MODEL)
+    run_dir = _earlier_sweep(earlier_engine, root, "e", steered=[ANSWERED])
+    _damage(run_dir)
+    out = promote_mod.promote("e", "fear", root=root, log=lambda *_: None)
+    assert out["variant"]["reasoningEffort"] == "xhigh"

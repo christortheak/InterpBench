@@ -674,11 +674,12 @@ def load_dev_generations(run_directory: str) -> dict:
                     continue
                 try:
                     entry = json.loads(line)
-                    key = _dev_generation_key(entry)
+                    # A kind or concept that is a list or an object makes no
+                    # key (unhashable): that line is skipped like any other.
+                    records.setdefault(_dev_generation_key(entry), entry)
                 except (json.JSONDecodeError, TypeError, ValueError, KeyError,
                         AttributeError):
                     continue
-                records.setdefault(key, entry)
     except OSError:
         pass
     return records
@@ -722,17 +723,21 @@ def retained_answer_counts(generations: dict, *, kind: str, concept,
         return None
     answered = 0
     for index in range(prompt_count):
-        record = generations.get((kind, concept, int(layer), float(alpha), index))
-        if not isinstance(record, dict) or record.get("truncated") is True:
+        try:
+            record = generations.get((kind, concept, int(layer), float(alpha), index))
+        except TypeError:  # a concept that makes no key: nothing retained
             return None
-        text = record.get("text")
-        if not isinstance(text, str):
+        if not isinstance(record, dict):
             return None
         status = record.get(answer_reading.STATUS_KEY)
         if isinstance(status, str) and status in answer_reading.STATUSES:
-            # Read when it was generated: that reading wins.
+            # Read from the whole reply when it was generated: that reading
+            # wins, whether or not the retained text was capped.
             answered += status == answer_reading.ANSWERED
             continue
+        text = record.get("text")
+        if record.get("truncated") is True or not isinstance(text, str):
+            return None
         stored = {"output": text}
         if isinstance(record.get(truncation_gate.RECORD_KEY), str):
             stored[truncation_gate.RECORD_KEY] = record[truncation_gate.RECORD_KEY]
@@ -775,6 +780,12 @@ def settle_resumed_answers(run_directory: str, rows: list[dict],
         except (KeyError, TypeError, ValueError):
             continue
         concept = row.get("concept")
+        if concept is not None and not isinstance(concept, str):
+            # A damaged row names no concept: its answers are unknown, and
+            # no selection is made again on its account.
+            row[ROW_ANSWERS_UNKNOWN_KEY] = True
+            unknown += 1
+            continue
         concepts.add(concept)
         if layer == -1:
             key = {"kind": "baseline", "concept": None, "layer": -1, "alpha": 0.0}

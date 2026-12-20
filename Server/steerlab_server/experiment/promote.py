@@ -744,11 +744,17 @@ def _mint(manifest, ref, name: str, concept: str, *, layer: int,
     own manifest snapshot, never the study's level now."""
     # The answer rules a fresh reasoning sweep applies, for a recommendation
     # made before them: a criterion promotion of a cell that never answered,
-    # or whose answers cannot be established, is held back.
-    answers_stamp = _require_established_answers(
-        selection, layer=layer, alpha=alpha, manual_override=manual_override,
-        name=name, concept=concept, root=root, request=request,
-        agent_name=agent_name)
+    # or whose answers cannot be established, is held back. Held, not raised
+    # here: a retry of a promotion that already minted its agent returns
+    # that agent unchanged (below), whatever this gate would say now.
+    held_back = None
+    try:
+        answers_stamp = _require_established_answers(
+            selection, layer=layer, alpha=alpha, manual_override=manual_override,
+            name=name, concept=concept, root=root, request=request,
+            agent_name=agent_name)
+    except PromoteError as refusal:
+        held_back, answers_stamp = refusal, {}
     artifact, recipe_identity_hash = _matching_vector_artifact(
         manifest, ref, root, pins=pins)
     artifact_hash = _artifact_content_hash(artifact)
@@ -918,6 +924,8 @@ def _mint(manifest, ref, name: str, concept: str, *, layer: int,
         return {"variant": existing["variant"], **{
             k: v for k, v in existing.items() if k != "variant"},
             "idempotentReuse": True}
+    if held_back is not None:
+        raise held_back
 
     variant = model_variant.ModelVariant(
         name=variant_name,

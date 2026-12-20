@@ -917,6 +917,41 @@ extension ExperimentStoreTests {
         }
     }
 
+    /// A retry of a promotion that already minted its agent returns it
+    /// unchanged, even when the recommendation now carries `answersUnknown`;
+    /// only a NEW agent is held back. Server twin:
+    /// `test_a_retried_promotion_returns_the_agent_it_minted`.
+    @Test func aRetriedPromotionReturnsTheAgentItMinted() throws {
+        try withTempWorkspace { root in
+            let provenance = try promotableExperiment(name: "ur")
+            _ = try plantVectorArtifact(in: root)
+            let minted = try AgentPromotion.promote(
+                experimentName: "ur", concept: "fear", log: { _ in })
+            let certificate = try Data(contentsOf: minted.url)
+            let file = ExperimentStore.runsDirectory.appending(component: provenance.sweepRun)
+                .appending(component: "recommendations.json")
+            var all = try #require(
+                try JSONSerialization.jsonObject(with: Data(contentsOf: file))
+                    as? [String: Any])
+            var entry = try #require(all["fear"] as? [String: Any])
+            entry["answersUnknown"] = ["winningCell": true, "baseline": false]
+            all["fear"] = entry
+            try JSONSerialization.data(withJSONObject: all).write(to: file)
+            let again = try AgentPromotion.promote(
+                experimentName: "ur", concept: "fear", log: { _ in })
+            #expect(again.url == minted.url)
+            #expect(try Data(contentsOf: minted.url) == certificate)
+            do {
+                _ = try AgentPromotion.promote(
+                    experimentName: "ur", concept: "fear", agentName: "another",
+                    log: { _ in })
+                Issue.record("a new agent from that recommendation must be held back")
+            } catch let error as ExperimentError {
+                #expect(error.reason.contains("could not be established"))
+            }
+        }
+    }
+
     // MARK: mirrored-pole inheritance (promotion.poleProvenance)
 
     private static let parentStimulusHash = String(repeating: "p", count: 64)

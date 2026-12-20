@@ -331,8 +331,11 @@ public enum AgentPromotion {
         // certificate says so. Server twin: `promote._require_established_answers`.
         let unknownAnswers = Self.recommendationAnswersUnknown(
             sweepRun: selection?.sweepRun, concept: concept)
+        // Held, not thrown here: a retry of a promotion that already minted
+        // its agent returns that agent unchanged (the reuse check below).
+        var heldBack: ExperimentError?
         if let unknownAnswers, cell == nil {
-            throw ExperimentError.refusing(
+            heldBack = ExperimentError.refusing(
                 .promotionEvidence,
                 "the sweep's recommendation for '\(concept)' (L\(layer) α\(alpha)) rests on "
                     + "answers that could not be established: "
@@ -403,6 +406,7 @@ public enum AgentPromotion {
                     + "unchanged")
             return existing
         }
+        if let heldBack { throw heldBack }
 
         // MIRRORED-POLE inheritance: when the evidence proves the injected
         // direction is another concept's negation, the certificate says so.
