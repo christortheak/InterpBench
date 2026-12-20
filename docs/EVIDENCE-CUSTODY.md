@@ -695,6 +695,15 @@ before anything is taken from it:
 - **The same members.** The archive was compressed again, and holds the same
   evidence. The record is brought to the digest that is on disk, in silence,
   as above.
+- **Every member, and more.** The archive holds each file the receipt lists,
+  with the bytes it lists, and files the receipt does not list. A file that
+  the finished work could have written later is accepted when a later
+  archive of the run holds it, and this archive is taken the same way. It is
+  not the archive the record named, though, so the record says what it holds
+  beyond the receipt, under `evidenceReadiness.gainedSinceRecorded`
+  (`recorded`, the pair the record named, `gained`, the files, capped at 200
+  with `truncated` set where it was cut, `gainedCount`, and `since`). The note
+  stays while the record names that archive.
 - **Other members.** The receipt's list is the earlier word, and the run is
   held to it. The archive at the path is not taken, and is left exactly as it
   is. A missing file that the retained parts of a split run rebuild byte for
@@ -720,6 +729,31 @@ again. The comparison is made where the evidence is decided: on demand over
 HTTP and by the command, and by the engine's pass, before and after a
 restart.
 
+The receipt's list goes with the pair wherever the record moves it: an item
+under `withheld` or `unavailableEvidenceBundles` carries the `entries` of the
+archive it names. The engine's account in its job store is not the only
+place the earlier word is kept, so a store that could not take its account,
+or that lost it, does not let a withheld replacement become the evidence on a
+later pass. Where the record names no archive now and the store says nothing
+of the run, the list on the withheld pair is what the run is held to. A list
+is only ever read for the same path and the same digest. Run listings and
+the clients' refusals name withheld archives by path and digest alone, and
+never repeat the list.
+
+A list always describes the digest beside it. Where the engine brings a
+record to other bytes at the same path (the archive of a job that did not
+succeed, written again under one name), the list of the earlier bytes goes
+with the earlier pair under `unavailableEvidenceBundles`, and the reference
+that now names the bytes on disk carries no list of its own.
+
+Where the bytes the record names are not there to read at all (no file is at
+the path, or it is not an archive), nothing is taken from the receipt's list
+alone. With an account in the store, the run is held to that account: a
+later archive that holds what was verified is the evidence, and one that
+does not is not. With no account, the evidence is `unconfirmed`, whatever a
+later archive beside it holds, because nothing that can be read says what
+the recorded archive verified.
+
 #### Which word the engine takes, and what the researcher sees
 
 | Case | What the engine records | What the researcher sees on import |
@@ -727,6 +761,9 @@ restart.
 | First decision for a record an earlier release wrote, archive as recorded | `ready`, and an account of that archive's members (`basis` `recorded`) | The archive imports as it always did, with no advisory |
 | Recompression: the archive at the path has another digest and the same members as the receipt lists | `ready`; the record names the digest on disk; the recorded pair is under `unavailableEvidenceBundles` | The archive imports; an advisory that an archive the record named before is no longer on the server |
 | An archive at the path with other members than the receipt lists | `incomplete` or `unconfirmed`, the files named, the recorded pair under `withheld`; or, where the parts put a lost file back, `ready` on a new archive, with the replacement under `supersededEvidenceBundles` | No archive is offered until a person decides; or the archive of the run as it was verified imports |
+| An archive at the path with every member the receipt lists, as it lists them, and more | `ready` on that archive, with `gainedSinceRecorded` naming the files beyond the receipt; the recorded pair under `unavailableEvidenceBundles` | The archive imports, with an advisory that names the files it holds beyond the record's list |
+| An archive at the path with other members, after the store lost its account or could not write it | As with other members: `incomplete` or `unconfirmed`, held to the list kept on the withheld pair | No archive is offered until a person decides |
+| No readable archive at the recorded path, and another archive of the run beside it | Held to the store's account where there is one (`ready` on an archive that holds what was verified, otherwise `unconfirmed` with the files named); with no account, `unconfirmed` | The verified archive imports, or nothing is offered until a person decides |
 | An archive at the path, and no list on the record to compare it with | `ready`, with `replacementNotCompared` and the recorded pair under `unavailableEvidenceBundles` | The archive imports, with an advisory that it could not be compared with the archive the record first named |
 | Supersession: a later archive of the run lacks or changes a file an earlier verified archive held | `ready` on the later archive, with `departsFromVerified` | The archive imports, with an advisory that names the files and the earlier archive |
 | The run's directory changed after its archive was verified | `ready` on the verified archive, with `discrepancy` | The verified archive imports, with an advisory that the server's copy differs, naming the files |
@@ -754,6 +791,9 @@ kinds, always in this order:
   imported archive rests on their word.
 - `replacementNotCompared`: the archive at the recorded path replaced the
   one the record named, and could not be compared with it.
+- `gainedSinceRecorded`: the archive at the recorded path replaced the one
+  the record named, and holds files the record's list did not name. The
+  Python client says this today; the Mac app does not read it yet.
 - `unavailableEvidenceBundles`: an archive the record named before is no
   longer on the server. The record keeps it as history.
 

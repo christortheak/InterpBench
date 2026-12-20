@@ -147,6 +147,12 @@ class Survey:
     #: pair, "reason": sentence}``. Nothing contradicts it, and nothing
     #: was compared.
     uncompared: dict | None = None
+    #: The archive at the path the record names has another digest than
+    #: recorded, holds every member the record's receipt lists as it lists
+    #: it, and more: ``{"recorded": pair, "gained": [...]}``. It is taken,
+    #: as a later archive that holds more is, and what it holds beyond the
+    #: receipt is said.
+    gained: dict | None = None
 
     def archive(self, path: str) -> "_Archive":
         key = os.path.realpath(path)
@@ -216,6 +222,10 @@ class Decision:
     #: path in place of the one the record named, which could not be
     #: compared with it (``Survey.uncompared``).
     uncompared: dict | None = None
+    #: Ready only: the evidence rests on an archive put at the recorded
+    #: path in place of the one the record named, which holds more than
+    #: the record's receipt lists (``Survey.gained``).
+    gained: dict | None = None
 
 
 def recorded_members(named: dict | None) -> dict | None:
@@ -510,10 +520,19 @@ def survey(packaged: str, *, baseline: Baseline | None = None,
                 said_by_it, run_id)
             gained = sorted(shown(member, run_id) for member in said_by_it
                             if member not in listed)
-            found.replaced = {"recorded": dict(found.unavailable),
-                              "missing": missing, "changed": changed,
-                              "gained": gained}
-            said_by_it = dict(listed)
+            if missing or changed:
+                found.replaced = {"recorded": dict(found.unavailable),
+                                  "missing": missing, "changed": changed,
+                                  "gained": gained}
+                said_by_it = dict(listed)
+            else:
+                # Everything the receipt lists, as it lists it, and more:
+                # a file the finished work could have written later. A
+                # later archive that holds more is taken, and so is this
+                # one; but it is not the archive the record named, and
+                # what it holds beyond the receipt is said.
+                found.gained = {"recorded": dict(found.unavailable),
+                                "gained": gained}
     unspoken: list[str] = []
     if found.replaced is not None and the_replacements_own and not behind:
         # An account was taken from the replacement before it was compared
@@ -602,6 +621,26 @@ def survey(packaged: str, *, baseline: Baseline | None = None,
         # not prove.
         unspoken = sorted(shown(member, run_id) for member in today
                           if member not in found.established)
+    if (not speaks and not first_word and named is not None
+            and (baseline is None or not baseline.bundle_path)):
+        # The record names no archive now, and the one it named last does
+        # not speak (its evidence was found not ready, not left to a
+        # retry). Where nothing in the store says what that archive held
+        # (the account could not be written, or was lost), the record's
+        # own list of it does: it went with the pair when the pair was
+        # withheld. Without it, nothing was established, and the run as it
+        # is now was published as if it were what had been verified: a
+        # replacement withheld for lacking a verified file was the
+        # evidence on the next pass (an independent review, 2026-12-19,
+        # follow-up to E4).
+        receipt = recorded_members(named)
+        if receipt:
+            for member, digest in receipt.items():
+                found.established.setdefault(member, digest)
+            found.basis = found.basis or RECORDED
+            if not found.of_path:
+                found.of_path = str(named.get("bundlePath"))
+                found.of_sha256 = named.get("bundleSha256")
     if not behind and baseline is not None and baseline.over and not on_a_word:
         # Kept with the account it was found for. A person's word for the
         # archive says the run was taken as it stands, and that is said
@@ -690,7 +729,9 @@ def decide(found: Survey, *, must_hold=(), must_be_complete: bool = False,
         return Decision(established=found.established, basis=found.basis,
                         unavailable=found.unavailable, over=over,
                         uncompared=(found.uncompared if said.get("state")
-                                    == readiness.READY else None), **said)
+                                    == readiness.READY else None),
+                        gained=(found.gained if said.get("state")
+                                == readiness.READY else None), **said)
 
     if found.nothing_to_go_by:
         return result(state=readiness.UNCONFIRMED, outcome=readiness.UNCONFIRMED,

@@ -640,7 +640,9 @@ Four traps specific to this verb:
   (`departsFromVerified`), a person accepted the run as it stands
   (`acceptedAsItStands`), the archive at the recorded path replaced the one
   the record named and could not be compared with it
-  (`replacementNotCompared`), or an archive the record named before is no
+  (`replacementNotCompared`), the archive at the recorded path replaced the
+  one the record named and holds files its list did not name
+  (`gainedSinceRecorded`), or an archive the record named before is no
   longer on the server (`unavailableEvidenceBundles`). None of it stops the
   import, and the exit stays `0`. `run` and `runner evidence` say it in
   `result.evidenceAdvisory`: its `kinds`, in that order, the `files` the
