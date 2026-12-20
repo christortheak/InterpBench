@@ -611,6 +611,114 @@ migration that rewrites frozen bytes.
   are now usage errors (`64`), said in the envelope and on stderr, and
   nothing is recorded.
   `jobs recovery` (the review) takes one job id too.
+- **A reply that reasons is scored on its answer** (both engines; fifth
+  review, findings E1, E3, and E7). A sampled generation that reasoned was
+  parsed, graded, and judged from its whole text, so a reasoning block that
+  tried out "NO" before the model answered "YES" was scored as NO. This held
+  for every model that reasons, in every release that has had a reasoning
+  setting. The answer is now told apart from the reasoning once, where the
+  generation is, and every reader that scores a reply reads the answer.
+  - A generation that reasoned keeps its whole text in `output` and gains two
+    keys: `answer` and `answerStatus` (`answered`, `noAnswer`,
+    `cutOffInReasoning`, or `unclear`). A study whose reasoning is off gains
+    neither key and is read exactly as before.
+  - The sampled tokens decide where the answer starts. A `</think>` written
+    as ordinary text inside the reasoning does not move it.
+  - These read the answer: the categorical choice, the numeric parsers,
+    generated-text battery grading, the failed-attention-check exclusion, the
+    paired judge on both sides, deferred judging packets, the per-response
+    coder, and the choice re-read. A reply with no answer is no choice, is
+    graded incorrect, and reaches a judge or the coder as an empty response.
+  - **A paired judge of a reasoning study now sees the answers only.** It saw
+    the reasoning as well before. A judged evaluation records which reading
+    its sides were (`sideReading`). One begun before this change and resumed
+    after it finishes on whole outputs, logs a warning, and says so in its
+    report. Nothing is refused or discarded.
+  - These keep reading the whole output, as in every completed study:
+    `wordCount`, `distinct2`, `markerDensity`, the reader scores, the
+    reasoning-style scores, the quote check of an adjudicated endpoint, and
+    the results export.
+  - **Completed runs are not changed.** `analyze --reread-choices` reads a
+    stored reasoning run's choices again from the answer, in memory, and its
+    stamp gains an `answerReading` block that counts the choices read from an
+    answer, the replies with no answer, and the choices that differ from the
+    stored ones. Without the flag, `analyze` on such a run reads the stored
+    choices and adds one advisory line to `advisories.txt`. Two kinds of older
+    record cannot be settled from their text and are counted apart: a reply
+    with no tag when no probed capability record says whether the template
+    opens the reasoning block (`promptFormUnknown`; probe the model first),
+    and an agent arm's record from before agents recorded the level they ran
+    at (`agentReasoningUnknown`).
+  - A model that writes its reasoning as a separate message (Muse Glimmer
+    1.5): the capability memo is now kept per tokenizer, so one model's
+    message markers are never applied to another's tokens; a panel turn whose
+    markers cannot be resolved is withheld from the next seat, and its text is
+    kept for diagnosis; and a raw completion whose prompt quotes a marker is
+    decoded as the raw completion it is.
+  - The two engines are held to one reading by a shared fixture
+    (`Tests/Fixtures/cross-engine/answer-reading.json`).
+- **A sweep generates as its study runs** (Python engine; fifth review,
+  finding E2). A sweep passed only the on-or-off thinking switch, so a study
+  at any declared reasoning level was swept at the highest level under one
+  budget shared by reasoning and answer. The sweep's development prompts,
+  controls, and battery now use the study's declared level and reasoning
+  budget, by the resolver the run uses, and `config.json` records them
+  (`notes.sweepGeneration`).
+  - A cell that wrote no answer in any development generation cannot win. A
+    partly answered cell stays eligible and carries its counts. A baseline
+    that never answered selects nothing, and the reason names the repair.
+  - The judge is never sent an empty side. Where only the steered text has no
+    answer, the pair is scored as the baseline preferred. Where the baseline
+    has none, the pair is left out for every cell.
+  - A reasoning sweep writes `sweep-answers.json` beside `sweep.csv`: each
+    cell's and the baseline's answered counts, and the cells left out. The
+    columns of `sweep.csv` and the shape of `recommendations.json` are
+    unchanged.
+  - **A checkpointed sweep is never refused for this.** One parked before
+    this change continues under the settings its finished cells ran with, so
+    the grid stays one comparable grid. It logs one warning and is stamped
+    (`generationDriftAtContinuation`), every recommendation carries a sentence
+    saying what the cells ran under, and an agent promoted from it is recorded
+    at the level its cells ran at.
+  - The Mac's own sweep does not follow this rule yet. Sweep a study that
+    reasons on the Python engine.
+- **A replaced archive is compared with the record's own list of its files**
+  (Python engine; fifth review, finding E4). When the archive at the path a
+  record names was no longer the one recorded, and the engine had no account
+  of its own for the run, the replacement set the baseline unexamined. The
+  record's receipt has listed every file and its digest since 0.9.26, and the
+  replacement is now held to that list on every path that can decide: a
+  request for the evidence, the server command, the engine's own pass, and
+  the reconcile of a split run, in any order and after a restart.
+  - The same files with the same bytes, packed again: ready, with no note.
+  - A changed or missing file: withheld, with the files named and the repair.
+    Nothing is deleted or rewritten, and a successful study is never asked to
+    run again.
+  - More files than the list named: ready, with a note that names them
+    (`gainedSinceRecorded`).
+  - No list on the record, or a list that cannot be used: ready, with a note
+    that says the replacement was not compared and why
+    (`replacementNotCompared`, with `listUnusable` when a list is there).
+  - A damaged list never stops the engine, and no name from one reaches a
+    message unless it is a plain path inside the run.
+- **An import says what the record says about its evidence** (both clients;
+  fifth review, finding E5). A record could say that the server's copy of a
+  run no longer matched the imported archive, that the archive differs from
+  an earlier verified one, that a person accepted the run as it stands, or
+  that an archive it named before is gone. Neither client showed any of it.
+  `steerlab run` and `steerlab runner evidence` now answer with
+  `result.evidenceAdvisory`, print each sentence on stderr, and save it in
+  the run's `remote-execution.json`. The app shows the same sentences with an
+  import and keeps them in its import ledger. The note never stops or fails
+  an import, lists are capped at 200 with the true count beside them, and
+  text taken from a record is made safe to print.
+- **Muse Glimmer 1.5: a readout's scores are not the model's logits**
+  (recorded limit; fifth review, finding E6). This family applies a final
+  transform to its output scores that the residual readout and the J-lens
+  readout do not apply. The order of tokens is the same, and the scores and
+  any probabilities computed from them are not. Read ranks on this family,
+  not scores or probabilities. LoRA training and the lens norm path are not
+  qualified on it.
 
 ## [0.9.26] — 2026-12-10
 

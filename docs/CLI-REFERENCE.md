@@ -5953,6 +5953,13 @@ A render that no gate checks (a chat turn, an extraction read) passes the
 template's lowest accepted level in place of `off`, and the rendered-effort
 stamp says that level.
 
+A readout's scores on this family are not the model's own logits. The model
+applies one more transform to its output scores than the residual readout
+and the J-lens readout apply, so the order of tokens matches the model's and
+the scores, and any probabilities computed from them, do not. Read ranks
+from a readout on this family, and not scores or probabilities. LoRA
+training and the lens norm path are not qualified on it.
+
 Two things the Muse Glimmer template does to a system prompt are worth
 knowing. It rewrites the words "Reasoning effort" to "Reasoning strength",
 and when the system prompt already contains "reasoning strength:" it leaves
