@@ -4026,6 +4026,9 @@ def _runner_verb(client, invocation: Invocation, common: dict) -> CLIResult:
             destination=destination, temp_path=temp_path,
             max_bytes=_runner_int(invocation, "--max-bytes", None))
         digest = downloaded["sha256"]
+        advisory = runner_api.evidence_advisory(record)
+        for sentence in (advisory or {}).get("messages") or []:
+            _note("evidence", f"about this evidence: {sentence}")
         import_command = (f"{PROGRAM} bundle import {downloaded['path']} "
                           f"--sha256 {digest}")
         line = (f"downloaded {os.path.basename(downloaded['path'])} "
@@ -4044,6 +4047,7 @@ def _runner_verb(client, invocation: Invocation, common: dict) -> CLIResult:
                      "runnerPath": downloaded["remotePath"],
                      "verified": True, "imported": False,
                      "importCommand": import_command,
+                     **({"evidenceAdvisory": advisory} if advisory else {}),
                      "experiment": reference.get("experiment"),
                      "runDirectory": record.get("result", {}).get(
                          "runDirectory") if isinstance(record.get("result"),
@@ -4523,15 +4527,20 @@ PROVENANCE_NOTE = (
 def _provenance_document(*, experiment: str, manifest_facts: dict,
                          runner: dict, bundle: dict, job: dict,
                          evidence: dict | None, outcome: str,
-                         timestamps: dict) -> dict:
+                         timestamps: dict,
+                         evidence_advisory: dict | None = None) -> dict:
     """The ADDITIVE record :data:`PROVENANCE_FILENAME` carries.
 
     Sorted keys on the wire, full digests (an elided hash in a provenance
     record is a provenance hole), and a closed shape: everything here is a
     fact this client observed itself or read out of a document it verified.
+    ``evidence_advisory``: what the runner's record said about the archive
+    when it was imported (``runner.evidence_advisory``), kept with the run
+    so it is still said when the workspace is opened again; the key is
+    present only when the record said something.
     """
     from . import __version__
-    return {
+    document = {
         "schemaVersion": PROVENANCE_SCHEMA,
         "kind": "remoteExecution",
         "note": PROVENANCE_NOTE,
@@ -4546,6 +4555,9 @@ def _provenance_document(*, experiment: str, manifest_facts: dict,
         "outcome": outcome,
         "timestamps": timestamps,
     }
+    if evidence_advisory is not None:
+        document["evidenceAdvisory"] = evidence_advisory
+    return document
 
 
 def _write_provenance(run_directory: str, document: dict) -> str | None:
@@ -5520,6 +5532,7 @@ def _run_wire(client, invocation: Invocation, *, stages: dict, common: dict,
     # fetched: "the data still exists somewhere under /scratch" is not a
     # retention policy. The failure below is loud either way.
     evidence_facts: dict | None = None
+    evidence_advisory: dict | None = None
     imported: dict | None = None
     provenance_path: str | None = None
     run_directory: str | None = None
@@ -5540,6 +5553,15 @@ def _run_wire(client, invocation: Invocation, *, stages: dict, common: dict,
                     else runner_api.evidence_conflict(record))
         reference = (None if not_ready is not None or conflict is not None
                      else client.evidence_reference(job_id, record=record))
+        # What the record says about the archive it offers that does not
+        # stop the import (the server's copy changed since; a later
+        # archive differs from an earlier verified one; a person accepted
+        # the run as it stands; an archive could not be compared with the
+        # one it replaced): said on stderr, in the document, and in the
+        # provenance the import writes (an independent review, 2026-12-19,
+        # E5: the import succeeded and said nothing of it).
+        evidence_advisory = (runner_api.evidence_advisory(record)
+                             if reference is not None else None)
         if not_ready is not None or conflict is not None:
             # The record says the run's evidence is not ready: nothing is
             # fetched, the archive it used to name included, and this is not
@@ -5657,6 +5679,8 @@ def _run_wire(client, invocation: Invocation, *, stages: dict, common: dict,
                         runID=run_id or None, runDirectory=run_directory)
                 _note("import", f"{len(imported.get('extracted') or [])} "
                                 f"file(s) into {imported.get('targetRoot')}")
+                for sentence in (evidence_advisory or {}).get("messages") or []:
+                    _note("import", f"about this evidence: {sentence}")
             finally:
                 if temporary_directory:
                     import shutil
@@ -5669,6 +5693,7 @@ def _run_wire(client, invocation: Invocation, *, stages: dict, common: dict,
             experiment=name, manifest_facts=manifest_facts,
             runner=runner_facts, bundle=bundle_facts, job=job_facts,
             evidence=evidence_facts, outcome=outcome,
+            evidence_advisory=evidence_advisory,
             # This client's OWN observations, not the runner's clock: two
             # machines' wall clocks disagree, and a record that mixed them
             # would make its own durations meaningless.
@@ -5695,6 +5720,8 @@ def _run_wire(client, invocation: Invocation, *, stages: dict, common: dict,
                "stages": _stage_table(stages)}
     if evidence_not_ready is not None:
         payload.update(evidence_not_ready["facts"])
+    if imported is not None and evidence_advisory is not None:
+        payload["evidenceAdvisory"] = evidence_advisory
 
     # What the import did to the local draft's model revision (an unpinned
     # draft adopts the commit the runner resolved). Said for every study, in

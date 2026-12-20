@@ -1361,6 +1361,9 @@ struct ServerJobsPanelView: View {
             case .imported(let runDirectory):
                 status = "evidence from job \(job.id) imported → "
                     + "runs/\(URL(filePath: runDirectory).lastPathComponent) (hashes verified)"
+                    // What the record says of the archive is said with the
+                    // import, never in place of it (review E5).
+                    + (event.advisory.map { ". About this evidence: " + $0.summary } ?? "")
             case .skippedUnbundleable(let note):
                 status = "run \(event.runId ?? "?") skipped — \(note)"
             case .refused(let code, let repair):

@@ -27,6 +27,18 @@ struct EvidenceReadinessTests {
             var selects: Selected?
             /// One path under two digests, with nothing to say which.
             var conflict: Bool
+            /// What a reader says with an import that goes ahead; nil
+            /// where it says nothing.
+            var advisory: Advisory?
+        }
+        struct Advisory: Decodable {
+            struct Counts: Decodable, Equatable {
+                var missing: Int
+                var changed: Int
+            }
+            var kinds: [String]
+            var files: [String]
+            var counts: Counts?
         }
         struct Selected: Decodable, Equatable {
             var bundlePath: String
@@ -155,6 +167,114 @@ struct EvidenceReadinessTests {
             #expect(!sentence.lowercased().contains("resubmit"), "\(one.case)")
             #expect(!sentence.lowercased().contains("submit the study"), "\(one.case)")
         }
+    }
+
+    // MARK: What a record says with an import that goes ahead (review E5)
+
+    /// A ready record can say that the server's run directory differs from
+    /// the verified archive, that the archive is a later one departing from
+    /// an earlier verified one, that a person accepted the run as it
+    /// stands, that the archive replaced the recorded one and could not be
+    /// compared with it, or that an earlier archive is gone. The import goes
+    /// ahead; this is said with it. The Python client reads the same cases
+    /// into the same kinds, files, and counts.
+    @Test func whatARecordAdvisesIsReadAsThePythonClientReadsIt() throws {
+        let all = try cases()
+        #expect(all.filter { $0.advisory != nil }.count >= 5)
+        for one in all {
+            let said = EvidenceReadiness.advisory(jobResult: one.result)
+            guard let expected = one.advisory else {
+                #expect(said == nil, "\(one.case)")
+                continue
+            }
+            let advisory = try #require(said, "\(one.case)")
+            #expect(advisory.kinds == expected.kinds, "\(one.case)")
+            #expect(advisory.files == expected.files, "\(one.case)")
+            #expect(!advisory.messages.isEmpty, "\(one.case)")
+            for file in expected.files {
+                #expect(advisory.summary.contains(file), "\(one.case): \(file)")
+            }
+            if let counts = expected.counts {
+                #expect(advisory.missingCount == counts.missing, "\(one.case)")
+                #expect(advisory.changedCount == counts.changed, "\(one.case)")
+                #expect(advisory.summary.contains("\(counts.missing) missing"), "\(one.case)")
+                #expect(advisory.summary.contains("more"), "\(one.case)")
+            }
+        }
+    }
+
+    @Test func theThreeThingsAreToldApartInWords() throws {
+        var byKind: [String: EvidenceAdvisory] = [:]
+        for one in try cases() {
+            guard let said = EvidenceReadiness.advisory(jobResult: one.result) else { continue }
+            byKind[said.kinds[0]] = said
+        }
+        #expect(byKind["discrepancy"]?.summary.contains("no longer matches") == true)
+        #expect(byKind["discrepancy"]?.summary.contains("imported copy is the verified one") == true)
+        #expect(byKind["departsFromVerified"]?.summary
+            .contains("differs from an earlier verified archive") == true)
+        #expect(byKind["acceptedAsItStands"]?.summary.contains("person accepted") == true)
+        #expect(byKind["replacementNotCompared"]?.summary.contains("could not be compared") == true)
+        #expect(byKind["unavailableEvidenceBundles"]?.summary
+            .contains("no longer on the server") == true)
+    }
+
+    @Test func aCandidateCarriesWhatTheRecordAdvises() throws {
+        for one in try cases() {
+            guard let candidate = EvidenceAutoImportService.candidate(fromJob: job(one.result))
+            else { continue }
+            #expect(candidate.advisory?.kinds == one.advisory?.kinds, "\(one.case)")
+        }
+    }
+
+    /// The automatic import and a job row's Import button bring the archive
+    /// home, say what the record advises in the event, and keep it in the
+    /// ledger entry, where a service opened on the workspace again finds it.
+    @Test func whatARecordAdvisesIsKeptWithTheImportAndSurvivesReopening() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(components: "steerlab-tests-readiness", UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let origin = EvidenceImportOrigin(
+            serverIdentity: "ssh://researcher@example.invalid:8080", remoteRoot: "/remote",
+            workspaceRoot: root)
+        let advised = try cases().filter { $0.advisory != nil }
+        let jobs = advised.enumerated().map { index, one -> RemoteJobRecord in
+            var record = job(one.result)
+            record.id = "job-\(index)"
+            return record
+        }
+        let service = EvidenceAutoImportService(
+            workspaceRoot: root, originProvider: { origin }, fetchJobs: { jobs },
+            performImport: { _ in root })
+        let events = await service.importNow(
+            candidates: jobs.compactMap(EvidenceAutoImportService.candidate(fromJob:)),
+            origin: origin)
+        let imported = events.filter {
+            if case .imported = $0.outcome { return true }
+            return false
+        }
+        #expect(imported.count == jobs.count)
+        #expect(imported.allSatisfy { $0.advisory != nil })
+        #expect(service.lastSummary?.contains("with a note about the evidence") == true)
+
+        let reopened = EvidenceAutoImportService(workspaceRoot: root, originProvider: { origin })
+        #expect(!reopened.ledgerEntries.isEmpty)
+        let advisories = Dictionary(
+            jobs.compactMap(EvidenceAutoImportService.candidate(fromJob:))
+                .map { ("\($0.bundlePath)|\($0.sha256 ?? "")", $0.advisory) },
+            // An archive imported again under the same digest keeps one
+            // entry, with what the latest import was told.
+            uniquingKeysWith: { _, latest in latest })
+        for entry in reopened.ledgerEntries {
+            let expected = advisories["\(entry.bundlePath)|\(entry.sha256 ?? "")"] ?? nil
+            #expect(expected != nil, "\(entry.bundlePath)")
+            #expect(entry.evidenceAdvisory == expected, "\(entry.bundlePath)")
+        }
+        // A ledger written before the advisory decodes as it did.
+        let legacy = Data(#"[{"bundlePath": "/remote/a.evidence-bundle.tar.gz", "importedAt": "2026-07-12T08:00:00Z"}]"#.utf8)
+        let entries = try JSONDecoder().decode([EvidenceAutoImportService.LedgerEntry].self, from: legacy)
+        #expect(entries.first?.evidenceAdvisory == nil)
     }
 
     // MARK: Results

@@ -592,7 +592,9 @@ remaining files were verified in, and `since` starts again. The note is not
 written where a person accepted the archive as it stands, which
 `acceptedAsItStands` already says, and that word ends the note of that
 archive: the archives that follow do not carry it. A word for one archive
-does not end the note of a later one.
+does not end the note of a later one. Neither client refuses the archive for
+the note, and both say it with the import, naming the files ("What an import
+says about the evidence" below).
 
 The archive a record named last keeps speaking for the run while a decision
 is being retried. A `retrying` state means that a decision could not be made
@@ -732,6 +734,58 @@ restart.
 
 How each client shows these is in "What an import says about the evidence"
 below.
+
+#### What an import says about the evidence
+
+An advisory never stops an import: the archive the record offers is fetched,
+checked against its digest, and imported, and the command still exits `0`.
+What the record says about it is said beside the import, in one reading that
+both clients share. It is read from the record's `evidenceReadiness` and from
+`unavailableEvidenceBundles` wherever the record keeps it, and it has these
+kinds, always in this order:
+
+- `discrepancy`: the server's run directory no longer holds what the
+  verified archive holds. The imported copy is the verified one, and nothing
+  needs doing to use it.
+- `departsFromVerified`: the imported archive is a later one that lacks, or
+  holds with other bytes, files an earlier verified archive held. The
+  earlier archive is named by its file name and the start of its digest.
+- `acceptedAsItStands`: a person accepted the run as it stands, and the
+  imported archive rests on their word.
+- `replacementNotCompared`: the archive at the recorded path replaced the
+  one the record named, and could not be compared with it.
+- `unavailableEvidenceBundles`: an archive the record named before is no
+  longer on the server. The record keeps it as history.
+
+Files are named relative to the run directory. A sentence names at most ten
+and then says how many more, and a departure also gives the whole counts
+(`missingCount` and `changedCount`), because the record caps its lists at
+200. A record that offers no archive gives no advisory: what it says is then
+the reason nothing is offered.
+
+The Python client puts it under `result.evidenceAdvisory` in the `--json`
+document of `steerlab run` and `steerlab runner evidence`: `kinds`, `files`
+(every file the record names, sorted), `messages` (one sentence for each
+kind), and the facts for each kind under its own name. The key is absent
+where the record says nothing, and it is not an envelope advisory code, so
+the envelope's codes are unchanged. In human mode each sentence is written to
+stderr as a `run[import]: about this evidence: …` line (`run[evidence]: …`
+for `runner evidence`). `steerlab run` also writes `evidenceAdvisory` into
+the run's provenance stamp, `runs/<runID>/remote-execution.json`, so it is
+there when the workspace is opened again. `runner evidence` only downloads,
+writes no provenance, and says it on that command alone.
+
+The Mac app reads the same record into `EvidenceAdvisory` (`kinds`, `files`,
+`messages`, and a departure's two counts). A job row's Import button and the
+experiment panel's import show the sentences with the result, and the
+experiment panel's import also leaves them as a warning note. The automatic
+import's summary says how many imports came with a note about the evidence,
+and each import's event carries the sentences. The automatic import, which a
+job row's Import button also uses, keeps
+them as `evidenceAdvisory` in the workspace's ledger of imports
+(`.steerlab/imported-remote.json`), so a workspace opened again still has
+them. A ledger written before this decodes as it did. The experiment panel's
+own import writes no ledger, and it shows the sentences only at the time.
 
 A record that names one path under one digest, where the file at that path
 has other bytes, is not found when an engine starts. Finding it would mean

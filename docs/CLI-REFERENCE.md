@@ -632,6 +632,29 @@ Four traps specific to this verb:
   is not ready stays `remoteJobFailed` (70) and carries the same
   `result.evidenceReadiness`. A record from an engine that does not write
   `evidenceReadiness` is read as before.
+- **What a record says about evidence it offers comes home with it.** A
+  record can offer its archive and still say something about it: the
+  server's run directory no longer holds what the verified archive holds
+  (`discrepancy`), the archive is a later one that lacks, or holds with
+  other bytes, files an earlier verified archive held
+  (`departsFromVerified`), a person accepted the run as it stands
+  (`acceptedAsItStands`), the archive at the recorded path replaced the one
+  the record named and could not be compared with it
+  (`replacementNotCompared`), or an archive the record named before is no
+  longer on the server (`unavailableEvidenceBundles`). None of it stops the
+  import, and the exit stays `0`. `run` and `runner evidence` say it in
+  `result.evidenceAdvisory`: its `kinds`, in that order, the `files` the
+  record names (relative to the run directory, sorted), one sentence for
+  each kind in `messages`, and the facts for each kind under its own name,
+  with a departure's whole `missingCount` and `changedCount` beside lists
+  capped as the record caps them. In human mode each sentence is a
+  `run[import]: about this evidence: …` line (`run[evidence]: …` for
+  `runner evidence`) on stderr. `run` also writes `evidenceAdvisory` into
+  `runs/<runID>/remote-execution.json`, so it is still there when the
+  workspace is opened again. Where the record says nothing, the key is
+  absent. The Mac app shows the same sentences with an import and keeps
+  them in the automatic import's ledger
+  (`docs/EVIDENCE-CUSTODY.md`, "What an import says about the evidence").
 - **An archive is its path and its digest together.** A record can name its
   archive in more than one place. Where it says the evidence is ready, the
   archive fetched is the one that account names, held to the account's own

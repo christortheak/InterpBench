@@ -22,18 +22,23 @@ public struct EvidenceCandidate: Sendable, Equatable, Identifiable {
     /// The server's error string for a partial bundle, so a row can explain
     /// itself without another round trip.
     public var failureSummary: String?
+    /// What the job's record says about this archive that does not stop
+    /// its import (`EvidenceReadiness.advisory(jobResult:)`): shown with
+    /// the import, and kept in the ledger entry it writes.
+    public var advisory: EvidenceAdvisory?
 
     public var id: String { bundlePath }
 
     public init(bundlePath: String, runId: String? = nil, jobId: String? = nil,
                 sha256: String? = nil, isPartial: Bool = false,
-                failureSummary: String? = nil) {
+                failureSummary: String? = nil, advisory: EvidenceAdvisory? = nil) {
         self.bundlePath = bundlePath
         self.runId = runId
         self.jobId = jobId
         self.sha256 = sha256
         self.isPartial = isPartial
         self.failureSummary = failureSummary
+        self.advisory = advisory
     }
 }
 
@@ -75,11 +80,17 @@ public final class EvidenceAutoImportService {
         public var origin: EvidenceImportOrigin?
         public var custodyReceiptSHA256: String?
         public var archiveSHA256: String?
+        /// What the job's record said about this archive when it was
+        /// imported (`EvidenceReadiness.advisory(jobResult:)`), so it is
+        /// still said when the workspace is opened again. Absent in
+        /// entries written before it, and where the record said nothing.
+        public var evidenceAdvisory: EvidenceAdvisory?
 
         public init(bundlePath: String, runId: String?, importedAt: String,
                     sha256: String?, isPartial: Bool = false,
                     contentsVerified: Bool = false, origin: EvidenceImportOrigin? = nil,
-                    custodyReceiptSHA256: String? = nil, archiveSHA256: String? = nil) {
+                    custodyReceiptSHA256: String? = nil, archiveSHA256: String? = nil,
+                    evidenceAdvisory: EvidenceAdvisory? = nil) {
             self.bundlePath = bundlePath
             self.runId = runId
             self.importedAt = importedAt
@@ -89,6 +100,7 @@ public final class EvidenceAutoImportService {
             self.origin = origin
             self.custodyReceiptSHA256 = custodyReceiptSHA256
             self.archiveSHA256 = archiveSHA256
+            self.evidenceAdvisory = evidenceAdvisory
         }
 
         /// Hand-written so a LEGACY ledger still decodes. Swift's
@@ -110,6 +122,10 @@ public final class EvidenceAutoImportService {
             origin = try container.decodeIfPresent(EvidenceImportOrigin.self, forKey: .origin)
             custodyReceiptSHA256 = try container.decodeIfPresent(String.self, forKey: .custodyReceiptSHA256)
             archiveSHA256 = try container.decodeIfPresent(String.self, forKey: .archiveSHA256)
+            // An advisory this reader cannot read is not a reason to lose
+            // the entry, which would import the bundle again.
+            evidenceAdvisory = try? container.decodeIfPresent(
+                EvidenceAdvisory.self, forKey: .evidenceAdvisory)
         }
     }
 
@@ -139,10 +155,14 @@ public final class EvidenceAutoImportService {
         public var runId: String?
         public var outcome: Outcome
         public var origin: EvidenceImportOrigin
+        /// For an import: what the job's record said about the archive
+        /// that did not stop it (`EvidenceReadiness.advisory(jobResult:)`).
+        public var advisory: EvidenceAdvisory?
 
         public init(
             id: UUID = UUID(), date: Date, bundlePath: String, runId: String?,
-            outcome: Outcome, origin: EvidenceImportOrigin
+            outcome: Outcome, origin: EvidenceImportOrigin,
+            advisory: EvidenceAdvisory? = nil
         ) {
             self.id = id
             self.date = date
@@ -150,6 +170,7 @@ public final class EvidenceAutoImportService {
             self.runId = runId
             self.outcome = outcome
             self.origin = origin
+            self.advisory = advisory
         }
     }
 
@@ -298,7 +319,8 @@ public final class EvidenceAutoImportService {
             ?? runID(fromBundlePath: bundlePath)
         return EvidenceCandidate(
             bundlePath: bundlePath, runId: runId, jobId: job.id, sha256: sha,
-            isPartial: isPartial, failureSummary: job.failureSummary)
+            isPartial: isPartial, failureSummary: job.failureSummary,
+            advisory: EvidenceReadiness.advisory(jobResult: result))
     }
 
     public static func candidates(fromJobs jobs: [RemoteJobRecord]) -> [EvidenceCandidate] {
@@ -641,7 +663,8 @@ public final class EvidenceAutoImportService {
                 try appendLedger(for: candidate, origin: origin, custody: imported.custody)
                 failures[key] = nil
                 produced.append(
-                    publish(candidate: candidate, outcome: .imported(runDirectory: imported.directory.path), origin: origin))
+                    publish(candidate: candidate, outcome: .imported(runDirectory: imported.directory.path),
+                            origin: origin, advisory: candidate.advisory))
             } catch {
                 let message = String(describing: error)
                 recordFailure(key: key, message: message)
@@ -703,7 +726,7 @@ public final class EvidenceAutoImportService {
             importedAt: HousekeepingDates.format(now()), sha256: candidate.sha256,
             isPartial: candidate.isPartial || custody?.receipt.evidenceComplete == false || custody?.receipt.failureRecorded == true,
             contentsVerified: true, origin: origin, custodyReceiptSHA256: custody?.receiptSHA256,
-            archiveSHA256: custody?.receipt.archiveSHA256)
+            archiveSHA256: custody?.receipt.archiveSHA256, evidenceAdvisory: candidate.advisory)
         let url = Self.ledgerURL(workspaceRoot: workspaceRoot)
         // Read/merge/publish under a stable file lock, so two processes cannot
         // discard each other's receipts. Corrupt existing bytes are preserved.
@@ -719,7 +742,8 @@ public final class EvidenceAutoImportService {
                 $0.origin == origin && $0.contentsVerified
                     && $0.bundlePath == candidate.bundlePath && $0.sha256 == candidate.sha256
             }) {
-                if custody != nil {
+                if custody != nil || (entry.evidenceAdvisory != nil
+                    && current[index].evidenceAdvisory != entry.evidenceAdvisory) {
                     current[index] = entry
                     try Self.saveLedger(current, to: url)
                 }
@@ -754,10 +778,13 @@ public final class EvidenceAutoImportService {
         return publish(candidate: EvidenceCandidate(bundlePath: ""), outcome: .deferred(reason: reason), origin: recorded)
     }
 
-    private func publish(candidate: EvidenceCandidate, outcome: Outcome, origin: EvidenceImportOrigin) -> ImportEvent {
+    private func publish(
+        candidate: EvidenceCandidate, outcome: Outcome, origin: EvidenceImportOrigin,
+        advisory: EvidenceAdvisory? = nil
+    ) -> ImportEvent {
         let event = ImportEvent(
             date: now(), bundlePath: candidate.bundlePath, runId: candidate.runId,
-            outcome: outcome, origin: origin)
+            outcome: outcome, origin: origin, advisory: advisory)
         events.insert(event, at: 0)
         if events.count > configuration.maxEvents {
             events.removeLast(events.count - configuration.maxEvents)
@@ -783,6 +810,13 @@ public final class EvidenceAutoImportService {
         }
         var parts: [String] = []
         if imported > 0 { parts.append("imported \(imported)") }
+        let advised = produced.filter {
+            if case .imported = $0.outcome { return $0.advisory != nil }
+            return false
+        }.count
+        if advised > 0 {
+            parts.append("\(advised) with a note about the evidence (see events)")
+        }
         if deferred > 0 { parts.append("deferred \(deferred) (see events)") }
         if unbundleable > 0 {
             parts.append("skipped \(unbundleable) failure "
