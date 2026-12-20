@@ -777,9 +777,14 @@ migration that rewrites frozen bytes.
     (`answersUnknown`, `answersUnknownNote`), and `promote` by the criterion
     is refused. The repair is the existing override, `--cell <layer>:<alpha>
     --reason "…"`, and the certificate then says a person accepted the cell.
-    The same holds at promotion for a sweep the earlier engine finished. The
-    columns of `sweep.csv` and the existing keys of `recommendations.json`
+    A promote that only returns an agent already minted is never refused.
+    The columns of `sweep.csv` and the existing keys of `recommendations.json`
     are unchanged.
+  - At promotion, the Python engine also reads the kept texts of a sweep the
+    earlier engine finished, and holds it to the same rule. The Mac does not
+    read them yet: it holds back a recommendation that carries the mark, and
+    promotes an unmarked earlier sweep as before. Promote a reasoning sweep
+    the earlier engine finished on the Python engine.
   - An agent promoted from a sweep the earlier engine finished is recorded
     at the level its cells' input carried, worked out from the run's own
     capability stamp, as a continued sweep records it. Where that cannot be
