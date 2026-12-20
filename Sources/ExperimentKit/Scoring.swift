@@ -484,6 +484,22 @@ public struct CapabilityBattery: Sendable {
         abs(lhs - rhs) < 1e-9
     }
 
+    /// One generated reply graded on its answer when it `reasoning`, else
+    /// whole. The text alone is read (`AnswerReading.read`): the battery
+    /// keeps no finish reason. Server twin: the generated branch of
+    /// `battery.score_item`.
+    public static func gradeGenerated(
+        _ text: String, item: Item, reasoning: Bool
+    ) -> BatteryItemScore {
+        let reading = AnswerReading.read(text, reasoning: reasoning)
+        return BatteryItemScore(
+            scoring: .generatedText,
+            output: text,
+            correct: reading.hasAnswer
+                && isCorrect(response: reading.text, answer: item.answer, grading: item.grading),
+            answerStatus: reading.status?.rawValue)
+    }
+
     // MARK: - Arming (server `battery.resolve_arming` twin)
 
     /// The arming this battery is scored under.
@@ -561,9 +577,18 @@ public struct CapabilityBattery: Sendable {
     /// answer-token distribution, so it is invariant to how long or how
     /// format-compliant the surrounding instrument makes the model, and
     /// NOTHING is generated.
+    ///
+    /// A generated item is graded on its ANSWER (`AnswerReading`): a
+    /// reasoning reading's reasoning block is never graded, and a reply that
+    /// wrote no answer is incorrect whatever its reasoning said. It reasons
+    /// when its arming switches thinking on, or when `templateAlwaysReasons`
+    /// (the back-end's template reasons whatever is declared). `output` stays
+    /// the whole text; a reading that did not reason is graded exactly as
+    /// before. Server twin: `battery.score_item` and `_reads_reasoning`.
     public func scoreItem(
         _ item: Item,
         arming: BatteryArming,
+        templateAlwaysReasons: Bool = false,
         generate: (_ prompt: String, _ arming: BatteryArming) async throws -> String,
         choice: (_ prompt: String, _ options: [String], _ arming: BatteryArming)
             async throws -> (selected: String, probability: [String: Double])
@@ -571,11 +596,9 @@ public struct CapabilityBattery: Sendable {
         guard scoring(for: item) == .choiceProbability, let options = item.options
         else {
             let text = try await generate(item.prompt, arming)
-            return BatteryItemScore(
-                scoring: .generatedText,
-                output: text,
-                correct: Self.isCorrect(
-                    response: text, answer: item.answer, grading: item.grading))
+            return Self.gradeGenerated(
+                text, item: item,
+                reasoning: arming.qwenThinkingEnabled || templateAlwaysReasons)
         }
         let read = try await choice(item.prompt, options, arming)
         return BatteryItemScore(
@@ -661,6 +684,9 @@ public struct BatteryItemScore: Sendable, Equatable {
     /// option (server parity: `output` is populated either way).
     public let output: String
     public let correct: Bool
+    /// A generated reading that reasoned: whether it wrote an answer
+    /// (`AnswerReading.Status`). nil for every other reading.
+    public let answerStatus: String?
 
     public init(
         scoring: CapabilityBattery.Scoring,
@@ -668,7 +694,8 @@ public struct BatteryItemScore: Sendable, Equatable {
         choiceProbability: [String: Double]? = nil,
         selected: String? = nil,
         output: String,
-        correct: Bool
+        correct: Bool,
+        answerStatus: String? = nil
     ) {
         self.scoring = scoring
         self.options = options
@@ -676,6 +703,7 @@ public struct BatteryItemScore: Sendable, Equatable {
         self.selected = selected
         self.output = output
         self.correct = correct
+        self.answerStatus = answerStatus
     }
 }
 

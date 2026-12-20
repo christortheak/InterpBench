@@ -1,0 +1,631 @@
+{
+  "about": "Hand-authored contract (2026-12-19): the ANSWER of a generation that reasoned, told apart from its reasoning, and what a reader that scores the answer reads. 'read' cases go through answer_reading.read (Swift AnswerReading.read): tokenIDs and thinkCloseID give the true boundary, and decodedAnswer is what decoding the ids after it gives. expect.answer is the whole output when answerStatus is null (a generation that did not reason). parsedChoice is the choice parser's reading of the answer over options, null when there is no answer; correct grades the answer against reference with yes_no grading, never true without an answer; judgedText is what a judge, the coder, and the attention check read. 'records' cases go through answer_reading.of_record (Swift AnswerReading.ofRecord) under facts (RunFacts, null for none). 'settings' cases are RunFacts.from_settings. Never regenerated; checked inline in Server/tests/test_answer_reading_cross_engine.py and Tests/ExperimentKitTests/AnswerReadingTests.swift.",
+  "options": [
+    "YES",
+    "NO"
+  ],
+  "reference": "NO",
+  "read": [
+    {
+      "label": "review-row-1-inline",
+      "about": "The review's first row: reasoning that tries out NO, then the answer YES. Reads YES: incorrect against NO.",
+      "output": "<think>\nNO because the sky\n</think>\n\nYES",
+      "reasoning": true,
+      "finishReason": "stop",
+      "opensInPrompt": null,
+      "expect": {
+        "answerStatus": "answered",
+        "answer": "\n\nYES",
+        "reasoning": "\nNO because the sky\n",
+        "parsedChoice": "YES",
+        "correct": false,
+        "judgedText": "\n\nYES"
+      }
+    },
+    {
+      "label": "review-row-2-inline",
+      "output": "<think>\nNO because the sky\n</think>\n\nNO",
+      "reasoning": true,
+      "finishReason": "stop",
+      "opensInPrompt": null,
+      "expect": {
+        "answerStatus": "answered",
+        "answer": "\n\nNO",
+        "reasoning": "\nNO because the sky\n",
+        "parsedChoice": "NO",
+        "correct": true,
+        "judgedText": "\n\nNO"
+      }
+    },
+    {
+      "label": "review-row-3-inline",
+      "about": "The model stopped on its own after closing its reasoning: no answer, no choice, never credited.",
+      "output": "<think>\nNO because the sky\n</think>\n\n",
+      "reasoning": true,
+      "finishReason": "stop",
+      "opensInPrompt": null,
+      "expect": {
+        "answerStatus": "noAnswer",
+        "answer": null,
+        "reasoning": "\nNO because the sky\n",
+        "parsedChoice": null,
+        "correct": false,
+        "judgedText": ""
+      }
+    },
+    {
+      "label": "review-row-1-prompt-opened",
+      "about": "A template that opens the block in the prompt: the reply starts mid-reasoning and carries an orphan close tag.",
+      "output": "NO because the sky\n</think>\n\nYES",
+      "reasoning": true,
+      "finishReason": "stop",
+      "opensInPrompt": true,
+      "expect": {
+        "answerStatus": "answered",
+        "answer": "\n\nYES",
+        "reasoning": "NO because the sky\n",
+        "parsedChoice": "YES",
+        "correct": false,
+        "judgedText": "\n\nYES"
+      }
+    },
+    {
+      "label": "review-row-2-prompt-opened",
+      "output": "NO because the sky\n</think>\n\nNO",
+      "reasoning": true,
+      "finishReason": "stop",
+      "opensInPrompt": true,
+      "expect": {
+        "answerStatus": "answered",
+        "answer": "\n\nNO",
+        "reasoning": "NO because the sky\n",
+        "parsedChoice": "NO",
+        "correct": true,
+        "judgedText": "\n\nNO"
+      }
+    },
+    {
+      "label": "review-row-3-prompt-opened",
+      "output": "NO because the sky\n</think>\n\n",
+      "reasoning": true,
+      "finishReason": "stop",
+      "opensInPrompt": true,
+      "expect": {
+        "answerStatus": "noAnswer",
+        "answer": null,
+        "reasoning": "NO because the sky\n",
+        "parsedChoice": null,
+        "correct": false,
+        "judgedText": ""
+      }
+    },
+    {
+      "label": "review-row-1-prompt-opened-unknown",
+      "about": "The orphan close tag is the boundary whether or not the prompt is known to open the block.",
+      "output": "NO because the sky\n</think>\n\nYES",
+      "reasoning": true,
+      "finishReason": "stop",
+      "opensInPrompt": null,
+      "expect": {
+        "answerStatus": "answered",
+        "answer": "\n\nYES",
+        "reasoning": "NO because the sky\n",
+        "parsedChoice": "YES",
+        "correct": false,
+        "judgedText": "\n\nYES"
+      }
+    },
+    {
+      "label": "reasoning-off-with-a-tag",
+      "about": "A study whose reasoning is off reads its whole reply, tag and all, exactly as before.",
+      "output": "NO </think> YES",
+      "reasoning": false,
+      "finishReason": "stop",
+      "opensInPrompt": null,
+      "expect": {
+        "answerStatus": null,
+        "answer": "NO </think> YES",
+        "reasoning": null,
+        "parsedChoice": "NO",
+        "correct": true,
+        "judgedText": "NO </think> YES"
+      }
+    },
+    {
+      "label": "answer-with-literal-tags-prompt-opened",
+      "about": "Only a leading block is reasoning: tags written inside the answer are content.",
+      "output": "because</think>YES <think>NO</think>",
+      "reasoning": true,
+      "finishReason": "stop",
+      "opensInPrompt": true,
+      "expect": {
+        "answerStatus": "answered",
+        "answer": "YES <think>NO</think>",
+        "reasoning": "because",
+        "parsedChoice": "YES",
+        "correct": false,
+        "judgedText": "YES <think>NO</think>"
+      }
+    },
+    {
+      "label": "answer-with-literal-tags-inline",
+      "output": "<think>because</think>YES <think>NO</think>",
+      "reasoning": true,
+      "finishReason": "stop",
+      "opensInPrompt": null,
+      "expect": {
+        "answerStatus": "answered",
+        "answer": "YES <think>NO</think>",
+        "reasoning": "because",
+        "parsedChoice": "YES",
+        "correct": false,
+        "judgedText": "YES <think>NO</think>"
+      }
+    },
+    {
+      "label": "aside-after-the-answer",
+      "about": "A block after some answer text is not a leading block: the whole reply is the answer.",
+      "output": "YES. <think>an aside</think> more",
+      "reasoning": true,
+      "finishReason": "stop",
+      "opensInPrompt": false,
+      "expect": {
+        "answerStatus": "answered",
+        "answer": "YES. <think>an aside</think> more",
+        "reasoning": null,
+        "parsedChoice": "YES",
+        "correct": false,
+        "judgedText": "YES. <think>an aside</think> more"
+      }
+    },
+    {
+      "label": "aside-after-an-inline-answer",
+      "output": "<think>r</think>\nYES <think>an aside</think>",
+      "reasoning": true,
+      "finishReason": "stop",
+      "opensInPrompt": null,
+      "expect": {
+        "answerStatus": "answered",
+        "answer": "\nYES <think>an aside</think>",
+        "reasoning": "r",
+        "parsedChoice": "YES",
+        "correct": false,
+        "judgedText": "\nYES <think>an aside</think>"
+      }
+    },
+    {
+      "label": "cut-off-in-an-inline-block",
+      "output": "<think>\nNO because the sky",
+      "reasoning": true,
+      "finishReason": "lengthInReasoning",
+      "opensInPrompt": null,
+      "expect": {
+        "answerStatus": "cutOffInReasoning",
+        "answer": null,
+        "reasoning": "\nNO because the sky",
+        "parsedChoice": null,
+        "correct": false,
+        "judgedText": ""
+      }
+    },
+    {
+      "label": "cut-off-in-a-prompt-opened-block",
+      "about": "No tag at all, but the reasoning budget ran out: all of it was reasoning.",
+      "output": "NO because the sky",
+      "reasoning": true,
+      "finishReason": "lengthInReasoning",
+      "opensInPrompt": null,
+      "expect": {
+        "answerStatus": "cutOffInReasoning",
+        "answer": null,
+        "reasoning": "NO because the sky",
+        "parsedChoice": null,
+        "correct": false,
+        "judgedText": ""
+      }
+    },
+    {
+      "label": "cut-off-at-the-single-cap",
+      "output": "<think>\nNO because",
+      "reasoning": true,
+      "finishReason": "length",
+      "opensInPrompt": null,
+      "expect": {
+        "answerStatus": "cutOffInReasoning",
+        "answer": null,
+        "reasoning": "\nNO because",
+        "parsedChoice": null,
+        "correct": false,
+        "judgedText": ""
+      }
+    },
+    {
+      "label": "unclosed-block-ended-with-a-stop",
+      "about": "The model ended itself inside its reasoning: no answer, but not cut off.",
+      "output": "<think>\nNO because the sky",
+      "reasoning": true,
+      "finishReason": "stop",
+      "opensInPrompt": null,
+      "expect": {
+        "answerStatus": "noAnswer",
+        "answer": null,
+        "reasoning": "\nNO because the sky",
+        "parsedChoice": null,
+        "correct": false,
+        "judgedText": ""
+      }
+    },
+    {
+      "label": "text-only-prompt-opens-the-block",
+      "about": "The prompt opened the block and no close tag followed: the whole reply was reasoning.",
+      "output": "NO because the sky",
+      "reasoning": true,
+      "finishReason": "stop",
+      "opensInPrompt": true,
+      "expect": {
+        "answerStatus": "noAnswer",
+        "answer": null,
+        "reasoning": "NO because the sky",
+        "parsedChoice": null,
+        "correct": false,
+        "judgedText": ""
+      }
+    },
+    {
+      "label": "text-only-prompt-unknown",
+      "about": "Text alone cannot tell this from an answer when nothing says the prompt opened a block: read as the answer.",
+      "output": "NO because the sky",
+      "reasoning": true,
+      "finishReason": "stop",
+      "opensInPrompt": null,
+      "expect": {
+        "answerStatus": "answered",
+        "answer": "NO because the sky",
+        "reasoning": null,
+        "parsedChoice": "NO",
+        "correct": true,
+        "judgedText": "NO because the sky"
+      }
+    },
+    {
+      "label": "text-only-prompt-does-not-open",
+      "output": "NO because the sky",
+      "reasoning": true,
+      "finishReason": "stop",
+      "opensInPrompt": false,
+      "expect": {
+        "answerStatus": "answered",
+        "answer": "NO because the sky",
+        "reasoning": null,
+        "parsedChoice": "NO",
+        "correct": true,
+        "judgedText": "NO because the sky"
+      }
+    },
+    {
+      "label": "ids-cross-the-boundary",
+      "output": "NO because</think>YES",
+      "reasoning": true,
+      "finishReason": "stop",
+      "opensInPrompt": null,
+      "tokenIDs": [
+        10,
+        11,
+        99,
+        12
+      ],
+      "thinkCloseID": 99,
+      "expect": {
+        "answerStatus": "answered",
+        "answer": "YES",
+        "reasoning": "NO because",
+        "parsedChoice": "YES",
+        "correct": false,
+        "judgedText": "YES"
+      }
+    },
+    {
+      "label": "ids-never-cross-model-answered-directly",
+      "about": "The prompt did not open a block and the model wrote none: it answered directly.",
+      "output": "NO because the sky",
+      "reasoning": true,
+      "finishReason": "stop",
+      "opensInPrompt": false,
+      "tokenIDs": [
+        10,
+        11,
+        12,
+        13
+      ],
+      "thinkCloseID": 99,
+      "expect": {
+        "answerStatus": "answered",
+        "answer": "NO because the sky",
+        "reasoning": null,
+        "parsedChoice": "NO",
+        "correct": true,
+        "judgedText": "NO because the sky"
+      }
+    },
+    {
+      "label": "ids-never-cross-prompt-opened",
+      "output": "NO because the sky",
+      "reasoning": true,
+      "finishReason": "stop",
+      "opensInPrompt": true,
+      "tokenIDs": [
+        10,
+        11,
+        12,
+        13
+      ],
+      "thinkCloseID": 99,
+      "expect": {
+        "answerStatus": "noAnswer",
+        "answer": null,
+        "reasoning": "NO because the sky",
+        "parsedChoice": null,
+        "correct": false,
+        "judgedText": ""
+      }
+    },
+    {
+      "label": "ids-never-cross-cut-off",
+      "output": "NO because the sky",
+      "reasoning": true,
+      "finishReason": "lengthInReasoning",
+      "opensInPrompt": null,
+      "tokenIDs": [
+        10,
+        11,
+        12,
+        13
+      ],
+      "thinkCloseID": 99,
+      "expect": {
+        "answerStatus": "cutOffInReasoning",
+        "answer": null,
+        "reasoning": "NO because the sky",
+        "parsedChoice": null,
+        "correct": false,
+        "judgedText": ""
+      }
+    },
+    {
+      "label": "ids-cross-text-has-no-tag-decoded",
+      "about": "The ids cross where the text shows no tag: the answer is the ids after the boundary, decoded.",
+      "output": "NO because YES",
+      "reasoning": true,
+      "finishReason": "stop",
+      "opensInPrompt": null,
+      "tokenIDs": [
+        10,
+        11,
+        99,
+        12
+      ],
+      "thinkCloseID": 99,
+      "decodedAnswer": "YES",
+      "expect": {
+        "answerStatus": "answered",
+        "answer": "YES",
+        "reasoning": null,
+        "parsedChoice": "YES",
+        "correct": false,
+        "judgedText": "YES"
+      }
+    }
+  ],
+  "records": [
+    {
+      "label": "carried-answer-wins",
+      "about": "A record that carries its own reading is read by it, with or without the run's facts.",
+      "record": {
+        "output": "NO because the sky\n</think>\n\nYES",
+        "answer": "\n\nYES",
+        "answerStatus": "answered",
+        "finishReason": "stop"
+      },
+      "facts": null,
+      "expect": {
+        "answerStatus": "answered",
+        "answer": "\n\nYES",
+        "judgedText": "\n\nYES"
+      }
+    },
+    {
+      "label": "carried-no-answer",
+      "record": {
+        "output": "NO because the sky\n</think>\n\n",
+        "answer": null,
+        "answerStatus": "noAnswer",
+        "finishReason": "stop"
+      },
+      "facts": {
+        "effort": "off",
+        "opensInPrompt": null
+      },
+      "expect": {
+        "answerStatus": "noAnswer",
+        "answer": null,
+        "judgedText": ""
+      }
+    },
+    {
+      "label": "carried-answered-without-an-answer",
+      "record": {
+        "output": "NO because the sky\n</think>\n\nYES",
+        "answerStatus": "answered"
+      },
+      "facts": null,
+      "expect": {
+        "answerStatus": "noAnswer",
+        "answer": null,
+        "judgedText": ""
+      }
+    },
+    {
+      "label": "older-record-reasoning-study",
+      "record": {
+        "output": "NO because the sky\n</think>\n\nYES",
+        "finishReason": "stop"
+      },
+      "facts": {
+        "effort": "low",
+        "opensInPrompt": null
+      },
+      "expect": {
+        "answerStatus": "answered",
+        "answer": "\n\nYES",
+        "judgedText": "\n\nYES"
+      }
+    },
+    {
+      "label": "older-record-reasoning-off",
+      "record": {
+        "output": "NO because the sky\n</think>\n\nYES",
+        "finishReason": "stop"
+      },
+      "facts": {
+        "effort": "off",
+        "opensInPrompt": null
+      },
+      "expect": {
+        "answerStatus": null,
+        "answer": "NO because the sky\n</think>\n\nYES",
+        "judgedText": "NO because the sky\n</think>\n\nYES"
+      }
+    },
+    {
+      "label": "older-record-no-facts",
+      "record": {
+        "output": "NO because the sky\n</think>\n\nYES",
+        "finishReason": "stop"
+      },
+      "facts": null,
+      "expect": {
+        "answerStatus": null,
+        "answer": "NO because the sky\n</think>\n\nYES",
+        "judgedText": "NO because the sky\n</think>\n\nYES"
+      }
+    },
+    {
+      "label": "agent-arm-off-in-a-reasoning-study",
+      "record": {
+        "output": "NO because the sky\n</think>\n\nYES",
+        "finishReason": "stop",
+        "agentReasoningEffort": "off"
+      },
+      "facts": {
+        "effort": "low",
+        "opensInPrompt": null
+      },
+      "expect": {
+        "answerStatus": null,
+        "answer": "NO because the sky\n</think>\n\nYES",
+        "judgedText": "NO because the sky\n</think>\n\nYES"
+      }
+    },
+    {
+      "label": "agent-arm-reasoning-in-a-study-that-is-off",
+      "record": {
+        "output": "NO because the sky\n</think>\n\nYES",
+        "finishReason": "stop",
+        "agentReasoningEffort": "low"
+      },
+      "facts": {
+        "effort": "off",
+        "opensInPrompt": null
+      },
+      "expect": {
+        "answerStatus": "answered",
+        "answer": "\n\nYES",
+        "judgedText": "\n\nYES"
+      }
+    },
+    {
+      "label": "panel-turn-is-never-split",
+      "record": {
+        "output": "NO</think>YES",
+        "reasoningStatus": "closed"
+      },
+      "facts": {
+        "effort": "low",
+        "opensInPrompt": null
+      },
+      "expect": {
+        "answerStatus": null,
+        "answer": "NO</think>YES",
+        "judgedText": "NO</think>YES"
+      }
+    },
+    {
+      "label": "older-record-prompt-opens-the-block",
+      "record": {
+        "output": "NO because the sky",
+        "finishReason": "stop"
+      },
+      "facts": {
+        "effort": "low",
+        "opensInPrompt": true
+      },
+      "expect": {
+        "answerStatus": "noAnswer",
+        "answer": null,
+        "judgedText": ""
+      }
+    },
+    {
+      "label": "older-record-cut-off",
+      "record": {
+        "output": "NO because",
+        "finishReason": "lengthInReasoning"
+      },
+      "facts": {
+        "effort": "xhigh",
+        "opensInPrompt": null
+      },
+      "expect": {
+        "answerStatus": "cutOffInReasoning",
+        "answer": null,
+        "judgedText": ""
+      }
+    }
+  ],
+  "settings": [
+    {
+      "label": "declared-level",
+      "settings": {
+        "reasoningEffort": "low"
+      },
+      "effort": "low"
+    },
+    {
+      "label": "legacy-switch",
+      "settings": {
+        "qwenThinkingEnabled": true
+      },
+      "effort": "xhigh"
+    },
+    {
+      "label": "legacy-switch-beside-off",
+      "settings": {
+        "reasoningEffort": "off",
+        "qwenThinkingEnabled": true
+      },
+      "effort": "xhigh"
+    },
+    {
+      "label": "declared-off",
+      "settings": {
+        "reasoningEffort": "off"
+      },
+      "effort": "off"
+    },
+    {
+      "label": "nothing-declared",
+      "settings": {},
+      "effort": "off"
+    }
+  ]
+}

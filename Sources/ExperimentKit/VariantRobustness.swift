@@ -315,6 +315,7 @@ public enum VariantRobustness {
             }
             let score = try await battery.scoreItem(
                 item, arming: batteryArming,
+                templateAlwaysReasons: backends.alwaysReasons(batteryArming),
                 generate: backends.generate, choice: backends.choice)
             baselineBatteryScores.append(score)
             await progress?(
@@ -377,6 +378,7 @@ public enum VariantRobustness {
                 }
                 let score = try await battery.scoreItem(
                     item, arming: batteryArming,
+                    templateAlwaysReasons: backends.alwaysReasons(batteryArming),
                     generate: backends.generate, choice: backends.choice)
                 variantBatteryScores.append(score)
                 await progress?(
@@ -969,9 +971,13 @@ public enum VariantRobustness {
             // Format 2: the server's own scored records. Format 1: generated
             // text graded here by the historical matcher, unchanged.
             baselineBatteryScores: scoredBattery["Baseline"]
-                ?? batteryScores(battery, responses["Capability|Baseline"] ?? []),
+                ?? batteryScores(
+                    battery, responses["Capability|Baseline"] ?? [],
+                    reasoning: batteryArming.qwenThinkingEnabled),
             variantBatteryScores: scoredBattery["Variant"]
-                ?? batteryScores(battery, responses["Capability|Variant"] ?? []),
+                ?? batteryScores(
+                    battery, responses["Capability|Variant"] ?? [],
+                    reasoning: batteryArming.qwenThinkingEnabled),
             baselineCoherenceResponses: responses["Coherence|Baseline"] ?? [],
             variantCoherenceResponses: responses["Coherence|Variant"] ?? [],
             judge: judge,
@@ -993,16 +999,16 @@ public enum VariantRobustness {
     /// the generatedText reading, in the shape `assembleReport` consumes.
     /// Index-aligned with `battery.items`; a short array (a cancelled or
     /// failed arm) yields as many readings as it has responses.
+    ///
+    /// A response generated with thinking on (`reasoning`, the legacy
+    /// arming's switch, which is what the generate wire was handed) is graded
+    /// on its ANSWER (`AnswerReading`), never its reasoning; every other
+    /// response whole, as always.
     static func batteryScores(
-        _ battery: CapabilityBattery, _ responses: [String]
+        _ battery: CapabilityBattery, _ responses: [String], reasoning: Bool = false
     ) -> [BatteryItemScore] {
         zip(battery.items, responses).map { item, response in
-            BatteryItemScore(
-                scoring: .generatedText,
-                output: response,
-                correct: CapabilityBattery.isCorrect(
-                    response: response, answer: item.answer,
-                    grading: item.grading))
+            CapabilityBattery.gradeGenerated(response, item: item, reasoning: reasoning)
         }
     }
 

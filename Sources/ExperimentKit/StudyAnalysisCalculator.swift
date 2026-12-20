@@ -156,7 +156,9 @@ enum StudyAnalysisCalculator {
                         seed: record.seed ?? 0,
                         promptID: record.promptID,
                         output: record.output ?? "",
-                        endpoints: endpoints))
+                        endpoints: endpoints,
+                        answerText: ExperimentTasks.recordedAnswerText(
+                            jsonLine: Data(line.utf8))))
             }
             let markerDensity = record.markerDensity ?? [:]
             conceptSet.formUnion(markerDensity.keys)

@@ -5952,10 +5952,10 @@ with it, because the Mac has no implementation of such a model.
 
 **What reads the answer, and what reads the whole output (since
 2026-12-19).** A generation that reasons records its whole text in `output`,
-reasoning included, and on the Python engine two more keys beside it:
+reasoning included, and on either engine two more keys beside it:
 `answerStatus` (`answered`, `noAnswer`, or `cutOffInReasoning`) and `answer`
 (the text after the leading reasoning block, or null when there is none).
-The engine finds the boundary from the sampled token ids: the first
+The Python engine finds the boundary from the sampled token ids: the first
 `</think>` token for a `<think>` family, whether the template opened the block
 in the prompt (Qwen3.8) or the model did, and the token that opens the
 answer message for a model that writes separate messages. Only a leading
@@ -5974,8 +5974,12 @@ study whose reasoning is off gains neither key and reads exactly as before,
 even when its text contains a tag. A record an older engine wrote is read by
 its text at re-read and judging time: the study's declared effort says
 whether it reasoned, its `finishReason` says whether it was cut off, and its
-leading block is the reasoning. The Mac engine does not yet read the answer
-apart from the reasoning; its records carry neither key.
+leading block is the reasoning. The Mac engine reads the answer by the
+same rule, pinned to the Python engine's by a shared fixture. It finds the
+boundary from the sampled token ids when the study declares a reasoning
+budget (`--reasoning-max-tokens`), because only then does it decode token by
+token. Otherwise it reads the text, with the generation's finish reason and
+whether its rendered prompt opened the block.
 
 The same template writes today's date into the system block unless
 `current_date` is given. When the record says an empty value removes the

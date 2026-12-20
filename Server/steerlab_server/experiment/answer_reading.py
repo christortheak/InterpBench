@@ -51,8 +51,8 @@ THE STATUS (``answerStatus``), one of:
 Only ``answered`` carries an answer. A reply without one is never a parsed
 choice and never earns credit, whatever its finish reason was.
 
-There is no Swift twin yet: the Mac engine still reads the whole string, and
-that is recorded as a known difference until its own change lands.
+Swift twin: ``AnswerReading`` in ``Sources/ExperimentKit/AnswerReading.swift``,
+pinned to this module by ``Tests/Fixtures/cross-engine/answer-reading.json``.
 """
 
 from __future__ import annotations

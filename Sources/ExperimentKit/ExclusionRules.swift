@@ -367,6 +367,16 @@ public enum ExclusionEngine {
         let promptID: String
         let output: String
         let endpoints: [String: Double?]
+        /// What the attention check grades when the record carries its own
+        /// answer reading (`AnswerReading`, a generation that reasoned): the
+        /// answer, or the empty string when it wrote none, so a reasoning
+        /// reply's reasoning never passes a check and a reply with no answer
+        /// fails it. nil grades `output` whole, as always. Server twin:
+        /// `answer_reading.answer_text(record)` in `exclusions._fired_rules`.
+        var answerText: String? = nil
+
+        /// The text the attention check grades.
+        var gradedText: String { answerText ?? output }
     }
 
     /// The minimal view of one deterministic instrument readout (choice /
@@ -485,7 +495,7 @@ public enum ExclusionEngine {
             case ruleFailedAttentionCheck:
                 if let check = checks[view.promptID],
                     !CapabilityBattery.isCorrect(
-                        response: view.output, answer: check.expected,
+                        response: view.gradedText, answer: check.expected,
                         grading: check.grading)
                 {
                     fired.append(rule.rule)
