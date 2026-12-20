@@ -539,10 +539,15 @@ public enum ExperimentTasks {
         // empty string); every other record on its whole output.
         let answerText: String? =
             record.answerStatus == nil ? nil : (record.answer ?? nil) ?? ""
+        let answerMissing =
+            record.answerStatus != nil
+            && (record.answerStatus != AnswerReading.Status.answered.rawValue
+                || (record.answer ?? nil) == nil)
         return ExclusionEngine.RecordView(
             condition: record.condition, seed: record.seed,
             promptID: record.promptID, output: record.output,
-            endpoints: endpoints, answerText: answerText)
+            endpoints: endpoints, answerText: answerText,
+            answerMissing: answerMissing)
     }
 
     /// What the attention check grades for one stored record: its answer,
@@ -557,6 +562,17 @@ public enum ExperimentTasks {
     ) -> String? {
         let reading = AnswerReading.ofRecord(jsonLine: jsonLine, facts: facts)
         return reading.structured ? reading.text : nil
+    }
+
+    /// Whether one stored record is a generation that reasoned and is
+    /// known to have written no answer, so it fails an attention check
+    /// before any matcher runs. Server twin: `reading.has_answer` in
+    /// `exclusions._fired_rules`.
+    static func recordedAnswerMissing(
+        jsonLine: Data, facts: AnswerReading.RunFacts?
+    ) -> Bool {
+        let reading = AnswerReading.ofRecord(jsonLine: jsonLine, facts: facts)
+        return reading.structured && !reading.hasAnswer
     }
 
     /// Record-level parsed endpoints for the analyze path, read from the raw
@@ -6149,6 +6165,8 @@ public enum ExperimentTasks {
                         endpoints: analysisEndpoints(
                             jsonLine: entry.line, names: endpointNames),
                         answerText: Self.recordedAnswerText(
+                            jsonLine: entry.line, facts: answerFacts),
+                        answerMissing: Self.recordedAnswerMissing(
                             jsonLine: entry.line, facts: answerFacts))
                 },
                 note: ExclusionEngine.evaluateNote,
@@ -6220,12 +6238,12 @@ public enum ExperimentTasks {
             // beats half-executing a correct-looking command line.
             throw EvaluateSubsample.pairedRefusal(program: "steerlab-cli")
         }
-        // Which reading the sides use, recorded for a study that reasons; nil
-        // on every other study, whose report is unchanged. This engine
-        // always judges answers (it resumes no evaluation judged under the
-        // whole output). Server twin: `side_reading` in `evaluation_workflow`.
-        let sideReading = EvaluationGeneration.sideReading(generations, facts: answerFacts)
-        if sideReading != nil { print(AnswerReading.sideReadingNote) }
+        // Which reading the sides use is recorded for a study that reasons
+        // (counted below, once the pairs are known); every other study's
+        // report is unchanged. This engine resumes no evaluation, so it never
+        // continues under the whole output. Server twin: `side_reading` in
+        // `evaluation_workflow`.
+        let recordsReading = EvaluationGeneration.recordsReading(generations, facts: answerFacts)
         // Join rule (cross-engine, external review 2026-07-22): pairs join
         // on (promptID, sampleIndex) — never the seed, which under derived
         // seeding differs between baseline and variant by design. Server
@@ -6268,6 +6286,37 @@ public enum ExperimentTasks {
             })
         else {
             throw ExperimentError(reason: Self.noPairsMessage)
+        }
+        // Each pair read ONE way (`AnswerReading.pairSides`): answers when
+        // both sides are settled, else both whole. What the judges will be
+        // shown is counted and said BEFORE the first input reaches one.
+        var pairSides: [String: AnswerReading.PairSides] = [:]
+        var unsettledRecords: [String: AnswerReading.Unsettled] = [:]
+        for generation in candidates {
+            let cell = evaluationKey(
+                sampleIndex: generation.sampleIndex ?? 0, promptID: generation.promptID)
+            guard let base = baseline[cell] else { continue }
+            let sides = AnswerReading.pairSides(
+                base.readingRecord, generation.readingRecord, facts: answerFacts)
+            pairSides[cell + "\u{1F}" + generation.condition] = sides
+            if let kind = sides.baselineUnsettled { unsettledRecords[cell + "\u{1F}baseline"] = kind }
+            if let kind = sides.variantUnsettled {
+                unsettledRecords[cell + "\u{1F}" + generation.condition] = kind
+            }
+        }
+        let sideReadings: AnswerReading.ReadingsSummary? =
+            recordsReading
+            ? AnswerReading.readingsSummary(
+                unit: "pairs", readings: pairSides.values.map(\.reading),
+                unsettled: Array(unsettledRecords.values))
+            : nil
+        let sideReading = sideReadings.map(AnswerReading.summarySideReading)
+        if let sideReadings {
+            if let warning = AnswerReading.wholeOutputWarning(sideReadings) {
+                print(warning)
+            } else if sideReading == AnswerReading.sidesAnswer {
+                print(AnswerReading.sideReadingNote)
+            }
         }
 
         let runDirectory = try makeRunDirectory(experiment: manifest, task: "evaluate")
@@ -6380,9 +6429,19 @@ public enum ExperimentTasks {
                     promptID: generation.promptID)
                 // Both sides are the records' ANSWERS (`AnswerReading`): a
                 // reasoning reply's reasoning is never judged, and one that
-                // wrote no answer is judged as the empty response it is.
-                let baseAnswer = base.answerText(facts: answerFacts)
-                let variantAnswer = generation.answerText(facts: answerFacts)
+                // wrote no answer is judged as the empty response it is. A
+                // pair with a side whose reading is not settled is shown
+                // whole on BOTH sides, never one answer beside one whole
+                // reply (`AnswerReading.pairSides`).
+                let sides =
+                    pairSides[
+                        evaluationKey(
+                            sampleIndex: generation.sampleIndex ?? 0,
+                            promptID: generation.promptID) + "\u{1F}" + generation.condition]
+                    ?? AnswerReading.pairSides(
+                        base.readingRecord, generation.readingRecord, facts: answerFacts)
+                let baseAnswer = sides.baseline
+                let variantAnswer = sides.variant
                 let responseA = flip ? variantAnswer : baseAnswer
                 let responseB = flip ? baseAnswer : variantAnswer
                 func obtainVerdict() async throws -> PairedJudgeResponse {
@@ -6504,7 +6563,7 @@ public enum ExperimentTasks {
                 default:
                     result = "tie"  // "tie" — validated above
                 }
-                let record = PairedJudgeRecord(
+                var record = PairedJudgeRecord(
                     experiment: manifest.name,
                     experimentHash: experimentHash,
                     sourceRunDirectory: storedSourceRun,
@@ -6528,6 +6587,10 @@ public enum ExperimentTasks {
                     conditionWas: flip ? "A" : "B",
                     judgment: judgment,
                     conditionResult: result)
+                if let kinds = sides.rowUnsettled {
+                    record.sideReading = AnswerReading.sidesWholeOutput
+                    record.unsettled = kinds
+                }
                 records.append(record)
                 let recordData = try encoder.encode(record)
                 try handle.write(contentsOf: recordData)
@@ -6630,7 +6693,8 @@ public enum ExperimentTasks {
             // Nonzero-only: a clean evaluation's report is unchanged.
             noncompliantJudgments: noncompliantJudgments > 0
                 ? noncompliantJudgments : nil,
-            sideReading: sideReading)
+            sideReading: sideReading,
+            sideReadings: sideReadings)
         try encoder.encode(report).write(to: runDirectory.appending(component: "judge-report.json"))
         print("evaluation artifacts: \(runDirectory.path)")
         return runDirectory
@@ -6845,9 +6909,13 @@ public enum ExperimentTasks {
         /// corpus was coded, which is what every report written before this
         /// existed means.
         var sampling: EvaluateSubsample.Stamp? = nil
-        /// Which reading the coder read, on a study that reasons: `answer`
-        /// (cross-engine key `sideReading`); nil ⇒ key omitted.
+        /// Which reading the coder read, on a study that reasons: `answer`,
+        /// `wholeOutput`, or `mixed` (cross-engine key `sideReading`); nil ⇒
+        /// key omitted.
         var sideReading: String? = nil
+        /// What the coder read, counted (cross-engine key `sideReadings`);
+        /// nil exactly when `sideReading` is.
+        var sideReadings: AnswerReading.ReadingsSummary? = nil
     }
 
     /// The per-response coding evaluate body (server twin:
@@ -6921,6 +6989,13 @@ public enum ExperimentTasks {
                 "seeded subsample: \(sampling.samplePerCondition) record(s) "
                     + "per condition at seed \(sampling.sampleSeed) — "
                     + "\(sampling.rule)")
+        }
+        // What the coder will read, counted and said before the first record
+        // reaches it: a record whose reading is not settled is read whole.
+        // Server twin: `answer_reading.records_summary`.
+        let codingReadings = EvaluationGeneration.codingSummary(generations, facts: answerFacts)
+        if let codingReadings, let warning = AnswerReading.wholeOutputWarning(codingReadings) {
+            print(warning)
         }
         // Local judge models load once each — same rules as the paired
         // loop (pinned revision wins; a study-model judge loads the
@@ -7199,7 +7274,8 @@ public enum ExperimentTasks {
             // and a report that CARRIES the block cannot be mistaken for a
             // full-corpus coding by a reader who only looks at `codings`.
             sampling: sampling,
-            sideReading: EvaluationGeneration.sideReading(generations, facts: answerFacts))
+            sideReading: codingReadings.map(AnswerReading.summarySideReading),
+            sideReadings: codingReadings)
         try encoder.encode(report).write(
             to: runDirectory.appending(component: "coding-report.json"))
         if let sampling {
