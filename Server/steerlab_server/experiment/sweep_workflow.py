@@ -7,6 +7,7 @@ import csv
 import json
 import os
 from contextlib import ExitStack
+from dataclasses import dataclass
 from typing import Callable
 from ..steering import vector_math as vm
 from . import lifecycle_gates, paths
@@ -181,20 +182,51 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
     # spells only the legacy boolean with no budget: those calls are
     # unchanged.
     study_reasoning = agent_identity.study_arm_reasoning_kwargs(manifest)
+
+    def _armed(reasoning: dict):
+        """The battery arming and the recorded generation settings the sweep
+        has under ``reasoning``. The sweep's capability constraint is armed by
+        the battery's FORMAT, not by the study's prompt config (2026-08-13
+        repair); a legacy battery is still armed from the manifest."""
+        arming = battery_mod.resolve_arming(
+            battery_spec, prompt_mode=manifest.prompt_mode,
+            system_prompt=manifest.system_prompt,
+            qwen_thinking_enabled=manifest.qwen_thinking_enabled,
+            reasoning_kwargs=reasoning)
+        return arming, {
+            "devPrompts": _generation_settings(
+                manifest, model, reasoning,
+                prompt_mode=manifest.prompt_mode,
+                thinking=manifest.qwen_thinking_enabled,
+                max_tokens=max_tokens),
+            "battery": {
+                "isolated": arming.isolated,
+                **_generation_settings(
+                    manifest, model, arming.reasoning_kwargs(),
+                    prompt_mode=arming.prompt_mode,
+                    thinking=arming.qwen_thinking_enabled,
+                    max_tokens=arming.max_tokens)}}
+
+    battery_arming, generation_settings = _armed(study_reasoning)
+    # A checkpointed sweep continues under the settings its completed cells
+    # ran under wherever those can be reproduced, so the grid stays one
+    # comparable grid; it is never refused for them after compute was spent.
+    # What it continued under, and why, is stamped (``continuation``).
+    continuation = None
+    if resume_directory is not None:
+        continuation = _continuation(resume_directory, generation_settings,
+                                     manifest, _armed)
+        if continuation.reasoning is not None:
+            study_reasoning = continuation.reasoning
+            battery_arming, generation_settings = (
+                continuation.arming, continuation.settings)
     # How each development generation's answer is told from its reasoning,
     # or None for a sweep whose generations do not reason (its calls, rows,
     # and selection are then exactly what they always were).
     answers = sweep_answers(model, manifest, study_reasoning)
-    # The sweep's capability constraint is armed by the battery's FORMAT, not
-    # by the study's prompt config (2026-08-13 repair). A legacy battery is
-    # still armed from the manifest — which is exactly how a cell can win by
-    # writing in the study's format rather than by keeping capability — so it
-    # says so out loud.
-    battery_arming = battery_mod.resolve_arming(
-        battery_spec, prompt_mode=manifest.prompt_mode,
-        system_prompt=manifest.system_prompt,
-        qwen_thinking_enabled=manifest.qwen_thinking_enabled,
-        reasoning_kwargs=study_reasoning)
+    # A legacy battery armed from the manifest is exactly how a cell can win
+    # by writing in the study's format rather than by keeping capability — so
+    # it says so out loud.
     _battery_advisory = battery_mod.contamination_advisory(
         battery_spec, battery_arming)
     if _battery_advisory:
@@ -306,19 +338,6 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
              "complete-judgment computes the selection")
 
     bundles = vector_materialization.extract_all(model, manifest, root)
-    generation_settings = {
-        "devPrompts": _generation_settings(
-            manifest, model, study_reasoning,
-            prompt_mode=manifest.prompt_mode,
-            thinking=manifest.qwen_thinking_enabled,
-            max_tokens=max_tokens),
-        "battery": {
-            "isolated": battery_arming.isolated,
-            **_generation_settings(
-                manifest, model, battery_arming.reasoning_kwargs(),
-                prompt_mode=battery_arming.prompt_mode,
-                thinking=battery_arming.qwen_thinking_enabled,
-                max_tokens=battery_arming.max_tokens)}}
     resumed_rows: list[dict] = []
     resumed_recommendations: dict = {}
     if resume_directory is not None:
@@ -343,10 +362,13 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                 f"{checkpointed_hash[:12]}… → "
                 f"{manifest.content_hash()[:12]}…) — re-run the sweep fresh")
         run_directory = resume_directory
-        _require_same_generation(run_directory, generation_settings,
-                                 changed=bool(study_reasoning))
         resumed_rows, resumed_recommendations = sweep_evidence.load_sweep_progress(
             run_directory)
+        if continuation is not None and continuation.entry is not None:
+            _log(continuation.log_line)
+            _stamp_continuation(run_directory, continuation, resumed_rows,
+                                regenerates_baseline=(
+                                    objective.metric == "judgeScore"))
         _log(f"resuming checkpointed sweep: {len(resumed_rows)} completed "
              f"cell row(s), {len(resumed_recommendations)} concept(s) "
              "already selected")
@@ -486,7 +508,8 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
             return sweep_judging.judge_preference(judge_panel, judge_rubric, condition_tag,
                                      answer_texts(texts),
                                      answer_texts(baseline_texts), prompts=dev.texts,
-                                     should_cancel=should_cancel, log=_log)
+                                     should_cancel=should_cancel, log=_log,
+                                     answered=answer_pairs(texts, baseline_texts))
         return density
 
     extra_metric = objective.metric != "markerDensity"
@@ -554,6 +577,7 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
             # recorded stats instead of regenerating (judgeScore pairs cells
             # against baseline texts, so it regenerates them).
             baseline_texts = []
+            baseline_counts = resumed_answer_counts(baseline_prev)
             baseline_accuracy = float(baseline_prev["batteryAccuracy"])
             baseline_density = float(baseline_prev["markerDensity"])
             baseline_distinct = float(baseline_prev["distinct2"])
@@ -569,12 +593,14 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                 cancelled = True
                 break
             baseline_texts, baseline_accuracy = shared_baseline
+            baseline_counts = baseline_texts.counts()
             baseline_density, baseline_distinct, baseline_words = _text_stats(
                 baseline_texts, rubric)
         baseline_objective = sel.baseline_metric(objective.metric, baseline_density)
         baseline = sel.BaselineCell(metric=baseline_objective,
                                     distinct2=baseline_distinct,
-                                    battery_accuracy=baseline_accuracy)
+                                    battery_accuracy=baseline_accuracy,
+                                    **baseline_counts)
         if baseline_prev is None:
             # The baseline is its own reference, so its ratio is 1 and it is
             # never length-inflated.
@@ -592,8 +618,23 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
             _append_progress({"kind": "row", "row": baseline_row})
         _log(f"{concept_name} baseline: density {baseline_density:.4g}, "
              f"distinct2 {baseline_distinct:.4g}, battery {baseline_accuracy:.4g}")
+        if baseline.unanswered:
+            _log(f"⚠︎ {concept_name} baseline: none of its "
+                 f"{baseline.generations} development generation(s) wrote an "
+                 "answer — the comparison has no reference, so this concept "
+                 "selects nothing")
+        elif baseline.partly_answered:
+            _log(f"{concept_name} baseline: "
+                 f"{baseline.generations - baseline.answered} of "
+                 f"{baseline.generations} development generations wrote no "
+                 "answer; those items are left out of every cell's judged "
+                 "comparison, and its counts travel with the selection")
 
         cells: list[sel.SweepCell] = []
+        # A deferred reasoning sweep's pairs left away from the judge, per
+        # (layer, alpha) (``sweep_judging.emit_judging_packets``).
+        cell_unjudged: dict = {}
+        control_unjudged: dict = {}
         for layer in layers:
             if cancellation.observe_cancel(should_cancel, _log,
                                f"concept={concept_name} layer={layer}"):
@@ -679,11 +720,15 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                          f"{new_cell.generations} development generations "
                          "wrote no answer; it stays eligible")
                 if deferred_judging:
-                    sweep_judging.emit_judging_packets(
+                    cell_unjudged[(layer, alpha)] = sweep_judging.emit_judging_packets(
                         deferred_packets, deferred_map, concept_name, "cell",
                         layer, alpha, dev.texts, answer_texts(texts),
-                        answer_texts(baseline_texts), judge_rubric_hash)
-                    if criterion.matched_norm_random_margin is not None:
+                        answer_texts(baseline_texts), judge_rubric_hash,
+                        answered=answer_pairs(texts, baseline_texts))
+                    if (criterion.matched_norm_random_margin is not None
+                            and not baseline.unanswered):
+                        # (A baseline that wrote no answer leaves nothing
+                        # to judge a control against: none is generated.)
                         # The control belongs to the WINNER — unknown until
                         # the Mac judges — so a deferred sweep with a margin
                         # generates the control for EVERY cell now, while
@@ -706,11 +751,12 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                         except cancellation.TaskCancelled:
                             cancelled = True
                             break
-                        sweep_judging.emit_judging_packets(
+                        control_unjudged[(layer, alpha)] = sweep_judging.emit_judging_packets(
                             deferred_packets, deferred_map, concept_name,
                             "control", layer, alpha, dev.texts,
                             answer_texts(control_texts),
-                            answer_texts(baseline_texts), judge_rubric_hash)
+                            answer_texts(baseline_texts), judge_rubric_hash,
+                            answered=answer_pairs(control_texts, baseline_texts))
                 _log(f"{concept_name} L{layer} α{alpha:g}: density {density:.4g}, "
                      f"distinct2 {distinct:.4g}"
                      + ("" if ratio is None else f" ({ratio:.4g}× baseline)")
@@ -724,19 +770,30 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
         if cancelled:
             break  # partial grid — never select from incomplete evidence
 
+        if deferred_judging and baseline.unanswered:
+            # No reference to judge against: no packet was emitted for this
+            # concept, and it selects nothing, saying why.
+            recommendations[concept_name] = sel.unanswered_baseline_reason(baseline)
+            continue
         if deferred_judging:
             deferred_selection[concept_name] = {
                 "baseline": {"markerDensity": baseline_density,
                              "distinct2": baseline_distinct,
                              "words": baseline_words,
-                             "batteryAccuracy": baseline_accuracy},
+                             "batteryAccuracy": baseline_accuracy,
+                             **cell_count_fields(baseline)},
                 "cells": [{"layer": c.layer, "alpha": c.alpha,
                            "distinct2": c.distinct2,
                            "words": c.words,
                            "batteryAccuracy": c.battery_accuracy,
-                           **cell_count_fields(c)}
+                           **cell_count_fields(c),
+                           **unjudged_fields(cell_unjudged.get((c.layer, c.alpha)))}
                           for c in cells],
             }
+            if control_unjudged:
+                deferred_selection[concept_name]["controls"] = [
+                    {"layer": layer_, "alpha": alpha_, **unjudged_fields(counts)}
+                    for (layer_, alpha_), counts in control_unjudged.items()]
             recommendations[concept_name] = (
                 "awaiting judgment — blinded packets emitted; judge them on "
                 "the Mac, then complete-judgment computes the selection")
@@ -812,7 +869,9 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                                 answer_texts(control_texts),
                                 answer_texts(baseline_texts),
                                 prompts=dev.texts,
-                                should_cancel=should_cancel, log=_log)
+                                should_cancel=should_cancel, log=_log,
+                                answered=answer_pairs(control_texts,
+                                                      baseline_texts))
                 except cancellation.TaskCancelled:
                     # A winner without its verified control is incomplete
                     # evidence — no recommendation for this concept.
@@ -906,7 +965,7 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                 if credential is not None:
                     selection_block["judgeCredential"] = {
                         "kind": credential.kind, "source": credential.source}
-        selection_block.update(sel.answer_evidence(best, cells))
+        selection_block.update(sel.answer_evidence(best, cells, baseline))
         if control_info is not None:
             selection_block["control"] = control_info
         if criterion.control_apply_to == "topK":
@@ -917,6 +976,11 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
         _append_progress({"kind": "recommendation", "concept": concept_name,
                           "block": selection_block})
 
+    # A continuation's drift record reaches every recommendation (a selection
+    # block and a reason string alike), so a reader of the recommendation
+    # sees what the cells actually ran under.
+    _stamp_recommendations(recommendations,
+                           _read_notes(run_directory).get(GENERATION_DRIFT_KEY))
     csv_path = os.path.join(run_directory, "sweep.csv")
     with open(csv_path, "w", newline="", encoding="utf-8") as handle:
         # A reasoning sweep's rows also carry their answered counts, which
@@ -947,6 +1011,9 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
              + ("resumable" if not deferred_judging else "rerun it fresh")
              + f" → {run_directory}")
         return run_directory
+    # A reasoning sweep's per-cell answered counts, beside sweep.csv and
+    # before the completion marker.
+    write_answers_summary(run_directory, rows)
     if deferred_judging and deferred_packets:
         sweep_judging.write_deferred_judging(
             run_directory, name, manifest, criterion, objective,
@@ -1018,7 +1085,10 @@ class SweepAnswers:
     def __init__(self, reader, model, manifest, reasoning: dict):
         self.reader = reader
         self.stop_ids = truncation_gate.stop_token_ids(model)
-        self.reasoning_max_tokens = condition_execution.study_arm_budget(manifest)
+        # The reasoning budget these generations actually run under (None
+        # when reasoning and answer share ``maxTokens``, as under the legacy
+        # switch a checkpointed sweep may continue under).
+        self.reasoning_max_tokens = reasoning.get("reasoning_max_tokens")
         self.think_close_id = None
         self.boundary = None
         if self.reasoning_max_tokens:
@@ -1090,6 +1160,30 @@ def answer_texts(texts) -> list:
     return [r.text() for r in readings]
 
 
+def answer_pairs(texts, baseline_texts) -> list | None:
+    """Per item, whether the steered (or control) text and the baseline text
+    each wrote an answer, on a sweep whose generations reason; None
+    elsewhere, so every pair is judged as it always was."""
+    cell = getattr(texts, "readings", None)
+    base = getattr(baseline_texts, "readings", None)
+    if cell is None or base is None:
+        return None
+    return [(c.has_answer, b.has_answer) for c, b in zip(cell, base)]
+
+
+#: The selection-context keys a deferred reasoning sweep's pairs left away
+#: from the judge are counted under (``sweep_judging.emit_judging_packets``).
+STEERED_NO_ANSWER_KEY = "pairsSteeredNoAnswer"
+BASELINE_NO_ANSWER_KEY = "pairsBaselineNoAnswer"
+
+
+def unjudged_fields(counts) -> dict:
+    if not counts:
+        return {}
+    return {STEERED_NO_ANSWER_KEY: counts["steeredNoAnswer"],
+            BASELINE_NO_ANSWER_KEY: counts["baselineNoAnswer"]}
+
+
 #: The progress-journal row keys a reasoning sweep's counts are kept under
 #: (never ``sweep.csv`` columns).
 ANSWERED_KEY = "answeredDevGenerations"
@@ -1144,40 +1238,271 @@ def _generation_settings(manifest, model, reasoning: dict, *, prompt_mode: str,
             "maxTokens": max_tokens}
 
 
-def _require_same_generation(run_directory: str, settings: dict, *,
-                             changed: bool) -> None:
-    """A checkpointed sweep resumes only under the generation settings its
-    completed cells ran under: one grid whose cells were generated at two
-    levels, or under two budgets, would select between incomparable cells.
+#: The ``config.json`` notes key (and selection-block key) a sweep continued
+#: from a checkpoint under settings other than the ones it resolves for its
+#: study now records why in: a list, one entry per continuation that found a
+#: difference, in the style of a pipeline's ``epochDriftAtContinuation``. A
+#: submitted sweep is never refused for such a difference after compute was
+#: spent: it continues, loudly, and is stamped so the comparison can be
+#: judged later.
+GENERATION_DRIFT_KEY = "generationDriftAtContinuation"
+#: The selection-block key carrying the same facts as one sentence.
+GENERATION_DRIFT_NOTE_KEY = "generationDriftNote"
 
-    A checkpoint whose ``config.json`` records no settings predates the
-    record. Its cells ran under the legacy thinking switch alone, which is
-    what this sweep runs under too unless the study declares a reasoning
-    protocol (``changed``); then it is refused like any other mismatch."""
+#: The continuation kinds an entry names.
+DRIFT_PREDATES_RECORD = "checkpointPredatesRecord"
+DRIFT_RECORDED_KEPT = "recordedSettingsKept"
+DRIFT_MIXED = "mixedGrid"
+
+
+@dataclass
+class Continuation:
+    """How a checkpointed sweep continues: ``reasoning`` (None: under the
+    settings it resolves now) with its ``arming`` and ``settings``, and the
+    drift ``entry`` to stamp, None when nothing differs."""
+    reasoning: dict | None
+    arming: object
+    settings: dict
+    entry: dict | None
+    record_settings: bool
+    log_line: str | None
+
+
+def _read_notes(run_directory: str) -> dict:
     try:
         with open(os.path.join(run_directory, "config.json"),
                   encoding="utf-8") as handle:
             notes = json.load(handle).get("notes")
     except (OSError, ValueError, AttributeError):
         notes = None
-    recorded = (notes.get(GENERATION_NOTES_KEY)
-                if isinstance(notes, dict) else None)
-    if recorded is None and not changed:
+    return notes if isinstance(notes, dict) else {}
+
+
+def _continuation(run_directory: str, current: dict, manifest,
+                  armed) -> Continuation:
+    """What a checkpointed sweep continues under (the review's E2 follow-up).
+
+    The settings its completed cells ran under are its ``config.json``
+    record, or, for a checkpoint written before the record existed, the
+    legacy thinking switch alone (the highest effort, one budget shared by
+    reasoning and answer). The study's declared protocol cannot differ (the
+    manifest hash is pinned), so a difference comes from the engine resolving
+    the same study differently: before the record, a different resolver, or
+    a tokenizer or template that renders differently.
+
+    - Nothing differs: continue, nothing stamped.
+    - The recorded settings can be reproduced (re-resolving their effort and
+      budget gives exactly the record): continue under them, for every
+      remaining cell, a regenerated baseline, the controls, and the battery,
+      so the grid stays one comparable grid; stamped.
+    - They cannot: continue under the current ones and stamp the grid as
+      mixed, naming the cells that ran under the record.
+    """
+    notes = _read_notes(run_directory)
+    recorded = notes.get(GENERATION_NOTES_KEY)
+    predates = recorded is None
+    if predates:
+        _arming, recorded = armed({})
+    if recorded == current:
+        return Continuation(None, None, current, None, False, None)
+    dev = recorded.get("devPrompts") or {}
+    candidate = agent_identity.generation_reasoning_kwargs(
+        dev.get("reasoningEffort"), dev.get("reasoningMaxTokens"),
+        agent_backed=False)
+    arming, reproduced = armed(candidate)
+    if reproduced == recorded:
+        entry = {"kind": (DRIFT_PREDATES_RECORD if predates
+                          else DRIFT_RECORDED_KEPT),
+                 "ranUnder": recorded, "studySettings": current}
+        why = ("was checkpointed before the engine recorded its generation "
+               "settings" if predates else
+               "recorded generation settings this engine no longer resolves "
+               "for its study")
+        line = (f"⚠︎ CONTINUING UNDER THE CHECKPOINT'S SETTINGS: this sweep {why}; "
+                "its completed cells ran under "
+                + _settings_phrase(recorded["devPrompts"])
+                + ", not the study's "
+                + _settings_phrase(current["devPrompts"])
+                + ", so every remaining cell, the baseline, the controls, and "
+                "the battery continue under them, and the run is stamped "
+                f"{GENERATION_DRIFT_KEY}")
+        return Continuation(candidate, arming, recorded, entry,
+                            predates, line)
+    entry = {"kind": DRIFT_MIXED, "previous": recorded,
+             "continuedUnder": current}
+    line = ("⚠︎ MIXED GRID: the settings this sweep's completed cells ran "
+            "under (" + _settings_phrase(recorded["devPrompts"])
+            + ") cannot be reproduced by this engine, so the remaining cells "
+            "continue under " + _settings_phrase(current["devPrompts"])
+            + f"; the run is stamped {GENERATION_DRIFT_KEY}, naming which "
+            "cells ran under which")
+    return Continuation(None, None, current, entry, True, line)
+
+
+def _settings_phrase(dev: dict) -> str:
+    """One generation-settings record in words."""
+    effort = dev.get("reasoningEffort")
+    rendered = dev.get("renderedReasoningEffort")
+    budget = dev.get("reasoningMaxTokens")
+    words = f"reasoning effort {effort}"
+    if rendered is not None and rendered != effort:
+        words += f" (rendered as {rendered})"
+    if budget:
+        words += (f" with a reasoning budget of {budget} tokens beside an "
+                  f"answer budget of {dev.get('maxTokens')}")
+    else:
+        words += (f" under one budget of {dev.get('maxTokens')} tokens shared "
+                  "by reasoning and answer")
+    return words
+
+
+def _cell_names(rows) -> list[dict]:
+    return [{"concept": r.get("concept"), "layer": int(r["layer"]),
+             "alpha": float(r["alpha"])} for r in rows]
+
+
+def _stamp_continuation(run_directory: str, continuation: Continuation,
+                        resumed_rows: list, *, regenerates_baseline: bool) -> None:
+    """Record a continuation's drift entry in ``config.json``'s notes, and
+    the settings the sweep now generates under as its
+    :data:`GENERATION_NOTES_KEY`. An entry already recorded by an earlier
+    continuation is not repeated. A mixed grid names the cells that ran
+    under the earlier settings (every completed row not already named by an
+    earlier entry; the baseline is layer -1), and whether a judgeScore
+    sweep's baseline texts were regenerated under the later ones.
+
+    The stamp is evidence, not a gate: a failed write is logged by the
+    caller's process and never kills the continuation it records."""
+    path = os.path.join(run_directory, "config.json")
+    try:
+        with open(path, encoding="utf-8") as handle:
+            config = json.load(handle)
+    except (OSError, ValueError):
+        print(f"warning: could not stamp {GENERATION_DRIFT_KEY}: "
+              "config.json is unreadable")
         return
-    if recorded == settings:
+    notes = config.setdefault("notes", {})
+    if not isinstance(notes, dict):
+        notes = config["notes"] = {}
+    entries = notes.setdefault(GENERATION_DRIFT_KEY, [])
+    entry = dict(continuation.entry)
+    if entry["kind"] == DRIFT_MIXED:
+        named = {(c["concept"], c["layer"], c["alpha"])
+                 for e in entries for c in e.get("cellsUnderPrevious", [])}
+        entry["cellsUnderPrevious"] = [
+            c for c in _cell_names(resumed_rows)
+            if (c["concept"], c["layer"], c["alpha"]) not in named]
+        entry["baselineRegenerated"] = regenerates_baseline
+        entries.append(entry)
+    elif not any(e.get("ranUnder") == entry["ranUnder"]
+                 and e.get("studySettings") == entry["studySettings"]
+                 for e in entries):
+        entries.append(entry)
+    if continuation.record_settings:
+        notes[GENERATION_NOTES_KEY] = continuation.settings
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump(config, handle, indent=2, sort_keys=True)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except OSError as exc:
+        print(f"warning: could not stamp {GENERATION_DRIFT_KEY}: {exc}")
+
+
+def generation_drift_note(entries: list) -> str | None:
+    """The drift entries of :data:`GENERATION_DRIFT_KEY` as sentences a
+    reader of a recommendation sees, or None when there are none."""
+    sentences = []
+    for e in entries or []:
+        kind = e.get("kind")
+        if kind in (DRIFT_PREDATES_RECORD, DRIFT_RECORDED_KEPT):
+            sentences.append(
+                "This sweep's cells ran under "
+                + _settings_phrase(e["ranUnder"]["devPrompts"])
+                + ", not the study's declared "
+                + _settings_phrase(e["studySettings"]["devPrompts"])
+                + (": it was checkpointed before the engine recorded its "
+                   "generation settings, and continued under the settings its "
+                   "completed cells ran under."
+                   if kind == DRIFT_PREDATES_RECORD else
+                   ": it continued under the settings recorded at its "
+                   "checkpoint."))
+        elif kind == DRIFT_MIXED:
+            cells = e.get("cellsUnderPrevious") or []
+            sentences.append(
+                f"This grid is mixed: {len(cells)} row(s) completed before a "
+                "checkpoint ran under "
+                + _settings_phrase(e["previous"]["devPrompts"])
+                + ", and the rest under "
+                + _settings_phrase(e["continuedUnder"]["devPrompts"])
+                + f" (the earlier settings could not be reproduced; "
+                f"{GENERATION_DRIFT_KEY} names the cells).")
+    return " ".join(sentences) or None
+
+
+def _stamp_recommendations(recommendations: dict, entries: list) -> None:
+    """Carry the run's drift record into every recommendation: a selection
+    block gains :data:`GENERATION_DRIFT_KEY` and its note, and a reason
+    string ends with the note."""
+    note = generation_drift_note(entries)
+    if note is None:
         return
-    raise lifecycle_gates.refusing(
-        lifecycle_gates.SWEEP_INPUT_DRIFT,
-        f"cannot resume sweep in {run_directory}: its completed cells were "
-        "generated under "
-        + (json.dumps(recorded, sort_keys=True) if recorded is not None
-           else "the legacy thinking switch alone (one budget shared by "
-                "reasoning and answer, at the highest effort)")
-        + ", and this sweep would generate under "
-        + json.dumps(settings, sort_keys=True)
-        + " — cells measured under different settings cannot be compared",
-        repair="steerlab-server experiment sweep <name>  (run the sweep "
-               "fresh; the parked directory stays as it is)")
+    for concept, block in list(recommendations.items()):
+        if isinstance(block, dict):
+            block[GENERATION_DRIFT_KEY] = entries
+            block[GENERATION_DRIFT_NOTE_KEY] = note
+        elif isinstance(block, str) and note not in block:
+            recommendations[concept] = f"{block} — note: {note}"
+
+
+#: The file a reasoning sweep's per-cell answered counts are written to,
+#: beside ``sweep.csv`` (whose columns both engines share and the Mac app
+#: parses) and before ``recommendations.json``, the completion marker.
+ANSWERS_FILE = "sweep-answers.json"
+ANSWERS_SCHEMA = 1
+
+
+def answers_summary(rows: list[dict]) -> dict | None:
+    """Every concept's baseline and cell answered counts from the grid's
+    rows, with the cells no development generation answered
+    (``excludedUnanswered``): what a grid needs to mark a cell. None on a
+    sweep that does not reason (no row carries counts)."""
+    if not any(r.get(GENERATIONS_KEY) not in (None, "") for r in rows):
+        return None
+    concepts: dict = {}
+    for r in rows:
+        if r.get(GENERATIONS_KEY) in (None, ""):
+            continue
+        entry = concepts.setdefault(r["concept"], {"baseline": None,
+                                                   "cells": [],
+                                                   "excludedUnanswered": []})
+        answered = int(r[ANSWERED_KEY])
+        generations = int(r[GENERATIONS_KEY])
+        counts = {ANSWERED_KEY: answered, GENERATIONS_KEY: generations}
+        if int(r["layer"]) == -1:
+            entry["baseline"] = counts
+            continue
+        cell = {"layer": int(r["layer"]), "alpha": float(r["alpha"]), **counts}
+        entry["cells"].append(cell)
+        if generations > 0 and answered == 0:
+            entry["excludedUnanswered"].append(
+                {"layer": cell["layer"], "alpha": cell["alpha"]})
+    return {"schema": ANSWERS_SCHEMA, "concepts": concepts}
+
+
+def write_answers_summary(run_directory: str, rows: list[dict]) -> None:
+    summary = answers_summary(rows)
+    if summary is None:
+        return
+    path = os.path.join(run_directory, ANSWERS_FILE)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        json.dump(summary, handle, indent=2, sort_keys=True)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
 
 
 def _sweep_notes(model, generation: dict) -> dict:

@@ -141,6 +141,15 @@ def _project_judgment_conditions(name, manifest, run_dir, root, _log) -> None:
         _log(f"recommended condition '{cname}' written into draft manifest")
 
 
+def _context_counts(info: dict) -> dict:
+    """A selection-context entry's answered counts as ``SweepCell`` /
+    ``BaselineCell`` keywords; none when it carries none."""
+    if info.get("devGenerations") is None:
+        return {}
+    return {"answered": int(info["answeredDevGenerations"]),
+            "generations": int(info["devGenerations"])}
+
+
 def complete_sweep_judgment(name: str, sweep_run: str, judgments: list,
                             root: str | None = None, log=None) -> str:
     """Phase 2 of a two-phase (deferred, Claude-judged) sweep: verify the
@@ -366,11 +375,17 @@ def complete_sweep_judgment(name: str, sweep_run: str, judgments: list,
             metric=sel.baseline_metric("judgeScore",
                                        float(base_info["markerDensity"])),
             distinct2=float(base_info["distinct2"]),
-            battery_accuracy=float(base_info["batteryAccuracy"]))
+            battery_accuracy=float(base_info["batteryAccuracy"]),
+            **_context_counts(base_info))
         cells: list[sel.SweepCell] = []
         for c in cinfo["cells"]:
-            scores = buckets.get(
-                (concept_name, "cell", int(c["layer"]), float(c["alpha"])))
+            scores = list(buckets.get(
+                (concept_name, "cell", int(c["layer"]), float(c["alpha"]))) or [])
+            # A reasoning sweep's pairs whose steered side wrote no answer
+            # were never emitted: each scores 0.0 once per judge, as the
+            # inline path scores it (``sweep_judging.no_answer_pair_score``).
+            scores += [0.0] * (int(c.get("pairsSteeredNoAnswer") or 0)
+                               * len(judge_names))
             if not scores:
                 raise ValueError(
                     f"no judgments for cell {concept_name} L{c['layer']} "
@@ -387,10 +402,7 @@ def complete_sweep_judgment(name: str, sweep_run: str, judgments: list,
                        if c.get("words") is not None else None),
                 # A reasoning sweep's answered counts; absent on a sweep that
                 # does not reason, and on a context written before them.
-                answered=(int(c["answeredDevGenerations"])
-                          if c.get("answeredDevGenerations") is not None else None),
-                generations=(int(c["devGenerations"])
-                             if c.get("devGenerations") is not None else None)))
+                **_context_counts(c)))
         best = sel.select_cell(cells, baseline, criterion)
         if best is None:
             # Say WHICH gate refused. "Capability/coherence" is one of two
@@ -409,8 +421,13 @@ def complete_sweep_judgment(name: str, sweep_run: str, judgments: list,
             continue
         control_info = None
         if criterion.matched_norm_random_margin is not None:
-            cscores = buckets.get(
-                (concept_name, "control", best.layer, best.alpha))
+            cscores = list(buckets.get(
+                (concept_name, "control", best.layer, best.alpha)) or [])
+            for control in cinfo.get("controls") or []:
+                if (int(control["layer"]), float(control["alpha"])) == \
+                        (best.layer, best.alpha):
+                    cscores += [0.0] * (int(control.get("pairsSteeredNoAnswer")
+                                            or 0) * len(judge_names))
             if not cscores:
                 raise ValueError(
                     f"missing control judgments for the winning cell "
@@ -449,7 +466,7 @@ def complete_sweep_judgment(name: str, sweep_run: str, judgments: list,
                              if base_info.get("words") is not None
                              else None))},
         }
-        selection_block.update(sel.answer_evidence(best, cells))
+        selection_block.update(sel.answer_evidence(best, cells, baseline))
         if control_info is not None:
             selection_block["control"] = control_info
         recommendations[concept_name] = selection_block

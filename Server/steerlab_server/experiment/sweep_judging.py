@@ -21,18 +21,30 @@ from . import run_artifacts
 
 def judge_preference(judge_panel, rubric: str, condition: str,
                       cell_texts, baseline_texts, *, prompts=None,
-                      should_cancel=None, log=None) -> float:
+                      should_cancel=None, log=None, answered=None) -> float:
     """judgeScore objective: mean paired-judge preference of the CELL text vs
     the same-prompt BASELINE text, blinded A/B (deterministic per item, the
     same seed-free convention as ``paired_judge._baseline_first``), mapped to
     [0, 1] with 0.5 = tie. ``judge_panel`` is ``[(name, judge_fn, model)]``
     with the ``paired_judge`` judge signature, so a local model or a test
     fake drives it without the network. A cancel is observed between judge
-    calls (``TaskCancelled``)."""
+    calls (``TaskCancelled``).
+
+    ``answered`` (a reasoning sweep's, one ``(cell, baseline)`` pair of
+    booleans per item; None elsewhere, where every pair is judged as it
+    always was) keeps a side that wrote no answer away from the judge
+    (:func:`no_answer_pair_score`)."""
     from . import paired_judge
     scores: list[float] = []
     for _name, judge_fn, judge_model in judge_panel:
         for i, (cell_text, base_text) in enumerate(zip(cell_texts, baseline_texts)):
+            if answered is not None:
+                unjudged = no_answer_pair_score(*answered[i])
+                if unjudged is SKIP_PAIR:
+                    continue
+                if unjudged is not None:
+                    scores.append(unjudged)
+                    continue
             cancellation.cancel_checkpoint(should_cancel, log,
                                f"judge '{_name}' item {i + 1}/{len(cell_texts)}")
             baseline_is_a = paired_judge._baseline_first(f"dev-{i + 1}", condition)
@@ -57,6 +69,30 @@ def judge_preference(judge_panel, rubric: str, condition: str,
             else:
                 scores.append(0.0 if (winner == "A") == baseline_is_a else 1.0)
     return sum(scores) / len(scores) if scores else 0.5
+
+
+#: A pair left out of a cell's judged preference altogether.
+SKIP_PAIR = object()
+
+
+def no_answer_pair_score(cell_answered: bool, baseline_answered: bool):
+    """What a reasoning sweep's pair scores when one side wrote no answer,
+    without a judge call; None when both answered and the judge decides.
+
+    - The baseline wrote none: the pair has no reference and is left out
+      (:data:`SKIP_PAIR`). The same items are left out for every cell, so
+      the grid stays comparable; a baseline that answered nothing selects
+      nothing (``sweep_selection.unanswered_baseline_reason``).
+    - Only the steered (or control) side wrote none: 0.0, the baseline
+      preferred, as the judge's own "baseline wins" maps. A generation whose
+      reasoning never reached an answer is not preferred over an answer, and
+      sending the judge an empty side would only ask it to say so.
+    """
+    if not baseline_answered:
+        return SKIP_PAIR
+    if not cell_answered:
+        return 0.0
+    return None
 
 
 def judge_preflight(manifest: manifest_module.Manifest, max_loaded: int | None, _log) -> None:
@@ -259,18 +295,34 @@ def sweep_judge_panel(manifest, model, model_provider, root, _log, *,
 
 def emit_judging_packets(packets, packet_map, concept, kind, layer, alpha,
                           prompts, steered_texts, baseline_texts,
-                          rubric_hash) -> None:
+                          rubric_hash, answered=None) -> dict | None:
     """One blinded comparison packet per dev item for a deferred sweep cell
     (or its matched-norm control). The A/B orientation uses EXACTLY the
     inline convention (``paired_judge._baseline_first`` over the same
     condition tag), so a deferred selection is bit-comparable to what the
     inline path would have judged. The judge-visible packet carries ONLY
     prompt + responses; cell identity and orientation live in the separate
-    map the judging client never consumes."""
+    map the judging client never consumes.
+
+    On a reasoning sweep (``answered``, as :func:`judge_preference` takes
+    it), a pair where either side wrote no answer is not emitted; the
+    returned counts (``steeredNoAnswer``: scored 0.0 at completion, once per
+    judge; ``baselineNoAnswer``: left out) travel in the selection context
+    so completion scores exactly as the inline path. None elsewhere."""
     from . import paired_judge
     tag = (f"sweep:{concept}:L{layer}:a{alpha:g}" if kind == "cell"
            else f"sweep-control:{concept}:L{layer}:a{alpha:g}")
+    unjudged = None if answered is None else {"steeredNoAnswer": 0,
+                                              "baselineNoAnswer": 0}
     for i, (steered, base) in enumerate(zip(steered_texts, baseline_texts)):
+        if answered is not None:
+            outcome = no_answer_pair_score(*answered[i])
+            if outcome is SKIP_PAIR:
+                unjudged["baselineNoAnswer"] += 1
+                continue
+            if outcome is not None:
+                unjudged["steeredNoAnswer"] += 1
+                continue
         item_id = f"dev-{i + 1}"
         baseline_is_a = paired_judge._baseline_first(item_id, tag)
         a, b = (base, steered) if baseline_is_a else (steered, base)
@@ -282,6 +334,7 @@ def emit_judging_packets(packets, packet_map, concept, kind, layer, alpha,
             "concept": concept, "kind": kind, "layer": layer, "alpha": alpha,
             "item": item_id, "baselineIsA": baseline_is_a,
             "conditionTag": tag}
+    return unjudged
 
 
 def write_deferred_judging(run_directory, name, manifest, criterion,

@@ -532,9 +532,27 @@ from the study, generates at the same level and with the same reasoning budget
 beside its own answer budget, while a format-2 battery keeps the settings its
 file declares. The sweep's `config.json` records what its generations ran under
 (`notes.sweepGeneration`: the effort, the effort the prompt actually carried,
-and both budgets, for the development prompts and for the battery), and a
-checkpointed sweep resumes only under the same settings. A sweep run on the Mac
-does not yet follow this rule, so sweep a study that reasons on the engine.
+and both budgets, for the development prompts and for the battery). A sweep run
+on the Mac does not yet follow this rule, so sweep a study that reasons on the
+engine.
+
+A checkpointed sweep is never refused for its generation settings once it has
+spent compute. It continues under the settings its completed cells ran under,
+so the grid stays one comparable grid: every remaining cell, a regenerated
+baseline, the controls, and the battery follow them. A checkpoint written
+before the engine recorded these settings ran under the legacy thinking switch
+alone (the highest effort, one budget shared by reasoning and answer), so it
+continues under that, not under the study's declared effort and budget. When
+the recorded settings cannot be reproduced (a tokenizer or template that now
+renders the level differently), the sweep continues under the current settings
+and marks the grid as mixed, naming the cells that ran under the earlier ones.
+Either way the sweep logs a warning, and `config.json` records the difference
+under `notes.generationDriftAtContinuation`, with `notes.sweepGeneration` then
+naming the settings actually used. Every recommendation carries the same
+record: a selection block as `generationDriftAtContinuation` and a sentence,
+`generationDriftNote`, and a reason string ends with that sentence. An agent
+promoted from such a sweep thinks at the level its cells ran at, and its
+certificate carries the same record and says where it differs from the study.
 
 **On a sweep that reasons, a cell must answer to win.** Each development text is
 read for its answer, from the tokens the model generated, and its row in
@@ -546,8 +564,20 @@ texts answered out of how many: the selection block names the winner's counts
 selected or ranked as a candidate, whatever its objective. A cell where only
 some texts answered stays eligible, and the sweep log names it. When no cell is
 left, the sweep says so and recommends nothing. To fix that, raise
-`reasoningMaxTokens` or the sweep's `maxTokens`, or lower the strengths. A
-`judgeScore` objective judges each text's answer, not its reasoning. The text
+`reasoningMaxTokens` or the sweep's `maxTokens`, or lower the strengths. The
+baseline is held to the same rule. Its counts are in the selection block
+(`baselineDevAnswers`), and a baseline that answered in none of its
+development texts leaves the comparison without a reference, so the sweep
+selects nothing and says so. A `judgeScore` objective judges each text's answer,
+not its reasoning. A pair where the baseline wrote no answer is left out of
+every cell's judged score, and a pair where only the steered (or control) text
+wrote none is scored as the baseline preferred, without asking the judge. On a
+deferred (Mac-judged) sweep neither kind of pair becomes a packet, and
+completion scores them the same way. A reasoning sweep also writes
+`sweep-answers.json` beside `sweep.csv`: for each concept, the baseline's and
+every cell's answered and total counts (`answeredDevGenerations`,
+`devGenerations`) and the cells none of whose texts answered
+(`excludedUnanswered`), whether or not a cell was selected. The text
 metrics (marker density, distinct-2, and words) still cover the whole output, as
 a run's do, so on a reasoning sweep they measure reasoning and answer together.
 A sweep that does not reason records none of this, and its rows and selection
