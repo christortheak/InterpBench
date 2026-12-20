@@ -465,7 +465,9 @@ def test_a_checkpoint_from_before_the_record_continues_under_the_legacy_switch(
     loudly, and the recommendation and the promoted agent say so."""
     from steerlab_server.experiment import promote as promote_mod
     root = str(tmp_path)
-    _graded_study(root, "low")
+    # A template with a thinking switch and no levels (the Qwen shape): the
+    # legacy switch renders as ``on`` there.
+    _graded_study(root, "low", modelID="Qwen/Qwen3-14B")
     # Baseline (one text, one battery item) and the first cell.
     run_dir, _ = _graded_sweep(root, "low", monkeypatch, park_after=4)
     declared = _settings(run_dir)

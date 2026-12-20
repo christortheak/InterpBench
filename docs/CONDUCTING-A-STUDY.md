@@ -562,12 +562,17 @@ continues under that, not under the study's declared effort and budget. When
 the recorded settings cannot be reproduced (a tokenizer or template that now
 renders the level differently), the sweep continues under the current settings
 and marks the grid as mixed, naming the cells that ran under the earlier ones.
-Either way the sweep logs a warning, and `config.json` records the difference
+A record that cannot be read at all (damaged, or naming a level or budget this
+engine does not know) is treated the same way: the grid is marked as mixed,
+the entry says the earlier record could not be read, and the record itself is
+kept in the entry as it was. Either way the sweep logs a warning, and `config.json` records the difference
 under `notes.generationDriftAtContinuation`, with `notes.sweepGeneration` then
 naming the settings actually used. Every recommendation carries the same
 record: a selection block as `generationDriftAtContinuation` and a sentence,
 `generationDriftNote`, and a reason string ends with that sentence. An agent
-promoted from such a sweep thinks at the level its cells ran at, and its
+promoted from such a sweep thinks at the level its cells' input actually
+carried (the recorded `renderedReasoningEffort`: on a template with a thinking
+switch and no levels, the legacy switch renders as `on`), and its
 certificate carries the same record and says where it differs from the study.
 The Mac reads such a sweep once it is in the workspace: the app shows the
 sentence beside the recommendation and under the grid, and a promotion on the
@@ -592,7 +597,10 @@ not its reasoning. A pair where the baseline wrote no answer is left out of
 every cell's judged score, and a pair where only the steered (or control) text
 wrote none is scored as the baseline preferred, without asking the judge. On a
 deferred (Mac-judged) sweep neither kind of pair becomes a packet, and
-completion scores them the same way. A reasoning sweep also writes
+completion scores them the same way. A cell (or control) whose every pair was
+left out was judged on no pairs: its objective is left empty in `sweep.csv`
+and the journal rather than written as a tie, its `judgeScoredPairs` count is
+0, and a control with no value passes no margin. A reasoning sweep also writes
 `sweep-answers.json` beside `sweep.csv`: for each concept, the baseline's and
 every cell's answered and total counts (`answeredDevGenerations`,
 `devGenerations`) and the cells none of whose texts answered

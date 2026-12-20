@@ -656,7 +656,7 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                     # cell from the durable row — no regeneration.
                     cells.append(sel.SweepCell(
                         layer=layer, alpha=alpha,
-                        metric=(float(done["objective"]) if extra_metric
+                        metric=(_resumed_objective(done) if extra_metric
                                 else float(done["markerDensity"])),
                         distinct2=float(done["distinct2"]),
                         battery_accuracy=float(done["batteryAccuracy"]),
@@ -703,6 +703,13 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                 if extra_metric:
                     row["objective"] = metric_value
                 row.update(answer_count_fields(texts))
+                scored_pairs = judged_pair_count(
+                    objective.metric, deferred_judging, texts, baseline_texts)
+                if scored_pairs is not None:
+                    # How many development items this cell's judged
+                    # preference rests on; with none, its objective is
+                    # empty (never a 0.5 that reads as a judged tie).
+                    row[JUDGE_SCORED_PAIRS_KEY] = scored_pairs
                 rows.append(row)
                 _append_progress({"kind": "row", "row": row})
                 new_cell = sel.SweepCell(layer=layer, alpha=alpha,
@@ -720,11 +727,15 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                          f"{new_cell.generations} development generations "
                          "wrote no answer; it stays eligible")
                 if deferred_judging:
-                    cell_unjudged[(layer, alpha)] = sweep_judging.emit_judging_packets(
+                    unjudged = sweep_judging.emit_judging_packets(
                         deferred_packets, deferred_map, concept_name, "cell",
                         layer, alpha, dev.texts, answer_texts(texts),
                         answer_texts(baseline_texts), judge_rubric_hash,
                         answered=answer_pairs(texts, baseline_texts))
+                    # Only a sweep whose generations reason counts pairs; a
+                    # sweep that does not keeps its context's exact bytes.
+                    if unjudged is not None:
+                        cell_unjudged[(layer, alpha)] = unjudged
                     if (criterion.matched_norm_random_margin is not None
                             and not baseline.unanswered):
                         # (A baseline that wrote no answer leaves nothing
@@ -751,12 +762,14 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                         except cancellation.TaskCancelled:
                             cancelled = True
                             break
-                        control_unjudged[(layer, alpha)] = sweep_judging.emit_judging_packets(
+                        control_counts = sweep_judging.emit_judging_packets(
                             deferred_packets, deferred_map, concept_name,
                             "control", layer, alpha, dev.texts,
                             answer_texts(control_texts),
                             answer_texts(baseline_texts), judge_rubric_hash,
                             answered=answer_pairs(control_texts, baseline_texts))
+                        if control_counts is not None:
+                            control_unjudged[(layer, alpha)] = control_counts
                 _log(f"{concept_name} L{layer} α{alpha:g}: density {density:.4g}, "
                      f"distinct2 {distinct:.4g}"
                      + ("" if ratio is None else f" ({ratio:.4g}× baseline)")
@@ -764,7 +777,10 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                      + (f", ⚠︎ output {words:.4g} words vs baseline "
                         f"{baseline_words:.4g}" if inflated else "")
                      + (f", {objective.metric} {metric_value:.4g}"
-                        if extra_metric and metric_value is not None else ""))
+                        if extra_metric and metric_value is not None else "")
+                     + (f", {objective.metric} not computed: judged on no pairs "
+                        "(the baseline answered no development prompt)"
+                        if scored_pairs == 0 else ""))
             if cancelled:
                 break
         if cancelled:
@@ -843,6 +859,7 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                     control_type="randomMatchedNorm")
                 control_injections = condition_execution.condition_injections(
                     control_condition, bundles)
+                control_pairs = None
                 try:
                     if objective.metric == "logprobShift":
                         chosen = objective.choice_set_for(concept_name)
@@ -872,21 +889,29 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                                 should_cancel=should_cancel, log=_log,
                                 answered=answer_pairs(control_texts,
                                                       baseline_texts))
+                            control_pairs = judged_pair_count(
+                                objective.metric, False, control_texts,
+                                baseline_texts)
                 except cancellation.TaskCancelled:
                     # A winner without its verified control is incomplete
                     # evidence — no recommendation for this concept.
                     cancelled = True
                     break
+                # A control judged on no pairs has no value, and passes
+                # no margin (``sel.control_passes``).
                 passed = sel.control_passes(
                     candidate.metric, control_metric, margin)
-                controls_evaluated.append({
+                evaluated = {
                     "layer": candidate.layer, "alpha": candidate.alpha,
                     "metricValue": candidate.metric,
                     "controlMetricValue": control_metric,
-                    "passed": passed})
+                    "passed": passed}
+                if control_pairs is not None:
+                    evaluated[JUDGE_SCORED_PAIRS_KEY] = control_pairs
+                controls_evaluated.append(evaluated)
                 _log(f"{concept_name} control L{candidate.layer} "
                      f"α{candidate.alpha:g}: cell {candidate.metric:g} vs "
-                     f"control {control_metric:g} → "
+                     f"control {sel.metric_text(control_metric)} → "
                      + ("passes" if passed else "fails"))
                 if passed:
                     promoted = candidate
@@ -1160,6 +1185,31 @@ def answer_texts(texts) -> list:
     return [r.text() for r in readings]
 
 
+#: The progress-journal row (and ``sweep-answers.json`` cell, and
+#: ``controlsEvaluated`` entry) key for how many development items a
+#: reasoning sweep's judged preference rests on: items whose baseline wrote
+#: an answer. 0 means judged on no pairs, and the objective is then empty.
+#: Absent on a sweep that does not reason and on other objectives.
+JUDGE_SCORED_PAIRS_KEY = "judgeScoredPairs"
+
+
+def judged_pair_count(metric: str, deferred: bool, texts, baseline_texts):
+    """:data:`JUDGE_SCORED_PAIRS_KEY`'s value for an inline judgeScore cell
+    or control on a reasoning sweep, else None."""
+    if metric != "judgeScore" or deferred:
+        return None
+    pairs = answer_pairs(texts, baseline_texts)
+    if pairs is None:
+        return None
+    return sum(1 for _cell, base in pairs if base)
+
+
+def _resumed_objective(row: dict):
+    """A journal row's objective; None for one judged on no pairs."""
+    value = row.get("objective")
+    return None if value in (None, "") else float(value)
+
+
 def answer_pairs(texts, baseline_texts) -> list | None:
     """Per item, whether the steered (or control) text and the baseline text
     each wrote an answer, on a sweep whose generations reason; None
@@ -1269,13 +1319,54 @@ class Continuation:
 
 
 def _read_notes(run_directory: str) -> dict:
+    notes = _read_notes_checked(run_directory)
+    return notes if isinstance(notes, dict) else {}
+
+
+#: What :func:`_read_notes_checked` answers for a ``config.json`` that cannot
+#: be read, or whose notes are not an object.
+_UNREADABLE = object()
+
+
+def _read_notes_checked(run_directory: str):
+    """``config.json``'s notes: a dict (empty when the file has no notes, as
+    an old run's may not), or :data:`_UNREADABLE`."""
     try:
         with open(os.path.join(run_directory, "config.json"),
                   encoding="utf-8") as handle:
-            notes = json.load(handle).get("notes")
-    except (OSError, ValueError, AttributeError):
-        notes = None
-    return notes if isinstance(notes, dict) else {}
+            config = json.load(handle)
+    except (OSError, ValueError):
+        return _UNREADABLE
+    if not isinstance(config, dict):
+        return _UNREADABLE
+    notes = config.get("notes", {})
+    return notes if isinstance(notes, dict) else _UNREADABLE
+
+
+def _positive_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _reproducible_reasoning(recorded) -> dict | None:
+    """The reasoning keywords a recorded generation-settings record names,
+    or None when the record is not one this engine can read: not an object,
+    no ``devPrompts`` object, an effort it does not know, a reasoning budget
+    that is not a positive integer, or an answer budget that is not one."""
+    if not isinstance(recorded, dict):
+        return None
+    dev = recorded.get("devPrompts")
+    if not isinstance(dev, dict):
+        return None
+    effort = dev.get("reasoningEffort")
+    budget = dev.get("reasoningMaxTokens")
+    if not isinstance(effort, str) or effort not in prompt_render.REASONING_EFFORTS:
+        return None
+    if budget is not None and not _positive_int(budget):
+        return None
+    if not _positive_int(dev.get("maxTokens")):
+        return None
+    return agent_identity.generation_reasoning_kwargs(effort, budget,
+                                                      agent_backed=False)
 
 
 def _continuation(run_directory: str, current: dict, manifest,
@@ -1295,21 +1386,44 @@ def _continuation(run_directory: str, current: dict, manifest,
       budget gives exactly the record): continue under them, for every
       remaining cell, a regenerated baseline, the controls, and the battery,
       so the grid stays one comparable grid; stamped.
-    - They cannot: continue under the current ones and stamp the grid as
-      mixed, naming the cells that ran under the record.
+    - They cannot, or the record cannot be read at all (damaged, of a shape
+      or a level this engine does not know): continue under the current ones
+      and stamp the grid as mixed, naming the cells that ran under the
+      record. An unreadable record is kept verbatim in the entry.
+
+    Total by design: a checkpointed sweep is never refused or killed for its
+    generation settings after compute was spent.
     """
-    notes = _read_notes(run_directory)
-    recorded = notes.get(GENERATION_NOTES_KEY)
-    predates = recorded is None
+    notes = _read_notes_checked(run_directory)
+    if notes is _UNREADABLE:
+        return _mixed_continuation(current, _NO_RECORD, readable=False,
+                                   why="its config.json could not be read")
+    predates = GENERATION_NOTES_KEY not in notes
     if predates:
-        _arming, recorded = armed({})
+        try:
+            _arming, recorded = armed({})
+        except Exception as exc:  # never kill a continuation over its record
+            return _mixed_continuation(
+                current, _NO_RECORD, readable=False,
+                why=("the legacy settings a checkpoint from before the record "
+                     f"ran under cannot be rendered ({type(exc).__name__}: {exc})"))
+    else:
+        recorded = notes[GENERATION_NOTES_KEY]
     if recorded == current:
         return Continuation(None, None, current, None, False, None)
-    dev = recorded.get("devPrompts") or {}
-    candidate = agent_identity.generation_reasoning_kwargs(
-        dev.get("reasoningEffort"), dev.get("reasoningMaxTokens"),
-        agent_backed=False)
-    arming, reproduced = armed(candidate)
+    candidate = _reproducible_reasoning(recorded)
+    if candidate is None:
+        return _mixed_continuation(
+            current, recorded, readable=False,
+            why=f"its {GENERATION_NOTES_KEY} record is not one this engine "
+                "can read")
+    try:
+        arming, reproduced = armed(candidate)
+    except Exception as exc:  # a record the renderer cannot take: unreadable
+        return _mixed_continuation(
+            current, recorded, readable=False,
+            why=(f"its {GENERATION_NOTES_KEY} record cannot be rendered by "
+                 f"this engine ({type(exc).__name__}: {exc})"))
     if reproduced == recorded:
         entry = {"kind": (DRIFT_PREDATES_RECORD if predates
                           else DRIFT_RECORDED_KEPT),
@@ -1328,19 +1442,54 @@ def _continuation(run_directory: str, current: dict, manifest,
                 f"{GENERATION_DRIFT_KEY}")
         return Continuation(candidate, arming, recorded, entry,
                             predates, line)
-    entry = {"kind": DRIFT_MIXED, "previous": recorded,
-             "continuedUnder": current}
-    line = ("⚠︎ MIXED GRID: the settings this sweep's completed cells ran "
-            "under (" + _settings_phrase(recorded["devPrompts"])
-            + ") cannot be reproduced by this engine, so the remaining cells "
-            "continue under " + _settings_phrase(current["devPrompts"])
-            + f"; the run is stamped {GENERATION_DRIFT_KEY}, naming which "
-            "cells ran under which")
+    return _mixed_continuation(current, recorded, readable=True)
+
+
+#: The mixed-grid entry key that marks an earlier record this engine could
+#: not read, and the key its verbatim value is kept under.
+PREVIOUS_UNREADABLE_KEY = "previousUnreadable"
+PREVIOUS_RECORD_KEY = "previousRecord"
+
+
+#: No record at all to keep (the config.json itself could not be read).
+_NO_RECORD = object()
+
+
+def _mixed_continuation(current: dict, recorded, *, readable: bool,
+                        why: str | None = None) -> Continuation:
+    """Continue under the current settings and stamp a mixed grid. For an
+    unreadable record the entry's ``previous`` is ``{"devPrompts": {}}``
+    (the shape every reader of a mixed entry needs), with
+    :data:`PREVIOUS_UNREADABLE_KEY` true and the record kept verbatim under
+    :data:`PREVIOUS_RECORD_KEY` (absent when there was none to keep)."""
+    if readable:
+        entry = {"kind": DRIFT_MIXED, "previous": recorded,
+                 "continuedUnder": current}
+        line = ("⚠︎ MIXED GRID: the settings this sweep's completed cells ran "
+                "under (" + _settings_phrase(recorded.get("devPrompts"))
+                + ") cannot be reproduced by this engine, so the remaining "
+                "cells continue under " + _settings_phrase(current["devPrompts"])
+                + f"; the run is stamped {GENERATION_DRIFT_KEY}, naming which "
+                "cells ran under which")
+    else:
+        entry = {"kind": DRIFT_MIXED, "previous": {"devPrompts": {}},
+                 "continuedUnder": current, PREVIOUS_UNREADABLE_KEY: True}
+        if recorded is not _NO_RECORD:
+            entry[PREVIOUS_RECORD_KEY] = recorded
+        line = ("⚠︎ MIXED GRID: the record of the settings this sweep's "
+                f"completed cells ran under cannot be read ({why}), so the "
+                "remaining cells continue under "
+                + _settings_phrase(current["devPrompts"])
+                + f"; the run is stamped {GENERATION_DRIFT_KEY}, naming the "
+                "cells that ran under the unread settings")
     return Continuation(None, None, current, entry, True, line)
 
 
-def _settings_phrase(dev: dict) -> str:
-    """One generation-settings record in words."""
+def _settings_phrase(dev) -> str:
+    """One generation-settings record in words (any value: a field that is
+    missing reads as None)."""
+    if not isinstance(dev, dict):
+        dev = {}
     effort = dev.get("reasoningEffort")
     rendered = dev.get("renderedReasoningEffort")
     budget = dev.get("reasoningMaxTokens")
@@ -1361,6 +1510,12 @@ def _cell_names(rows) -> list[dict]:
              "alpha": float(r["alpha"])} for r in rows]
 
 
+def _named_cell_key(cell):
+    if not isinstance(cell, dict):
+        return None
+    return (cell.get("concept"), cell.get("layer"), cell.get("alpha"))
+
+
 def _stamp_continuation(run_directory: str, continuation: Continuation,
                         resumed_rows: list, *, regenerates_baseline: bool) -> None:
     """Record a continuation's drift entry in ``config.json``'s notes, and
@@ -1371,30 +1526,46 @@ def _stamp_continuation(run_directory: str, continuation: Continuation,
     earlier entry; the baseline is layer -1), and whether a judgeScore
     sweep's baseline texts were regenerated under the later ones.
 
-    The stamp is evidence, not a gate: a failed write is logged by the
-    caller's process and never kills the continuation it records."""
+    The stamp is evidence, not a gate: a config.json that cannot be read or
+    written, or a drift list that is not a list (kept aside verbatim), never
+    kills the continuation it records."""
     path = os.path.join(run_directory, "config.json")
     try:
         with open(path, encoding="utf-8") as handle:
-            config = json.load(handle)
+            raw = handle.read()
     except (OSError, ValueError):
-        print(f"warning: could not stamp {GENERATION_DRIFT_KEY}: "
-              "config.json is unreadable")
-        return
-    notes = config.setdefault("notes", {})
+        raw = None
+    try:
+        config = json.loads(raw) if raw is not None else None
+    except ValueError:
+        config = None
+    if not isinstance(config, dict):
+        # The stamp must still land: what was there is kept verbatim.
+        config = {"configUnreadable": raw}
+    notes = config.get("notes")
     if not isinstance(notes, dict):
+        if "notes" in config:
+            config["notesUnreadable"] = config["notes"]
         notes = config["notes"] = {}
-    entries = notes.setdefault(GENERATION_DRIFT_KEY, [])
+    entries = notes.get(GENERATION_DRIFT_KEY)
+    if not isinstance(entries, list):
+        if GENERATION_DRIFT_KEY in notes:
+            notes[GENERATION_DRIFT_KEY + "Unreadable"] = entries
+        entries = notes[GENERATION_DRIFT_KEY] = []
     entry = dict(continuation.entry)
     if entry["kind"] == DRIFT_MIXED:
-        named = {(c["concept"], c["layer"], c["alpha"])
-                 for e in entries for c in e.get("cellsUnderPrevious", [])}
+        named = set()
+        for e in entries:
+            cells = e.get("cellsUnderPrevious") if isinstance(e, dict) else None
+            for c in cells if isinstance(cells, list) else []:
+                named.add(_named_cell_key(c))
         entry["cellsUnderPrevious"] = [
             c for c in _cell_names(resumed_rows)
-            if (c["concept"], c["layer"], c["alpha"]) not in named]
+            if _named_cell_key(c) not in named]
         entry["baselineRegenerated"] = regenerates_baseline
         entries.append(entry)
-    elif not any(e.get("ranUnder") == entry["ranUnder"]
+    elif not any(isinstance(e, dict)
+                 and e.get("ranUnder") == entry["ranUnder"]
                  and e.get("studySettings") == entry["studySettings"]
                  for e in entries):
         entries.append(entry)
@@ -1407,7 +1578,7 @@ def _stamp_continuation(run_directory: str, continuation: Continuation,
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(tmp, path)
-    except OSError as exc:
+    except (OSError, TypeError, ValueError) as exc:
         print(f"warning: could not stamp {GENERATION_DRIFT_KEY}: {exc}")
 
 
@@ -1419,7 +1590,7 @@ def generation_drift_note(entries: list) -> str | None:
         # An entry that is not what the engine writes (a damaged or
         # hand-edited record) is passed over, never an error: reading a
         # stamp must not stop a promotion. The Mac reads it the same way.
-        if not _readable_drift_entry(e):
+        if not readable_drift_entry(e):
             continue
         kind = e.get("kind")
         if kind in (DRIFT_PREDATES_RECORD, DRIFT_RECORDED_KEPT):
@@ -1435,11 +1606,15 @@ def generation_drift_note(entries: list) -> str | None:
                    ": it continued under the settings recorded at its "
                    "checkpoint."))
         elif kind == DRIFT_MIXED:
-            cells = e.get("cellsUnderPrevious") or []
+            cells = e.get("cellsUnderPrevious")
+            count = len(cells) if isinstance(cells, list) else 0
+            earlier = ("settings whose record could not be read"
+                       if e.get(PREVIOUS_UNREADABLE_KEY) is True else
+                       _settings_phrase(e["previous"]["devPrompts"]))
             sentences.append(
-                f"This grid is mixed: {len(cells)} row(s) completed before a "
+                f"This grid is mixed: {count} row(s) completed before a "
                 "checkpoint ran under "
-                + _settings_phrase(e["previous"]["devPrompts"])
+                + earlier
                 + ", and the rest under "
                 + _settings_phrase(e["continuedUnder"]["devPrompts"])
                 + f" (the earlier settings could not be reproduced; "
@@ -1447,7 +1622,7 @@ def generation_drift_note(entries: list) -> str | None:
     return " ".join(sentences) or None
 
 
-def _readable_drift_entry(entry) -> bool:
+def readable_drift_entry(entry) -> bool:
     """Whether a drift entry has the settings its kind's sentence reads."""
     if not isinstance(entry, dict):
         return False
@@ -1504,6 +1679,8 @@ def answers_summary(rows: list[dict]) -> dict | None:
             entry["baseline"] = counts
             continue
         cell = {"layer": int(r["layer"]), "alpha": float(r["alpha"]), **counts}
+        if r.get(JUDGE_SCORED_PAIRS_KEY) is not None:
+            cell[JUDGE_SCORED_PAIRS_KEY] = int(r[JUDGE_SCORED_PAIRS_KEY])
         entry["cells"].append(cell)
         if generations > 0 and answered == 0:
             entry["excludedUnanswered"].append(

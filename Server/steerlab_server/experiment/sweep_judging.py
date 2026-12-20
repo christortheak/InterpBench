@@ -21,7 +21,7 @@ from . import run_artifacts
 
 def judge_preference(judge_panel, rubric: str, condition: str,
                       cell_texts, baseline_texts, *, prompts=None,
-                      should_cancel=None, log=None, answered=None) -> float:
+                      should_cancel=None, log=None, answered=None) -> float | None:
     """judgeScore objective: mean paired-judge preference of the CELL text vs
     the same-prompt BASELINE text, blinded A/B (deterministic per item, the
     same seed-free convention as ``paired_judge._baseline_first``), mapped to
@@ -68,6 +68,10 @@ def judge_preference(judge_panel, rubric: str, condition: str,
                 scores.append(0.5)
             else:
                 scores.append(0.0 if (winner == "A") == baseline_is_a else 1.0)
+    if not scores and answered is not None:
+        # A reasoning sweep's cell whose every pair was left out (the
+        # baseline answered nothing): judged on no pairs, so no value.
+        return None
     return sum(scores) / len(scores) if scores else 0.5
 
 

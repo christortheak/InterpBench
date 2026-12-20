@@ -919,7 +919,9 @@ def cell_eligible(cell: SweepCell, baseline: BaselineCell,
     development generation that wrote an answer."""
     return (cell.battery_accuracy >= baseline.battery_accuracy - criterion.capability_tolerance
             and coherence_passes(cell.distinct2, baseline.distinct2, criterion)
-            and not cell.unanswered)
+            and not cell.unanswered
+            # A cell judged on no pairs has no objective to rank.
+            and cell.metric is not None)
 
 
 def answer_evidence(best: SweepCell | None, cells: list[SweepCell],
@@ -1042,18 +1044,28 @@ def ranked_candidates(cells: list[SweepCell], baseline: BaselineCell,
     return sorted(eligible, key=lambda c: c.metric, reverse=True)[:max(k, 0)]
 
 
-def control_passes(best_metric: float, control_metric: float,
+def control_passes(best_metric: float, control_metric: float | None,
                    margin: float) -> bool:
     """True when the winner beats the matched-norm random control by at least
-    ``margin`` — the noise-floor check applied AFTER the best cell is chosen."""
+    ``margin`` — the noise-floor check applied AFTER the best cell is chosen.
+    A control with no value (a reasoning sweep's control judged on no pairs)
+    passes no margin: there is no evidence it was beaten."""
+    if control_metric is None or best_metric is None:
+        return False
     return best_metric - control_metric >= margin
+
+
+def metric_text(value) -> str:
+    """A metric as messages print it; a value judged on no pairs says so."""
+    return "none (judged on no pairs)" if value is None else f"{value:g}"
 
 
 def control_failure_message(best_metric: float, control_metric: float,
                             margin: float) -> str:
     return (
         "winning cell failed the matched-norm control margin "
-        f"(best {best_metric:g} vs control {control_metric:g}, margin {margin:g})")
+        f"(best {metric_text(best_metric)} vs control "
+        f"{metric_text(control_metric)}, margin {margin:g})")
 
 
 def top_k_control_failure_message(evaluated: list[dict],
@@ -1061,8 +1073,8 @@ def top_k_control_failure_message(evaluated: list[dict],
     """Every candidate cell was out-shifted by its own matched-norm random
     control — the movement is not specific to the concept direction."""
     cells = "; ".join(
-        f"L{e['layer']} α{e['alpha']:g}: {e['metricValue']:g} vs control "
-        f"{e['controlMetricValue']:g}"
+        f"L{e['layer']} α{e['alpha']:g}: {metric_text(e['metricValue'])} vs control "
+        f"{metric_text(e['controlMetricValue'])}"
         for e in evaluated)
     return (
         f"all {len(evaluated)} top candidate cell(s) failed the matched-norm "
