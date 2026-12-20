@@ -369,11 +369,35 @@ def test_attach_refuses_an_agent_made_for_another_revision(tmp_path, capsys):
 # --- S1: promotion at the sweep's level -------------------------------------------------
 
 
+#: What a reasoning sweep's selection block says of its answers: a
+#: recommendation without it was made before the answer rules, and is held
+#: back unless its retained texts establish them (sixth review, F4).
+ANSWERED = {"devAnswers": {"answered": 4, "generations": 4},
+            "baselineDevAnswers": {"answered": 4, "generations": 4}}
+
+
+def with_answers(root, run, experiment="pr"):
+    """Give the recommended condition and its run's recommendation the
+    answer counts a reasoning sweep writes."""
+    raw = store.load_raw(experiment, root)
+    for condition in raw["conditions"]:
+        if isinstance(condition.get("selection"), dict):
+            condition["selection"].update(ANSWERED)
+    store.save_raw(raw, root)
+    path = Path(root) / "runs" / run / "recommendations.json"
+    entries = json.loads(path.read_text())
+    for entry in entries.values():
+        if isinstance(entry, dict):
+            entry.update(ANSWERED)
+    path.write_text(json.dumps(entries))
+
+
 def _promotable_at(root, effort):
     """A promotable study whose sweep ran at ``effort``: its run's snapshot
     says so, as the sweep writes it at its start."""
     import test_sweep_promote as sweep
     sweep._promotable(root)
+    with_answers(root, sweep.SELECTION_BLOCK["sweepRun"])
     raw = store.load_raw("pr", root)
     raw.update(reasoningEffort=effort, reasoningMaxTokens=64)
     store.save_raw(raw, root)

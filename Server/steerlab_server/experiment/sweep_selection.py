@@ -852,6 +852,12 @@ class SweepCell:
     #: judged exactly as before.
     answered: int | None = None
     generations: int | None = None
+    #: On a sweep whose generations reason: True when the cell was completed
+    #: by an engine that did not count its answers and its retained texts
+    #: cannot establish them (``sweep_evidence.retained_answer_counts``).
+    #: Its counts are then None; it stays in the grid, and a recommendation
+    #: that rests on it says so (:func:`answer_evidence`).
+    answers_unknown: bool = False
 
     @property
     def unanswered(self) -> bool:
@@ -881,6 +887,8 @@ class BaselineCell:
     #: a sweep that does not reason.
     answered: int | None = None
     generations: int | None = None
+    #: As :attr:`SweepCell.answers_unknown`, for the baseline.
+    answers_unknown: bool = False
 
     @property
     def unanswered(self) -> bool:
@@ -941,7 +949,52 @@ def answer_evidence(best: SweepCell | None, cells: list[SweepCell],
     excluded = [{"layer": c.layer, "alpha": c.alpha} for c in cells if c.unanswered]
     if excluded:
         out["excludedUnanswered"] = excluded
+    out.update(answers_unknown_evidence(best, cells, baseline))
     return out
+
+
+#: The selection-block key (and ``sweep-answers.json`` concept key) naming
+#: what a recommendation rests on whose answers could not be established:
+#: ``{"winningCell": bool, "baseline": bool, "cells": [{layer, alpha}]}``.
+#: Present only when the winning cell's or the baseline's are unknown; such
+#: a recommendation is kept for inspection and held back from promotion by
+#: the criterion (``promote``), which a person may accept with an explicit
+#: cell (``--cell … --reason …``).
+ANSWERS_UNKNOWN_KEY = "answersUnknown"
+#: The same facts as one sentence, beside :data:`ANSWERS_UNKNOWN_KEY`.
+ANSWERS_UNKNOWN_NOTE_KEY = "answersUnknownNote"
+
+
+def answers_unknown_note(winning: bool, baseline: bool, *,
+                         accepted: bool = False) -> str:
+    """The sentence a recommendation carries when its winning cell's or
+    baseline's answers are unknown, or, ``accepted``, the one a certificate
+    carries when a person promoted the cell anyway."""
+    which = " and ".join(name for name, unknown in (
+        ("the winning cell", winning), ("the baseline", baseline)) if unknown)
+    found = (f"Whether {which} wrote an answer in each development generation "
+             "could not be established: the engine that generated them did not "
+             "record it, and the retained text does not settle it.")
+    if accepted:
+        return found + " A person accepted the cell by promoting it explicitly."
+    return (found + " The recommendation is kept for inspection and is not "
+            "promoted by the criterion; a person may accept the cell by "
+            "promoting it explicitly with a reason.")
+
+
+def answers_unknown_evidence(best: SweepCell | None, cells: list[SweepCell],
+                             baseline: BaselineCell | None) -> dict:
+    """:data:`ANSWERS_UNKNOWN_KEY` and its note when the winning cell's or the
+    baseline's answers are unknown, else nothing."""
+    winning = best is not None and best.answers_unknown
+    base = baseline is not None and baseline.answers_unknown
+    if not (winning or base):
+        return {}
+    return {ANSWERS_UNKNOWN_KEY: {
+                "winningCell": winning, "baseline": base,
+                "cells": [{"layer": c.layer, "alpha": c.alpha}
+                          for c in cells if c.answers_unknown]},
+            ANSWERS_UNKNOWN_NOTE_KEY: answers_unknown_note(winning, base)}
 
 
 def select_cell(cells: list[SweepCell], baseline: BaselineCell,

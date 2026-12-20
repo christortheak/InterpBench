@@ -25,6 +25,14 @@ public enum SweepGenerationDrift {
     static let recordedKept = "recordedSettingsKept"
     /// Some cells ran under one setting and the rest under another.
     static let mixed = "mixedGrid"
+    /// Never written into a run: what promotion reads for a sweep of a
+    /// reasoning study that COMPLETED with no record of its generation
+    /// settings (`AgentPromotion.completedBeforeRecordEntry`). Its
+    /// `ranUnder` is the thinking switch alone where the run's engine
+    /// establishes it, else empty with `ranUnderUnknown` true. Python twin:
+    /// `sweep_workflow.DRIFT_COMPLETED_BEFORE_RECORD`.
+    static let completedBeforeRecord = "completedBeforeRecord"
+    static let ranUnderUnknownKey = "ranUnderUnknown"
     /// On a mixed entry: the earlier settings' record could not be read
     /// (`previousRecord` keeps it verbatim, when there was one). Python twin:
     /// `sweep_workflow.PREVIOUS_UNREADABLE_KEY`.
@@ -37,7 +45,21 @@ public enum SweepGenerationDrift {
         var sentences: [String] = []
         for e in readableEntries(entries) {
             guard case .string(let kind)? = e["kind"] else { continue }
-            if kind == predatesRecord || kind == recordedKept,
+            if kind == completedBeforeRecord, let ran = devPrompts(e["ranUnder"]),
+                let study = devPrompts(e["studySettings"])
+            {
+                sentences.append(
+                    e[ranUnderUnknownKey] == .bool(true)
+                        ? "The settings this sweep's cells ran under are not recorded: it "
+                            + "completed without a record of its generation settings, and "
+                            + "nothing in the run establishes them; the study declares "
+                            + settingsPhrase(study) + "."
+                        : "This sweep's cells ran under " + settingsPhrase(ran)
+                            + ", not the study's declared " + settingsPhrase(study)
+                            + ": it completed under an engine that did not record its "
+                            + "generation settings, and an engine of that version gave "
+                            + "every generation the thinking switch alone.")
+            } else if kind == predatesRecord || kind == recordedKept,
                 let ran = devPrompts(e["ranUnder"]), let study = devPrompts(e["studySettings"])
             {
                 sentences.append(
@@ -85,7 +107,8 @@ public enum SweepGenerationDrift {
         }
         let needed: [String]
         switch kind {
-        case predatesRecord, recordedKept: needed = ["ranUnder", "studySettings"]
+        case predatesRecord, recordedKept, completedBeforeRecord:
+            needed = ["ranUnder", "studySettings"]
         case mixed: needed = ["previous", "continuedUnder"]
         default: return false
         }

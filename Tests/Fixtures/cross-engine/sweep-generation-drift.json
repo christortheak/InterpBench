@@ -1,5 +1,5 @@
 {
-  "about": "Generated from the Python engine (2026-12-19): a sweep run's generationDriftAtContinuation entries (config.json notes), the note a recommendation carries for them (sweep_workflow.generation_drift_note), and what promoting from that run gives: the agent's reasoning level (promote._sweep_run_level, Swift AgentPromotion.sweepRunLevel) and the note the birth certificate carries (promote._stamp_promotion_drift). Only entries of the shape the engine writes are read, by every reader (sweep_workflow.readable_drift_entry, Swift SweepGenerationDrift.readable): a damaged entry or one of an unknown kind is passed over, and certificateEntries is what the certificate copies. A cellsUnderPrevious that is not a list names no rows; a mixed grid whose earlier record could not be read (previousUnreadable) names it as such. The agent takes the level its cells' input carried (renderedReasoningEffort, else reasoningEffort; off gives an agent that does not think), and a record with neither says so on the certificate. Checked by test_sweep_generation_drift_cross_engine.py and SweepGenerationDriftTests.swift.",
+  "about": "Generated from the Python engine (2026-12-19): a sweep run's generationDriftAtContinuation entries (config.json notes), the note a recommendation carries for them (sweep_workflow.generation_drift_note), and what promoting from that run gives: the agent's reasoning level (promote._sweep_run_level, Swift AgentPromotion.sweepRunLevel) and the note the birth certificate carries (promote._stamp_promotion_drift). Only entries of the shape the engine writes are read, by every reader (sweep_workflow.readable_drift_entry, Swift SweepGenerationDrift.readable): a damaged entry or one of an unknown kind is passed over, and certificateEntries is what the certificate copies. A cellsUnderPrevious that is not a list names no rows; a mixed grid whose earlier record could not be read (previousUnreadable) names it as such. The agent takes the level its cells' input carried (renderedReasoningEffort, else reasoningEffort; off gives an agent that does not think), and a record with neither says so on the certificate. completedSweeps: a sweep of a reasoning study with its own reasoning budget that COMPLETED with no sweepGeneration record (an engine from before it): promotion reads it as a completedBeforeRecord entry (promote._completed_before_record_entry, Swift AgentPromotion.completedBeforeRecordEntry): the thinking switch alone (xhigh, one shared budget, the sweep's maxTokens or 80) when config.json names this engine's substrate, with the effort that input carried (renderedReasoningEffort, agent_identity.rendered_effort on xhigh, Swift ModelVariantArtifact.renderedReasoningEffort) read from the run's notes.modelCapabilities stamp, else the model id's heuristic; ranUnderUnknown when that cannot be worked out (no modelID, an unknown promptMode, a template that rejects xhigh) or the engine is not named; nothing for the Mac's own sweeps, a study without a reasoning budget, one that does not reason, or a run with a record. config is config.json's text. Checked by test_sweep_generation_drift_cross_engine.py and SweepGenerationDriftTests.swift.",
   "sweepRun": "20261219T000000000-exp-pr-sweep",
   "cases": [
     {
@@ -1234,6 +1234,940 @@
             }
           }
         ]
+      }
+    },
+    {
+      "label": "an entry whose kind is a list is passed over",
+      "snapshotEffort": "low",
+      "entries": [
+        {
+          "kind": []
+        },
+        {
+          "kind": "mixedGrid",
+          "previous": {
+            "devPrompts": {
+              "promptMode": "chatAssistant",
+              "reasoningEffort": "low",
+              "renderedReasoningEffort": "medium",
+              "reasoningMaxTokens": 256,
+              "maxTokens": 64
+            },
+            "battery": {
+              "reasoningEffort": "low",
+              "reasoningMaxTokens": 256,
+              "maxTokens": 24
+            }
+          },
+          "continuedUnder": {
+            "devPrompts": {
+              "promptMode": "chatAssistant",
+              "reasoningEffort": "low",
+              "renderedReasoningEffort": "low",
+              "reasoningMaxTokens": 256,
+              "maxTokens": 64
+            },
+            "battery": {
+              "reasoningEffort": "low",
+              "reasoningMaxTokens": 256,
+              "maxTokens": 24
+            }
+          },
+          "cellsUnderPrevious": [
+            {
+              "concept": "fear",
+              "layer": -1,
+              "alpha": 0.0
+            },
+            {
+              "concept": "fear",
+              "layer": 2,
+              "alpha": 0.2
+            }
+          ],
+          "baselineRegenerated": false
+        }
+      ],
+      "expect": {
+        "agentReasoningEffort": "low",
+        "agentThinking": true,
+        "certificateNote": "This grid is mixed: 2 row(s) completed before a checkpoint ran under reasoning effort low (rendered as medium) with a reasoning budget of 256 tokens beside an answer budget of 64, and the rest under reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64 (the earlier settings could not be reproduced; generationDriftAtContinuation names the cells). The agent thinks at the study's level; the winning cell may have run under either setting.",
+        "certificateCarriesEntries": true,
+        "certificateEntries": [
+          {
+            "kind": "mixedGrid",
+            "previous": {
+              "devPrompts": {
+                "promptMode": "chatAssistant",
+                "reasoningEffort": "low",
+                "renderedReasoningEffort": "medium",
+                "reasoningMaxTokens": 256,
+                "maxTokens": 64
+              },
+              "battery": {
+                "reasoningEffort": "low",
+                "reasoningMaxTokens": 256,
+                "maxTokens": 24
+              }
+            },
+            "continuedUnder": {
+              "devPrompts": {
+                "promptMode": "chatAssistant",
+                "reasoningEffort": "low",
+                "renderedReasoningEffort": "low",
+                "reasoningMaxTokens": 256,
+                "maxTokens": 64
+              },
+              "battery": {
+                "reasoningEffort": "low",
+                "reasoningMaxTokens": 256,
+                "maxTokens": 24
+              }
+            },
+            "cellsUnderPrevious": [
+              {
+                "concept": "fear",
+                "layer": -1,
+                "alpha": 0.0
+              },
+              {
+                "concept": "fear",
+                "layer": 2,
+                "alpha": 0.2
+              }
+            ],
+            "baselineRegenerated": false
+          }
+        ],
+        "note": "This grid is mixed: 2 row(s) completed before a checkpoint ran under reasoning effort low (rendered as medium) with a reasoning budget of 256 tokens beside an answer budget of 64, and the rest under reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64 (the earlier settings could not be reproduced; generationDriftAtContinuation names the cells)."
+      }
+    },
+    {
+      "label": "an entry whose kind is an object is passed over",
+      "snapshotEffort": "low",
+      "entries": [
+        {
+          "kind": {
+            "mixedGrid": true
+          }
+        },
+        {
+          "kind": "mixedGrid",
+          "previous": {
+            "devPrompts": {
+              "promptMode": "chatAssistant",
+              "reasoningEffort": "low",
+              "renderedReasoningEffort": "medium",
+              "reasoningMaxTokens": 256,
+              "maxTokens": 64
+            },
+            "battery": {
+              "reasoningEffort": "low",
+              "reasoningMaxTokens": 256,
+              "maxTokens": 24
+            }
+          },
+          "continuedUnder": {
+            "devPrompts": {
+              "promptMode": "chatAssistant",
+              "reasoningEffort": "low",
+              "renderedReasoningEffort": "low",
+              "reasoningMaxTokens": 256,
+              "maxTokens": 64
+            },
+            "battery": {
+              "reasoningEffort": "low",
+              "reasoningMaxTokens": 256,
+              "maxTokens": 24
+            }
+          },
+          "cellsUnderPrevious": [
+            {
+              "concept": "fear",
+              "layer": -1,
+              "alpha": 0.0
+            },
+            {
+              "concept": "fear",
+              "layer": 2,
+              "alpha": 0.2
+            }
+          ],
+          "baselineRegenerated": false
+        }
+      ],
+      "expect": {
+        "agentReasoningEffort": "low",
+        "agentThinking": true,
+        "certificateNote": "This grid is mixed: 2 row(s) completed before a checkpoint ran under reasoning effort low (rendered as medium) with a reasoning budget of 256 tokens beside an answer budget of 64, and the rest under reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64 (the earlier settings could not be reproduced; generationDriftAtContinuation names the cells). The agent thinks at the study's level; the winning cell may have run under either setting.",
+        "certificateCarriesEntries": true,
+        "certificateEntries": [
+          {
+            "kind": "mixedGrid",
+            "previous": {
+              "devPrompts": {
+                "promptMode": "chatAssistant",
+                "reasoningEffort": "low",
+                "renderedReasoningEffort": "medium",
+                "reasoningMaxTokens": 256,
+                "maxTokens": 64
+              },
+              "battery": {
+                "reasoningEffort": "low",
+                "reasoningMaxTokens": 256,
+                "maxTokens": 24
+              }
+            },
+            "continuedUnder": {
+              "devPrompts": {
+                "promptMode": "chatAssistant",
+                "reasoningEffort": "low",
+                "renderedReasoningEffort": "low",
+                "reasoningMaxTokens": 256,
+                "maxTokens": 64
+              },
+              "battery": {
+                "reasoningEffort": "low",
+                "reasoningMaxTokens": 256,
+                "maxTokens": 24
+              }
+            },
+            "cellsUnderPrevious": [
+              {
+                "concept": "fear",
+                "layer": -1,
+                "alpha": 0.0
+              },
+              {
+                "concept": "fear",
+                "layer": 2,
+                "alpha": 0.2
+              }
+            ],
+            "baselineRegenerated": false
+          }
+        ],
+        "note": "This grid is mixed: 2 row(s) completed before a checkpoint ran under reasoning effort low (rendered as medium) with a reasoning budget of 256 tokens beside an answer budget of 64, and the rest under reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64 (the earlier settings could not be reproduced; generationDriftAtContinuation names the cells)."
+      }
+    },
+    {
+      "label": "a mixed grid naming a cell of the wrong shape counts it as a row",
+      "snapshotEffort": "low",
+      "entries": [
+        {
+          "kind": "mixedGrid",
+          "previous": {
+            "devPrompts": {
+              "promptMode": "chatAssistant",
+              "reasoningEffort": "low",
+              "renderedReasoningEffort": "medium",
+              "reasoningMaxTokens": 256,
+              "maxTokens": 64
+            },
+            "battery": {
+              "reasoningEffort": "low",
+              "reasoningMaxTokens": 256,
+              "maxTokens": 24
+            }
+          },
+          "continuedUnder": {
+            "devPrompts": {
+              "promptMode": "chatAssistant",
+              "reasoningEffort": "low",
+              "renderedReasoningEffort": "low",
+              "reasoningMaxTokens": 256,
+              "maxTokens": 64
+            },
+            "battery": {
+              "reasoningEffort": "low",
+              "reasoningMaxTokens": 256,
+              "maxTokens": 24
+            }
+          },
+          "cellsUnderPrevious": [
+            {
+              "layer": []
+            }
+          ],
+          "baselineRegenerated": false
+        }
+      ],
+      "expect": {
+        "agentReasoningEffort": "low",
+        "agentThinking": true,
+        "certificateNote": "This grid is mixed: 1 row(s) completed before a checkpoint ran under reasoning effort low (rendered as medium) with a reasoning budget of 256 tokens beside an answer budget of 64, and the rest under reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64 (the earlier settings could not be reproduced; generationDriftAtContinuation names the cells). The agent thinks at the study's level; the winning cell may have run under either setting.",
+        "certificateCarriesEntries": true,
+        "certificateEntries": [
+          {
+            "kind": "mixedGrid",
+            "previous": {
+              "devPrompts": {
+                "promptMode": "chatAssistant",
+                "reasoningEffort": "low",
+                "renderedReasoningEffort": "medium",
+                "reasoningMaxTokens": 256,
+                "maxTokens": 64
+              },
+              "battery": {
+                "reasoningEffort": "low",
+                "reasoningMaxTokens": 256,
+                "maxTokens": 24
+              }
+            },
+            "continuedUnder": {
+              "devPrompts": {
+                "promptMode": "chatAssistant",
+                "reasoningEffort": "low",
+                "renderedReasoningEffort": "low",
+                "reasoningMaxTokens": 256,
+                "maxTokens": 64
+              },
+              "battery": {
+                "reasoningEffort": "low",
+                "reasoningMaxTokens": 256,
+                "maxTokens": 24
+              }
+            },
+            "cellsUnderPrevious": [
+              {
+                "layer": []
+              }
+            ],
+            "baselineRegenerated": false
+          }
+        ],
+        "note": "This grid is mixed: 1 row(s) completed before a checkpoint ran under reasoning effort low (rendered as medium) with a reasoning budget of 256 tokens beside an answer budget of 64, and the rest under reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64 (the earlier settings could not be reproduced; generationDriftAtContinuation names the cells)."
+      }
+    }
+  ],
+  "completedSweeps": [
+    {
+      "label": "a template with effort levels ran at xhigh",
+      "snapshot": {
+        "modelID": "example-org/example-model",
+        "reasoningEffort": "low",
+        "reasoningMaxTokens": 256,
+        "sweep": {
+          "maxTokens": 64
+        }
+      },
+      "config": "{\"substrate\": \"python-hf-transformers\", \"notes\": {\"modelCapabilities\": {\"thinkingSwitch\": \"supported\", \"effortVariableRead\": true, \"effortLevels\": {\"low\": \"accepted\", \"medium\": \"accepted\", \"high\": \"accepted\", \"xhigh\": \"accepted\"}, \"source\": \"probe\", \"overrides\": {}}}}",
+      "expect": {
+        "agentReasoningEffort": "xhigh",
+        "agentThinking": true,
+        "certificateNote": "This sweep's cells ran under reasoning effort xhigh under one budget of 64 tokens shared by reasoning and answer, not the study's declared reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64: it completed under an engine that did not record its generation settings, and an engine of that version gave every generation the thinking switch alone. The agent thinks at reasoning effort xhigh, the level its cells ran at; in a run of this study it reasons under the study's own reasoning budget, where its cells shared one budget between reasoning and answer.",
+        "certificateCarriesEntries": true,
+        "certificateEntries": [
+          {
+            "kind": "completedBeforeRecord",
+            "ranUnder": {
+              "devPrompts": {
+                "promptMode": "chatAssistant",
+                "reasoningEffort": "xhigh",
+                "renderedReasoningEffort": "xhigh",
+                "reasoningMaxTokens": null,
+                "maxTokens": 64
+              }
+            },
+            "studySettings": {
+              "devPrompts": {
+                "reasoningEffort": "low",
+                "reasoningMaxTokens": 256,
+                "maxTokens": 64
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "label": "a template with a switch and no levels rendered the switch as on",
+      "snapshot": {
+        "modelID": "example-org/example-model",
+        "reasoningEffort": "low",
+        "reasoningMaxTokens": 256,
+        "sweep": {
+          "maxTokens": 64
+        }
+      },
+      "config": "{\"substrate\": \"python-hf-transformers\", \"notes\": {\"modelCapabilities\": {\"thinkingSwitch\": \"supported\", \"effortVariableRead\": false, \"effortLevels\": null, \"source\": \"probe\", \"overrides\": {}}}}",
+      "expect": {
+        "agentReasoningEffort": "on",
+        "agentThinking": true,
+        "certificateNote": "This sweep's cells ran under reasoning effort xhigh (rendered as on) under one budget of 64 tokens shared by reasoning and answer, not the study's declared reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64: it completed under an engine that did not record its generation settings, and an engine of that version gave every generation the thinking switch alone. The agent thinks at reasoning effort on, the level its cells ran at; in a run of this study it reasons under the study's own reasoning budget, where its cells shared one budget between reasoning and answer.",
+        "certificateCarriesEntries": true,
+        "certificateEntries": [
+          {
+            "kind": "completedBeforeRecord",
+            "ranUnder": {
+              "devPrompts": {
+                "promptMode": "chatAssistant",
+                "reasoningEffort": "xhigh",
+                "renderedReasoningEffort": "on",
+                "reasoningMaxTokens": null,
+                "maxTokens": 64
+              }
+            },
+            "studySettings": {
+              "devPrompts": {
+                "reasoningEffort": "low",
+                "reasoningMaxTokens": 256,
+                "maxTokens": 64
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "label": "a template with no thinking switch carried no thinking",
+      "snapshot": {
+        "modelID": "example-org/example-model",
+        "reasoningEffort": "low",
+        "reasoningMaxTokens": 256,
+        "sweep": {
+          "maxTokens": 64
+        }
+      },
+      "config": "{\"substrate\": \"python-hf-transformers\", \"notes\": {\"modelCapabilities\": {\"thinkingSwitch\": \"unsupported\", \"effortVariableRead\": false, \"effortLevels\": null, \"source\": \"probe\", \"overrides\": {}}}}",
+      "expect": {
+        "agentReasoningEffort": null,
+        "agentThinking": false,
+        "certificateNote": "This sweep's cells ran under reasoning effort xhigh (rendered as off) under one budget of 64 tokens shared by reasoning and answer, not the study's declared reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64: it completed under an engine that did not record its generation settings, and an engine of that version gave every generation the thinking switch alone. The agent does not think: its cells' input carried no thinking.",
+        "certificateCarriesEntries": true,
+        "certificateEntries": [
+          {
+            "kind": "completedBeforeRecord",
+            "ranUnder": {
+              "devPrompts": {
+                "promptMode": "chatAssistant",
+                "reasoningEffort": "xhigh",
+                "renderedReasoningEffort": "off",
+                "reasoningMaxTokens": null,
+                "maxTokens": 64
+              }
+            },
+            "studySettings": {
+              "devPrompts": {
+                "reasoningEffort": "low",
+                "reasoningMaxTokens": 256,
+                "maxTokens": 64
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "label": "a template that takes a level and has no switch ran at xhigh",
+      "snapshot": {
+        "modelID": "example-org/example-model",
+        "reasoningEffort": "low",
+        "reasoningMaxTokens": 256,
+        "sweep": {
+          "maxTokens": 64
+        }
+      },
+      "config": "{\"substrate\": \"python-hf-transformers\", \"notes\": {\"modelCapabilities\": {\"thinkingSwitch\": \"unsupported\", \"effortVariableRead\": true, \"effortLevels\": {\"low\": \"accepted\", \"medium\": \"accepted\", \"high\": \"accepted\", \"xhigh\": \"accepted\"}, \"source\": \"probe\", \"overrides\": {}}}}",
+      "expect": {
+        "agentReasoningEffort": "xhigh",
+        "agentThinking": true,
+        "certificateNote": "This sweep's cells ran under reasoning effort xhigh under one budget of 64 tokens shared by reasoning and answer, not the study's declared reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64: it completed under an engine that did not record its generation settings, and an engine of that version gave every generation the thinking switch alone. The agent thinks at reasoning effort xhigh, the level its cells ran at; in a run of this study it reasons under the study's own reasoning budget, where its cells shared one budget between reasoning and answer.",
+        "certificateCarriesEntries": true,
+        "certificateEntries": [
+          {
+            "kind": "completedBeforeRecord",
+            "ranUnder": {
+              "devPrompts": {
+                "promptMode": "chatAssistant",
+                "reasoningEffort": "xhigh",
+                "renderedReasoningEffort": "xhigh",
+                "reasoningMaxTokens": null,
+                "maxTokens": 64
+              }
+            },
+            "studySettings": {
+              "devPrompts": {
+                "reasoningEffort": "low",
+                "reasoningMaxTokens": 256,
+                "maxTokens": 64
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "label": "raw completion on a template with levels carried the switch alone",
+      "snapshot": {
+        "modelID": "example-org/example-model",
+        "reasoningEffort": "low",
+        "reasoningMaxTokens": 256,
+        "sweep": {
+          "maxTokens": 64
+        },
+        "promptMode": "rawCompletion"
+      },
+      "config": "{\"substrate\": \"python-hf-transformers\", \"notes\": {\"modelCapabilities\": {\"thinkingSwitch\": \"supported\", \"effortVariableRead\": true, \"effortLevels\": {\"low\": \"accepted\", \"medium\": \"accepted\", \"high\": \"accepted\", \"xhigh\": \"accepted\"}, \"source\": \"probe\", \"overrides\": {}}}}",
+      "expect": {
+        "agentReasoningEffort": "on",
+        "agentThinking": true,
+        "certificateNote": "This sweep's cells ran under reasoning effort xhigh (rendered as on) under one budget of 64 tokens shared by reasoning and answer, not the study's declared reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64: it completed under an engine that did not record its generation settings, and an engine of that version gave every generation the thinking switch alone. The agent thinks at reasoning effort on, the level its cells ran at; in a run of this study it reasons under the study's own reasoning budget, where its cells shared one budget between reasoning and answer.",
+        "certificateCarriesEntries": true,
+        "certificateEntries": [
+          {
+            "kind": "completedBeforeRecord",
+            "ranUnder": {
+              "devPrompts": {
+                "promptMode": "rawCompletion",
+                "reasoningEffort": "xhigh",
+                "renderedReasoningEffort": "on",
+                "reasoningMaxTokens": null,
+                "maxTokens": 64
+              }
+            },
+            "studySettings": {
+              "devPrompts": {
+                "reasoningEffort": "low",
+                "reasoningMaxTokens": 256,
+                "maxTokens": 64
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "label": "a template that rejects xhigh is not guessed at",
+      "snapshot": {
+        "modelID": "example-org/example-model",
+        "reasoningEffort": "low",
+        "reasoningMaxTokens": 256,
+        "sweep": {
+          "maxTokens": 64
+        }
+      },
+      "config": "{\"substrate\": \"python-hf-transformers\", \"notes\": {\"modelCapabilities\": {\"thinkingSwitch\": \"supported\", \"effortVariableRead\": true, \"effortLevels\": {\"low\": \"accepted\", \"xhigh\": \"rejected\"}, \"source\": \"probe\", \"overrides\": {}}}}",
+      "expect": {
+        "agentReasoningEffort": "low",
+        "agentThinking": true,
+        "certificateNote": "The settings this sweep's cells ran under are not recorded: it completed without a record of its generation settings, and nothing in the run establishes them; the study declares reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64. The level its cells ran at could not be read from the record; the agent takes the level the sweep's snapshot declares.",
+        "certificateCarriesEntries": true,
+        "certificateEntries": [
+          {
+            "kind": "completedBeforeRecord",
+            "ranUnder": {
+              "devPrompts": {}
+            },
+            "ranUnderUnknown": true,
+            "studySettings": {
+              "devPrompts": {
+                "reasoningEffort": "low",
+                "reasoningMaxTokens": 256,
+                "maxTokens": 64
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "label": "no stamp: the id heuristic decides (a Qwen3 id has a switch)",
+      "snapshot": {
+        "modelID": "Qwen/Qwen3-8B",
+        "reasoningEffort": "low",
+        "reasoningMaxTokens": 256,
+        "sweep": {
+          "maxTokens": 64
+        }
+      },
+      "config": "{\"substrate\": \"python-hf-transformers\", \"notes\": {}}",
+      "expect": {
+        "agentReasoningEffort": "xhigh",
+        "agentThinking": true,
+        "certificateNote": "This sweep's cells ran under reasoning effort xhigh under one budget of 64 tokens shared by reasoning and answer, not the study's declared reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64: it completed under an engine that did not record its generation settings, and an engine of that version gave every generation the thinking switch alone. The agent thinks at reasoning effort xhigh, the level its cells ran at; in a run of this study it reasons under the study's own reasoning budget, where its cells shared one budget between reasoning and answer.",
+        "certificateCarriesEntries": true,
+        "certificateEntries": [
+          {
+            "kind": "completedBeforeRecord",
+            "ranUnder": {
+              "devPrompts": {
+                "promptMode": "chatAssistant",
+                "reasoningEffort": "xhigh",
+                "renderedReasoningEffort": "xhigh",
+                "reasoningMaxTokens": null,
+                "maxTokens": 64
+              }
+            },
+            "studySettings": {
+              "devPrompts": {
+                "reasoningEffort": "low",
+                "reasoningMaxTokens": 256,
+                "maxTokens": 64
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "label": "a damaged stamp: the id heuristic decides (a Gemma 3 id has no switch)",
+      "snapshot": {
+        "modelID": "google/gemma-3-4b-it",
+        "reasoningEffort": "low",
+        "reasoningMaxTokens": 256,
+        "sweep": {
+          "maxTokens": 64
+        }
+      },
+      "config": "{\"substrate\": \"python-hf-transformers\", \"notes\": {\"modelCapabilities\": {\"thinkingSwitch\": 7}}}",
+      "expect": {
+        "agentReasoningEffort": null,
+        "agentThinking": false,
+        "certificateNote": "This sweep's cells ran under reasoning effort xhigh (rendered as off) under one budget of 64 tokens shared by reasoning and answer, not the study's declared reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64: it completed under an engine that did not record its generation settings, and an engine of that version gave every generation the thinking switch alone. The agent does not think: its cells' input carried no thinking.",
+        "certificateCarriesEntries": true,
+        "certificateEntries": [
+          {
+            "kind": "completedBeforeRecord",
+            "ranUnder": {
+              "devPrompts": {
+                "promptMode": "chatAssistant",
+                "reasoningEffort": "xhigh",
+                "renderedReasoningEffort": "off",
+                "reasoningMaxTokens": null,
+                "maxTokens": 64
+              }
+            },
+            "studySettings": {
+              "devPrompts": {
+                "reasoningEffort": "low",
+                "reasoningMaxTokens": 256,
+                "maxTokens": 64
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "label": "its notes absent: the id heuristic decides",
+      "snapshot": {
+        "modelID": "Qwen/Qwen3-8B",
+        "reasoningEffort": "low",
+        "reasoningMaxTokens": 256,
+        "sweep": {
+          "maxTokens": 64
+        }
+      },
+      "config": "{\"substrate\": \"python-hf-transformers\"}",
+      "expect": {
+        "agentReasoningEffort": "xhigh",
+        "agentThinking": true,
+        "certificateNote": "This sweep's cells ran under reasoning effort xhigh under one budget of 64 tokens shared by reasoning and answer, not the study's declared reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64: it completed under an engine that did not record its generation settings, and an engine of that version gave every generation the thinking switch alone. The agent thinks at reasoning effort xhigh, the level its cells ran at; in a run of this study it reasons under the study's own reasoning budget, where its cells shared one budget between reasoning and answer.",
+        "certificateCarriesEntries": true,
+        "certificateEntries": [
+          {
+            "kind": "completedBeforeRecord",
+            "ranUnder": {
+              "devPrompts": {
+                "promptMode": "chatAssistant",
+                "reasoningEffort": "xhigh",
+                "renderedReasoningEffort": "xhigh",
+                "reasoningMaxTokens": null,
+                "maxTokens": 64
+              }
+            },
+            "studySettings": {
+              "devPrompts": {
+                "reasoningEffort": "low",
+                "reasoningMaxTokens": 256,
+                "maxTokens": 64
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "label": "no sweep answer budget declared",
+      "snapshot": {
+        "modelID": "example-org/example-model",
+        "reasoningEffort": "medium",
+        "reasoningMaxTokens": 128,
+        "sweep": {}
+      },
+      "config": "{\"substrate\": \"python-hf-transformers\", \"notes\": {\"modelCapabilities\": {\"thinkingSwitch\": \"supported\", \"effortVariableRead\": true, \"effortLevels\": {\"low\": \"accepted\", \"medium\": \"accepted\", \"high\": \"accepted\", \"xhigh\": \"accepted\"}, \"source\": \"probe\", \"overrides\": {}}}}",
+      "expect": {
+        "agentReasoningEffort": "xhigh",
+        "agentThinking": true,
+        "certificateNote": "This sweep's cells ran under reasoning effort xhigh under one budget of 80 tokens shared by reasoning and answer, not the study's declared reasoning effort medium with a reasoning budget of 128 tokens beside an answer budget of 80: it completed under an engine that did not record its generation settings, and an engine of that version gave every generation the thinking switch alone. The agent thinks at reasoning effort xhigh, the level its cells ran at; in a run of this study it reasons under the study's own reasoning budget, where its cells shared one budget between reasoning and answer.",
+        "certificateCarriesEntries": true,
+        "certificateEntries": [
+          {
+            "kind": "completedBeforeRecord",
+            "ranUnder": {
+              "devPrompts": {
+                "promptMode": "chatAssistant",
+                "reasoningEffort": "xhigh",
+                "renderedReasoningEffort": "xhigh",
+                "reasoningMaxTokens": null,
+                "maxTokens": 80
+              }
+            },
+            "studySettings": {
+              "devPrompts": {
+                "reasoningEffort": "medium",
+                "reasoningMaxTokens": 128,
+                "maxTokens": 80
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "label": "no model named: the rendering cannot be worked out",
+      "snapshot": {
+        "reasoningEffort": "low",
+        "reasoningMaxTokens": 256,
+        "sweep": {
+          "maxTokens": 64
+        }
+      },
+      "config": "{\"substrate\": \"python-hf-transformers\", \"notes\": {\"modelCapabilities\": {\"thinkingSwitch\": \"supported\", \"effortVariableRead\": true, \"effortLevels\": {\"low\": \"accepted\", \"medium\": \"accepted\", \"high\": \"accepted\", \"xhigh\": \"accepted\"}, \"source\": \"probe\", \"overrides\": {}}}}",
+      "expect": {
+        "agentReasoningEffort": "low",
+        "agentThinking": true,
+        "certificateNote": "The settings this sweep's cells ran under are not recorded: it completed without a record of its generation settings, and nothing in the run establishes them; the study declares reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64. The level its cells ran at could not be read from the record; the agent takes the level the sweep's snapshot declares.",
+        "certificateCarriesEntries": true,
+        "certificateEntries": [
+          {
+            "kind": "completedBeforeRecord",
+            "ranUnder": {
+              "devPrompts": {}
+            },
+            "ranUnderUnknown": true,
+            "studySettings": {
+              "devPrompts": {
+                "reasoningEffort": "low",
+                "reasoningMaxTokens": 256,
+                "maxTokens": 64
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "label": "a prompt mode this engine does not know",
+      "snapshot": {
+        "modelID": "example-org/example-model",
+        "reasoningEffort": "low",
+        "reasoningMaxTokens": 256,
+        "sweep": {
+          "maxTokens": 64
+        },
+        "promptMode": "somethingElse"
+      },
+      "config": "{\"substrate\": \"python-hf-transformers\", \"notes\": {\"modelCapabilities\": {\"thinkingSwitch\": \"supported\", \"effortVariableRead\": true, \"effortLevels\": {\"low\": \"accepted\", \"medium\": \"accepted\", \"high\": \"accepted\", \"xhigh\": \"accepted\"}, \"source\": \"probe\", \"overrides\": {}}}}",
+      "expect": {
+        "agentReasoningEffort": "low",
+        "agentThinking": true,
+        "certificateNote": "The settings this sweep's cells ran under are not recorded: it completed without a record of its generation settings, and nothing in the run establishes them; the study declares reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64. The level its cells ran at could not be read from the record; the agent takes the level the sweep's snapshot declares.",
+        "certificateCarriesEntries": true,
+        "certificateEntries": [
+          {
+            "kind": "completedBeforeRecord",
+            "ranUnder": {
+              "devPrompts": {}
+            },
+            "ranUnderUnknown": true,
+            "studySettings": {
+              "devPrompts": {
+                "reasoningEffort": "low",
+                "reasoningMaxTokens": 256,
+                "maxTokens": 64
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "label": "its engine not named",
+      "snapshot": {
+        "modelID": "example-org/example-model",
+        "reasoningEffort": "low",
+        "reasoningMaxTokens": 256,
+        "sweep": {
+          "maxTokens": 64
+        }
+      },
+      "config": "{\"notes\": {\"modelCapabilities\": {\"thinkingSwitch\": \"supported\", \"effortVariableRead\": true, \"effortLevels\": {\"low\": \"accepted\", \"medium\": \"accepted\", \"high\": \"accepted\", \"xhigh\": \"accepted\"}, \"source\": \"probe\", \"overrides\": {}}}}",
+      "expect": {
+        "agentReasoningEffort": "low",
+        "agentThinking": true,
+        "certificateNote": "The settings this sweep's cells ran under are not recorded: it completed without a record of its generation settings, and nothing in the run establishes them; the study declares reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64. The level its cells ran at could not be read from the record; the agent takes the level the sweep's snapshot declares.",
+        "certificateCarriesEntries": true,
+        "certificateEntries": [
+          {
+            "kind": "completedBeforeRecord",
+            "ranUnder": {
+              "devPrompts": {}
+            },
+            "ranUnderUnknown": true,
+            "studySettings": {
+              "devPrompts": {
+                "reasoningEffort": "low",
+                "reasoningMaxTokens": 256,
+                "maxTokens": 64
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "label": "config.json unreadable",
+      "snapshot": {
+        "modelID": "example-org/example-model",
+        "reasoningEffort": "low",
+        "reasoningMaxTokens": 256,
+        "sweep": {
+          "maxTokens": 64
+        }
+      },
+      "config": "not json",
+      "expect": {
+        "agentReasoningEffort": "low",
+        "agentThinking": true,
+        "certificateNote": "The settings this sweep's cells ran under are not recorded: it completed without a record of its generation settings, and nothing in the run establishes them; the study declares reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64. The level its cells ran at could not be read from the record; the agent takes the level the sweep's snapshot declares.",
+        "certificateCarriesEntries": true,
+        "certificateEntries": [
+          {
+            "kind": "completedBeforeRecord",
+            "ranUnder": {
+              "devPrompts": {}
+            },
+            "ranUnderUnknown": true,
+            "studySettings": {
+              "devPrompts": {
+                "reasoningEffort": "low",
+                "reasoningMaxTokens": 256,
+                "maxTokens": 64
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "label": "notes not an object",
+      "snapshot": {
+        "modelID": "example-org/example-model",
+        "reasoningEffort": "low",
+        "reasoningMaxTokens": 256,
+        "sweep": {
+          "maxTokens": 64
+        }
+      },
+      "config": "{\"substrate\": \"python-hf-transformers\", \"notes\": 3}",
+      "expect": {
+        "agentReasoningEffort": "low",
+        "agentThinking": true,
+        "certificateNote": "The settings this sweep's cells ran under are not recorded: it completed without a record of its generation settings, and nothing in the run establishes them; the study declares reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64. The level its cells ran at could not be read from the record; the agent takes the level the sweep's snapshot declares.",
+        "certificateCarriesEntries": true,
+        "certificateEntries": [
+          {
+            "kind": "completedBeforeRecord",
+            "ranUnder": {
+              "devPrompts": {}
+            },
+            "ranUnderUnknown": true,
+            "studySettings": {
+              "devPrompts": {
+                "reasoningEffort": "low",
+                "reasoningMaxTokens": 256,
+                "maxTokens": 64
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "label": "the Mac's sweep is not described",
+      "snapshot": {
+        "modelID": "example-org/example-model",
+        "reasoningEffort": "low",
+        "reasoningMaxTokens": 256,
+        "sweep": {
+          "maxTokens": 64
+        }
+      },
+      "config": "{\"substrate\": \"swift-mlx\", \"notes\": {}}",
+      "expect": {
+        "agentReasoningEffort": "low",
+        "agentThinking": true,
+        "certificateNote": null,
+        "certificateCarriesEntries": false,
+        "certificateEntries": null
+      }
+    },
+    {
+      "label": "a study with no reasoning budget always swept under the switch alone",
+      "snapshot": {
+        "modelID": "example-org/example-model",
+        "reasoningEffort": "low",
+        "sweep": {
+          "maxTokens": 64
+        }
+      },
+      "config": "{\"substrate\": \"python-hf-transformers\", \"notes\": {}}",
+      "expect": {
+        "agentReasoningEffort": "low",
+        "agentThinking": true,
+        "certificateNote": null,
+        "certificateCarriesEntries": false,
+        "certificateEntries": null
+      }
+    },
+    {
+      "label": "a study that does not reason",
+      "snapshot": {
+        "modelID": "example-org/example-model",
+        "reasoningEffort": "off",
+        "reasoningMaxTokens": 256,
+        "sweep": {
+          "maxTokens": 64
+        }
+      },
+      "config": "{\"substrate\": \"python-hf-transformers\", \"notes\": {}}",
+      "expect": {
+        "agentReasoningEffort": null,
+        "agentThinking": false,
+        "certificateNote": null,
+        "certificateCarriesEntries": false,
+        "certificateEntries": null
+      }
+    },
+    {
+      "label": "a sweep that recorded its settings",
+      "snapshot": {
+        "modelID": "example-org/example-model",
+        "reasoningEffort": "low",
+        "reasoningMaxTokens": 256,
+        "sweep": {
+          "maxTokens": 64
+        }
+      },
+      "config": "{\"substrate\": \"python-hf-transformers\", \"notes\": {\"sweepGeneration\": {\"devPrompts\": {}}}}",
+      "expect": {
+        "agentReasoningEffort": "low",
+        "agentThinking": true,
+        "certificateNote": null,
+        "certificateCarriesEntries": false,
+        "certificateEntries": null
       }
     }
   ]

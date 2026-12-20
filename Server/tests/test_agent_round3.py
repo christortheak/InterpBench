@@ -238,8 +238,10 @@ def test_the_default_path_mints_at_the_sweeps_level_after_a_set_sampling(tmp_pat
     sweep; the agent carries the level the sweep's cells ran at."""
     import test_sweep_promote as sweep
     from steerlab_server.experiment import promote
+    from test_agent_round2 import ANSWERED, with_answers
     root = str(tmp_path)
     sweep._promotable(root)
+    with_answers(root, sweep.SELECTION_BLOCK["sweepRun"])
     raw = store.load_raw("pr", root)
     raw.update(reasoningEffort="medium", reasoningMaxTokens=64)
     snapshot = Path(root) / "runs" / sweep.SELECTION_BLOCK["sweepRun"] / "experiment.json"
@@ -253,7 +255,8 @@ def test_the_default_path_mints_at_the_sweeps_level_after_a_set_sampling(tmp_pat
     store.save_raw(raw, root)
     run = "20260707T000099000-exp-pr-sweep"
     sweep._plant_sweep_run(root, run, {"fear": {
-        **sweep.SELECTION_BLOCK, "sweepRun": run, "winningCell": {"layer": 3, "alpha": 0.4}}})
+        **sweep.SELECTION_BLOCK, **ANSWERED, "sweepRun": run,
+        "winningCell": {"layer": 3, "alpha": 0.4}}})
     (Path(root) / "runs" / run / "experiment.json").write_text(
         json.dumps({**raw, "reasoningEffort": "low"}))
     again = promote.promote("pr", "fear", root=root, log=lambda *_: None,

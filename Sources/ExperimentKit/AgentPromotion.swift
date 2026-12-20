@@ -324,6 +324,27 @@ public enum AgentPromotion {
             cell == nil
             || selection?.winningCell
                 == ExperimentManifest.SelectionProvenance.Cell(layer: layer, alpha: alpha)
+        // A recommendation whose winning cell's or baseline's answers could
+        // not be established (`answersUnknown`, written by a continuation of
+        // a sweep from before the answer rules) is not promoted by the
+        // criterion; a person accepts it with an explicit cell, and the
+        // certificate says so. Server twin: `promote._require_established_answers`.
+        let unknownAnswers = Self.recommendationAnswersUnknown(
+            sweepRun: selection?.sweepRun, concept: concept)
+        if let unknownAnswers, cell == nil {
+            throw ExperimentError.refusing(
+                .promotionEvidence,
+                "the sweep's recommendation for '\(concept)' (L\(layer) α\(alpha)) rests on "
+                    + "answers that could not be established: "
+                    + Self.answersUnknownNote(
+                        winning: unknownAnswers.winning, baseline: unknownAnswers.baseline),
+                repair: "promote the cell explicitly, with your reason: "
+                    + Self.promoteCommand(
+                        experimentName, concept, agentName: agentName ?? "\(experimentName)-\(concept)-agent",
+                        cell: (layer, alpha),
+                        overrideReason: "<why accept this cell, given its answers>",
+                        pins: pins))
+        }
         let variantName = agentName ?? "\(experimentName)-\(concept)-agent"
         let experimentHash = ExperimentStore.manifestHash(manifest)
         // WORKSPACE-RELATIVE, like the Python twin (`os.path.relpath` in
@@ -428,6 +449,15 @@ public enum AgentPromotion {
         {
             promotion.generationDriftAtContinuation = drift.entries
             promotion.generationDriftNote = drift.note
+        }
+        if let unknownAnswers, cell != nil, sameCell {
+            promotion.answersUnknown = .object([
+                "winningCell": .bool(unknownAnswers.winning),
+                "baseline": .bool(unknownAnswers.baseline),
+            ])
+            promotion.answersUnknownNote = Self.answersUnknownNote(
+                winning: unknownAnswers.winning, baseline: unknownAnswers.baseline,
+                accepted: true)
         }
 
         let variant = ModelVariantArtifact(
@@ -546,12 +576,239 @@ public enum AgentPromotion {
     /// continuation under settings other than its study's (an empty array
     /// when none, or when it cannot be read).
     static func sweepRunGenerationDrift(_ runDirectory: URL) -> JSONValue {
-        guard let data = try? Data(contentsOf: runDirectory.appending(component: "config.json")),
-            let config = try? JSONDecoder().decode(JSONValue.self, from: data),
-            case .object(let object) = config, case .object(let notes)? = object["notes"],
-            case .array(let entries)? = notes[SweepGenerationDrift.entriesKey]
-        else { return .array([]) }
-        return .array(entries)
+        let config = (try? Data(contentsOf: runDirectory.appending(component: "config.json")))
+            .flatMap { try? JSONDecoder().decode(JSONValue.self, from: $0) }
+        if case .object(let object)? = config, case .object(let notes)? = object["notes"],
+            case .array(let entries)? = notes[SweepGenerationDrift.entriesKey],
+            !SweepGenerationDrift.readableEntries(.array(entries)).isEmpty
+        {
+            return .array(entries)
+        }
+        // No readable record of a continuation: a sweep that completed with
+        // no record of its settings at all is described as promotion infers
+        // it (Python twin: `promote._sweep_run_generation_drift`).
+        guard let inferred = completedBeforeRecordEntry(runDirectory, config: config) else {
+            if case .object(let object)? = config, case .object(let notes)? = object["notes"],
+                case .array(let entries)? = notes[SweepGenerationDrift.entriesKey]
+            {
+                return .array(entries)
+            }
+            return .array([])
+        }
+        return .array([inferred])
+    }
+
+    /// What promotion reads for a sweep of a reasoning study, with its own
+    /// reasoning budget, that completed with no record of the settings its
+    /// generations ran under (`notes.sweepGeneration`): the Python engine
+    /// from before the record gave every development generation the
+    /// thinking switch alone (the legacy level, one budget shared by
+    /// reasoning and answer), which is what a continuation of the same
+    /// checkpoint infers, with the effort that input carried
+    /// (`renderedReasoningEffort`, `legacyRendering`). Where the run does
+    /// not establish its engine (`config.json` cannot be read, or names
+    /// another substrate), or the rendered effort cannot be worked out, the
+    /// settings are recorded as unknown. nil when nothing is to be said: a
+    /// record exists, the study does not reason or has no reasoning budget,
+    /// or the run is this engine's own (its sweeps never record their
+    /// settings). Python twin: `promote._completed_before_record_entry`.
+    static func completedBeforeRecordEntry(_ runDirectory: URL, config: JSONValue?) -> JSONValue? {
+        guard
+            let data = try? Data(contentsOf: runDirectory.appending(component: "experiment.json")),
+            case .object(let snapshot)? = try? JSONDecoder().decode(JSONValue.self, from: data)
+        else { return nil }
+        // The manifest's reading rule: a non-off level wins; else the legacy
+        // boolean; else the level as spelled, else off.
+        let declared: String
+        switch snapshot["reasoningEffort"] {
+        case .string(let spelled)? where spelled != ReasoningEffort.off.rawValue:
+            declared = spelled
+        case nil, .null?, .string?:
+            guard snapshot["qwenThinkingEnabled"] == .bool(true) else { return nil }
+            declared = ReasoningEffort.legacy(qwenThinkingEnabled: true).rawValue
+        default:
+            return nil  // a level of another type is no level
+        }
+        guard let level = ReasoningEffort(rawValue: declared), level.isOn,
+            let budget = positiveWhole(snapshot["reasoningMaxTokens"])
+        else { return nil }
+        var notes: [String: JSONValue]?
+        var substrate: JSONValue?
+        if case .object(let object)? = config {
+            substrate = object["substrate"]
+            switch object["notes"] {
+            case nil: notes = [:]
+            case .object(let found)?: notes = found
+            default: notes = nil
+            }
+        }
+        if let notes, notes["sweepGeneration"] != nil { return nil }
+        if substrate == .string("swift-mlx") { return nil }
+        var answerBudget = 80  // the Python sweep's own default
+        if case .object(let spec)? = snapshot["sweep"], let declared = positiveWhole(spec["maxTokens"]) {
+            answerBudget = declared
+        }
+        let study: JSONValue = .object([
+            "devPrompts": .object([
+                "reasoningEffort": .string(declared),
+                "reasoningMaxTokens": .number(Double(budget)),
+                "maxTokens": .number(Double(answerBudget)),
+            ])
+        ])
+        if substrate == .string("python-hf-transformers"), let notes,
+            let rendered = legacyRendering(snapshot: snapshot, notes: notes)
+        {
+            return .object([
+                "kind": .string(SweepGenerationDrift.completedBeforeRecord),
+                "ranUnder": .object([
+                    "devPrompts": .object([
+                        "promptMode": .string(rendered.promptMode.rawValue),
+                        "reasoningEffort": .string(
+                            ReasoningEffort.legacy(qwenThinkingEnabled: true).rawValue),
+                        "renderedReasoningEffort": .string(rendered.effort.rawValue),
+                        "reasoningMaxTokens": .null,
+                        "maxTokens": .number(Double(answerBudget)),
+                    ])
+                ]),
+                "studySettings": study,
+            ])
+        }
+        return .object([
+            "kind": .string(SweepGenerationDrift.completedBeforeRecord),
+            "ranUnder": .object(["devPrompts": .object([:])]),
+            SweepGenerationDrift.ranUnderUnknownKey: .bool(true),
+            "studySettings": study,
+        ])
+    }
+
+    /// The prompt mode a sweep from before the generation record rendered its
+    /// development prompts with, and the effort that input carried for the
+    /// legacy thinking switch, by the rule a continuation of the same
+    /// checkpoint stamps (`ModelVariantArtifact.renderedReasoningEffort` on
+    /// the legacy level), with no model loaded: the run's own capability
+    /// stamp where it is readable, else the id heuristic (never a record
+    /// registered by a loaded model, which the engine cannot see). nil when
+    /// it cannot be worked out (no model id, an unknown prompt mode, or a
+    /// level the template rejects), and the settings are then recorded as
+    /// unknown. Python twin: `promote._legacy_rendering`.
+    static func legacyRendering(
+        snapshot: [String: JSONValue], notes: [String: JSONValue]
+    ) -> (promptMode: ExperimentManifest.PromptMode, effort: ReasoningEffort)? {
+        guard case .string(let modelID)? = snapshot["modelID"], !modelID.isEmpty else {
+            return nil
+        }
+        let mode: ExperimentManifest.PromptMode
+        switch snapshot["promptMode"] {
+        case nil, .null?, .string("")?: mode = .chatAssistant
+        case .string(let spelled)?:
+            guard let known = ExperimentManifest.PromptMode(rawValue: spelled) else { return nil }
+            mode = known
+        default: return nil
+        }
+        let legacy = ReasoningEffort.legacy(qwenThinkingEnabled: true)
+        let record = stampedCapabilities(notes["modelCapabilities"], modelID: modelID)
+            ?? ModelCapabilities.heuristicView(modelID: modelID)
+        // The engines disagree on what a rejected level renders as; say
+        // nothing rather than guess.
+        if record.effortVerdict(legacy.rawValue) == .rejected { return nil }
+        return (mode, ModelVariantArtifact.renderedReasoningEffort(
+            legacy, modelID: modelID, promptMode: mode, capabilities: record))
+    }
+
+    /// A run's own capability stamp (`notes.modelCapabilities`, written by
+    /// `ModelCapabilities.stamp`) as the record the renderer reads, or nil
+    /// when it is absent or not of the stamp's shape. Only the facts the
+    /// rendering rule reads are taken. Python twin:
+    /// `promote._stamped_capabilities`.
+    static func stampedCapabilities(_ stamp: JSONValue?, modelID: String) -> ModelCapabilities? {
+        guard case .object(let fields)? = stamp,
+            case .string(let spelledSwitch)? = fields["thinkingSwitch"],
+            let thinkingSwitch = ModelCapabilities.ThinkingSwitch(rawValue: spelledSwitch)
+        else { return nil }
+        var read: Bool?
+        switch fields["effortVariableRead"] {
+        case nil, .null?: read = nil
+        case .bool(let flag)?: read = flag
+        default: return nil
+        }
+        var levels: [String: ModelCapabilities.EffortVerdict]?
+        switch fields["effortLevels"] {
+        case nil, .null?: levels = nil
+        case .object(let spelled)?:
+            var parsed: [String: ModelCapabilities.EffortVerdict] = [:]
+            for (level, verdict) in spelled {
+                guard case .string(let word) = verdict,
+                    let known = ModelCapabilities.EffortVerdict(rawValue: word)
+                else { return nil }
+                parsed[level] = known
+            }
+            levels = parsed
+        default: return nil
+        }
+        var overrides: [String: ModelCapabilities.Override] = [:]
+        switch fields["overrides"] {
+        case nil, .null?: break
+        case .object(let spelled)?:
+            for (key, value) in spelled {
+                switch value {
+                case .string(let text):
+                    overrides[key] = .init(value: .string(text), reason: "", setAt: "")
+                case .bool(let flag):
+                    overrides[key] = .init(value: .boolean(flag), reason: "", setAt: "")
+                default: return nil
+                }
+            }
+        default: return nil
+        }
+        return ModelCapabilities(
+            modelID: modelID, revision: nil, source: .heuristic, systemRole: .systemTurn,
+            foldSeparator: nil, thinkingSwitch: thinkingSwitch, thinkOpenInPrompt: nil,
+            effortVariableRead: read, effortLevels: levels,
+            thinkTokens: .init(open: nil, close: nil), architecture: nil,
+            templateSha256: nil, tokenizerConfigSha256: nil, overrides: overrides)
+    }
+
+    /// A whole number of at least one, as the Python engine reads a budget
+    /// (`prompt_render.read_reasoning_max_tokens`); nil otherwise.
+    private static func positiveWhole(_ value: JSONValue?) -> Int? {
+        guard case .number(let number)? = value, number.isFinite, number >= 1,
+            number == number.rounded(), number < 1e15
+        else { return nil }
+        return Int(number)
+    }
+
+    /// Which of a recommendation's winning cell and baseline have answers
+    /// that could not be established (`answersUnknown` in the sweep run's
+    /// `recommendations.json` entry for the concept), or nil when neither.
+    static func recommendationAnswersUnknown(
+        sweepRun: String?, concept: String
+    ) -> (winning: Bool, baseline: Bool)? {
+        guard let sweepRun, !sweepRun.isEmpty,
+            let data = try? Data(contentsOf: ExperimentStore.runsDirectory
+                .appending(component: sweepRun).appending(component: "recommendations.json")),
+            case .object(let all)? = try? JSONDecoder().decode(JSONValue.self, from: data),
+            case .object(let block)? = all[concept],
+            case .object(let marker)? = block["answersUnknown"]
+        else { return nil }
+        let winning = marker["winningCell"] == .bool(true)
+        let baseline = marker["baseline"] == .bool(true)
+        return winning || baseline ? (winning, baseline) : nil
+    }
+
+    /// The sentence for answers that could not be established. Python twin:
+    /// `sweep_selection.answers_unknown_note`.
+    static func answersUnknownNote(winning: Bool, baseline: Bool, accepted: Bool = false)
+        -> String
+    {
+        let which = [("the winning cell", winning), ("the baseline", baseline)]
+            .filter(\.1).map(\.0).joined(separator: " and ")
+        let found = "Whether \(which) wrote an answer in each development generation could "
+            + "not be established: the engine that generated them did not record it, and the "
+            + "retained text does not settle it."
+        if accepted { return found + " A person accepted the cell by promoting it explicitly." }
+        return found + " The recommendation is kept for inspection and is not promoted by "
+            + "the criterion; a person may accept the cell by promoting it explicitly with a "
+            + "reason."
     }
 
     /// What a promoted agent's certificate carries when its sweep was
