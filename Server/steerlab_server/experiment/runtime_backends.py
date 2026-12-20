@@ -44,12 +44,18 @@ def battery_backends(model, model_id: str, injections, latent_edits=None, *,
     reading_kwargs = {"reading": reading} if reading is not None else {}
 
     def generate_fn(prompt: str, arming) -> str:
+        # The arming's declared reasoning protocol, threaded like
+        # ``latent_kwargs`` only when set (a format-1 reading armed by a
+        # study that reasons): every other item's call is unchanged.
+        reasoning = (arming.reasoning_kwargs()
+                     if hasattr(arming, "reasoning_kwargs") else {})
         return generate_text(model, prompt, model_id=model_id,
                         max_tokens=arming.max_tokens, temperature=0.0,
                         injections=injections, **latent_kwargs,
                         prompt_mode=arming.prompt_mode,
                         system_prompt=arming.system_prompt,
-                        qwen_thinking_enabled=arming.qwen_thinking_enabled)
+                        qwen_thinking_enabled=arming.qwen_thinking_enabled,
+                        **reasoning)
 
     def choice_fn(prompt: str, options, arming):
         result = score_choices(

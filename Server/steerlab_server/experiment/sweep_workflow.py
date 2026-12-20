@@ -11,6 +11,7 @@ from typing import Callable
 from ..steering import vector_math as vm
 from . import lifecycle_gates, paths
 from . import resume as resume_mod
+from . import agent_identity
 from . import cancellation
 from . import choice_scoring
 from . import condition_execution
@@ -20,6 +21,7 @@ from . import layer_resolution
 from . import manifest as manifest_module
 from . import model_resources
 from . import prompt_reading
+from . import prompt_render
 from ..steering import stimulus_set
 from . import rubric_inputs
 from . import run_artifacts
@@ -168,6 +170,15 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
         raise RuntimeError(f"dev prompts '{dev_prompts_file}' has no rows")
     battery_spec = battery_mod.load_spec(battery_file, root)
     battery_items, battery_hash = battery_spec.items, battery_spec.digest
+    # The reasoning protocol a run of this study generates its own arms
+    # under: the study's effort and, when it reasons, the reasoning budget
+    # beside the answer budget. The baseline and every steered and control
+    # generation take it, so a cell is measured at the level and with the
+    # budgets the study runs at (and an agent promoted from it thinks at the
+    # level its cells ran at). Empty when the study does not reason, or
+    # spells only the legacy boolean with no budget: those calls are
+    # unchanged.
+    study_reasoning = agent_identity.study_arm_reasoning_kwargs(manifest)
     # The sweep's capability constraint is armed by the battery's FORMAT, not
     # by the study's prompt config (2026-08-13 repair). A legacy battery is
     # still armed from the manifest — which is exactly how a cell can win by
@@ -176,7 +187,8 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
     battery_arming = battery_mod.resolve_arming(
         battery_spec, prompt_mode=manifest.prompt_mode,
         system_prompt=manifest.system_prompt,
-        qwen_thinking_enabled=manifest.qwen_thinking_enabled)
+        qwen_thinking_enabled=manifest.qwen_thinking_enabled,
+        reasoning_kwargs=study_reasoning)
     _battery_advisory = battery_mod.contamination_advisory(
         battery_spec, battery_arming)
     if _battery_advisory:
@@ -288,6 +300,19 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
              "complete-judgment computes the selection")
 
     bundles = vector_materialization.extract_all(model, manifest, root)
+    generation_settings = {
+        "devPrompts": _generation_settings(
+            manifest, model, study_reasoning,
+            prompt_mode=manifest.prompt_mode,
+            thinking=manifest.qwen_thinking_enabled,
+            max_tokens=max_tokens),
+        "battery": {
+            "isolated": battery_arming.isolated,
+            **_generation_settings(
+                manifest, model, battery_arming.reasoning_kwargs(),
+                prompt_mode=battery_arming.prompt_mode,
+                thinking=battery_arming.qwen_thinking_enabled,
+                max_tokens=battery_arming.max_tokens)}}
     resumed_rows: list[dict] = []
     resumed_recommendations: dict = {}
     if resume_directory is not None:
@@ -312,6 +337,8 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                 f"{checkpointed_hash[:12]}… → "
                 f"{manifest.content_hash()[:12]}…) — re-run the sweep fresh")
         run_directory = resume_directory
+        _require_same_generation(run_directory, generation_settings,
+                                 changed=bool(study_reasoning))
         resumed_rows, resumed_recommendations = sweep_evidence.load_sweep_progress(
             run_directory)
         _log(f"resuming checkpointed sweep: {len(resumed_rows)} completed "
@@ -320,9 +347,9 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
     else:
         run_directory = paths.make_unique_run_directory(
             f"exp-{name}-sweep", root)
-        run_artifacts.write_config_snapshot(manifest, run_directory, "sweep", model=model,
-                               root=root, log=_log,
-                               notes=_prompt_reading_notes(model))
+        run_artifacts.write_config_snapshot(
+            manifest, run_directory, "sweep", model=model, root=root, log=_log,
+            notes=_sweep_notes(model, generation_settings))
         # Persist the sweep's re-derived vectors as first-class extraction
         # artifacts (same helper as extract/validate — never a parallel
         # writer): the sweep run itself then carries recipe-matching
@@ -367,7 +394,8 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                         max_tokens=tokens, temperature=0.0, injections=injections,
                         prompt_mode=manifest.prompt_mode,
                         system_prompt=manifest.system_prompt,
-                        qwen_thinking_enabled=manifest.qwen_thinking_enabled)
+                        qwen_thinking_enabled=manifest.qwen_thinking_enabled,
+                        **study_reasoning)
 
     def _battery_accuracy(injections, label: str) -> float:
         """Battery accuracy under the given injections, armed by the battery
@@ -935,6 +963,75 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
     return run_directory
 
 
+#: The ``config.json`` notes key a sweep records the settings its
+#: generations ran under in. Every cell of a sweep runs under the same ones.
+GENERATION_NOTES_KEY = "sweepGeneration"
+
+
+def _generation_settings(manifest, model, reasoning: dict, *, prompt_mode: str,
+                         thinking: bool, max_tokens: int) -> dict:
+    """What one kind of sweep generation ran under, as its evidence says it:
+    the effort the renderer applied (the declared one, or the legacy
+    boolean's meaning), the effort the model's input actually carried by the
+    pinned template's rule (``agent_identity.rendered_effort``), the
+    reasoning budget (None: ``maxTokens`` counts reasoning and answer
+    together, as it always did), and the answer budget."""
+    effort = prompt_render.resolve_reasoning_effort(
+        reasoning.get("reasoning_effort"), thinking)
+    capabilities = prompt_render.capabilities_for(
+        manifest.model_id, tokenizer=getattr(model, "tokenizer", None),
+        revision=manifest.model_revision)
+    return {"promptMode": prompt_mode,
+            "reasoningEffort": effort,
+            "renderedReasoningEffort": agent_identity.rendered_effort(
+                effort, manifest.model_id, capabilities, prompt_mode=prompt_mode),
+            "reasoningMaxTokens": reasoning.get("reasoning_max_tokens"),
+            "maxTokens": max_tokens}
+
+
+def _require_same_generation(run_directory: str, settings: dict, *,
+                             changed: bool) -> None:
+    """A checkpointed sweep resumes only under the generation settings its
+    completed cells ran under: one grid whose cells were generated at two
+    levels, or under two budgets, would select between incomparable cells.
+
+    A checkpoint whose ``config.json`` records no settings predates the
+    record. Its cells ran under the legacy thinking switch alone, which is
+    what this sweep runs under too unless the study declares a reasoning
+    protocol (``changed``); then it is refused like any other mismatch."""
+    try:
+        with open(os.path.join(run_directory, "config.json"),
+                  encoding="utf-8") as handle:
+            notes = json.load(handle).get("notes")
+    except (OSError, ValueError, AttributeError):
+        notes = None
+    recorded = (notes.get(GENERATION_NOTES_KEY)
+                if isinstance(notes, dict) else None)
+    if recorded is None and not changed:
+        return
+    if recorded == settings:
+        return
+    raise lifecycle_gates.refusing(
+        lifecycle_gates.SWEEP_INPUT_DRIFT,
+        f"cannot resume sweep in {run_directory}: its completed cells were "
+        "generated under "
+        + (json.dumps(recorded, sort_keys=True) if recorded is not None
+           else "the legacy thinking switch alone (one budget shared by "
+                "reasoning and answer, at the highest effort)")
+        + ", and this sweep would generate under "
+        + json.dumps(settings, sort_keys=True)
+        + " — cells measured under different settings cannot be compared",
+        repair="steerlab-server experiment sweep <name>  (run the sweep "
+               "fresh; the parked directory stays as it is)")
+
+
+def _sweep_notes(model, generation: dict) -> dict:
+    """The sweep's ``config.json`` notes: its prompt reading, and the
+    settings its generations ran under (:data:`GENERATION_NOTES_KEY`)."""
+    return {**(_prompt_reading_notes(model) or {}),
+            GENERATION_NOTES_KEY: generation}
+
+
 def _prompt_reading_notes(model) -> dict | None:
     """The sweep's prompt reading for its config.json notes: the rule the
     sweep resolved (``sweep`` sets it), with the counts left empty, since a
@@ -950,8 +1047,16 @@ def _sweep_impl(name, manifest, model, root, layer_fractions, alphas, prompt,
                 should_cancel, _log) -> str:
     bundles = vector_materialization.extract_all(model, manifest, root)
     run_directory = paths.make_unique_run_directory(f"exp-{name}-sweep", root)
-    run_artifacts.write_config_snapshot(manifest, run_directory, "sweep", model=model,
-                           root=root, log=_log, notes=_prompt_reading_notes(model))
+    # The run's own arms' reasoning protocol (see ``_sweep_with_spec``).
+    study_reasoning = agent_identity.study_arm_reasoning_kwargs(manifest)
+    run_artifacts.write_config_snapshot(
+        manifest, run_directory, "sweep", model=model, root=root, log=_log,
+        notes=_sweep_notes(model, {
+            "devPrompts": _generation_settings(
+                manifest, model, study_reasoning,
+                prompt_mode=manifest.prompt_mode,
+                thinking=manifest.qwen_thinking_enabled,
+                max_tokens=manifest.max_tokens)}))
     sweep_prompt = prompt or (manifest.task_description or "Write a short paragraph.")
 
     rows = []
@@ -977,7 +1082,8 @@ def _sweep_impl(name, manifest, model, root, layer_fractions, alphas, prompt,
                                 max_tokens=manifest.max_tokens, temperature=0.0,
                                 injections=[cell], prompt_mode=manifest.prompt_mode,
                                 system_prompt=manifest.system_prompt,
-                                qwen_thinking_enabled=manifest.qwen_thinking_enabled)
+                                qwen_thinking_enabled=manifest.qwen_thinking_enabled,
+                                **study_reasoning)
                 # Same qualitative-record rule as the spec'd sweep: the text
                 # this row was scored on is evidence, not disposable.
                 sweep_evidence.append_dev_generation(

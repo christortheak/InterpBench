@@ -522,6 +522,19 @@ leave direction specificity to the confirmation stage's controls on held-out
 data with paired statistics. The sweep's dev prompts and battery file are
 themselves manifest pins (`sweep.devPromptsHash`, `sweep.batteryHash`).
 
+**A sweep thinks as its study runs.** On the engine (a runner or a cluster), the
+baseline, grid, and control generations render the study's own
+`reasoningEffort` and give the reasoning its own `reasoningMaxTokens` budget,
+exactly as a run of the study does; the sweep's `maxTokens` is then the answer
+budget for each development text. A format-1 capability battery, which is armed
+from the study, generates at the same level and with the same reasoning budget
+beside its own answer budget, while a format-2 battery keeps the settings its
+file declares. The sweep's `config.json` records what its generations ran under
+(`notes.sweepGeneration`: the effort, the effort the prompt actually carried,
+and both budgets, for the development prompts and for the battery), and a
+checkpointed sweep resumes only under the same settings. A sweep run on the Mac
+does not yet follow this rule, so sweep a study that reasons on the engine.
+
 ### 4.5 `promote` — arms are born from evidence
 
 ```bash
