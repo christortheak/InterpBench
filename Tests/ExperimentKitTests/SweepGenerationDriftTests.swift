@@ -32,8 +32,18 @@ import Testing
             let entries: JSONValue
             let expect: Expect
         }
+        /// A sweep that COMPLETED with no record of its generation settings:
+        /// its snapshot, its `config.json` text, and what promoting from it
+        /// gives.
+        struct Completed: Decodable {
+            let label: String
+            let snapshot: JSONValue
+            let config: String
+            let expect: Case.Expect
+        }
         let sweepRun: String
         let cases: [Case]
+        let completedSweeps: [Completed]
     }
 
     private func contract() throws -> Contract {
@@ -56,7 +66,7 @@ import Testing
 
     @Test func aContinuedSweepReadsAsTheContractSays() throws {
         let contract = try contract()
-        #expect(contract.cases.count >= 15)
+        #expect(contract.cases.count >= 18)
         try withWorkspace { _ in
             for entry in contract.cases {
                 let label = entry.label
@@ -83,6 +93,38 @@ import Testing
                 #expect((stamp != nil) == entry.expect.certificateCarriesEntries, "\(label)")
                 // Only the entries every reader saw, as the Python engine
                 // copies them (`readable_drift_entry`).
+                #expect(stamp?.entries == entry.expect.certificateEntries, "\(label)")
+            }
+        }
+    }
+
+    /// A sweep of a reasoning study that completed with no record of its
+    /// generation settings is promoted at the level its engine establishes
+    /// (the thinking switch alone), with the note a continuation gives, or
+    /// with its settings said to be unknown; the Mac's own sweeps are not
+    /// described. Server twin:
+    /// `test_a_completed_sweep_from_before_the_record_reads_as_the_contract_says`.
+    @Test func aCompletedSweepFromBeforeTheRecordReadsAsTheContractSays() throws {
+        let contract = try contract()
+        #expect(contract.completedSweeps.count >= 10)
+        try withWorkspace { _ in
+            for entry in contract.completedSweeps {
+                let label = entry.label
+                let run = ExperimentStore.runsDirectory.appending(component: contract.sweepRun)
+                try? FileManager.default.removeItem(at: run)
+                try FileManager.default.createDirectory(
+                    at: run, withIntermediateDirectories: true)
+                try JSONEncoder().encode(entry.snapshot).write(
+                    to: run.appending(component: "experiment.json"))
+                try Data(entry.config.utf8).write(to: run.appending(component: "config.json"))
+                let level = try AgentPromotion.sweepRunLevel(
+                    sweepRun: contract.sweepRun, experimentName: "pr", concept: "fear")
+                #expect(level.effort?.rawValue == entry.expect.agentReasoningEffort, "\(label)")
+                #expect(level.thinking == entry.expect.agentThinking, "\(label)")
+                let stamp = AgentPromotion.promotionDrift(
+                    sweepRun: contract.sweepRun, sweptEffort: level.effort)
+                #expect(stamp?.note == entry.expect.certificateNote, "\(label)")
+                #expect((stamp != nil) == entry.expect.certificateCarriesEntries, "\(label)")
                 #expect(stamp?.entries == entry.expect.certificateEntries, "\(label)")
             }
         }

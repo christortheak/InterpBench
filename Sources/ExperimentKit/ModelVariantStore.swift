@@ -407,6 +407,14 @@ public struct ModelVariantArtifact: Codable, Sendable, Equatable {
         /// `promote._stamp_promotion_drift`.
         public var generationDriftAtContinuation: JSONValue? = nil
         public var generationDriftNote: String? = nil
+        /// When a person promoted, with an explicit cell, the cell a sweep
+        /// recommended although whether it (or its baseline) answered could
+        /// not be established: which of the two (cross-engine key
+        /// `answersUnknown`, `{winningCell, baseline}`), and the sentence
+        /// (`answersUnknownNote`). Absent everywhere else. Server twin:
+        /// `promote._require_established_answers`.
+        public var answersUnknown: JSONValue? = nil
+        public var answersUnknownNote: String? = nil
         public var substrate: String
         public var appVersion: String
 

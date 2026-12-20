@@ -578,7 +578,12 @@ The Mac reads such a sweep once it is in the workspace: the app shows the
 sentence beside the recommendation and under the grid (a grid whose earlier
 record could not be read says so), and a promotion on the Mac takes the same
 level and stamps the agent the same way, including the sentence that says when
-the level could not be read from the record.
+the level could not be read from the record. A sweep that completed on the
+engine before it recorded these settings is read the same way at promotion: its
+cells ran under the thinking switch alone, so the agent thinks at that level,
+and its certificate says so. When the run does not say which engine generated
+it, the certificate says the settings are not recorded, and the agent takes the
+level the sweep's snapshot declares.
 
 **On a sweep that reasons, a cell must answer to win.** Each development text is
 read for its answer, from the tokens the model generated, and its row in
@@ -616,6 +621,24 @@ metrics (marker density, distinct-2, and words) still cover the whole output, as
 a run's do, so on a reasoning sweep they measure reasoning and answer together.
 A sweep that does not reason records none of this, and its rows and selection
 are unchanged.
+
+A sweep from before these rules is held to them as well, without generating
+anything again. A continued sweep counts the answers of its completed cells
+from their retained texts in `dev-generations.jsonl` (marked
+`answersReadFromRetainedText` in `sweep-answers.json`) and selects again any
+concept it had already recommended. Promoting from a sweep that completed
+before the rules reads the winning cell's and the baseline's texts the same
+way, and a cell or baseline that never answered is not promoted by the
+criterion. When the texts do not settle the question (a text cut off at its
+budget, or a record from a template whose reasoning opening cannot be read),
+the cell's answers are unknown: its row says `answersUnknown`, the grid and
+the recommendation stay as they are, and the selection block adds
+`answersUnknown` with a sentence, `answersUnknownNote`. Such a recommendation is
+not promoted by the criterion. To accept it, promote the cell explicitly with
+`--cell <layer>:<alpha> --reason "…"`, and the agent's certificate then records
+`answersUnknown` and says a person accepted the cell. On a deferred (Mac-judged)
+sweep, a concept none of whose pairs needs a judge is finished by the engine:
+the no-answer rules settle it, and it is not left waiting for a judgment.
 
 On the Python engine the same rule reaches a run's and a validation's
 capability battery: a format-1 battery reads each arm at that arm's own level

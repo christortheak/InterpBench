@@ -871,6 +871,52 @@ extension ExperimentStoreTests {
         }
     }
 
+    /// A recommendation whose winning cell's answers could not be established
+    /// (`answersUnknown`, written by the Python engine continuing a sweep from
+    /// before the answer rules) is not promoted by the criterion; promoting
+    /// the cell by hand mints it, and the certificate says so. Server twin:
+    /// `test_an_earlier_cell_whose_answers_are_unknown_is_held_back`.
+    @Test func promoteHoldsBackARecommendationWhoseAnswersAreUnknown() throws {
+        try withTempWorkspace { root in
+            let provenance = try promotableExperiment(name: "ua")
+            let run = ExperimentStore.runsDirectory.appending(component: provenance.sweepRun)
+            let file = run.appending(component: "recommendations.json")
+            var all = try #require(
+                try JSONSerialization.jsonObject(with: Data(contentsOf: file))
+                    as? [String: Any])
+            var entry = try #require(all["fear"] as? [String: Any])
+            entry["answersUnknown"] = [
+                "winningCell": true, "baseline": false,
+                "cells": [["layer": 3, "alpha": 0.4]],
+            ]
+            all["fear"] = entry
+            try JSONSerialization.data(withJSONObject: all).write(to: file)
+            _ = try plantVectorArtifact(in: root)
+            do {
+                _ = try AgentPromotion.promote(
+                    experimentName: "ua", concept: "fear", log: { _ in })
+                Issue.record("a recommendation resting on unknown answers must be held back")
+            } catch let error as ExperimentError {
+                #expect(error.reason.contains("could not be established"))
+                #expect(error.lifecycleRefusal?.repairAction.contains("--cell") == true)
+            }
+            let record = try AgentPromotion.promote(
+                experimentName: "ua", concept: "fear", cell: (layer: 3, alpha: 0.4),
+                overrideReason: "read the replies by hand", log: { _ in })
+            let promotion = try #require(record.artifact.promotion)
+            #expect(promotion.promotedBy == "manualOverride")
+            #expect(
+                promotion.answersUnknown
+                    == .object(["winningCell": .bool(true), "baseline": .bool(false)]))
+            #expect(
+                promotion.answersUnknownNote
+                    == "Whether the winning cell wrote an answer in each development generation "
+                    + "could not be established: the engine that generated them did not record "
+                    + "it, and the retained text does not settle it. A person accepted the cell "
+                    + "by promoting it explicitly.")
+        }
+    }
+
     // MARK: mirrored-pole inheritance (promotion.poleProvenance)
 
     private static let parentStimulusHash = String(repeating: "p", count: 64)
