@@ -1017,7 +1017,10 @@ def _sweep_run_generation_drift(run_dir: str) -> list:
         return []
     entries = (notes.get(sweep_workflow.GENERATION_DRIFT_KEY)
                if isinstance(notes, dict) else None)
-    return entries if isinstance(entries, list) else []
+    # Only entries of the shape the engine writes: a damaged one is passed
+    # over (``sweep_workflow._readable_drift_entry``), never an error.
+    return ([e for e in entries if sweep_workflow._readable_drift_entry(e)]
+            if isinstance(entries, list) else [])
 
 
 def _sweep_run_continued_effort(run_dir: str) -> str | None:

@@ -48,3 +48,26 @@ def test_a_continued_sweep_reads_as_the_contract_says(case, tmp_path):
     assert (sw.GENERATION_DRIFT_KEY in promotion) is expect["certificateCarriesEntries"]
     if expect["certificateCarriesEntries"]:
         assert promotion[sw.GENERATION_DRIFT_KEY] == case["entries"]
+
+
+@pytest.mark.parametrize("config", [
+    "not json", '{"notes": 3}', '{"notes": {"generationDriftAtContinuation": 3}}',
+    '{"notes": {"generationDriftAtContinuation": [3, {"kind": "checkpointPredatesRecord"}]}}',
+    '{"notes": {"generationDriftAtContinuation": [{"kind": "mixedGrid", "previous": 3}]}}',
+])
+def test_a_drift_record_that_cannot_be_read_is_no_drift(config, tmp_path):
+    """The Mac's ``aDriftRecordThatCannotBeReadIsNoDrift``: a damaged stamp
+    is passed over by both engines, and a promotion goes on at the level the
+    snapshot declares."""
+    run = CONTRACT["sweepRun"]
+    run_dir = tmp_path / "runs" / run
+    run_dir.mkdir(parents=True)
+    (run_dir / "experiment.json").write_text(
+        json.dumps({"reasoningEffort": "low"}), encoding="utf-8")
+    (run_dir / "config.json").write_text(config, encoding="utf-8")
+    effort, _thinking = promote._sweep_run_level(run, "pr", "fear", str(tmp_path))
+    assert effort == "low"
+    promotion = {"sweepRun": run}
+    promote._stamp_promotion_drift(promotion, str(tmp_path), effort)
+    assert sw.GENERATION_DRIFT_NOTE_KEY not in promotion
+    assert sw.GENERATION_DRIFT_KEY not in promotion

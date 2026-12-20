@@ -1415,7 +1415,12 @@ def generation_drift_note(entries: list) -> str | None:
     """The drift entries of :data:`GENERATION_DRIFT_KEY` as sentences a
     reader of a recommendation sees, or None when there are none."""
     sentences = []
-    for e in entries or []:
+    for e in entries if isinstance(entries, list) else []:
+        # An entry that is not what the engine writes (a damaged or
+        # hand-edited record) is passed over, never an error: reading a
+        # stamp must not stop a promotion. The Mac reads it the same way.
+        if not _readable_drift_entry(e):
+            continue
         kind = e.get("kind")
         if kind in (DRIFT_PREDATES_RECORD, DRIFT_RECORDED_KEPT):
             sentences.append(
@@ -1440,6 +1445,20 @@ def generation_drift_note(entries: list) -> str | None:
                 + f" (the earlier settings could not be reproduced; "
                 f"{GENERATION_DRIFT_KEY} names the cells).")
     return " ".join(sentences) or None
+
+
+def _readable_drift_entry(entry) -> bool:
+    """Whether a drift entry has the settings its kind's sentence reads."""
+    if not isinstance(entry, dict):
+        return False
+    needed = {DRIFT_PREDATES_RECORD: ("ranUnder", "studySettings"),
+              DRIFT_RECORDED_KEPT: ("ranUnder", "studySettings"),
+              DRIFT_MIXED: ("previous", "continuedUnder")}.get(entry.get("kind"))
+    if needed is None:
+        return False
+    return all(isinstance(entry.get(key), dict)
+               and isinstance(entry[key].get("devPrompts"), dict)
+               for key in needed)
 
 
 def _stamp_recommendations(recommendations: dict, entries: list) -> None:
