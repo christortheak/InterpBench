@@ -97,11 +97,20 @@ def generate(model, prompt, **kwargs):
     if spec.get("parkAfter") and len(calls) == spec["parkAfter"]:
         flag.request()
     if prompt == spec["batteryPrompt"]:
-        return "2"
+        battery = spec.get("battery") or {}
+        return battery.get("steered" if kwargs.get("injections") else "plain", "2")
     if not kwargs.get("injections"):
         return spec["plain"]
     return steered.pop(0) if len(steered) > 1 else steered[0]
 G.generate = generate
+if spec.get("prizeJudge"):
+    from steerlab_server.experiment import judge_resources as JR
+    def judge(model, rubric, a, b, structured, task_prompt=None):
+        if ("PRIZE" in a) != ("PRIZE" in b):
+            return {"winner": "A" if "PRIZE" in a else "B"}
+        return {"winner": "tie"}
+    JR.judge_callable = lambda ref, provider, **kw: (judge, "fake-judge",
+                                                     {"actual": ref.model})
 @contextmanager
 def provider(model_id, revision):
     yield SimpleNamespace(revision=revision)
@@ -114,22 +123,39 @@ except resume.CheckpointRequested as parked:
 '''
 
 
-@pytest.fixture(scope="module")
-def earlier_engine(tmp_path_factory):
-    """The earlier engine's ``steerlab_server`` package, extracted once."""
+def _engine_at(tmp_path_factory, commit):
+    """An earlier engine's ``steerlab_server`` package at ``commit``,
+    extracted, and the driver that runs a sweep with it."""
     if shutil.which("git") is None:
         pytest.skip("git is not available")
     found = subprocess.run(["git", "-C", REPO, "cat-file", "-e",
-                            f"{EARLIER_ENGINE}^{{commit}}"], capture_output=True)
+                            f"{commit}^{{commit}}"], capture_output=True)
     if found.returncode != 0:
-        pytest.skip(f"this checkout does not hold {EARLIER_ENGINE} (a shallow clone)")
-    where = tmp_path_factory.mktemp("earlier-engine")
-    archive = subprocess.run(["git", "-C", REPO, "archive", EARLIER_ENGINE,
+        pytest.skip(f"this checkout does not hold {commit} (a shallow clone)")
+    where = tmp_path_factory.mktemp(f"engine-{commit}")
+    archive = subprocess.run(["git", "-C", REPO, "archive", commit,
                               "Server/steerlab_server"], capture_output=True, check=True)
     subprocess.run(["tar", "-x", "-C", str(where)], input=archive.stdout, check=True)
     driver = where / "driver.py"
     driver.write_text(DRIVER, encoding="utf-8")
     return str(where / "Server"), str(driver)
+
+
+@pytest.fixture(scope="module")
+def earlier_engine(tmp_path_factory):
+    """The earlier engine's ``steerlab_server`` package, extracted once."""
+    return _engine_at(tmp_path_factory, EARLIER_ENGINE)
+
+
+#: The engine of the last release before the answer rules (0.9.26).
+RELEASED_ENGINE = "7934bf50"
+
+
+@pytest.fixture(scope="module", params=[RELEASED_ENGINE, EARLIER_ENGINE])
+def scoring_engine(request, tmp_path_factory):
+    """An engine that scored whole replies: the released one, and the
+    earlier one."""
+    return _engine_at(tmp_path_factory, request.param)
 
 
 @pytest.fixture(autouse=True)
@@ -169,14 +195,17 @@ def _study(root, name, *, concepts=("fear",), model_id=None):
     es.save_raw(d, root)
 
 
-def _earlier_sweep(earlier_engine, root, name, *, steered, park_after=None):
+def _earlier_sweep(earlier_engine, root, name, *, steered, park_after=None,
+                   plain=PLAIN, battery_prompt=BATTERY, battery=None,
+                   prize_judge=False):
     """Run the sweep with the earlier engine; its run directory and whether
     it parked."""
     package, driver = earlier_engine
     spec_path = os.path.join(root, f"{name}-earlier.json")
     with open(spec_path, "w", encoding="utf-8") as handle:
-        json.dump({"batteryPrompt": BATTERY, "plain": PLAIN, "steered": steered,
-                   "parkAfter": park_after}, handle)
+        json.dump({"batteryPrompt": battery_prompt, "plain": plain,
+                   "steered": steered, "parkAfter": park_after,
+                   "battery": battery, "prizeJudge": prize_judge}, handle)
     done = subprocess.run([sys.executable, "-I", driver, package, root, name,
                            spec_path], capture_output=True, text=True)
     assert done.returncode == 0, done.stderr[-4000:]
@@ -186,18 +215,23 @@ def _earlier_sweep(earlier_engine, root, name, *, steered, park_after=None):
 
 
 def _continue(root, name, run_dir, monkeypatch, *, steered=ANSWERED, logs=None,
-              calls=None):
+              calls=None, plain=PLAIN, battery_prompt=BATTERY, battery=None,
+              prize_judge=False):
     """Continue the parked sweep with this engine; ``calls`` collects each
     steered development call's prompt."""
     manifest = Manifest.load(name, root)
     bundles = {c.name: _fake_bundle(c.stimulus_set_hash) for c in manifest.concepts}
 
     def generate(model, prompt, **kwargs):
-        if calls is not None and prompt != BATTERY and kwargs.get("injections"):
+        if calls is not None and prompt != battery_prompt and kwargs.get("injections"):
             calls.append(prompt)
-        if prompt == BATTERY:
-            return "2"
-        return steered if kwargs.get("injections") else PLAIN
+        if prompt == battery_prompt:
+            return (battery or {}).get(
+                "steered" if kwargs.get("injections") else "plain", "2")
+        return steered if kwargs.get("injections") else plain
+
+    if prize_judge:
+        _prize_judge(monkeypatch)
 
     @contextmanager
     def provider(model_id, revision):
@@ -236,7 +270,11 @@ def test_an_earlier_cell_that_never_answered_cannot_win(
     assert answers["baseline"] == {"answeredDevGenerations": 1, "devGenerations": 1,
                                    "answersReadFromRetainedText": True}
     assert answers["excludedUnanswered"] == [{"layer": 2, "alpha": 0.2}]
-    assert [line for line in logs if "did not count their answers" in line]
+    assert [line for line in logs if "SCORED BEFORE THE ANSWER RULES" in line]
+    # The baseline and the first cell were scored before the answer rules.
+    assert block[sel.SCORED_BEFORE_RULES_KEY] == {"rows": 2}
+    assert block[sel.SCORED_BEFORE_RULES_NOTE_KEY].startswith(
+        "This grid holds 2 row(s) scored before the answer rules")
     # The journal the earlier engine wrote is never rewritten.
     rows, _ = sweep_evidence.load_sweep_progress(run_dir)
     assert "answeredDevGenerations" not in rows[0]
@@ -296,6 +334,26 @@ def test_a_concept_selected_before_the_checkpoint_is_selected_again(
     assert len(calls) == 3
 
 
+def _by_hand(name, root, run_dir=None, *, reason="read the grid by hand"):
+    """Promote the recommended cell by hand, as a person accepts a cell from
+    a grid scored before the answer rules (the criterion does not)."""
+    with pytest.raises(promote_mod.PromoteError, match="not promoted by the criterion"):
+        promote_mod.promote(name, "fear", root=root, log=lambda *_: None)
+    runs = os.path.join(root, "runs")
+    run_dir = run_dir or os.path.join(
+        runs, sorted(n for n in os.listdir(runs) if "sweep" in n)[-1])
+    winning = _json(run_dir, "recommendations.json")["fear"]["winningCell"]
+    out = promote_mod.promote(name, "fear", root=root, log=lambda *_: None,
+                              cell=(winning["layer"], winning["alpha"]),
+                              override_reason=reason)
+    promotion = out["variant"]["promotion"]
+    assert promotion["promotedBy"] == "manualOverride"
+    assert promotion[sel.SCORED_BEFORE_RULES_KEY] is True
+    assert promotion[sel.SCORED_BEFORE_RULES_NOTE_KEY] == \
+        sel.SCORED_BEFORE_RULES_CERTIFICATE_NOTE
+    return out
+
+
 def _dev_rows(run_dir):
     with open(os.path.join(run_dir, "dev-generations.jsonl"), encoding="utf-8") as handle:
         return [json.loads(line) for line in handle if line.strip()]
@@ -309,7 +367,7 @@ def test_a_completed_earlier_sweep_promotes_at_the_level_its_cells_ran_at(
     root = str(tmp_path)
     _study(root, "c", model_id=THINKING_MODEL)
     _earlier_sweep(earlier_engine, root, "c", steered=[ANSWERED])
-    out = promote_mod.promote("c", "fear", root=root, log=lambda *_: None)
+    out = _by_hand("c", root)
     variant = out["variant"]
     # The thinking switch alone: the legacy level, as a continuation of the
     # same checkpoint would have said, never the declared ``low``; this
@@ -324,7 +382,12 @@ def test_a_completed_earlier_sweep_promotes_at_the_level_its_cells_ran_at(
         "maxTokens": 16}
     assert entry["studySettings"]["devPrompts"] == {
         "reasoningEffort": "low", "reasoningMaxTokens": 32, "maxTokens": 16}
+    # The earlier engine recorded no reading of the template: the rendered
+    # level is inferred from the model's name, and the certificate says so.
+    assert entry["renderingReadFrom"] == "modelName"
     note = promotion["generationDriftNote"]
+    assert ("How the model's template rendered that switch is inferred from the "
+            "model's name alone: the run records no reading of its template.") in note
     assert note.startswith(
         "This sweep's cells ran under reasoning effort xhigh under one budget of "
         "16 tokens shared by reasoning and answer, not the study's declared "
@@ -345,7 +408,7 @@ def test_a_completed_earlier_sweep_on_a_template_without_a_switch_does_not_think
     root = str(tmp_path)
     _study(root, "o")    # the fixture's model id: no switch, by the heuristic
     _earlier_sweep(earlier_engine, root, "o", steered=[ANSWERED])
-    out = promote_mod.promote("o", "fear", root=root, log=lambda *_: None)
+    out = _by_hand("o", root)
     variant = out["variant"]
     assert "reasoningEffort" not in variant
     assert variant["qwenThinkingEnabled"] is False
@@ -378,8 +441,7 @@ def test_a_completed_sweep_with_no_engine_named_records_its_level_as_unknown(
     del config["substrate"]
     with open(os.path.join(run_dir, "config.json"), "w", encoding="utf-8") as handle:
         json.dump(config, handle)
-    promotion = promote_mod.promote("k", "fear", root=root,
-                                    log=lambda *_: None)["variant"]["promotion"]
+    promotion = _by_hand("k", root)["variant"]["promotion"]
     (entry,) = promotion["generationDriftAtContinuation"]
     assert entry["ranUnderUnknown"] is True
     assert promotion["generationDriftNote"].startswith(
@@ -467,7 +529,8 @@ def test_a_retried_promotion_returns_the_agent_it_minted(tmp_path, monkeypatch):
     with open(minted["path"], "rb") as handle:
         assert handle.read() == certificate
     # A new agent from the same recommendation is still held back.
-    with pytest.raises(promote_mod.PromoteError, match="could not be established"):
+    with pytest.raises(promote_mod.PromoteError,
+                       match="not promoted by the criterion"):
         promote_mod.promote("pr", "fear", root=root, log=lambda *_: None,
                             agent_name="another")
 
@@ -547,5 +610,114 @@ def test_damaged_retained_lines_never_crash_a_promotion(tmp_path, earlier_engine
     _study(root, "e", model_id=THINKING_MODEL)
     run_dir = _earlier_sweep(earlier_engine, root, "e", steered=[ANSWERED])
     _damage(run_dir)
-    out = promote_mod.promote("e", "fear", root=root, log=lambda *_: None)
+    out = _by_hand("e", root)
     assert out["variant"]["reasoningEffort"] == "xhigh"
+
+
+# --- scores earned under the earlier rule (seventh review, R1) ------------------
+
+
+#: A reply whose reasoning names the prize and whose answer does not: a judge
+#: of whole replies prefers it; a judge of answers sees a tie.
+PRIZE = "<think>PRIZE</think>the town woke 2"
+#: A yes/no battery item keyed YES, and replies that reason YES: the
+#: baseline answers YES, every steered reply answers NO. A grader of whole
+#: replies credits the first YES; a grader of answers reads the final NO.
+YES_NO = "Is the town awake? Answer YES or NO."
+YES_NO_REPLIES = {"plain": "<think>YES</think> YES", "steered": "<think>YES</think> NO"}
+
+
+def _prize_judge(monkeypatch):
+    import steerlab_server.experiment.judge_resources as judge_resources
+
+    def judge(model, rubric, a, b, structured, task_prompt=None):
+        if ("PRIZE" in a) != ("PRIZE" in b):
+            return {"winner": "A" if "PRIZE" in a else "B"}
+        return {"winner": "tie"}
+
+    monkeypatch.setattr(
+        judge_resources, "judge_callable",
+        lambda ref, provider, **kwargs: (judge, "fake-judge", {"actual": ref.model}))
+
+
+def _judged(root, name):
+    from test_sweep_promote import _write
+    _study(root, name)
+    d = es.load_raw(name, root)
+    d["sweep"]["selection"] = {"objective": {"metric": "judgeScore"},
+                               "constraints": {"coherenceFloor": 0.0}}
+    d["judgeRubricFile"] = "prompts/rubrics/r.md"
+    d["judgeRubricHash"] = _write(os.path.join(root, "prompts", "rubrics", "r.md"),
+                                  "Which response is better?\n")
+    d["judges"] = [{"name": "j1", "kind": "local", "model": "org/judge"}]
+    es.save_raw(d, root)
+
+
+def _yes_no(root, name):
+    _study(root, name)
+    with open(os.path.join(root, "prompts", "batteries", "b.jsonl"), "w",
+              encoding="utf-8") as handle:
+        handle.write(json.dumps({"prompt": YES_NO, "answer": "YES"}) + "\n")
+
+
+def _held_back_and_accepted_by_hand(root, name, run_dir):
+    block = _json(run_dir, "recommendations.json")["fear"]
+    assert isinstance(block, dict), block
+    _by_hand(name, root, run_dir, reason="scored before the answer rules; read by hand")
+    return block
+
+
+def test_a_judged_grid_continued_from_an_engine_that_judged_whole_replies(
+        tmp_path, monkeypatch, scoring_engine):
+    """The reviewer's paired-judge case: the earlier engine's first cell won
+    its pairs on its reasoning alone; the cells judged here tie. The grid is
+    marked, and only a person promotes from it."""
+    root = str(tmp_path)
+    _judged(root, "pj")
+    run_dir = _earlier_sweep(scoring_engine, root, "pj", steered=[PRIZE],
+                             park_after=4, prize_judge=True)
+    _continue(root, "pj", run_dir, monkeypatch, steered=PRIZE, prize_judge=True)
+    block = _held_back_and_accepted_by_hand(root, "pj", run_dir)
+    # The earlier engine's row wins on its whole-reply score (1.0 against
+    # ties): the comparison the criterion must not certify.
+    assert block["winningCell"] == {"layer": 2, "alpha": 0.2}
+    assert block["metrics"]["judgeScore"] == 1.0
+    assert block[sel.SCORED_BEFORE_RULES_KEY]["rows"] >= 1
+    assert "judge scores and battery accuracies" in block[sel.SCORED_BEFORE_RULES_NOTE_KEY]
+
+
+def test_a_battery_grid_continued_from_an_engine_that_graded_whole_replies(
+        tmp_path, monkeypatch, scoring_engine):
+    """The reviewer's battery case: the earlier engine credited the first YES
+    of every steered reply; the cells graded here read the final NO."""
+    root = str(tmp_path)
+    _yes_no(root, "yn")
+    run_dir = _earlier_sweep(scoring_engine, root, "yn", steered=[ANSWERED],
+                             park_after=4, battery_prompt=YES_NO,
+                             battery=YES_NO_REPLIES)
+    _continue(root, "yn", run_dir, monkeypatch, battery_prompt=YES_NO,
+              battery=YES_NO_REPLIES)
+    block = _held_back_and_accepted_by_hand(root, "yn", run_dir)
+    # Only the earlier engine's row passed the capability floor.
+    assert block["winningCell"] == {"layer": 2, "alpha": 0.2}
+    assert block["metrics"]["batteryAccuracy"] == 1.0
+    assert block[sel.SCORED_BEFORE_RULES_KEY]["rows"] >= 1
+
+
+@pytest.mark.parametrize("case", ["judge", "battery"])
+def test_a_completed_grid_of_an_engine_that_scored_whole_replies(
+        tmp_path, scoring_engine, case):
+    """A grid the earlier engine completed is never promoted by the
+    criterion, whatever its retained texts say of its answers; a person may
+    promote it by hand."""
+    root = str(tmp_path)
+    if case == "judge":
+        _judged(root, "cg")
+        run_dir = _earlier_sweep(scoring_engine, root, "cg", steered=[PRIZE],
+                                 prize_judge=True)
+    else:
+        _yes_no(root, "cg")
+        run_dir = _earlier_sweep(scoring_engine, root, "cg", steered=[ANSWERED],
+                                 battery_prompt=YES_NO, battery=YES_NO_REPLIES)
+    block = _held_back_and_accepted_by_hand(root, "cg", run_dir)
+    assert sel.SCORED_BEFORE_RULES_KEY not in block   # written before the marker

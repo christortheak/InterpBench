@@ -997,6 +997,47 @@ def answers_unknown_evidence(best: SweepCell | None, cells: list[SweepCell],
             ANSWERS_UNKNOWN_NOTE_KEY: answers_unknown_note(winning, base)}
 
 
+#: The selection-block key (``{"rows": n}``) of a continued reasoning sweep
+#: whose grid holds rows scored before the answer rules (written by an engine
+#: that did not read each reply's answer), and of a birth certificate (``true``)
+#: of a cell a person accepted from such a grid. Its sentence is under
+#: :data:`SCORED_BEFORE_RULES_NOTE_KEY`.
+SCORED_BEFORE_RULES_KEY = "scoredBeforeAnswerRules"
+SCORED_BEFORE_RULES_NOTE_KEY = "scoredBeforeAnswerRulesNote"
+
+
+def scored_before_rules_note(rows: int) -> str:
+    """The sentence a recommendation carries when ``rows`` of its grid were
+    scored before the answer rules. Swift twin: none (the Mac reads it)."""
+    return (f"This grid holds {rows} row(s) scored before the answer rules, by "
+            "an engine that did not read each reply's answer: their judge "
+            "scores and battery accuracies were earned on whole replies, "
+            "reasoning included, so on those measures they are not comparable "
+            "with rows scored on answers (marker density, distinct-2, and word "
+            "count read the whole output either way and keep their meaning). "
+            "The recommendation is kept for inspection and is not promoted by "
+            "the criterion; a person may promote a cell explicitly with a "
+            "reason, or sweep again.")
+
+
+#: What the certificate of a cell a person accepted from such a grid says.
+#: Swift twin: ``AgentPromotion.scoredBeforeRulesCertificateNote``.
+SCORED_BEFORE_RULES_CERTIFICATE_NOTE = (
+    "A person accepted this cell from a sweep whose grid was scored, in whole "
+    "or in part, before the answer rules: there, judge scores and battery "
+    "accuracies were earned on whole replies and are not comparable with a "
+    "grid scored on answers, so the criterion did not promote it.")
+
+
+def scored_before_rules_evidence(rows: int) -> dict:
+    """:data:`SCORED_BEFORE_RULES_KEY` and its note when ``rows`` is
+    positive, else nothing (every other block keeps its bytes)."""
+    if not isinstance(rows, int) or isinstance(rows, bool) or rows < 1:
+        return {}
+    return {SCORED_BEFORE_RULES_KEY: {"rows": rows},
+            SCORED_BEFORE_RULES_NOTE_KEY: scored_before_rules_note(rows)}
+
+
 def select_cell(cells: list[SweepCell], baseline: BaselineCell,
                 criterion: SelectionCriterion) -> SweepCell | None:
     """The winning cell, or None when nothing passes.

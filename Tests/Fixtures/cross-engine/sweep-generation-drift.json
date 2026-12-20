@@ -1,5 +1,5 @@
 {
-  "about": "Generated from the Python engine (2026-12-19): a sweep run's generationDriftAtContinuation entries (config.json notes), the note a recommendation carries for them (sweep_workflow.generation_drift_note), and what promoting from that run gives: the agent's reasoning level (promote._sweep_run_level, Swift AgentPromotion.sweepRunLevel) and the note the birth certificate carries (promote._stamp_promotion_drift). Only entries of the shape the engine writes are read, by every reader (sweep_workflow.readable_drift_entry, Swift SweepGenerationDrift.readable): a damaged entry or one of an unknown kind is passed over, and certificateEntries is what the certificate copies. A cellsUnderPrevious that is not a list names no rows; a mixed grid whose earlier record could not be read (previousUnreadable) names it as such. The agent takes the level its cells' input carried (renderedReasoningEffort, else reasoningEffort; off gives an agent that does not think), and a record with neither says so on the certificate. completedSweeps: a sweep of a reasoning study with its own reasoning budget that COMPLETED with no sweepGeneration record (an engine from before it): promotion reads it as a completedBeforeRecord entry (promote._completed_before_record_entry, Swift AgentPromotion.completedBeforeRecordEntry): the thinking switch alone (xhigh, one shared budget, the sweep's maxTokens or 80) when config.json names this engine's substrate, with the effort that input carried (renderedReasoningEffort, agent_identity.rendered_effort on xhigh, Swift ModelVariantArtifact.renderedReasoningEffort) read from the run's notes.modelCapabilities stamp, else the model id's heuristic; ranUnderUnknown when that cannot be worked out (no modelID, an unknown promptMode, a template that rejects xhigh) or the engine is not named; nothing for the Mac's own sweeps, a study without a reasoning budget, one that does not reason, or a run with a record. config is config.json's text. Checked by test_sweep_generation_drift_cross_engine.py and SweepGenerationDriftTests.swift.",
+  "about": "Generated from the Python engine (2026-12-19): a sweep run's generationDriftAtContinuation entries (config.json notes), the note a recommendation carries for them (sweep_workflow.generation_drift_note), and what promoting from that run gives: the agent's reasoning level (promote._sweep_run_level, Swift AgentPromotion.sweepRunLevel) and the note the birth certificate carries (promote._stamp_promotion_drift). Only entries of the shape the engine writes are read, by every reader (sweep_workflow.readable_drift_entry, Swift SweepGenerationDrift.readable): a damaged entry or one of an unknown kind is passed over, and certificateEntries is what the certificate copies. A cellsUnderPrevious that is not a list names no rows; a mixed grid whose earlier record could not be read (previousUnreadable) names it as such. The agent takes the level its cells' input carried (renderedReasoningEffort, else reasoningEffort; off gives an agent that does not think), and a record with neither says so on the certificate. completedSweeps: a sweep of a reasoning study with its own reasoning budget that COMPLETED with no sweepGeneration record (an engine from before it): promotion reads it as a completedBeforeRecord entry (promote._completed_before_record_entry, Swift AgentPromotion.completedBeforeRecordEntry): the thinking switch alone (xhigh, one shared budget, the sweep's maxTokens or 80) when config.json names this engine's substrate, with the effort that input carried (renderedReasoningEffort, agent_identity.rendered_effort on xhigh, Swift ModelVariantArtifact.renderedReasoningEffort) read from the run's notes.modelCapabilities stamp, else the model id heuristic (renderingReadFrom says which: runCapabilityStamp, or modelName, whose certificate sentence says the level is inferred from the name); ranUnderUnknown when that cannot be worked out (no modelID, an unknown promptMode, a template that rejects xhigh) or the engine is not named; nothing for the Mac's own sweeps, a study without a reasoning budget, one that does not reason, or a run with a record. config is config.json's text. Checked by test_sweep_generation_drift_cross_engine.py and SweepGenerationDriftTests.swift.",
   "sweepRun": "20261219T000000000-exp-pr-sweep",
   "cases": [
     {
@@ -1569,6 +1569,7 @@
                 "maxTokens": 64
               }
             },
+            "renderingReadFrom": "runCapabilityStamp",
             "studySettings": {
               "devPrompts": {
                 "reasoningEffort": "low",
@@ -1608,6 +1609,7 @@
                 "maxTokens": 64
               }
             },
+            "renderingReadFrom": "runCapabilityStamp",
             "studySettings": {
               "devPrompts": {
                 "reasoningEffort": "low",
@@ -1647,6 +1649,7 @@
                 "maxTokens": 64
               }
             },
+            "renderingReadFrom": "runCapabilityStamp",
             "studySettings": {
               "devPrompts": {
                 "reasoningEffort": "low",
@@ -1686,6 +1689,7 @@
                 "maxTokens": 64
               }
             },
+            "renderingReadFrom": "runCapabilityStamp",
             "studySettings": {
               "devPrompts": {
                 "reasoningEffort": "low",
@@ -1726,6 +1730,7 @@
                 "maxTokens": 64
               }
             },
+            "renderingReadFrom": "runCapabilityStamp",
             "studySettings": {
               "devPrompts": {
                 "reasoningEffort": "low",
@@ -1785,7 +1790,7 @@
       "expect": {
         "agentReasoningEffort": "xhigh",
         "agentThinking": true,
-        "certificateNote": "This sweep's cells ran under reasoning effort xhigh under one budget of 64 tokens shared by reasoning and answer, not the study's declared reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64: it completed under an engine that did not record its generation settings, and an engine of that version gave every generation the thinking switch alone. The agent thinks at reasoning effort xhigh, the level its cells ran at; in a run of this study it reasons under the study's own reasoning budget, where its cells shared one budget between reasoning and answer.",
+        "certificateNote": "This sweep's cells ran under reasoning effort xhigh under one budget of 64 tokens shared by reasoning and answer, not the study's declared reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64: it completed under an engine that did not record its generation settings, and an engine of that version gave every generation the thinking switch alone. How the model's template rendered that switch is inferred from the model's name alone: the run records no reading of its template. The agent thinks at reasoning effort xhigh, the level its cells ran at; in a run of this study it reasons under the study's own reasoning budget, where its cells shared one budget between reasoning and answer.",
         "certificateCarriesEntries": true,
         "certificateEntries": [
           {
@@ -1799,6 +1804,7 @@
                 "maxTokens": 64
               }
             },
+            "renderingReadFrom": "modelName",
             "studySettings": {
               "devPrompts": {
                 "reasoningEffort": "low",
@@ -1824,7 +1830,7 @@
       "expect": {
         "agentReasoningEffort": null,
         "agentThinking": false,
-        "certificateNote": "This sweep's cells ran under reasoning effort xhigh (rendered as off) under one budget of 64 tokens shared by reasoning and answer, not the study's declared reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64: it completed under an engine that did not record its generation settings, and an engine of that version gave every generation the thinking switch alone. The agent does not think: its cells' input carried no thinking.",
+        "certificateNote": "This sweep's cells ran under reasoning effort xhigh (rendered as off) under one budget of 64 tokens shared by reasoning and answer, not the study's declared reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64: it completed under an engine that did not record its generation settings, and an engine of that version gave every generation the thinking switch alone. How the model's template rendered that switch is inferred from the model's name alone: the run records no reading of its template. The agent does not think: its cells' input carried no thinking.",
         "certificateCarriesEntries": true,
         "certificateEntries": [
           {
@@ -1838,6 +1844,7 @@
                 "maxTokens": 64
               }
             },
+            "renderingReadFrom": "modelName",
             "studySettings": {
               "devPrompts": {
                 "reasoningEffort": "low",
@@ -1863,7 +1870,7 @@
       "expect": {
         "agentReasoningEffort": "xhigh",
         "agentThinking": true,
-        "certificateNote": "This sweep's cells ran under reasoning effort xhigh under one budget of 64 tokens shared by reasoning and answer, not the study's declared reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64: it completed under an engine that did not record its generation settings, and an engine of that version gave every generation the thinking switch alone. The agent thinks at reasoning effort xhigh, the level its cells ran at; in a run of this study it reasons under the study's own reasoning budget, where its cells shared one budget between reasoning and answer.",
+        "certificateNote": "This sweep's cells ran under reasoning effort xhigh under one budget of 64 tokens shared by reasoning and answer, not the study's declared reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64: it completed under an engine that did not record its generation settings, and an engine of that version gave every generation the thinking switch alone. How the model's template rendered that switch is inferred from the model's name alone: the run records no reading of its template. The agent thinks at reasoning effort xhigh, the level its cells ran at; in a run of this study it reasons under the study's own reasoning budget, where its cells shared one budget between reasoning and answer.",
         "certificateCarriesEntries": true,
         "certificateEntries": [
           {
@@ -1877,6 +1884,7 @@
                 "maxTokens": 64
               }
             },
+            "renderingReadFrom": "modelName",
             "studySettings": {
               "devPrompts": {
                 "reasoningEffort": "low",
@@ -1914,6 +1922,7 @@
                 "maxTokens": 80
               }
             },
+            "renderingReadFrom": "runCapabilityStamp",
             "studySettings": {
               "devPrompts": {
                 "reasoningEffort": "medium",

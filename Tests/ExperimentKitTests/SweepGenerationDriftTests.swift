@@ -130,6 +130,54 @@ import Testing
         }
     }
 
+    /// Whether a recommendation is promoted by the criterion under the answer
+    /// rules, and what a promotion by hand stamps, case by case as the
+    /// engine decides (`Tests/Fixtures/cross-engine/sweep-answer-rules-promotion.json`).
+    /// Server twin: `test_sweep_answer_rules_promotion_cross_engine.py`.
+    @Test func aRecommendationIsPromotedAsTheAnswerRulesContractSays() throws {
+        let url = CodeResources.compiledCheckoutPath.appending(
+            components: "Tests", "Fixtures", "cross-engine", "sweep-answer-rules-promotion.json")
+        guard case .object(let contract) = try JSONDecoder().decode(
+            JSONValue.self, from: Data(contentsOf: url)),
+            case .array(let cases)? = contract["cases"],
+            case .object(let winning)? = contract["winningCell"],
+            case .object(let other)? = contract["otherCell"],
+            case .number(let winLayer)? = winning["layer"], case .number(let winAlpha)? = winning["alpha"],
+            case .number(let otherLayer)? = other["layer"], case .number(let otherAlpha)? = other["alpha"]
+        else {
+            Issue.record("the answer-rules contract cannot be read")
+            return
+        }
+        #expect(cases.count >= 12)
+        for entry in cases {
+            guard case .object(let fields) = entry, case .string(let label)? = fields["label"],
+                case .string(let config)? = fields["config"],
+                case .object(let expect)? = fields["expect"]
+            else {
+                Issue.record("a case cannot be read")
+                continue
+            }
+            var substrate: JSONValue?
+            if case .object(let parsed)? = try? JSONDecoder().decode(
+                JSONValue.self, from: Data(config.utf8))
+            {
+                substrate = parsed["substrate"]
+            }
+            let snapshot: JSONValue? = fields["snapshot"] == .null ? nil : fields["snapshot"]
+            let rules = AgentPromotion.answerRulesDecision(
+                block: fields["block"], snapshot: snapshot, substrate: substrate)
+            #expect(
+                expect["criterion"] == .string(rules.scoredBefore ? "refused" : "promoted"),
+                "\(label)")
+            #expect(
+                expect["byHand"] == .object(AgentPromotion.answerRulesCertificate(
+                    rules, layer: Int(winLayer), alpha: winAlpha)), "\(label)")
+            #expect(
+                expect["byHandOtherCell"] == .object(AgentPromotion.answerRulesCertificate(
+                    rules, layer: Int(otherLayer), alpha: otherAlpha)), "\(label)")
+        }
+    }
+
     /// A drift record the engine cannot read is no drift: the level comes
     /// from the snapshot and the certificate carries nothing.
     @Test func aDriftRecordThatCannotBeReadIsNoDrift() throws {

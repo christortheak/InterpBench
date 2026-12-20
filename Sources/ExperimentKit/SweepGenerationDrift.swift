@@ -33,6 +33,13 @@ public enum SweepGenerationDrift {
     /// `sweep_workflow.DRIFT_COMPLETED_BEFORE_RECORD`.
     static let completedBeforeRecord = "completedBeforeRecord"
     static let ranUnderUnknownKey = "ranUnderUnknown"
+    /// Where a `completedBeforeRecord` entry's rendered level was read
+    /// from: the run's own capability stamp, or the model's name alone (an
+    /// inference, said to be one). Python twin:
+    /// `sweep_workflow.RENDERING_READ_FROM_KEY`.
+    static let renderingReadFromKey = "renderingReadFrom"
+    static let renderingFromStamp = "runCapabilityStamp"
+    static let renderingFromModelName = "modelName"
     /// On a mixed entry: the earlier settings' record could not be read
     /// (`previousRecord` keeps it verbatim, when there was one). Python twin:
     /// `sweep_workflow.PREVIOUS_UNREADABLE_KEY`.
@@ -58,7 +65,12 @@ public enum SweepGenerationDrift {
                             + ", not the study's declared " + settingsPhrase(study)
                             + ": it completed under an engine that did not record its "
                             + "generation settings, and an engine of that version gave "
-                            + "every generation the thinking switch alone.")
+                            + "every generation the thinking switch alone."
+                            + (e[renderingReadFromKey] == .string(renderingFromModelName)
+                                ? " How the model's template rendered that switch is "
+                                    + "inferred from the model's name alone: the run records "
+                                    + "no reading of its template."
+                                : ""))
             } else if kind == predatesRecord || kind == recordedKept,
                 let ran = devPrompts(e["ranUnder"]), let study = devPrompts(e["studySettings"])
             {

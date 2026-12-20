@@ -340,6 +340,9 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
     bundles = vector_materialization.extract_all(model, manifest, root)
     resumed_rows: list[dict] = []
     resumed_recommendations: dict = {}
+    # Rows of this grid scored before the answer rules (by an engine that did
+    # not read each reply's answer): every recommendation then says so.
+    scored_before_rules = 0
     if resume_directory is not None:
         # Resuming a walltime-checkpointed sweep (2026-08-03): the same gate
         # every resumable verb passes — refuses complete directories
@@ -377,6 +380,8 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
             for concept in sweep_evidence.settle_resumed_answers(
                     run_directory, resumed_rows, len(dev.texts), _log):
                 resumed_recommendations.pop(concept, None)
+            scored_before_rules = sweep_evidence.rows_scored_before_rules(
+                resumed_rows)
         _log(f"resuming checkpointed sweep: {len(resumed_rows)} completed "
              f"cell row(s), {len(resumed_recommendations)} concept(s) "
              "already selected")
@@ -1010,6 +1015,7 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                     selection_block["judgeCredential"] = {
                         "kind": credential.kind, "source": credential.source}
         selection_block.update(sel.answer_evidence(best, cells, baseline))
+        selection_block.update(sel.scored_before_rules_evidence(scored_before_rules))
         if control_info is not None:
             selection_block["control"] = control_info
         if criterion.control_apply_to == "topK":
@@ -1335,6 +1341,12 @@ DRIFT_MIXED = "mixedGrid"
 #: empty with :data:`RAN_UNDER_UNKNOWN_KEY` true.
 DRIFT_COMPLETED_BEFORE_RECORD = "completedBeforeRecord"
 RAN_UNDER_UNKNOWN_KEY = "ranUnderUnknown"
+#: Where a ``completedBeforeRecord`` entry's rendered level was read from:
+#: the run's own capability stamp, or the model's name alone (the id
+#: heuristic), which is an inference and is said to be one.
+RENDERING_READ_FROM_KEY = "renderingReadFrom"
+RENDERING_FROM_STAMP = "runCapabilityStamp"
+RENDERING_FROM_MODEL_NAME = "modelName"
 
 
 @dataclass
@@ -1644,7 +1656,12 @@ def generation_drift_note(entries: list) -> str | None:
                 + ", not the study's declared " + study
                 + ": it completed under an engine that did not record its "
                 "generation settings, and an engine of that version gave every "
-                "generation the thinking switch alone.")
+                "generation the thinking switch alone."
+                + (" How the model's template rendered that switch is inferred "
+                   "from the model's name alone: the run records no reading of "
+                   "its template."
+                   if e.get(RENDERING_READ_FROM_KEY) == RENDERING_FROM_MODEL_NAME
+                   else ""))
         elif kind in (DRIFT_PREDATES_RECORD, DRIFT_RECORDED_KEPT):
             sentences.append(
                 "This sweep's cells ran under "

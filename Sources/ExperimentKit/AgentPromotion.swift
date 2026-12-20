@@ -324,29 +324,36 @@ public enum AgentPromotion {
             cell == nil
             || selection?.winningCell
                 == ExperimentManifest.SelectionProvenance.Cell(layer: layer, alpha: alpha)
-        // A recommendation whose winning cell's or baseline's answers could
-        // not be established (`answersUnknown`, written by a continuation of
-        // a sweep from before the answer rules) is not promoted by the
-        // criterion; a person accepts it with an explicit cell, and the
-        // certificate says so. Server twin: `promote._require_established_answers`.
-        let unknownAnswers = Self.recommendationAnswersUnknown(
-            sweepRun: selection?.sweepRun, concept: concept)
+        // A reasoning sweep whose grid was scored, in whole or in part,
+        // before the answer rules (its judge scores and battery accuracies
+        // were earned on whole replies) is not promoted by the criterion; a
+        // person accepts a cell with an explicit cell and reason, and the
+        // certificate says so. Decided from what the run carries, as the
+        // engine decides it. Server twin: `promote._require_established_answers`.
+        let rules = Self.answerRulesDecision(sweepRun: selection?.sweepRun, concept: concept)
         // Held, not thrown here: a retry of a promotion that already minted
         // its agent returns that agent unchanged (the reuse check below).
         var heldBack: ExperimentError?
-        if let unknownAnswers, cell == nil {
+        if rules.scoredBefore, cell == nil {
+            var reason =
+                "the sweep's recommendation for '\(concept)' (L\(layer) α\(alpha)) is not "
+                + "promoted by the criterion: its grid was scored, in whole or in part, "
+                + "before the answer rules, so its judge scores and battery accuracies were "
+                + "earned on whole replies and are not comparable with a grid scored on answers"
+            if let unknown = rules.unknown {
+                reason += ", and it rests on answers that could not be established: "
+                    + Self.answersUnknownNote(winning: unknown.winning, baseline: unknown.baseline)
+            }
             heldBack = ExperimentError.refusing(
-                .promotionEvidence,
-                "the sweep's recommendation for '\(concept)' (L\(layer) α\(alpha)) rests on "
-                    + "answers that could not be established: "
-                    + Self.answersUnknownNote(
-                        winning: unknownAnswers.winning, baseline: unknownAnswers.baseline),
+                .promotionEvidence, reason,
                 repair: "promote the cell explicitly, with your reason: "
                     + Self.promoteCommand(
-                        experimentName, concept, agentName: agentName ?? "\(experimentName)-\(concept)-agent",
+                        experimentName, concept,
+                        agentName: agentName ?? "\(experimentName)-\(concept)-agent",
                         cell: (layer, alpha),
-                        overrideReason: "<why accept this cell, given its answers>",
-                        pins: pins))
+                        overrideReason: "<why accept this cell, given how it was scored>",
+                        pins: pins)
+                    + "; or sweep again, then promote from the new run")
         }
         let variantName = agentName ?? "\(experimentName)-\(concept)-agent"
         let experimentHash = ExperimentStore.manifestHash(manifest)
@@ -454,14 +461,18 @@ public enum AgentPromotion {
             promotion.generationDriftAtContinuation = drift.entries
             promotion.generationDriftNote = drift.note
         }
-        if let unknownAnswers, cell != nil, sameCell {
-            promotion.answersUnknown = .object([
-                "winningCell": .bool(unknownAnswers.winning),
-                "baseline": .bool(unknownAnswers.baseline),
-            ])
-            promotion.answersUnknownNote = Self.answersUnknownNote(
-                winning: unknownAnswers.winning, baseline: unknownAnswers.baseline,
-                accepted: true)
+        if cell != nil {
+            let stamp = Self.answerRulesCertificate(rules, layer: layer, alpha: alpha)
+            if case .bool(let scored)? = stamp["scoredBeforeAnswerRules"] {
+                promotion.scoredBeforeAnswerRules = scored
+            }
+            if case .string(let note)? = stamp["scoredBeforeAnswerRulesNote"] {
+                promotion.scoredBeforeAnswerRulesNote = note
+            }
+            promotion.answersUnknown = stamp["answersUnknown"]
+            if case .string(let note)? = stamp["answersUnknownNote"] {
+                promotion.answersUnknownNote = note
+            }
         }
 
         let variant = ModelVariantArtifact(
@@ -674,6 +685,7 @@ public enum AgentPromotion {
                         "maxTokens": .number(Double(answerBudget)),
                     ])
                 ]),
+                SweepGenerationDrift.renderingReadFromKey: .string(rendered.readFrom),
                 "studySettings": study,
             ])
         }
@@ -697,7 +709,7 @@ public enum AgentPromotion {
     /// unknown. Python twin: `promote._legacy_rendering`.
     static func legacyRendering(
         snapshot: [String: JSONValue], notes: [String: JSONValue]
-    ) -> (promptMode: ExperimentManifest.PromptMode, effort: ReasoningEffort)? {
+    ) -> (promptMode: ExperimentManifest.PromptMode, effort: ReasoningEffort, readFrom: String)? {
         guard case .string(let modelID)? = snapshot["modelID"], !modelID.isEmpty else {
             return nil
         }
@@ -710,13 +722,15 @@ public enum AgentPromotion {
         default: return nil
         }
         let legacy = ReasoningEffort.legacy(qwenThinkingEnabled: true)
-        let record = stampedCapabilities(notes["modelCapabilities"], modelID: modelID)
-            ?? ModelCapabilities.heuristicView(modelID: modelID)
+        let stamped = stampedCapabilities(notes["modelCapabilities"], modelID: modelID)
+        let record = stamped ?? ModelCapabilities.heuristicView(modelID: modelID)
+        let readFrom = stamped != nil
+            ? SweepGenerationDrift.renderingFromStamp : SweepGenerationDrift.renderingFromModelName
         // The engines disagree on what a rejected level renders as; say
         // nothing rather than guess.
         if record.effortVerdict(legacy.rawValue) == .rejected { return nil }
         return (mode, ModelVariantArtifact.renderedReasoningEffort(
-            legacy, modelID: modelID, promptMode: mode, capabilities: record))
+            legacy, modelID: modelID, promptMode: mode, capabilities: record), readFrom)
     }
 
     /// A run's own capability stamp (`notes.modelCapabilities`, written by
@@ -781,22 +795,118 @@ public enum AgentPromotion {
         return Int(number)
     }
 
-    /// Which of a recommendation's winning cell and baseline have answers
-    /// that could not be established (`answersUnknown` in the sweep run's
-    /// `recommendations.json` entry for the concept), or nil when neither.
-    static func recommendationAnswersUnknown(
-        sweepRun: String?, concept: String
-    ) -> (winning: Bool, baseline: Bool)? {
-        guard let sweepRun, !sweepRun.isEmpty,
-            let data = try? Data(contentsOf: ExperimentStore.runsDirectory
-                .appending(component: sweepRun).appending(component: "recommendations.json")),
-            case .object(let all)? = try? JSONDecoder().decode(JSONValue.self, from: data),
-            case .object(let block)? = all[concept],
-            case .object(let marker)? = block["answersUnknown"]
-        else { return nil }
-        let winning = marker["winningCell"] == .bool(true)
-        let baseline = marker["baseline"] == .bool(true)
-        return winning || baseline ? (winning, baseline) : nil
+    /// What a certificate says of a cell a person accepted from a grid
+    /// scored before the answer rules. Python twin:
+    /// `sweep_selection.SCORED_BEFORE_RULES_CERTIFICATE_NOTE`.
+    static let scoredBeforeRulesCertificateNote =
+        "A person accepted this cell from a sweep whose grid was scored, in whole or in "
+        + "part, before the answer rules: there, judge scores and battery accuracies were "
+        + "earned on whole replies and are not comparable with a grid scored on answers, "
+        + "so the criterion did not promote it."
+
+    /// Whether a sweep's recommendation was scored, in whole or in part,
+    /// before the answer rules, from the sweep run itself (its
+    /// `recommendations.json` entry, manifest snapshot, and `config.json`),
+    /// with no text read: the entry's `scoredBeforeAnswerRules` or
+    /// `answersUnknown` marker, or an entry with no `devAnswers` from a run
+    /// whose snapshot says the study reasons and whose engine is not this
+    /// one (the Mac's sweeps do not read answers). Python twin:
+    /// `promote.answer_rules_decision`.
+    struct AnswerRulesDecision {
+        var scoredBefore = false
+        var unknown: (winning: Bool, baseline: Bool)?
+        var winningCell: JSONValue?
+    }
+
+    static func answerRulesDecision(sweepRun: String?, concept: String) -> AnswerRulesDecision {
+        guard let sweepRun, !sweepRun.isEmpty, !sweepRun.contains("/"),
+            sweepRun != ".", sweepRun != ".."
+        else { return AnswerRulesDecision() }
+        let run = ExperimentStore.runsDirectory.appending(component: sweepRun)
+        func read(_ name: String) -> JSONValue? {
+            (try? Data(contentsOf: run.appending(component: name)))
+                .flatMap { try? JSONDecoder().decode(JSONValue.self, from: $0) }
+        }
+        var block: JSONValue?
+        if case .object(let all)? = read("recommendations.json") { block = all[concept] }
+        var substrate: JSONValue?
+        if case .object(let config)? = read("config.json") { substrate = config["substrate"] }
+        return answerRulesDecision(block: block, snapshot: read("experiment.json"),
+                                   substrate: substrate)
+    }
+
+    static func answerRulesDecision(
+        block: JSONValue?, snapshot: JSONValue?, substrate: JSONValue?
+    ) -> AnswerRulesDecision {
+        guard case .object(let fields)? = block else { return AnswerRulesDecision() }
+        var decision = AnswerRulesDecision(winningCell: fields["winningCell"])
+        var markers = false
+        if case .object(let marker)? = fields["answersUnknown"] {
+            markers = true
+            let winning = marker["winningCell"] == .bool(true)
+            let baseline = marker["baseline"] == .bool(true)
+            if winning || baseline { decision.unknown = (winning, baseline) }
+        }
+        if case .object? = fields["scoredBeforeAnswerRules"] { markers = true }
+        var completed = false
+        if fields["devAnswers"] == nil, case .object(let snap)? = snapshot,
+            substrate != .string("swift-mlx")
+        {
+            completed = snapshotReasons(snap)
+        }
+        decision.scoredBefore = markers || completed
+        return decision
+    }
+
+    /// The certificate fields a promotion BY HAND gains from a grid scored
+    /// before the answer rules (empty for any other grid): the marker and
+    /// its sentence, and, for the recommended cell itself, which of its and
+    /// the baseline's answers could not be established. Python twin: the
+    /// stamp `promote._require_established_answers` returns.
+    static func answerRulesCertificate(
+        _ rules: AnswerRulesDecision, layer: Int, alpha: Double
+    ) -> [String: JSONValue] {
+        guard rules.scoredBefore else { return [:] }
+        var stamp: [String: JSONValue] = [
+            "scoredBeforeAnswerRules": .bool(true),
+            "scoredBeforeAnswerRulesNote": .string(scoredBeforeRulesCertificateNote),
+        ]
+        if let unknown = rules.unknown,
+            rules.winningCell
+                == .object(["layer": .number(Double(layer)), "alpha": .number(alpha)])
+        {
+            stamp["answersUnknown"] = .object([
+                "winningCell": .bool(unknown.winning), "baseline": .bool(unknown.baseline),
+            ])
+            stamp["answersUnknownNote"] = .string(
+                answersUnknownNote(
+                    winning: unknown.winning, baseline: unknown.baseline, accepted: true))
+        }
+        return stamp
+    }
+
+    /// Whether a manifest snapshot declares reasoning, by the engine's
+    /// reading (`prompt_render.read_reasoning_effort`): a non-off
+    /// `reasoningEffort` of any spelling, else the legacy boolean.
+    static func snapshotReasons(_ snapshot: [String: JSONValue]) -> Bool {
+        switch snapshot["reasoningEffort"] {
+        case nil, .null?, .string("off")?:
+            return snapshot["qwenThinkingEnabled"].map(pythonTruthy) ?? false
+        default:
+            return true
+        }
+    }
+
+    /// Python's `bool(value)` for a JSON value.
+    private static func pythonTruthy(_ value: JSONValue) -> Bool {
+        switch value {
+        case .null: return false
+        case .bool(let flag): return flag
+        case .number(let number): return number != 0
+        case .string(let text): return !text.isEmpty
+        case .array(let items): return !items.isEmpty
+        case .object(let fields): return !fields.isEmpty
+        }
     }
 
     /// The sentence for answers that could not be established. Python twin:

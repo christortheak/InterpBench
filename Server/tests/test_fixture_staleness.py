@@ -485,6 +485,12 @@ def test_every_committed_fixture_has_a_staleness_test():
         # test_sweep_generation_drift_cross_engine.py and
         # SweepGenerationDriftTests.swift.
         "sweep-generation-drift.json",
+        # Generated once from the Python engine (2026-12-20): whether a sweep's
+        # recommendation is promoted by the criterion under the answer rules,
+        # and what a promotion by hand stamps. Checked inline in
+        # test_sweep_answer_rules_promotion_cross_engine.py and
+        # SweepGenerationDriftTests.swift.
+        "sweep-answer-rules-promotion.json",
         # Hand-authored contract (2026-10-25): which records of its source run
         # an analysis read, the source's status, and each comparison with the
         # run as it stands, with its sentence. Never regenerated; checked

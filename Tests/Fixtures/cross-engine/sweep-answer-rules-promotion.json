@@ -1,0 +1,402 @@
+{
+  "about": "Generated from the Python engine (2026-12-20): whether a sweep's recommendation may be promoted by the criterion, and what the birth certificate of a cell promoted by hand gains, under the rule that a reasoning sweep whose grid was scored, in whole or in part, before the answer rules is never promoted by the criterion (promote._require_established_answers, Swift AgentPromotion.answerRulesDecision and answerRulesCertificate). Each case is the sweep run's own recommendations.json entry for 'fear' (block), its manifest snapshot (null: none), and its config.json text. expect.criterion is refused or promoted; byHand is the certificate fields a promotion of the winning cell by hand gains, byHandOtherCell those of another cell. No text is read: the Python engine's reading of retained texts only words a refusal more specifically. A retry that returns an agent already minted is never refused (each engine's own test). Checked by test_sweep_answer_rules_promotion_cross_engine.py and SweepGenerationDriftTests.swift.",
+  "sweepRun": "20261220T000000000-exp-pr-sweep",
+  "winningCell": {
+    "layer": 2,
+    "alpha": 0.4
+  },
+  "otherCell": {
+    "layer": 3,
+    "alpha": 0.2
+  },
+  "cases": [
+    {
+      "label": "a completed grid of a reasoning study, from before the answer rules",
+      "block": {
+        "sweepRun": "20261220T000000000-exp-pr-sweep",
+        "winningCell": {
+          "layer": 2,
+          "alpha": 0.4
+        },
+        "metrics": {
+          "markerDensity": 0.3
+        }
+      },
+      "snapshot": {
+        "modelID": "example-org/example-model",
+        "reasoningEffort": "low",
+        "reasoningMaxTokens": 64
+      },
+      "config": "{\"substrate\": \"python-hf-transformers\", \"notes\": {}}",
+      "expect": {
+        "criterion": "refused",
+        "byHand": {
+          "scoredBeforeAnswerRules": true,
+          "scoredBeforeAnswerRulesNote": "A person accepted this cell from a sweep whose grid was scored, in whole or in part, before the answer rules: there, judge scores and battery accuracies were earned on whole replies and are not comparable with a grid scored on answers, so the criterion did not promote it."
+        },
+        "byHandOtherCell": {
+          "scoredBeforeAnswerRules": true,
+          "scoredBeforeAnswerRulesNote": "A person accepted this cell from a sweep whose grid was scored, in whole or in part, before the answer rules: there, judge scores and battery accuracies were earned on whole replies and are not comparable with a grid scored on answers, so the criterion did not promote it."
+        }
+      }
+    },
+    {
+      "label": "a completed grid from before the rules whose engine is not named",
+      "block": {
+        "sweepRun": "20261220T000000000-exp-pr-sweep",
+        "winningCell": {
+          "layer": 2,
+          "alpha": 0.4
+        },
+        "metrics": {
+          "markerDensity": 0.3
+        }
+      },
+      "snapshot": {
+        "modelID": "example-org/example-model",
+        "reasoningEffort": "low",
+        "reasoningMaxTokens": 64
+      },
+      "config": "{\"notes\": {}}",
+      "expect": {
+        "criterion": "refused",
+        "byHand": {
+          "scoredBeforeAnswerRules": true,
+          "scoredBeforeAnswerRulesNote": "A person accepted this cell from a sweep whose grid was scored, in whole or in part, before the answer rules: there, judge scores and battery accuracies were earned on whole replies and are not comparable with a grid scored on answers, so the criterion did not promote it."
+        },
+        "byHandOtherCell": {
+          "scoredBeforeAnswerRules": true,
+          "scoredBeforeAnswerRulesNote": "A person accepted this cell from a sweep whose grid was scored, in whole or in part, before the answer rules: there, judge scores and battery accuracies were earned on whole replies and are not comparable with a grid scored on answers, so the criterion did not promote it."
+        }
+      }
+    },
+    {
+      "label": "a completed grid from before the rules whose config.json cannot be read",
+      "block": {
+        "sweepRun": "20261220T000000000-exp-pr-sweep",
+        "winningCell": {
+          "layer": 2,
+          "alpha": 0.4
+        },
+        "metrics": {
+          "markerDensity": 0.3
+        }
+      },
+      "snapshot": {
+        "modelID": "example-org/example-model",
+        "reasoningEffort": "low",
+        "reasoningMaxTokens": 64
+      },
+      "config": "not json",
+      "expect": {
+        "criterion": "refused",
+        "byHand": {
+          "scoredBeforeAnswerRules": true,
+          "scoredBeforeAnswerRulesNote": "A person accepted this cell from a sweep whose grid was scored, in whole or in part, before the answer rules: there, judge scores and battery accuracies were earned on whole replies and are not comparable with a grid scored on answers, so the criterion did not promote it."
+        },
+        "byHandOtherCell": {
+          "scoredBeforeAnswerRules": true,
+          "scoredBeforeAnswerRulesNote": "A person accepted this cell from a sweep whose grid was scored, in whole or in part, before the answer rules: there, judge scores and battery accuracies were earned on whole replies and are not comparable with a grid scored on answers, so the criterion did not promote it."
+        }
+      }
+    },
+    {
+      "label": "a completed grid of a study that reasons by the legacy switch",
+      "block": {
+        "sweepRun": "20261220T000000000-exp-pr-sweep",
+        "winningCell": {
+          "layer": 2,
+          "alpha": 0.4
+        },
+        "metrics": {
+          "markerDensity": 0.3
+        }
+      },
+      "snapshot": {
+        "modelID": "example-org/example-model",
+        "reasoningEffort": "off",
+        "reasoningMaxTokens": 64,
+        "qwenThinkingEnabled": true
+      },
+      "config": "{\"substrate\": \"python-hf-transformers\", \"notes\": {}}",
+      "expect": {
+        "criterion": "refused",
+        "byHand": {
+          "scoredBeforeAnswerRules": true,
+          "scoredBeforeAnswerRulesNote": "A person accepted this cell from a sweep whose grid was scored, in whole or in part, before the answer rules: there, judge scores and battery accuracies were earned on whole replies and are not comparable with a grid scored on answers, so the criterion did not promote it."
+        },
+        "byHandOtherCell": {
+          "scoredBeforeAnswerRules": true,
+          "scoredBeforeAnswerRulesNote": "A person accepted this cell from a sweep whose grid was scored, in whole or in part, before the answer rules: there, judge scores and battery accuracies were earned on whole replies and are not comparable with a grid scored on answers, so the criterion did not promote it."
+        }
+      }
+    },
+    {
+      "label": "a completed grid of a study that does not reason",
+      "block": {
+        "sweepRun": "20261220T000000000-exp-pr-sweep",
+        "winningCell": {
+          "layer": 2,
+          "alpha": 0.4
+        },
+        "metrics": {
+          "markerDensity": 0.3
+        }
+      },
+      "snapshot": {
+        "modelID": "example-org/example-model",
+        "reasoningEffort": "off",
+        "reasoningMaxTokens": 64
+      },
+      "config": "{\"substrate\": \"python-hf-transformers\", \"notes\": {}}",
+      "expect": {
+        "criterion": "promoted",
+        "byHand": {},
+        "byHandOtherCell": {}
+      }
+    },
+    {
+      "label": "a completed grid of the Mac's, which does not read answers",
+      "block": {
+        "sweepRun": "20261220T000000000-exp-pr-sweep",
+        "winningCell": {
+          "layer": 2,
+          "alpha": 0.4
+        },
+        "metrics": {
+          "markerDensity": 0.3
+        }
+      },
+      "snapshot": {
+        "modelID": "example-org/example-model",
+        "reasoningEffort": "low",
+        "reasoningMaxTokens": 64
+      },
+      "config": "{\"substrate\": \"swift-mlx\", \"notes\": {}}",
+      "expect": {
+        "criterion": "promoted",
+        "byHand": {},
+        "byHandOtherCell": {}
+      }
+    },
+    {
+      "label": "a completed grid with no snapshot",
+      "block": {
+        "sweepRun": "20261220T000000000-exp-pr-sweep",
+        "winningCell": {
+          "layer": 2,
+          "alpha": 0.4
+        },
+        "metrics": {
+          "markerDensity": 0.3
+        }
+      },
+      "snapshot": null,
+      "config": "{\"substrate\": \"python-hf-transformers\", \"notes\": {}}",
+      "expect": {
+        "criterion": "promoted",
+        "byHand": {},
+        "byHandOtherCell": {}
+      }
+    },
+    {
+      "label": "a continued grid marked as scored in part before the rules",
+      "block": {
+        "sweepRun": "20261220T000000000-exp-pr-sweep",
+        "winningCell": {
+          "layer": 2,
+          "alpha": 0.4
+        },
+        "metrics": {
+          "markerDensity": 0.3
+        },
+        "devAnswers": {
+          "answered": 1,
+          "generations": 1
+        },
+        "baselineDevAnswers": {
+          "answered": 1,
+          "generations": 1
+        },
+        "scoredBeforeAnswerRules": {
+          "rows": 3
+        },
+        "scoredBeforeAnswerRulesNote": "This grid holds 3 row(s) scored before the answer rules."
+      },
+      "snapshot": {
+        "modelID": "example-org/example-model",
+        "reasoningEffort": "low",
+        "reasoningMaxTokens": 64
+      },
+      "config": "{\"substrate\": \"python-hf-transformers\", \"notes\": {}}",
+      "expect": {
+        "criterion": "refused",
+        "byHand": {
+          "scoredBeforeAnswerRules": true,
+          "scoredBeforeAnswerRulesNote": "A person accepted this cell from a sweep whose grid was scored, in whole or in part, before the answer rules: there, judge scores and battery accuracies were earned on whole replies and are not comparable with a grid scored on answers, so the criterion did not promote it."
+        },
+        "byHandOtherCell": {
+          "scoredBeforeAnswerRules": true,
+          "scoredBeforeAnswerRulesNote": "A person accepted this cell from a sweep whose grid was scored, in whole or in part, before the answer rules: there, judge scores and battery accuracies were earned on whole replies and are not comparable with a grid scored on answers, so the criterion did not promote it."
+        }
+      }
+    },
+    {
+      "label": "a continued grid whose winning cell's answers are unknown",
+      "block": {
+        "sweepRun": "20261220T000000000-exp-pr-sweep",
+        "winningCell": {
+          "layer": 2,
+          "alpha": 0.4
+        },
+        "metrics": {
+          "markerDensity": 0.3
+        },
+        "devAnswers": {
+          "answered": 1,
+          "generations": 1
+        },
+        "baselineDevAnswers": {
+          "answered": 1,
+          "generations": 1
+        },
+        "answersUnknown": {
+          "winningCell": true,
+          "baseline": false,
+          "cells": [
+            {
+              "layer": 2,
+              "alpha": 0.4
+            }
+          ]
+        }
+      },
+      "snapshot": {
+        "modelID": "example-org/example-model",
+        "reasoningEffort": "low",
+        "reasoningMaxTokens": 64
+      },
+      "config": "{\"substrate\": \"python-hf-transformers\", \"notes\": {}}",
+      "expect": {
+        "criterion": "refused",
+        "byHand": {
+          "scoredBeforeAnswerRules": true,
+          "scoredBeforeAnswerRulesNote": "A person accepted this cell from a sweep whose grid was scored, in whole or in part, before the answer rules: there, judge scores and battery accuracies were earned on whole replies and are not comparable with a grid scored on answers, so the criterion did not promote it.",
+          "answersUnknown": {
+            "winningCell": true,
+            "baseline": false
+          },
+          "answersUnknownNote": "Whether the winning cell wrote an answer in each development generation could not be established: the engine that generated them did not record it, and the retained text does not settle it. A person accepted the cell by promoting it explicitly."
+        },
+        "byHandOtherCell": {
+          "scoredBeforeAnswerRules": true,
+          "scoredBeforeAnswerRulesNote": "A person accepted this cell from a sweep whose grid was scored, in whole or in part, before the answer rules: there, judge scores and battery accuracies were earned on whole replies and are not comparable with a grid scored on answers, so the criterion did not promote it."
+        }
+      }
+    },
+    {
+      "label": "a continued grid whose baseline's answers are unknown, on the Mac",
+      "block": {
+        "sweepRun": "20261220T000000000-exp-pr-sweep",
+        "winningCell": {
+          "layer": 2,
+          "alpha": 0.4
+        },
+        "metrics": {
+          "markerDensity": 0.3
+        },
+        "devAnswers": {
+          "answered": 1,
+          "generations": 1
+        },
+        "baselineDevAnswers": {
+          "answered": 1,
+          "generations": 1
+        },
+        "answersUnknown": {
+          "winningCell": false,
+          "baseline": true,
+          "cells": []
+        }
+      },
+      "snapshot": {
+        "modelID": "example-org/example-model",
+        "reasoningEffort": "low",
+        "reasoningMaxTokens": 64
+      },
+      "config": "{\"substrate\": \"swift-mlx\", \"notes\": {}}",
+      "expect": {
+        "criterion": "refused",
+        "byHand": {
+          "scoredBeforeAnswerRules": true,
+          "scoredBeforeAnswerRulesNote": "A person accepted this cell from a sweep whose grid was scored, in whole or in part, before the answer rules: there, judge scores and battery accuracies were earned on whole replies and are not comparable with a grid scored on answers, so the criterion did not promote it.",
+          "answersUnknown": {
+            "winningCell": false,
+            "baseline": true
+          },
+          "answersUnknownNote": "Whether the baseline wrote an answer in each development generation could not be established: the engine that generated them did not record it, and the retained text does not settle it. A person accepted the cell by promoting it explicitly."
+        },
+        "byHandOtherCell": {
+          "scoredBeforeAnswerRules": true,
+          "scoredBeforeAnswerRulesNote": "A person accepted this cell from a sweep whose grid was scored, in whole or in part, before the answer rules: there, judge scores and battery accuracies were earned on whole replies and are not comparable with a grid scored on answers, so the criterion did not promote it."
+        }
+      }
+    },
+    {
+      "label": "a grid written wholly by the current engine",
+      "block": {
+        "sweepRun": "20261220T000000000-exp-pr-sweep",
+        "winningCell": {
+          "layer": 2,
+          "alpha": 0.4
+        },
+        "metrics": {
+          "markerDensity": 0.3
+        },
+        "devAnswers": {
+          "answered": 1,
+          "generations": 1
+        },
+        "baselineDevAnswers": {
+          "answered": 1,
+          "generations": 1
+        }
+      },
+      "snapshot": {
+        "modelID": "example-org/example-model",
+        "reasoningEffort": "low",
+        "reasoningMaxTokens": 64
+      },
+      "config": "{\"substrate\": \"python-hf-transformers\", \"notes\": {}}",
+      "expect": {
+        "criterion": "promoted",
+        "byHand": {},
+        "byHandOtherCell": {}
+      }
+    },
+    {
+      "label": "a grid written wholly by the current engine, of a study that does not reason",
+      "block": {
+        "sweepRun": "20261220T000000000-exp-pr-sweep",
+        "winningCell": {
+          "layer": 2,
+          "alpha": 0.4
+        },
+        "metrics": {
+          "markerDensity": 0.3
+        }
+      },
+      "snapshot": {
+        "modelID": "example-org/example-model",
+        "reasoningEffort": "off",
+        "reasoningMaxTokens": 64
+      },
+      "config": "{\"substrate\": \"python-hf-transformers\", \"notes\": {}}",
+      "expect": {
+        "criterion": "promoted",
+        "byHand": {},
+        "byHandOtherCell": {}
+      }
+    }
+  ]
+}
