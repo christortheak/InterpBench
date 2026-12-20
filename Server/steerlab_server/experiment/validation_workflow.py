@@ -11,6 +11,7 @@ import os
 from typing import Callable
 from ..steering import vector_math as vm
 from ..steering import vector_store
+from . import agent_identity
 from . import paths
 from . import choice_scoring
 from . import forward_resolution
@@ -640,16 +641,19 @@ def _battery_results(manifest: manifest_module.Manifest, model, root, _log) -> l
             f"(have {digest[:12]}…, pinned {manifest.capability_battery_hash[:12]}…)")
 
     def _score(injections, prompt_mode, system_prompt, thinking, *,
-               agent_system_prompt=None) -> int:
+               agent_system_prompt=None, reasoning_kwargs=None) -> int:
         # ``system_prompt`` is the FORMAT-1 caller context (unchanged, so a
         # legacy battery's pinned hash keeps its meaning);
         # ``agent_system_prompt`` is the format-2 persona, composed ahead of
         # the battery's own declared arming. The study frame reaches neither
         # on a format-2 reading — that is the isolation (2026-08-24 ruling).
+        # ``reasoning_kwargs``: the arm's own reasoning protocol, which a
+        # format-1 reading is generated with (a format-2 reading ignores it).
         arming = battery_mod.resolve_arming(
             spec, prompt_mode=prompt_mode, system_prompt=system_prompt,
             qwen_thinking_enabled=thinking,
-            agent_system_prompt=agent_system_prompt)
+            agent_system_prompt=agent_system_prompt,
+            reasoning_kwargs=reasoning_kwargs)
         advisory = battery_mod.contamination_advisory(spec, arming)
         if advisory:
             _log(f"WARNING: {advisory}")
@@ -686,7 +690,9 @@ def _battery_results(manifest: manifest_module.Manifest, model, root, _log) -> l
             correct = _score(injections, policy_free.prompt_mode,
                              policy_free.system_prompt,
                              policy_free.qwen_thinking_enabled,
-                             agent_system_prompt=policy_free.system_prompt)
+                             agent_system_prompt=policy_free.system_prompt,
+                             reasoning_kwargs=agent_identity.agent_arm_reasoning_kwargs(
+                                 policy_free, manifest))
         finally:
             model_variant.remove_adapter(model, adapter)
         _log(f"battery: {label}: {correct}/{len(items)}")
@@ -695,9 +701,10 @@ def _battery_results(manifest: manifest_module.Manifest, model, root, _log) -> l
         reading.pop("batteryHash")
         return reading
 
-    results = [_row("baseline", _score([], manifest.prompt_mode,
-                                       manifest.system_prompt,
-                                       manifest.qwen_thinking_enabled))]
+    results = [_row("baseline", _score(
+        [], manifest.prompt_mode, manifest.system_prompt,
+        manifest.qwen_thinking_enabled,
+        reasoning_kwargs=agent_identity.study_arm_reasoning_kwargs(manifest)))]
     for vc in manifest.variant_conditions:
         policy_row = None
         try:
@@ -743,7 +750,9 @@ def _battery_results(manifest: manifest_module.Manifest, model, root, _log) -> l
             correct = _score(injections, variant.prompt_mode,
                              variant.system_prompt,
                              variant.qwen_thinking_enabled,
-                             agent_system_prompt=variant.system_prompt)
+                             agent_system_prompt=variant.system_prompt,
+                             reasoning_kwargs=agent_identity.agent_arm_reasoning_kwargs(
+                                 variant, manifest))
         finally:
             model_variant.remove_adapter(model, adapter)
         results.append(_row(vc.name, correct))

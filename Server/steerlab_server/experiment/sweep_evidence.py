@@ -384,7 +384,13 @@ def complete_sweep_judgment(name: str, sweep_run: str, judgments: list,
                 # the length unrecorded — the winner's lengthInflated stamp
                 # is then absent rather than invented.
                 words=(float(c["words"])
-                       if c.get("words") is not None else None)))
+                       if c.get("words") is not None else None),
+                # A reasoning sweep's answered counts; absent on a sweep that
+                # does not reason, and on a context written before them.
+                answered=(int(c["answeredDevGenerations"])
+                          if c.get("answeredDevGenerations") is not None else None),
+                generations=(int(c["devGenerations"])
+                             if c.get("devGenerations") is not None else None)))
         best = sel.select_cell(cells, baseline, criterion)
         if best is None:
             # Say WHICH gate refused. "Capability/coherence" is one of two
@@ -443,6 +449,7 @@ def complete_sweep_judgment(name: str, sweep_run: str, judgments: list,
                              if base_info.get("words") is not None
                              else None))},
         }
+        selection_block.update(sel.answer_evidence(best, cells))
         if control_info is not None:
             selection_block["control"] = control_info
         recommendations[concept_name] = selection_block
@@ -568,13 +575,20 @@ def load_dev_generation_keys(run_directory: str) -> set:
 
 def append_dev_generation(run_directory: str, *, kind: str, concept,
                            layer: int, alpha: float, prompt_index: int,
-                           text: str, seen: set | None = None) -> None:
+                           text: str, seen: set | None = None,
+                           answer_status: str | None = None) -> None:
     """Durably append one dev generation (flush + fsync, like the progress
     journal): the texts ARE the sweep's qualitative evidence, and a walltime
-    kill must not reduce a dose ladder's prose record to log previews."""
+    kill must not reduce a dose ladder's prose record to log previews.
+
+    ``answer_status`` (``answer_reading``'s status) is recorded as
+    ``answerStatus`` on a sweep whose generations reason, and only there: a
+    row of a sweep that does not reason keeps its keys."""
     record = {"kind": kind, "concept": concept, "layer": int(layer),
               "alpha": float(alpha), "promptIndex": int(prompt_index),
               "text": text}
+    if answer_status is not None:
+        record["answerStatus"] = answer_status
     if len(text) > DEV_GENERATION_TEXT_LIMIT:
         record["text"] = text[:DEV_GENERATION_TEXT_LIMIT]
         record["truncated"] = True
