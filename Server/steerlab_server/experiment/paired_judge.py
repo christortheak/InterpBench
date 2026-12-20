@@ -1178,7 +1178,8 @@ def evaluate(generations: list[dict], *, judge_model: str, judge_rubric: str,
              structured_prompt: str | None = None,
              judge=judge_pair, on_judgment=None,
              on_invalid=None, existing=None,
-             facts=None, whole_outputs: bool = False) -> tuple[list[dict], dict]:
+             facts=None, whole_outputs: bool = False,
+             allow_empty: bool = False) -> tuple[list[dict], dict]:
     """Judge every paired generation; return (judgments, report). ``judge`` is
     injectable so the pairing/aggregation is testable without the network.
 
@@ -1202,7 +1203,10 @@ def evaluate(generations: list[dict], *, judge_model: str, judge_rubric: str,
     computes, because a verdict about the other presentation is a verdict
     about a different question."""
     pairs = _pair_generations(generations, facts=facts, whole_outputs=whole_outputs)
-    if not pairs:
+    if not pairs and not allow_empty:
+        # ``allow_empty``: only a resume whose first attempt recorded the
+        # pairs it found eligible, and whose eligible set is now empty; the
+        # caller has said and recorded that change.
         raise RuntimeError(NO_PAIRS_MESSAGE)
     judgments: list[dict] = []
     tally: dict[str, dict] = {}
@@ -1317,7 +1321,7 @@ def evaluate(generations: list[dict], *, judge_model: str, judge_rubric: str,
         agg["n"] += 1
         agg[{"baseline": "baselineWins", "variant": "variantWins", "tie": "ties"}[outcome]] += 1
 
-    if noncompliant_count and noncompliant_count / len(pairs) > NONCOMPLIANCE_CAP:
+    if noncompliant_count and noncompliant_count / max(len(pairs), 1) > NONCOMPLIANCE_CAP:
         # A few flaky refusals are survivable; a judge that fails a quarter
         # of its column is broken, and a "completed" evaluation built on it
         # would be worse than a failed one. Every row — compliant and not —
