@@ -41,6 +41,17 @@ NEW_CALL = 'artifact_paths.converted_file(record.lensID, record.converted.path, 
 #: source's status, record count, and the SHA-256 of those bytes, so a reader
 #: can tell a checkpoint's analysis from the finished run's. No statistic,
 #: endpoint, or record changes.
+#: On 2026-12-20 (reviewed, approved; second review of 2026-12-19, finding E1)
+#: analyze reads a reasoning record's ANSWER where it used to read the whole
+#: reply: the run's facts are read once (answer_reading.RunFacts.for_run);
+#: the numeric rescue re-parses each unparsed record's answer, and leaves a
+#: record with no answer unparsed; the attention-check exclusion is handed
+#: the same facts; and, without --reread-choices, a reasoning run whose
+#: stored choices carry no answer status gets one advisory line, logged and
+#: appended to advisories.txt. A study that does not reason is read exactly
+#: as before (answer_reading.of_record returns its whole output), and no
+#: statistic body changes. Behaviour in Server/tests/test_answer_reading.py
+#: and Server/tests/test_answer_reading_followups.py.
 ANALYSIS_WORKFLOW_CHANGES = (
     ("""            row.modality = modalities.get(condition, "")
             # What one difference is, recorded rather than left for readers.
@@ -114,6 +125,36 @@ ANALYSIS_WORKFLOW_CHANGES = (
     ("        allow_unverified_epoch=allow_unverified_epoch,\n"
      "        repair_flags=(\"--reread-choices\",) if reread_choices else ())",
      "        allow_unverified_epoch=allow_unverified_epoch)"),
+    ("""    # How this run's reasoning records are read where they do not carry
+    # their own answer (``answer_reading``): the run's facts, read once and
+    # handed to every reader below that scores the answer.
+    from . import answer_reading
+    answer_facts = answer_reading.RunFacts.for_run(manifest.raw, root)
+    # A reasoning run's stored choices that an older engine read from the
+    # whole reply, reasoning included: analyze reads them as stored unless
+    # the re-read is asked for, and says so. Advisory only: nothing is
+    # overwritten or refused.
+    reread_advisory = (None if reread_choices else
+                       answer_reading.stored_choices_advisory(records, answer_facts))
+    if reread_advisory is not None:
+        _log(f"ADVISORY: {reread_advisory}")
+""", ''),
+    ("""            reading = answer_reading.of_record(record, answer_facts)
+            if reading.structured and not reading.has_answer:
+                continue
+            fresh = rescue_parse(reading.text())
+""", """            fresh = rescue_parse(record.get("output") or "")
+"""),
+    ("""            records, exclusion_rules, checks, facts=answer_facts)
+""", """            records, exclusion_rules, checks)
+"""),
+    ("""    if reread_advisory is not None:
+        # Stamped where every run's advisories are (``advisories.txt``),
+        # appended like the others.
+        with open(os.path.join(out, "advisories.txt"), "a",
+                  encoding="utf-8") as handle:
+            handle.write(reread_advisory + "\\n")
+""", ''),
 )
 
 #: Reviewed additions to optvec_interpret, each removed exactly once before

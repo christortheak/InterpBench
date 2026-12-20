@@ -89,6 +89,45 @@ PANEL_ANSWER_ROUTING_NAMES = {
     'turn_outcome', 'turn_text'}
 
 
+#: Top-level names the unreadable-reasoning-message change adds to multi_agent
+#: (second review of 2026-12-19, finding E3; approved by the maintainer
+#: 2026-12-20). A turn on a template that writes its reasoning as a separate
+#: message is withheld when that message cannot be told from the answer (the
+#: markers do not resolve in the loaded tokenizer, or the generation never
+#: opened a message), instead of passing private reasoning to the next seat.
+#: The rule itself is reasoning_channel.generation_problem, shared with a
+#: run's records; behaviour in Server/tests/test_reasoning_channel.py and
+#: Server/tests/test_answer_reading_followups.py.
+PANEL_CHANNEL_PROBLEM_NAMES = {'CHANNEL_UNRESOLVED', 'CHANNEL_NO_MESSAGE',
+                               'structured_turn_problem'}
+
+
+def admit_panel_channel_problem(tree):
+    """Remove exactly the reviewed unreadable-reasoning-message change from
+    the current multi_agent tree, asserting each added statement's form, so
+    every other body is still compared."""
+    wanted = ast.parse('''from . import reasoning_channel as reasoning_channel_mod
+CHANNEL_UNRESOLVED = reasoning_channel_mod.CHANNEL_UNRESOLVED
+CHANNEL_NO_MESSAGE = reasoning_channel_mod.CHANNEL_NO_MESSAGE
+def structured_turn_problem(model, *, prompt_mode: str, token_ids) -> str | None:
+    return reasoning_channel_mod.generation_problem(
+        model, prompt_mode=prompt_mode, token_ids=token_ids)
+''').body
+    imports = [n for n in tree.body if isinstance(n, ast.ImportFrom)
+               and any(a.name == 'reasoning_channel' for a in n.names)]
+    assert len(imports) == 1 and ast.dump(imports[0]) == ast.dump(wanted[0])
+    found = [n for n in tree.body if (getattr(n, 'name', None) in PANEL_CHANNEL_PROBLEM_NAMES)
+             or (isinstance(n, ast.Assign) and len(n.targets) == 1
+                 and getattr(n.targets[0], 'id', None) in PANEL_CHANNEL_PROBLEM_NAMES)]
+    assert len(found) == 3
+    function = next(n for n in found if isinstance(n, ast.FunctionDef))
+    assert isinstance(function.body[0], ast.Expr) and isinstance(
+        function.body[0].value, ast.Constant), 'structured_turn_problem lost its docstring'
+    function.body = function.body[1:]
+    assert sorted(ast.dump(n) for n in found) == sorted(ast.dump(n) for n in wanted[1:])
+    tree.body = [n for n in tree.body if n not in found and n is not imports[0]]
+
+
 def _take(body, source):
     """Remove from ``body`` exactly the statements ``source`` parses to,
     asserting they stand there, contiguous and in order; return where."""
@@ -279,6 +318,7 @@ for module in ('model_variant', 'multi_agent'):
         old_tree, current_tree = ast.parse(expected), ast.parse(after)
         if module == 'multi_agent':
             admit_panel_identity(current_tree)
+            admit_panel_channel_problem(current_tree)
             admit_panel_answer_routing(current_tree)
         for tree in (old_tree, current_tree):
             tree.body = [n for n in tree.body if not (isinstance(n, ast.FunctionDef) and n.name == 'run_scenario') and not (module == 'model_variant' and isinstance(n, ast.ClassDef) and n.name == 'ModelVariant')]
