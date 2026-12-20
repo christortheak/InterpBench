@@ -457,11 +457,19 @@ public struct AnswerReading: Sendable, Equatable {
 
     /// Which reading a judged evaluation's sides used, on a study that
     /// reasons (`sideReading` on the judge and coding reports; absent on a
-    /// study that does not reason). This engine judges answers only: it has
-    /// no resumed evaluation to continue under whole outputs. Python twins:
-    /// `SIDE_READING_KEY`, `SIDES_ANSWER`.
+    /// study that does not reason): `answer` when every pair (or coded
+    /// record) was read on answers, `wholeOutput` when every one was read
+    /// whole because a record's reading is not settled, `mixed` when both.
+    /// This engine has no resumed evaluation to continue under whole
+    /// outputs. Python twins: `SIDE_READING_KEY`, `SIDES_ANSWER`,
+    /// `SIDES_WHOLE_OUTPUT`, `SIDES_MIXED`.
     public static let sideReadingKey = "sideReading"
     public static let sidesAnswer = "answer"
+    public static let sidesWholeOutput = "wholeOutput"
+    public static let sidesMixed = "mixed"
+    /// What an evaluation read, counted (`sideReadings`). Python twin:
+    /// `SIDE_READINGS_KEY`.
+    public static let sideReadingsKey = "sideReadings"
 
     /// The line a judged evaluation of a reasoning study logs. Python twin:
     /// `side_reading_note`.
@@ -485,5 +493,144 @@ public struct AnswerReading: Sendable, Equatable {
         let record =
             (try? JSONSerialization.jsonObject(with: jsonLine)) as? [String: Any] ?? [:]
         return ofRecord(record, facts: facts)
+    }
+}
+
+// MARK: - Both sides of a judged pair, read one way
+
+extension AnswerReading {
+    /// What a paired judge is shown for one pair, and why. Python twin:
+    /// `answer_reading.PairSides`.
+    public struct PairSides: Sendable, Equatable {
+        public let baseline: String
+        public let variant: String
+        /// `sidesAnswer` or `sidesWholeOutput`, for both sides.
+        public let reading: String
+        public let baselineUnsettled: Unsettled?
+        public let variantUnsettled: Unsettled?
+
+        /// The kinds a judgment row carries (`unsettled`) for a pair read
+        /// whole because a side is not settled; nil for every other pair, so
+        /// its row keeps its bytes.
+        public var rowUnsettled: [String]? {
+            let kinds = Set([baselineUnsettled, variantUnsettled].compactMap { $0?.rawValue })
+            return kinds.isEmpty ? nil : kinds.sorted()
+        }
+    }
+
+    private static func wholeOutput(_ record: [String: Any]) -> String {
+        (record["output"] as? String) ?? ""
+    }
+
+    /// Both sides of one judged pair, read ONE way: each record's answer
+    /// when both readings are settled, else both whole outputs, reasoning
+    /// included. A judge never compares one side's answer with the other's
+    /// whole reply. Python twin: `answer_reading.pair_sides`.
+    public static func pairSides(
+        _ baseline: [String: Any], _ variant: [String: Any], facts: RunFacts?
+    ) -> PairSides {
+        let b = ofRecord(baseline, facts: facts)
+        let v = ofRecord(variant, facts: facts)
+        if b.unsettled != nil || v.unsettled != nil {
+            return PairSides(
+                baseline: wholeOutput(baseline), variant: wholeOutput(variant),
+                reading: sidesWholeOutput,
+                baselineUnsettled: b.unsettled, variantUnsettled: v.unsettled)
+        }
+        return PairSides(
+            baseline: b.text, variant: v.text, reading: sidesAnswer,
+            baselineUnsettled: nil, variantUnsettled: nil)
+    }
+
+    /// What an evaluation actually read (`sideReadings`): units (`pairs` or
+    /// `records`) by reading, and the unresolved records by kind, each
+    /// record once. Python twin: `answer_reading.readings_summary`.
+    public struct ReadingsSummary: Codable, Sendable, Equatable {
+        public var unit: String
+        public var answer: Int
+        public var wholeOutput: Int
+        public var unsettled: [String: Int]
+    }
+
+    public static func readingsSummary(
+        unit: String, readings: [String], unsettled: [Unsettled]
+    ) -> ReadingsSummary {
+        var counts = Dictionary(uniqueKeysWithValues: Unsettled.allCases.map { ($0.rawValue, 0) })
+        for kind in unsettled { counts[kind.rawValue, default: 0] += 1 }
+        return ReadingsSummary(
+            unit: unit,
+            answer: readings.filter { $0 == sidesAnswer }.count,
+            wholeOutput: readings.filter { $0 == sidesWholeOutput }.count,
+            unsettled: counts)
+    }
+
+    /// The one `sideReading` a summary earns. Python twin:
+    /// `answer_reading.summary_side_reading`.
+    public static func summarySideReading(_ summary: ReadingsSummary) -> String {
+        if summary.wholeOutput == 0 { return sidesAnswer }
+        if summary.answer == 0 { return sidesWholeOutput }
+        return sidesMixed
+    }
+
+    /// The loud line an evaluation prints BEFORE any input reaches a judge
+    /// or a coder, when some units are read whole because a record's reading
+    /// is not settled; nil otherwise. The same words as the Python twin,
+    /// `answer_reading.whole_output_warning` (pinned by the shared contract).
+    public static func wholeOutputWarning(_ summary: ReadingsSummary) -> String? {
+        let whole = summary.wholeOutput
+        let form = summary.unsettled[Unsettled.promptFormUnknown.rawValue] ?? 0
+        let arm = summary.unsettled[Unsettled.agentReasoningUnknown.rawValue] ?? 0
+        guard whole > 0, form > 0 || arm > 0 else { return nil }
+        let answered = summary.answer
+        let total = whole + answered
+        var reasons: [String] = []
+        if form > 0 {
+            reasons.append(
+                "\(form) record(s) have no reasoning tag and no capability record "
+                    + "says whether the model's template opens the reasoning block in "
+                    + "the prompt (promptFormUnknown)")
+        }
+        if arm > 0 {
+            reasons.append(
+                "\(arm) agent-arm record(s) were written before agents recorded "
+                    + "the level they ran at (agentReasoningUnknown)")
+        }
+        let head: String
+        let rest: String
+        if summary.unit == "records" {
+            head =
+                "WARNING: \(whole) of \(total) coded record(s) are read whole, "
+                + "reasoning included, because their reading is not settled: "
+                + reasons.joined(separator: "; ") + ". The coder reads them as releases "
+                + "before 2026-12-19 did"
+            rest =
+                answered > 0
+                ? "; the other \(answered) record(s) are read as each record's answer alone"
+                : ""
+        } else {
+            head =
+                "WARNING: \(whole) of \(total) judged pair(s) are shown whole "
+                + "on both sides, reasoning included, because a side's reading "
+                + "is not settled: " + reasons.joined(separator: "; ") + ". A judge never "
+                + "compares one side's answer with the other's whole reply, so "
+                + "each such pair is read whole on both sides, as releases "
+                + "before 2026-12-19 judged it"
+            rest =
+                answered > 0
+                ? "; the other \(answered) pair(s) are judged on each record's answer alone"
+                : ""
+        }
+        var repairs: [String] = []
+        if form > 0 {
+            repairs.append(
+                "Probing the model (model capabilities --probe) settles "
+                    + "promptFormUnknown; run a fresh evaluate after it.")
+        }
+        if arm > 0 {
+            repairs.append(
+                "Nothing settles agentReasoningUnknown, so read these results knowing it.")
+        }
+        return head + rest + " (sideReading: \(summarySideReading(summary))). "
+            + repairs.joined(separator: " ")
     }
 }

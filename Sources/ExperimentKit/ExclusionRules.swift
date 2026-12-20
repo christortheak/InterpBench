@@ -374,6 +374,12 @@ public enum ExclusionEngine {
         /// fails it. nil grades `output` whole, as always. Server twin:
         /// `answer_reading.answer_text(record)` in `exclusions._fired_rules`.
         var answerText: String? = nil
+        /// A generation that reasoned and is known to have written no answer
+        /// (`noAnswer`, `cutOffInReasoning`, `unclear`): it fails an attention
+        /// check before any matcher runs, since the empty string can match a
+        /// declared pattern. Server twin: `reading.has_answer` in
+        /// `exclusions._fired_rules`.
+        var answerMissing: Bool = false
 
         /// The text the attention check grades.
         var gradedText: String { answerText ?? output }
@@ -494,9 +500,10 @@ public enum ExclusionEngine {
             switch rule.rule {
             case ruleFailedAttentionCheck:
                 if let check = checks[view.promptID],
-                    !CapabilityBattery.isCorrect(
-                        response: view.gradedText, answer: check.expected,
-                        grading: check.grading)
+                    view.answerMissing
+                        || !CapabilityBattery.isCorrect(
+                            response: view.gradedText, answer: check.expected,
+                            grading: check.grading)
                 {
                     fired.append(rule.rule)
                 }

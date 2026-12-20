@@ -189,8 +189,13 @@ level or a reasoning budget should run its battery on the Python engine (see
 the battery paragraph of the sweep section). A reply with no answer has no choice
 and earns no credit, even when the model stopped on its own. A judged
 evaluation of a reasoning study says which reading its sides used
-(`sideReading`), and one begun on whole outputs before this change finishes
-on them and says so. Ask for the answer in JSON or
+(`sideReading`) and counts it (`sideReadings`), and one begun on whole outputs
+before this change finishes on them and says so. An older reply whose text
+cannot settle where its answer is (no reasoning tag and no probed capability
+record, or an agent arm from before agents recorded their level) is read
+whole, and so is its partner in the pair: a judge never compares an answer
+with a whole reply. The evaluation warns before judging, and a probe settles
+the first kind for a fresh evaluate. Ask for the answer in JSON or
 after "Final answer:" anyway: a short, marked answer is the reading least
 likely to be cut off. The text measures (`wordCount`, `distinct2`,
 `markerDensity`) and the reader scores keep their meaning, the whole output,

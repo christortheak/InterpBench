@@ -172,6 +172,8 @@ enum StudyAnalysisCalculator {
                         output: record.output ?? "",
                         endpoints: endpoints,
                         answerText: ExperimentTasks.recordedAnswerText(
+                            jsonLine: Data(line.utf8), facts: input.answerFacts),
+                        answerMissing: ExperimentTasks.recordedAnswerMissing(
                             jsonLine: Data(line.utf8), facts: input.answerFacts)))
             }
             let markerDensity = record.markerDensity ?? [:]

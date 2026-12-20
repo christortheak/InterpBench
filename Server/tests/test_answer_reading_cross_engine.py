@@ -110,3 +110,38 @@ def test_the_analyze_advisory_tells_apart_what_the_reread_settles(case):
                                     opens_in_prompt=case["opensInPrompt"])
     assert answer_reading.stored_choices_counts(case["records"], facts) == case["counts"]
     assert answer_reading.stored_choices_advisory(case["records"], facts) == case["advisory"]
+
+
+@pytest.mark.parametrize("case", CONTRACT["pairs"], ids=lambda c: c["label"])
+def test_both_sides_of_a_judged_pair_are_read_one_way(case):
+    """A judge is never shown one side's answer beside the other's whole
+    reply: when either side is unsettled, both are whole. The Mac reads the
+    same cases through ``AnswerReading.pairSides``."""
+    sides = answer_reading.pair_sides(case["baseline"], case["variant"], _facts(case["facts"]))
+    expect = case["expect"]
+    assert (sides.baseline, sides.variant) == (expect["baseline"], expect["variant"])
+    assert sides.reading == expect["sideReading"]
+    assert sides.baseline_unsettled == expect["baselineUnsettled"]
+    assert sides.variant_unsettled == expect["variantUnsettled"]
+    assert sides.row_fields() == expect["rowFields"]
+
+
+@pytest.mark.parametrize("case", CONTRACT["readingSummaries"], ids=lambda c: c["label"])
+def test_what_an_evaluation_read_is_counted_and_said_alike(case):
+    summary = answer_reading.readings_summary(case["unit"], case["readings"], case["unsettled"])
+    expect = case["expect"]
+    assert summary == expect["summary"]
+    assert answer_reading.summary_side_reading(summary) == expect["sideReading"]
+    assert answer_reading.whole_output_warning(summary) == expect["warning"]
+
+
+@pytest.mark.parametrize("case", CONTRACT["attentionChecks"]["cases"], ids=lambda c: c["label"])
+def test_a_known_missing_answer_never_passes_an_attention_check(case):
+    from steerlab_server.experiment import exclusions
+    checks = CONTRACT["attentionChecks"]
+    record = {"promptID": "q1", "condition": "steered", **case["record"]}
+    fired = exclusions._fired_rules(
+        record, [{"rule": exclusions.RULE_FAILED_ATTENTION_CHECK}],
+        {"q1": {"expected": checks["expected"], "grading": checks["grading"]}},
+        _facts(case["facts"]))
+    assert bool(fired) is case["fires"]

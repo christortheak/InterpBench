@@ -238,7 +238,8 @@ JUDGING_CONTEXT_FILENAME = "judging-context.json"
 
 def judging_context(manifest, spec, run_dir: str, rubric_hash: str | None,
                      rubric_file: str | None, roster, *,
-                     side_reading: str | None = None) -> dict:
+                     side_reading: str | None = None,
+                     reading_facts=None) -> dict:
     """The pins a resumed evaluation must match to reuse judgments.
 
     Every field here is something that, if it changed, would make an
@@ -260,7 +261,10 @@ def judging_context(manifest, spec, run_dir: str, rubric_hash: str | None,
     the judges' sides use, recorded only for a study that reasons: a judge
     shown a reply's answer and one shown its reasoning too answered
     different questions. Absent (None) on every other study, whose context
-    bytes are unchanged.
+    bytes are unchanged. ``reading_facts`` (``answer_reading.RunFacts``),
+    given with it, is saved (``readingFacts``) so a resume reads the
+    records as this attempt did; the caller adds what was actually read
+    (``sideReadings``) once it is counted.
     """
     from . import paired_judge, sweep_selection
     structured = getattr(spec, "structured_prompt", None)
@@ -322,6 +326,8 @@ def judging_context(manifest, spec, run_dir: str, rubric_hash: str | None,
     if side_reading is not None:
         from . import answer_reading
         context[answer_reading.SIDE_READING_KEY] = side_reading
+        if reading_facts is not None:
+            context[answer_reading.READING_FACTS_KEY] = reading_facts.saved()
     return context
 
 
@@ -468,23 +474,43 @@ def load_resumable_judgments(name: str, resume_from: str, root: str | None,
 
 def _continue_side_reading(resume_from, before: dict, context: dict, rows,
                            log) -> None:
-    """A resumed evaluation of a study that reasons continues under the
-    reading its existing verdicts used, never refusing or discarding them.
-    A context written before contexts recorded the reading (no
-    ``sideReading``) judged whole outputs: ``context`` is set to say so, with
-    one loud line, and the caller judges the rest that way and stamps the
-    report. A study that does not reason (no reading in ``context``) is
-    untouched."""
+    """A resumed evaluation of a study that reasons reads its records as
+    the first attempt read them, never refusing or discarding its verdicts.
+
+    * The first attempt saved the facts it read under
+      (``answer_reading.READING_FACTS_KEY``): ``context`` takes them, and
+      the caller reads with them rather than with what the workspace says
+      now, so a capability record added between attempts cannot change what
+      the remaining judges see.
+    * A context with no ``sideReading``, or one that continued such work
+      (``wholeOutput`` with no saved facts), judged whole outputs:
+      ``context`` is set to say so, with one loud line, and the caller
+      judges the rest that way and stamps the report.
+    * A context that recorded its reading but saved no facts (written
+      before facts were saved) is finished as that engine would, under the
+      facts the workspace gives now, with one loud line saying so.
+
+    A study that does not reason (no reading in ``context``) is untouched."""
     from . import answer_reading
     key = answer_reading.SIDE_READING_KEY
-    if context.get(key) is None or not rows:
+    if context.get(key) is None:
+        return
+    saved = answer_reading.RunFacts.from_saved(
+        before.get(answer_reading.READING_FACTS_KEY))
+    if saved is not None:
+        context[answer_reading.READING_FACTS_KEY] = saved.saved()
+        return
+    if not rows:
         return
     earlier = before.get(key) or answer_reading.SIDES_WHOLE_OUTPUT
-    if earlier == context[key]:
-        return
-    context[key] = earlier
     if earlier == answer_reading.SIDES_WHOLE_OUTPUT:
+        context[key] = earlier
+        # Facts do not decide a whole-output reading; none are saved, so a
+        # later resume of this one continues it the same way.
+        context.pop(answer_reading.READING_FACTS_KEY, None)
         log(answer_reading.continued_whole_output_warning(f"'{resume_from}'"))
+        return
+    log(answer_reading.unsaved_facts_warning(f"'{resume_from}'"))
 
 
 def judgment_stamp_judge(judgment: dict, ref) -> None:

@@ -1100,6 +1100,13 @@ def _pair_generations(generations: list[dict], *, facts=None,
     answer is judged as the empty response it is. A record that did not
     reason is judged whole, as always.
 
+    A pair is never read two ways (``answer_reading.pair_sides``): when
+    either side's reading is not settled (an older record whose text cannot
+    say where its answer is), BOTH sides are its whole output, reasoning
+    included, and the pair says so (``sides``, and on its judgment row
+    ``answer_reading.PairSides.row_fields``). ``answer_reading.pairs_summary``
+    counts what was read.
+
     ``whole_outputs`` judges every side's whole output, reasoning included:
     the reading every release before 2026-12-19 judged by, kept only to
     finish an evaluation begun under it (``answer_reading.SIDES_WHOLE_OUTPUT``)."""
@@ -1118,6 +1125,8 @@ def _pair_generations(generations: list[dict], *, facts=None,
         for cond, g in by_cond.items():
             if cond == "baseline":
                 continue
+            sides = answer_reading.pair_sides(baseline, g, facts,
+                                              whole_outputs=whole_outputs)
             pairs.append({"promptID": prompt_id, "sampleIndex": sample_index,
                           "condition": cond,
                           "baselineSeed": baseline.get("seed"),
@@ -1126,10 +1135,11 @@ def _pair_generations(generations: list[dict], *, facts=None,
                           # judge contract (same information set on every
                           # judging path — inline AND deferred packets).
                           "prompt": baseline.get("prompt", ""),
-                          "baseline": (baseline.get("output", "") if whole_outputs
-                                       else answer_reading.answer_text(baseline, facts)),
-                          "variant": (g.get("output", "") if whole_outputs
-                                      else answer_reading.answer_text(g, facts))})
+                          "baseline": sides.baseline,
+                          "variant": sides.variant,
+                          "sides": sides,
+                          "baselineKey": (prompt_id, sample_index, "baseline"),
+                          "variantKey": (prompt_id, sample_index, cond)})
     return pairs
 
 
@@ -1265,6 +1275,7 @@ def evaluate(generations: list[dict], *, judge_model: str, judge_rubric: str,
             judgment = {**{k: pair[k] for k in ("promptID", "sampleIndex",
                                                 "condition", "baselineSeed",
                                                 "variantSeed")},
+                        **pair["sides"].row_fields(),
                         "baselineWas": "A" if baseline_is_a else "B",
                         "outcome": None,
                         "noncompliant": True,
@@ -1284,6 +1295,7 @@ def evaluate(generations: list[dict], *, judge_model: str, judge_rubric: str,
         judgment = {**{k: pair[k] for k in ("promptID", "sampleIndex",
                                             "condition", "baselineSeed",
                                             "variantSeed")},
+                    **pair["sides"].row_fields(),
                     "baselineWas": "A" if baseline_is_a else "B",
                     "outcome": outcome, "confidence": (verdict or {}).get("confidence"),
                     "judgment": verdict}

@@ -856,15 +856,33 @@ extension ExperimentTasks {
             return record
         }
 
-        /// Which reading a judged evaluation of these records records
-        /// (`sideReading`): its answers, when any record reasoned; nil on a
-        /// study that does not reason, whose reports keep their bytes. Server
-        /// twin: `answer_reading.run_reasons` in `evaluation_workflow`.
-        static func sideReading(
+        /// Whether an evaluation of these records records which reading it
+        /// used (`sideReading`, `sideReadings`): when any record reasoned;
+        /// never on a study that does not reason, whose reports keep their
+        /// bytes. Server twin: `answer_reading.run_reasons` in
+        /// `evaluation_workflow`.
+        static func recordsReading(
             _ generations: [EvaluationGeneration], facts: AnswerReading.RunFacts?
-        ) -> String? {
+        ) -> Bool {
             AnswerReading.runReasons(generations.map(\.readingRecord), facts: facts)
-                ? AnswerReading.sidesAnswer : nil
+        }
+
+        /// What the per-response coder reads, counted: a record whose
+        /// reading is not settled is read whole. nil on a study that does
+        /// not reason. Server twin: `answer_reading.records_summary`.
+        static func codingSummary(
+            _ generations: [EvaluationGeneration], facts: AnswerReading.RunFacts?
+        ) -> AnswerReading.ReadingsSummary? {
+            guard recordsReading(generations, facts: facts) else { return nil }
+            let kinds = generations.map {
+                AnswerReading.ofRecord($0.readingRecord, facts: facts).unsettled
+            }
+            return AnswerReading.readingsSummary(
+                unit: "records",
+                readings: kinds.map {
+                    $0 == nil ? AnswerReading.sidesAnswer : AnswerReading.sidesWholeOutput
+                },
+                unsettled: kinds.compactMap { $0 })
         }
     }
 
@@ -894,6 +912,8 @@ extension ExperimentTasks {
             case conditionWas
             case judgment
             case conditionResult
+            case sideReading
+            case unsettled
         }
 
         let experiment: String
@@ -940,6 +960,12 @@ extension ExperimentTasks {
         let conditionWas: String
         let judgment: PairedJudgeResponse
         let conditionResult: String
+        /// A pair shown whole on both sides because a side's reading is not
+        /// settled: `wholeOutput`, with the kinds (`unsettled`). nil ⇒ keys
+        /// omitted on every other pair. Server twin:
+        /// `answer_reading.PairSides.row_fields`.
+        var sideReading: String? = nil
+        var unsettled: [String]? = nil
     }
 
     /// One NONCOMPLIANT judgment row in `judgments.jsonl` — a pair whose
@@ -1112,10 +1138,14 @@ extension ExperimentTasks {
         /// to before.
         var noncompliantJudgments: Int? = nil
         /// Which reading the judged sides were, on a study that reasons:
-        /// `answer`, each record's answer alone (cross-engine key
-        /// `sideReading`). nil ⇒ key omitted, on a study that does not
-        /// reason, whose report keeps its bytes.
+        /// `answer`, each record's answer alone; `wholeOutput`, every pair
+        /// shown whole because a side's reading is not settled; `mixed`,
+        /// both (cross-engine key `sideReading`). nil ⇒ key omitted, on a
+        /// study that does not reason, whose report keeps its bytes.
         var sideReading: String? = nil
+        /// What the judges were shown, counted (cross-engine key
+        /// `sideReadings`); nil exactly when `sideReading` is.
+        var sideReadings: AnswerReading.ReadingsSummary? = nil
     }
 
     /// One row of the pinned human-validation subset

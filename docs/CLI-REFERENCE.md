@@ -5784,17 +5784,29 @@ judging only the cells it never decided, reusing the verdicts already produced.
 Every pin of the partial run is verified first: a differing rubric, epoch,
 source run, or judge configuration refuses rather than merging two evaluations.
 On a study that reasons, the judging context and the judge report record which
-reading the judges' sides used (`sideReading`: `answer` for a fresh
-evaluation, the answer alone; `wholeOutput` for the whole output, reasoning
-included, which every release before 2026-12-19 judged). A partial evaluation
-whose context records no `sideReading` was judged on whole outputs: the resume
-keeps its verdicts and judges the rest the same way, says so in one `WARNING`
-line, and stamps the report `sideReading: wholeOutput`. Run a fresh evaluate
-to judge answers alone. Deferred packets carry the same key in
-`judging-manifest.json`, and packets emitted before it existed complete with
-the report stamped `wholeOutput`. The per-response coder's report carries
-`sideReading: answer` on a study that reasons. A study that does not reason
-gains no key anywhere.
+reading the judges' sides used (`sideReading`: `answer`, each record's answer
+alone; `wholeOutput`, the whole output, reasoning included, which every
+release before 2026-12-19 judged; or `mixed`, some pairs each way) and count
+it (`sideReadings`: the pairs by reading, and the records whose reading is not
+settled by kind, `promptFormUnknown` or `agentReasoningUnknown`). A pair is
+never read two ways: when either side is an older record whose text cannot
+settle its reading, both sides are its whole output, and its judgment rows
+say so (`sideReading: wholeOutput` with `unsettled`). One `WARNING` line names
+the counts and the repair before the first input reaches a judge; probing the
+model (`model capabilities --probe`) settles `promptFormUnknown` for a fresh
+evaluate. The judging context also saves the facts the records were read
+under (`readingFacts`), and a resume reads with them, never with a capability
+record written since. A partial evaluation whose context records no
+`sideReading` was judged on whole outputs: the resume keeps its verdicts and
+judges the rest the same way, says so in one `WARNING` line, and stamps the
+report `sideReading: wholeOutput`. One that records a reading but saved no
+facts (an engine before 2026-12-20 saved none) is finished under the facts
+the workspace gives now, with a `WARNING` line saying so. Run a fresh evaluate for one reading throughout.
+Deferred packets carry the same keys in `judging-manifest.json` (and the
+flag in `judging-map.json`), and packets emitted before they existed complete
+with the report stamped `wholeOutput`. The per-response coder's report
+carries `sideReading` and `sideReadings` (counted by record) on a study that
+reasons. A study that does not reason gains no key anywhere.
 
 **`complete-judgment` — phase 2 of a deferred evaluate, headless** (added
 2026-08-10 for judging clients with no HTTP access to the engine, e.g. the
