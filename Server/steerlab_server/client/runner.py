@@ -304,7 +304,7 @@ def _evidence_choice(record) -> tuple[dict | None, dict | None]:
 #: of these stops an import: each is said with it, and kept with it.
 EVIDENCE_ADVISORY_KINDS = ("discrepancy", "departsFromVerified",
                            "acceptedAsItStands", "replacementNotCompared",
-                           "unavailableEvidenceBundles")
+                           "gainedSinceRecorded", "unavailableEvidenceBundles")
 #: How many files a sentence names before it says how many more; the
 #: structured lists carry what the record carries (at most 200 each).
 _SHOWN_FILES = 10
@@ -420,6 +420,22 @@ def evidence_advisory(record) -> dict | None:
             "original. Nothing contradicts the imported copy, but it was not "
             "checked against the original.")
 
+    gained = said.get("gainedSinceRecorded")
+    if isinstance(gained, dict):
+        facts["gainedSinceRecorded"] = {key: gained[key] for key in (
+            "recorded", "gained", "gainedCount", "truncated", "since")
+            if key in gained}
+        names = _strings(gained.get("gained"))
+        files.update(names)
+        messages.append(
+            "The archive the run's record first named "
+            f"({_archive_words(gained.get('recorded'))}) is no longer on the "
+            "server, and the archive now at its path holds every file the "
+            "record listed for it, unchanged, and also "
+            + _named(names, _count(gained.get("gainedCount"), len(names)))
+            + ", which the record did not list. It was taken as the run's "
+              "evidence, as a later archive that holds more would be.")
+
     gone: list[dict] = []
     for place in (result, (result or {}).get("runResult"),
                   (result or {}).get("result")):
@@ -433,10 +449,12 @@ def evidence_advisory(record) -> dict | None:
                     "bundlePath", "bundleSha256", "since", "why") if key in one})
     if gone:
         facts["unavailableEvidenceBundles"] = gone
-        recorded = (facts.get("replacementNotCompared") or {}).get("recorded") or {}
-        others = [one for one in gone if not (
+        said_already = [(facts.get(kind) or {}).get("recorded") or {} for kind in (
+            "replacementNotCompared", "gainedSinceRecorded")]
+        others = [one for one in gone if not any(
             one.get("bundlePath") == recorded.get("bundlePath")
-            and one.get("bundleSha256") == recorded.get("bundleSha256"))]
+            and one.get("bundleSha256") == recorded.get("bundleSha256")
+            for recorded in said_already)]
         if others:
             messages.append(
                 ("An archive" if len(others) == 1 else f"{len(others)} archives")

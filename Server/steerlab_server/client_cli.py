@@ -4148,7 +4148,10 @@ def _evidence_not_ready(said: dict, *, job_id: str, status,
     # As the record lists them: on the runner, and not the run's evidence.
     # This client never fetches one as it.
     withheld = said.get("withheld")
-    account["withheld"] = [dict(one) for one in (withheld if isinstance(withheld, list) else [])
+    # Each by its path and digest, and why: the list of what its archive
+    # held is the runner's to compare with, and is not repeated here.
+    account["withheld"] = [{key: value for key, value in one.items() if key != "entries"}
+                           for one in (withheld if isinstance(withheld, list) else [])
                            if isinstance(one, dict) and one.get("bundlePath")]
     return {
         "state": "pending" if retrying else "refused",

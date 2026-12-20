@@ -228,13 +228,20 @@ def bring_to_the_disk(result, *, within: str, digest_of,
     now = time.time() if now is None else now
     gone = [one for one in (result.get(UNAVAILABLE) or []) if isinstance(one, dict)]
 
-    def note(path: str, digest: str | None, why: str) -> None:
-        if digest is None or any(one.get("bundlePath") == path
-                                 and one.get("bundleSha256") == digest
-                                 for one in gone):
+    def note(path: str, digest: str | None, why: str, holder: dict) -> None:
+        # The receipt of the bytes that are gone goes with them: it is
+        # never left beside a digest it does not describe.
+        receipt = receipt_of(holder)
+        holder.pop(ENTRIES, None)
+        if digest is None:
             return
+        for one in gone:
+            if one.get("bundlePath") == path and one.get("bundleSha256") == digest:
+                if receipt and ENTRIES not in one:
+                    one.update(receipt)
+                return
         gone.append({"bundlePath": path, "bundleSha256": digest,
-                     "since": now, "why": why})
+                     "since": now, "why": why, **receipt})
     for place in places(result):
         for key in (REFERENCE, KEY):
             holder = place.get(key)
@@ -250,7 +257,7 @@ def bring_to_the_disk(result, *, within: str, digest_of,
                 note(str(holder["bundlePath"]), digest,
                      "no file is at this path, and the record named it "
                      "under more than one digest: the bytes are not on "
-                     "this server, and cannot be downloaded")
+                     "this server, and cannot be downloaded", holder)
                 if key == REFERENCE:
                     place.pop(REFERENCE)
             elif digest != there:
@@ -258,7 +265,7 @@ def bring_to_the_disk(result, *, within: str, digest_of,
                      "the file at this path now has another digest (a "
                      "later failure of the run wrote its archive again): "
                      "the bytes this receipt names are not on this "
-                     "server, and cannot be downloaded")
+                     "server, and cannot be downloaded", holder)
                 holder["bundleSha256"] = there
     if gone:
         result[UNAVAILABLE] = gone
@@ -340,7 +347,8 @@ def set_not_ready(place: dict, state: str, run_directory: str, *,
             one["bundlePath"] == reference["bundlePath"] for one in withheld):
         withheld.append({"bundlePath": reference["bundlePath"],
                          "bundleSha256": reference.get("bundleSha256"),
-                         "why": why_withheld or reason, "since": now})
+                         "why": why_withheld or reason, "since": now,
+                         **receipt_of(reference)})
     files = sorted({str(one) for one in affected_files if one})
     account = {**_run(run_directory), "state": state, "checkedAt": now,
                "reason": reason,
@@ -518,6 +526,18 @@ def _keep_what_is_gone(was: dict, now: dict) -> None:
                 and one.get("bundleSha256") == reference.get("bundleSha256")
                 for one in listed):
             continue
+        # The reference is brought to other bytes, or goes: the receipt of
+        # the bytes that are gone goes with the pair listed as gone, and is
+        # never left beside a digest it does not describe.
+        receipt = receipt_of(reference)
+        reference.pop(ENTRIES, None)
+        if receipt:
+            for one in [*listed, *(had for other in now.values()
+                                   for had in (other.get(UNAVAILABLE) or []))]:
+                if (isinstance(one, dict) and ENTRIES not in one
+                        and one.get("bundlePath") == reference.get("bundlePath")
+                        and one.get("bundleSha256") == reference.get("bundleSha256")):
+                    one.update(receipt)
         try:
             digest = hashlib.sha256()
             with open(str(reference["bundlePath"]), "rb") as handle:
@@ -529,6 +549,80 @@ def _keep_what_is_gone(was: dict, now: dict) -> None:
         except OSError:
             continue              # cannot be read now: nothing is said
         reference["bundleSha256"] = digest.hexdigest()
+
+
+#: The packager's per-file list on a receipt: what the archive whose digest
+#: it sits beside holds.
+ENTRIES = "entries"
+
+
+def receipt_of(pair) -> dict:
+    """``{"entries": [...]}`` where ``pair`` carries the packager's list of
+    what its archive held, else nothing. Wherever a record moves a pair it
+    named (withheld, gone), the list goes with it: it is the record's own
+    word on what those bytes held, and nothing else keeps it for certain
+    (the store's account can fail to be written, or be lost)."""
+    entries = pair.get(ENTRIES) if isinstance(pair, dict) else None
+    return {ENTRIES: [dict(one) if isinstance(one, dict) else one
+                      for one in entries]} if isinstance(entries, list) and entries else {}
+
+
+def with_its_receipt(reference, result) -> dict | None:
+    """``reference``, with the list of what its archive held where it has
+    none and the record keeps one for the same pair elsewhere: under
+    ``withheld``, :data:`UNAVAILABLE`, or :data:`SUPERSEDED`, in any place.
+    A list is only ever borrowed for the same path AND digest."""
+    if not isinstance(reference, dict) or receipt_of(reference) or not (
+            reference.get("bundlePath") and reference.get("bundleSha256")):
+        return reference
+    try:
+        at = os.path.realpath(str(reference["bundlePath"]))
+    except (ValueError, OSError):
+        return reference
+    for place in places(result):
+        said = place.get(KEY) if isinstance(place.get(KEY), dict) else {}
+        for one in (*(said.get("withheld") or []), *(place.get(UNAVAILABLE) or []),
+                    *(place.get(SUPERSEDED) or [])):
+            if not isinstance(one, dict) or one.get("bundleSha256") != reference[
+                    "bundleSha256"] or not receipt_of(one):
+                continue
+            try:
+                same = os.path.realpath(str(one.get("bundlePath"))) == at
+            except (ValueError, OSError):
+                same = False
+            if same:
+                return {**reference, **receipt_of(one)}
+    return reference
+
+
+def gained_since_recorded(gained: dict | None, before, *, now: float,
+                          same_archive: bool) -> dict | None:
+    """What a record says where its evidence rests on an archive put at
+    the recorded path in place of the one the record named, which holds
+    every file the record's receipt lists, as it lists it, and more
+    (``evidence_decision.Survey.gained``), as ``gainedSinceRecorded``:
+    ``recorded`` (the pair the record named), ``gained`` (the files beyond
+    the receipt, capped like every list on a record), ``gainedCount``, and
+    ``since``. ``before``: what the record already says, kept while the
+    record names the same archive and this decision found nothing new."""
+    if gained:
+        recorded = gained.get("recorded") or {}
+        names = [str(one) for one in (gained.get("gained") or [])]
+        if isinstance(before, dict) and same_archive and before.get(
+                "recorded") == {"bundlePath": recorded.get("bundlePath"),
+                                "bundleSha256": recorded.get("bundleSha256")}:
+            return before
+        said = {"recorded": {"bundlePath": recorded.get("bundlePath"),
+                             "bundleSha256": recorded.get("bundleSha256")},
+                "gained": names[:MAX_AFFECTED_FILES], "gainedCount": len(names),
+                "since": now}
+        if len(names) > MAX_AFFECTED_FILES:
+            said["truncated"] = True
+        return said
+    if isinstance(before, dict) and same_archive and isinstance(
+            before.get("recorded"), dict):
+        return before
+    return None
 
 
 def last_named(place: dict) -> dict | None:

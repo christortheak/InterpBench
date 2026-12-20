@@ -646,7 +646,8 @@ def package_evidence_on_demand(run_directory: str, records, *,
                             if isinstance(one, dict))
         current = isinstance(place.get(evidence_readiness.REFERENCE), dict)
         if named is None or (current and not named_is_current):
-            reference = evidence_readiness.last_named(place)
+            reference = evidence_readiness.with_its_receipt(
+                evidence_readiness.last_named(place), job.result)
             if reference is not None:
                 named, named_is_current = reference, current
                 on_a_word = current and _is_on_a_word(said, reference)
@@ -786,7 +787,9 @@ def package_evidence_on_demand(run_directory: str, records, *,
                 and bool(said.get("discrepancy")) == bool(decision.discrepancy)
                 and bool(said.get("departsFromVerified")) == bool(decision.over)
                 and (not decision.uncompared
-                     or bool(said.get("replacementNotCompared"))))
+                     or bool(said.get("replacementNotCompared")))
+                and (not getattr(decision, "gained", None)
+                     or bool(said.get("gainedSinceRecorded"))))
     answer = {**evidence, "reused": decision.reused}
     # An archive put at the recorded path in place of the one the record
     # named, that could not be compared with it: said in the answer as the
@@ -808,6 +811,25 @@ def package_evidence_on_demand(run_directory: str, records, *,
     if note is not None and not (
             decision.basis == evidence_decision.ACCEPTED and not decision.uncompared):
         answer["replacementNotCompared"] = note
+    # And one that holds more than the record's receipt lists.
+    earlier_gained = None
+    for job in naming:
+        try:
+            place, _directory = JobManager._evidence_place(job.result or {})
+            said = (place or {}).get(evidence_readiness.KEY)
+            if (evidence_readiness.is_ready(said)
+                    and evidence_readiness.names_only(job.result, evidence)
+                    and isinstance(said.get("gainedSinceRecorded"), dict)):
+                earlier_gained = said["gainedSinceRecorded"]
+                break
+        except Exception:  # noqa: BLE001 - then it is said as of now
+            continue
+    gained = evidence_readiness.gained_since_recorded(
+        decision.gained, earlier_gained, now=time.time(),
+        same_archive=earlier_gained is not None)
+    if gained is not None and not (
+            decision.basis == evidence_decision.ACCEPTED and not decision.gained):
+        answer["gainedSinceRecorded"] = gained
     if decision.discrepancy:
         answer["discrepancy"] = _evidence_discrepancy(decision, real)
     over = decision.over
@@ -5743,7 +5765,11 @@ class JobManager:
         note the account still keeps (:func:`_a_word_ends_the_note`);
         every other survey only reads."""
         from ..experiment import evidence_decision, evidence_readiness
-        reference = evidence_readiness.last_named(place)
+        # With the record's own list of what that archive held, wherever on
+        # the record it is kept: the earlier word does not rest on the
+        # store's account alone.
+        reference = evidence_readiness.with_its_receipt(
+            evidence_readiness.last_named(place), place)
         earlier = place.get(evidence_readiness.KEY)
         earlier = earlier if isinstance(earlier, dict) else {}
         referenced = isinstance(place.get(evidence_readiness.REFERENCE), dict)
@@ -6000,12 +6026,18 @@ class JobManager:
         # path now holds other bytes.
         set_aside = [one for one in (earlier.get("withheld") or [])
                      if isinstance(one, dict)]
+        # Each pair with the list of what its archive held, where the
+        # record has one: it goes with the pair (``receipt_of``).
         if referenced and not any(same(one, reference) for one in set_aside):
             set_aside.append({"bundlePath": named,
-                              "bundleSha256": reference.get("bundleSha256")})
+                              "bundleSha256": reference.get("bundleSha256"),
+                              **evidence_readiness.receipt_of(reference)})
         if decision.unavailable and not any(
                 same(one, decision.unavailable) for one in set_aside):
-            set_aside.append(dict(decision.unavailable))
+            set_aside.append({**decision.unavailable, **(
+                evidence_readiness.receipt_of(reference)
+                if reference and reference.get("bundleSha256")
+                == decision.unavailable.get("bundleSha256") else {})})
         over = getattr(decision, "over", None)
         if over and (over.get("earlier") or {}).get("bundlePath") and not any(
                 same(one, over["earlier"]) for one in set_aside):
@@ -6038,7 +6070,8 @@ class JobManager:
                 unavailable.append({
                     "bundlePath": one.get("bundlePath"),
                     "bundleSha256": one.get("bundleSha256"),
-                    "since": now, "why": why})
+                    "since": now, "why": why,
+                    **evidence_readiness.receipt_of(one)})
 
         def on_disk(path) -> str | None:
             try:
@@ -6170,6 +6203,24 @@ class JobManager:
                         "that is there could not be compared with it. Nothing "
                         "contradicts it, and it is taken; the record says so "
                         "(evidenceReadiness.replacementNotCompared)")
+        # An archive put at the recorded path in place of the one the
+        # record named, holding all the record's receipt lists and more:
+        # taken, as a later archive that holds more is, and what it holds
+        # beyond the receipt is said, for as long as the record names it.
+        gained = evidence_readiness.gained_since_recorded(
+            getattr(decision, "gained", None),
+            earlier.get("gainedSinceRecorded")
+            if evidence_readiness.is_ready(earlier) else None, now=now,
+            same_archive=evidence_readiness._same_archive(earlier, evidence))
+        if gained is not None and accepted is None:
+            said["gainedSinceRecorded"] = gained
+            if gained["since"] == now:
+                job.log(f"the archive at {evidence.get('bundlePath')} has "
+                        "another digest than the record named, and holds "
+                        "every file the record's receipt lists and "
+                        f"{gained['gainedCount']} more: it is taken, and the "
+                        "record names the files it holds beyond the receipt "
+                        "(evidenceReadiness.gainedSinceRecorded)")
         if accepted is not None:
             said["acceptedAsItStands"] = {
                 "at": now, "bundlePath": evidence.get("bundlePath"),
