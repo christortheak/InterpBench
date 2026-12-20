@@ -939,7 +939,10 @@ extension ExperimentStoreTests {
             try JSONSerialization.data(withJSONObject: all).write(to: file)
             let again = try AgentPromotion.promote(
                 experimentName: "ur", concept: "fear", log: { _ in })
-            #expect(again.url == minted.url)
+            // The same file, however the temporary folder is spelled
+            // (`/var` and `/private/var` are one place).
+            #expect(
+                again.url.resolvingSymlinksInPath() == minted.url.resolvingSymlinksInPath())
             #expect(try Data(contentsOf: minted.url) == certificate)
             do {
                 _ = try AgentPromotion.promote(
