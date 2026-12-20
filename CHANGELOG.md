@@ -682,7 +682,10 @@ migration that rewrites frozen bytes.
     unchanged.
   - **A checkpointed sweep is never refused for this.** One parked before
     this change continues under the settings its finished cells ran with, so
-    the grid stays one comparable grid. It logs one warning and is stamped
+    every cell is generated one way. Its earlier rows were still scored on
+    whole replies, and the entry on grids scored before the answer rules,
+    below, says what that means for promotion. It logs one warning and is
+    stamped
     (`generationDriftAtContinuation`), every recommendation carries a sentence
     saying what the cells ran under, and an agent promoted from it is recorded
     at the level its cells' prompts actually carried. Where those prompts
@@ -774,17 +777,10 @@ migration that rewrites frozen bytes.
     again from its rows, and no cell is generated again.
   - Where the kept texts cannot say (missing, capped, or not settled), the
     grid and the recommendation stay readable and are marked
-    (`answersUnknown`, `answersUnknownNote`), and `promote` by the criterion
-    is refused. The repair is the existing override, `--cell <layer>:<alpha>
-    --reason "…"`, and the certificate then says a person accepted the cell.
-    A promote that only returns an agent already minted is never refused.
-    The columns of `sweep.csv` and the existing keys of `recommendations.json`
-    are unchanged.
-  - At promotion, the Python engine also reads the kept texts of a sweep the
-    earlier engine finished, and holds it to the same rule. The Mac does not
-    read them yet: it holds back a recommendation that carries the mark, and
-    promotes an unmarked earlier sweep as before. Promote a reasoning sweep
-    the earlier engine finished on the Python engine.
+    (`answersUnknown`, `answersUnknownNote`). The columns of `sweep.csv` and
+    the existing keys of `recommendations.json` are unchanged.
+  - Promotion from such a sweep is by hand on both clients; the next entry
+    says how.
   - An agent promoted from a sweep the earlier engine finished is recorded
     at the level its cells' input carried, worked out from the run's own
     capability stamp, as a continued sweep records it. Where that cannot be
@@ -795,6 +791,66 @@ migration that rewrites frozen bytes.
     none had been written.
   - A drift entry or a cell record of an unexpected shape never stops a
     continuation.
+- **A grid scored before the answer rules is promoted only by hand** (both
+  clients; seventh review, findings R1 and R4). Knowing that an earlier row
+  answered does not say what earned its score: the earlier engine showed the
+  judge whole replies and graded the battery on whole replies, so a cell
+  could win on its reasoning alone, and a continued sweep compared such rows
+  with rows scored on answers.
+  - A sweep of a study that reasons, with any row or the baseline scored by
+    an engine that did not read answers, is never promoted by the criterion.
+    This covers a continued sweep and a sweep the earlier engine finished.
+    Nothing is rescored, judged again, or generated again, and the grid and
+    the recommendation stay readable.
+  - A continued sweep marks every recommendation (`scoredBeforeAnswerRules`
+    with the number of rows, and `scoredBeforeAnswerRulesNote`). Marker
+    density, distinct-2, and word count read the whole output either way and
+    keep their meaning.
+  - The repair is the existing override, `--cell <layer>:<alpha> --reason
+    "…"`, or sweeping again. The certificate of a promotion by hand says a
+    person accepted a cell from such a grid. A promote that only returns an
+    agent already minted is never refused.
+  - The Mac now makes the same decision as the Python engine, from the sweep
+    run's own files, and reads no text to make it. A sweep the Mac's own
+    engine ran, a study that does not reason, and a sweep written wholly by
+    this engine are promoted as before.
+  - Where the level of a sweep the earlier engine finished was worked out
+    from the model's name, with no capability stamp in the run, the
+    certificate says it is an inference (`renderingReadFrom`).
+- **A resumed evaluation keeps the pairs its first attempt admitted** (Python
+  engine; seventh review, finding R2). The attention checks ran before a
+  resume restored the facts its first attempt read under, so a capability
+  record added between attempts, or an upgrade between attempts, could change
+  which pairs were judged with nothing said.
+  - A resume settles how it reads replies before any check runs. An
+    evaluation that continues judging whole replies checks attention on whole
+    replies, as the session that began it did. A fresh evaluation and an
+    analysis keep the rule above: a missing answer fails the check.
+  - An evaluation that declares exclusion rules saves the pairs it found
+    eligible (`eligiblePairs`). Where a resume finds a different set, it says
+    so with the counts before any judge is called, and the context and the
+    report record it (`eligibleSampleChange`). Verdicts on pairs still
+    eligible are reused, and no verdict is deleted. A partial evaluation from
+    before this record continues with a line saying the samples cannot be
+    compared.
+- **A panel reads a turn as a study reads it** (seventh review, finding R3,
+  which carries F1 and F2 of the sixth). A panel found the end of a seat's
+  reasoning in the reply's text, and a study finds it in the sampled tokens.
+  A reply that spelled `</think>` inside its reasoning had the rest of that
+  reasoning passed to the next seat as its answer, and a real answer after
+  such a reply was withheld. This reading has been in every release with
+  reasoning panels.
+  - A thinking seat's turn is now read from its sampled tokens by the
+    study's own reader (Python engine, every thinking seat; the Mac, a seat
+    with a reasoning budget). A Mac seat that thinks with no budget is still
+    read from its text.
+  - On a model that writes separate messages to itself and to the reader,
+    the answer is the visible messages alone, for a study, a battery, a
+    judge, a coder, an attention check, and a panel. A message the model
+    wrote to itself after its answer is kept as reasoning and is never
+    scored or passed on. The stored reply is unchanged.
+  - A stored panel run is not read again. A panel in which a seat received
+    another seat's reasoning needs a replay from that turn.
 
 ## [0.9.26] — 2026-12-10
 
