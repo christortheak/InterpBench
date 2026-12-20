@@ -145,3 +145,33 @@ def test_a_known_missing_answer_never_passes_an_attention_check(case):
         {"q1": {"expected": checks["expected"], "grading": checks["grading"]}},
         _facts(case["facts"]))
     assert bool(fired) is case["fires"]
+
+
+# --- a panel turn, read from the same reading (seventh review, R3) -------------
+
+
+PANEL_TURNS = CONTRACT["panelTurns"]
+
+
+def _pieces_decode(ids):
+    return "".join(PANEL_TURNS["pieces"][str(i)] for i in ids)
+
+
+@pytest.mark.parametrize("case", PANEL_TURNS["cases"], ids=lambda c: c["label"])
+def test_a_panel_turn_reads_as_the_study_does(case):
+    from steerlab_server.experiment import multi_agent
+    reading = answer_reading.read(
+        case["output"], reasoning=True, finish_reason=case["finishReason"],
+        opens_in_prompt=case["opensInPrompt"], token_ids=case["tokenIDs"],
+        think_close_id=case["thinkCloseID"], decode=_pieces_decode,
+        reasoning_of_ids=answer_reading.reasoning_of_decoded(_pieces_decode))
+    expect = case["expect"]
+    assert reading.status == expect["answerStatus"]
+    assert reading.answer == expect["answer"]
+    said = multi_agent.turn_of_reading(reading, output=case["output"],
+                                       finish=case["finishReason"])
+    assert said.status == expect["reasoningStatus"]
+    assert said.answer == expect["panelAnswer"]
+    assert said.reasoning == expect["panelReasoning"]
+    assert said.withheld_text == expect["withheldText"]
+    assert said.passed_on is expect["passedOn"]

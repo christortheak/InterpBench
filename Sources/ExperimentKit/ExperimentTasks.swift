@@ -1928,6 +1928,10 @@ public enum ExperimentTasks {
         /// text carries no closing tag where the ids do.
         var tokenIDs: [Int]? = nil
         var answerAfterClose: String? = nil
+        /// The ids before the first `</think>` (all of them when there is
+        /// none) decoded the same way: the reasoning a panel keeps, ending at
+        /// the true close rather than at a literal tag the reasoning wrote.
+        var reasoningBeforeClose: String? = nil
     }
 
     /// The closed vocabulary of a generation record's `finishReason`
@@ -2071,11 +2075,13 @@ public enum ExperimentTasks {
                 // The true boundary: the sampled ids, and the first
                 // `</think>` id among them.
                 let decodedAnswer = measured.answerAfterClose
+                let decodedReasoning = measured.reasoningBeforeClose
                 measured.answerReading = AnswerReading.read(
                     measured.text, reasoning: true, finishReason: measured.finishReason,
                     opensInPrompt: opensInPrompt, tokenIDs: measured.tokenIDs,
                     thinkCloseID: budget.closeID,
-                    decode: decodedAnswer.map { text in { _ in text } })
+                    decode: decodedAnswer.map { text in { _ in text } },
+                    decodeReasoning: decodedReasoning.map { text in { _ in text } })
             }
             return measured
         }
@@ -2197,15 +2203,23 @@ public enum ExperimentTasks {
         // The answer ids, decoded once here (the container is in hand): what
         // follows the first `</think>` id, special tokens skipped.
         var answerAfterClose: String?
-        if let close = outcome.tokens.firstIndex(of: budget.closeID) {
+        let close = outcome.tokens.firstIndex(of: budget.closeID)
+        if let close {
             let answerIDs = Array(outcome.tokens[(close + 1)...])
             answerAfterClose = await container.perform { context in
                 context.tokenizer.decode(tokenIds: answerIDs, skipSpecialTokens: true)
             }
         }
+        // And the ids before it (all of them when the reasoning never
+        // closed): the reasoning, ending at the true close.
+        let reasoningIDs = close.map { Array(outcome.tokens[..<$0]) } ?? outcome.tokens
+        let reasoningBeforeClose = await container.perform { context in
+            context.tokenizer.decode(tokenIds: reasoningIDs, skipSpecialTokens: true)
+        }
         return MeasuredGeneration(
             promptTokenCount: promptTokenCount, text: text, finishReason: finishReason,
-            tokenIDs: outcome.tokens, answerAfterClose: answerAfterClose)
+            tokenIDs: outcome.tokens, answerAfterClose: answerAfterClose,
+            reasoningBeforeClose: reasoningBeforeClose)
     }
 
     public static func preparedPromptTokenCount(

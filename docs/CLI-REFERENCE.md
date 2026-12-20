@@ -6009,11 +6009,17 @@ kept before. `--reasoning-max-tokens` caps everything up to the token that
 opens the answer message (the few header tokens before it included), and
 `--max-tokens` caps the answer after it. Only an answer message closes the
 block: a generation that ends before one opens is recorded with the block
-open, which is no answer. The marker ids are always the loaded tokenizer's
+open, which is no answer. The ANSWER is the visible messages alone: a
+self-addressed message written after a visible one stays in `output` (as a
+`<think>` aside) and never reaches `answer`, a parser, a grader, a judge, or
+another seat, while text a visible message wrote, a literal tag included,
+stays in the answer. The marker ids are always the loaded tokenizer's
 own, never ids remembered from another tokenizer with the same template, and
 a raw completion is never read through the messages, even when its prompt
-quotes a marker. A panel withholds a turn whose reasoning it cannot tell
-from its answer: a turn with a reasoning tag where the answer should be, a
+quotes a marker. A panel reads each turn by the same token-aware reading a
+study makes, so it routes the visible messages and keeps the reasoning
+messages. It withholds a turn whose reasoning it cannot tell from its
+answer: a turn with a reasoning tag in its answer, a
 turn whose markers this tokenizer cannot resolve, and a turn that never
 opened a message (the turn record says which, in `reasoningChannelProblem`,
 and keeps the text in `withheldText`). The Mac carries the record's
@@ -6037,10 +6043,24 @@ The sampled token ids decide where the answer starts: the first `</think>`
 token for a `<think>` family, whether the template opened the block in the
 prompt (Qwen3.8) or the model did, and the token that opens the answer
 message for a model that writes separate messages. The answer is what the
-tokens after that point decode to, so a `</think>` the reasoning writes as
-ordinary text never moves the boundary. Only a leading block is reasoning: a
-`<think>` aside after the answer, or a literal tag inside it, stays in the
-answer.
+tokens after that point decode to (for a model that writes separate
+messages, the visible messages alone), so a `</think>` the reasoning writes
+as ordinary text never moves the boundary. Only a leading block is
+reasoning: on a `<think>` family, a `<think>` aside after the answer, or a
+literal tag inside it, stays in the answer.
+
+A panel reads a thinking turn the same way, from the sampled token ids,
+since the seventh review (December 2026): the answer it routes to the next
+seat, the reasoning it keeps, and the turn's `reasoningStatus` come from the
+reading a study makes of the same generation, so a literal `</think>` in the
+reasoning neither routes the rest of the reasoning nor withholds a real
+answer. The panel still withholds an answer that carries a reasoning tag. On
+the Mac this holds for a seat that thinks under a reasoning budget, whose
+decode keeps the token ids; a Mac seat that thinks with no budget, whose
+decode hands back text alone, is still read from its text by the first
+`</think>`. Stored panel runs are not re-read: a run whose turns were routed
+by the earlier text reading keeps them, and a trustworthy downstream result
+needs a replay from the affected turn.
 
 These readers score the answer and never the reasoning: the categorical
 choice (`parsedChoice`), the numeric parsers (`parsedMonths`), generated-text

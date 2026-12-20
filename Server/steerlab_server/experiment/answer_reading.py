@@ -38,8 +38,11 @@ answer, is content and survives into the answer.
   model opened, or the token that opens the first visible message for a
   model that writes its reasoning as a separate message
   (``reasoning_channel``), and the answer is what the ids after it decode
-  to. A literal ``</think>`` the reasoning wrote as text, not as that id,
-  never moves it. A generation whose ids never cross it wrote no answer.
+  to — for a message-channel model, its visible message bodies alone, so a
+  reasoning message written after the answer is never scored
+  (``reasoning_channel.read_ids``). A literal ``</think>`` the reasoning
+  wrote as text, not as that id, never moves it. A generation whose ids
+  never cross it wrote no answer.
 * With text alone (a stored record), the shared splitter
   (``reasoning_split.split``) finds the block, and the record's own facts
   settle what text cannot: its ``finishReason`` (a reply cut off inside its
@@ -141,6 +144,13 @@ class AnswerReading:
     #: (:data:`UNSETTLED_KINDS`), else None. An unsettled reading carries the
     #: whole output, as every earlier release read it, and no status.
     unsettled: str | None = None
+    #: Whether the generation got past its reasoning: True when it answered
+    #: (an empty answer included, then ``noAnswer``) or reasoned in no block
+    #: at all, False when it ended inside its reasoning or could not be read,
+    #: None for a reading this rule did not make (a generation that did not
+    #: reason, a stored record). What a panel tells a turn whose reasoning
+    #: closed on nothing apart from one whose reasoning never closed by.
+    reached_answer: bool | None = None
 
     @property
     def structured(self) -> bool:
@@ -174,15 +184,18 @@ def unstructured(output) -> AnswerReading:
 
 def _answered(answer: str, reasoning: str | None) -> AnswerReading:
     if not reasoning_split.strip_space(answer):
-        return AnswerReading(answer=None, reasoning=reasoning, status=NO_ANSWER)
-    return AnswerReading(answer=answer, reasoning=reasoning, status=ANSWERED)
+        return AnswerReading(answer=None, reasoning=reasoning, status=NO_ANSWER,
+                             reached_answer=True)
+    return AnswerReading(answer=answer, reasoning=reasoning, status=ANSWERED,
+                         reached_answer=True)
 
 
 def _unanswered(reasoning: str | None, finish_reason) -> AnswerReading:
     cut = (isinstance(finish_reason, str)
            and finish_reason in truncation_gate.CUT_OFF_REASONS)
     return AnswerReading(answer=None, reasoning=reasoning,
-                         status=CUT_OFF_IN_REASONING if cut else NO_ANSWER)
+                         status=CUT_OFF_IN_REASONING if cut else NO_ANSWER,
+                         reached_answer=False)
 
 
 def _boundary_index(token_ids, *, think_close_id=None, boundary_factory=None):
@@ -206,13 +219,14 @@ def unreadable(problem: str, finish_reason) -> AnswerReading:
            and finish_reason in truncation_gate.CUT_OFF_REASONS)
     return AnswerReading(answer=None, reasoning=None,
                          status=CUT_OFF_IN_REASONING if cut else UNCLEAR,
-                         problem=problem)
+                         problem=problem, reached_answer=False)
 
 
 def read(output, *, reasoning: bool, finish_reason=None,
          opens_in_prompt: bool | None = None, token_ids=None,
          think_close_id: int | None = None, boundary_factory=None,
-         decode=None, answer_of_ids=None) -> AnswerReading:
+         decode=None, answer_of_ids=None,
+         reasoning_of_ids=None) -> AnswerReading:
     """The answer, the reasoning, and the answer status of one generation.
 
     ``reasoning`` says whether the generation was asked to reason (or ran on
@@ -222,7 +236,12 @@ def read(output, *, reasoning: bool, finish_reason=None,
     the ids decide where the answer starts: ``decode(ids) -> str`` decodes
     the ids after a ``</think>`` id, and ``answer_of_ids(ids) -> str | None``
     (``reasoning_channel.answer_of_ids``) gives a message-channel
-    generation's answer. Without them the text's split stands."""
+    generation's answer. ``reasoning_of_ids(ids, at) -> str | None`` gives
+    the reasoning from the same ids (``at`` is the boundary's index, None
+    when the ids never crossed it), so the reasoning a panel keeps ends at
+    the true boundary too; without it the reasoning is the text's (which a
+    literal ``</think>`` can cut short; nothing scored reads it). Without the
+    ids the text's split stands."""
     text = output if isinstance(output, str) else ""
     if not reasoning:
         return unstructured(text)
@@ -238,6 +257,8 @@ def read(output, *, reasoning: bool, finish_reason=None,
             if (boundary_factory is None and opens_in_prompt is False
                     and found.state == reasoning_split.NONE):
                 return _answered(text, None)
+            if reasoning_of_ids is not None:
+                return _unanswered(reasoning_of_ids(ids, None), finish_reason)
             return _unanswered(
                 found.reasoning if found.reasoning is not None else text,
                 finish_reason)
@@ -245,8 +266,11 @@ def read(output, *, reasoning: bool, finish_reason=None,
         # starts. The text's own split is used only when the ids cannot be
         # decoded here; a literal ``</think>`` the reasoning wrote as text
         # never moves the boundary.
-        reasoning_text = (found.reasoning
-                          if found.state == reasoning_split.CLOSED else None)
+        if reasoning_of_ids is not None:
+            reasoning_text = reasoning_of_ids(ids, at)
+        else:
+            reasoning_text = (found.reasoning
+                              if found.state == reasoning_split.CLOSED else None)
         if boundary_factory is not None:
             if answer_of_ids is not None:
                 answer = answer_of_ids(ids)
@@ -295,6 +319,10 @@ class LiveReader:
     #: The resolved ``reasoning_channel.Channel``, for the check that a
     #: generation opened a message at all; None for every other model.
     channel: object = None
+    #: ``(ids, at) -> str | None``: the reasoning the same ids wrote, up to
+    #: the boundary at index ``at`` (``read``'s ``reasoning_of_ids``); None
+    #: when the ids cannot be decoded here.
+    reasoning_of_ids: object = None
 
     def opens_in_prompt(self, prompt: str, *, transcript=None,
                         system_prompt: str | None = None,
@@ -336,7 +364,28 @@ class LiveReader:
                     opens_in_prompt=opens_in_prompt, token_ids=token_ids,
                     think_close_id=self.think_close_id,
                     boundary_factory=self.boundary_factory, decode=self.decode,
-                    answer_of_ids=self.answer_of_ids)
+                    answer_of_ids=self.answer_of_ids,
+                    reasoning_of_ids=self.reasoning_of_ids)
+
+    @property
+    def reads_ids(self) -> bool:
+        """Whether this reader finds the boundary in the sampled ids (a
+        ``</think>`` id, or a message channel), so a generation with ids is
+        never split by its text."""
+        return self.think_close_id is not None or self.boundary_factory is not None
+
+
+def reasoning_of_decoded(decode):
+    """``(ids, at) -> str``: the reasoning a tag template's sampled ids wrote,
+    the ids before the true ``</think>`` at index ``at`` (all of them when
+    the ids never crossed it) decoded by ``decode``, without a leading
+    opening tag the model wrote itself. A literal ``</think>`` in it is kept.
+    Swift twin: ``AnswerReading.read``'s ``decodeReasoning``."""
+    def reasoning_of_ids(ids, at):
+        text = decode(list(ids) if at is None else list(ids)[:at])
+        opened = reasoning_split.leading_open_end(text)
+        return text if opened is None else text[opened:]
+    return reasoning_of_ids
 
 
 def live_reader(model, *, prompt_mode: str | None, thinking: bool) -> LiveReader | None:
@@ -355,9 +404,12 @@ def live_reader(model, *, prompt_mode: str | None, thinking: bool) -> LiveReader
     close_id = (truncation_gate.think_close_token_id(tokenizer)
                 if boundary is None and not unresolved else None)
     decode = None
+    reasoning_of_ids = None
     if tokenizer is not None and hasattr(tokenizer, "decode"):
         def decode(ids):
             return tokenizer.decode(list(ids), skip_special_tokens=True)
+
+        reasoning_of_ids = reasoning_of_decoded(decode)
     answer_of_ids = None
     channel = None
     if boundary is not None:
@@ -365,10 +417,14 @@ def live_reader(model, *, prompt_mode: str | None, thinking: bool) -> LiveReader
 
         def answer_of_ids(ids):
             return reasoning_channel.answer_of_ids(channel, tokenizer, ids)
+
+        def reasoning_of_ids(ids, _at):
+            return reasoning_channel.reasoning_of_ids(channel, tokenizer, ids)
     return LiveReader(model=model, prompt_mode=prompt_mode,
                       think_close_id=close_id, boundary_factory=boundary,
                       decode=decode, answer_of_ids=answer_of_ids,
-                      unresolved=unresolved, channel=channel)
+                      unresolved=unresolved, channel=channel,
+                      reasoning_of_ids=reasoning_of_ids)
 
 
 class SampledReader:
@@ -438,8 +494,9 @@ def _effort_reasons(effort) -> bool:
 
 def is_panel_turn(record: dict) -> bool:
     """A panel turn flattened into a run's records. Its ``output`` is already
-    the answer the panel routed (``multi_agent.turn_text``); it is never split
-    again."""
+    the answer the panel routed (``multi_agent.turn_of_reading``, read by
+    this module from the sampled ids; ``multi_agent.turn_text`` where there
+    are none); it is never split again."""
     return "reasoningStatus" in record or "turnID" in record
 
 

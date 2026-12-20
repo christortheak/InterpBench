@@ -91,14 +91,24 @@ public struct AnswerReading: Sendable, Equatable {
     /// else nil. An unsettled reading carries the whole output, as every
     /// earlier release read it, and no status.
     public let unsettled: Unsettled?
+    /// Whether the generation got past its reasoning: true when it answered
+    /// (an empty answer included, then `noAnswer`) or reasoned in no block
+    /// at all, false when it ended inside its reasoning, nil for a reading
+    /// this rule did not make (a generation that did not reason, a stored
+    /// record). What a panel tells a turn whose reasoning closed on nothing
+    /// apart from one whose reasoning never closed by. Python twin:
+    /// `AnswerReading.reached_answer`.
+    public let reachedAnswer: Bool?
 
     public init(
-        answer: String?, reasoning: String?, status: Status?, unsettled: Unsettled? = nil
+        answer: String?, reasoning: String?, status: Status?, unsettled: Unsettled? = nil,
+        reachedAnswer: Bool? = nil
     ) {
         self.answer = answer
         self.reasoning = reasoning
         self.status = status
         self.unsettled = unsettled
+        self.reachedAnswer = reachedAnswer
     }
 
     /// Whether the generation reasoned and was read as such.
@@ -116,15 +126,18 @@ public struct AnswerReading: Sendable, Equatable {
 
     private static func answered(_ answer: String, reasoning: String?) -> AnswerReading {
         if ReasoningSplit.trimmingWhitespace(answer).isEmpty {
-            return AnswerReading(answer: nil, reasoning: reasoning, status: .noAnswer)
+            return AnswerReading(
+                answer: nil, reasoning: reasoning, status: .noAnswer, reachedAnswer: true)
         }
-        return AnswerReading(answer: answer, reasoning: reasoning, status: .answered)
+        return AnswerReading(
+            answer: answer, reasoning: reasoning, status: .answered, reachedAnswer: true)
     }
 
     private static func unanswered(reasoning: String?, finishReason: String?) -> AnswerReading {
         let cut = finishReason.map(ExperimentTasks.FinishReason.isCutOff) ?? false
         return AnswerReading(
-            answer: nil, reasoning: reasoning, status: cut ? .cutOffInReasoning : .noAnswer)
+            answer: nil, reasoning: reasoning, status: cut ? .cutOffInReasoning : .noAnswer,
+            reachedAnswer: false)
     }
 
     /// The answer, the reasoning, and the answer status of one generation.
@@ -133,13 +146,26 @@ public struct AnswerReading: Sendable, Equatable {
     /// a template that always does); false reads the whole output as the
     /// answer, unchanged. `tokenIDs` with `thinkCloseID` gives the true
     /// boundary; `decode` decodes the answer ids when the text carries no
-    /// closing tag where the ids do. Python twin: `answer_reading.read`
-    /// (without its message-channel boundary).
+    /// closing tag where the ids do. `decodeReasoning` decodes the ids before
+    /// the true close (all of them when the ids never crossed it), so the
+    /// reasoning a panel keeps ends at the true boundary too, without a
+    /// leading opening tag the model wrote; without it the reasoning is the
+    /// text's, which a literal `</think>` can cut short (nothing scored reads
+    /// it). Python twin: `answer_reading.read` with
+    /// `answer_reading.reasoning_of_decoded` (without its message-channel
+    /// boundary).
     public static func read(
         _ output: String, reasoning: Bool, finishReason: String? = nil,
         opensInPrompt: Bool? = nil, tokenIDs: [Int]? = nil, thinkCloseID: Int? = nil,
-        decode: (([Int]) -> String)? = nil
+        decode: (([Int]) -> String)? = nil,
+        decodeReasoning: (([Int]) -> String)? = nil
     ) -> AnswerReading {
+        func reasoningOfIDs(_ ids: [Int], before end: Int?) -> String? {
+            guard let decodeReasoning else { return nil }
+            let text = decodeReasoning(end.map { Array(ids[..<$0]) } ?? ids)
+            guard let opened = ReasoningSplit.leadingOpenEnd(text) else { return text }
+            return ReasoningSplit.slice(text, opened)
+        }
         guard reasoning else { return unstructured(output) }
         let found = ReasoningSplit.split(output)
         if let ids = tokenIDs, !ids.isEmpty, let close = thinkCloseID {
@@ -151,7 +177,8 @@ public struct AnswerReading: Sendable, Equatable {
                     return answered(output, reasoning: nil)
                 }
                 return unanswered(
-                    reasoning: found.reasoning ?? output, finishReason: finishReason)
+                    reasoning: reasoningOfIDs(ids, before: nil) ?? found.reasoning ?? output,
+                    finishReason: finishReason)
             }
             // The ids crossed the boundary, so they decide where the answer
             // starts. The text's own split is used only when the ids cannot
@@ -160,7 +187,8 @@ public struct AnswerReading: Sendable, Equatable {
             if let decode {
                 return answered(
                     decode(Array(ids[(at + 1)...])),
-                    reasoning: found.state == .closed ? found.reasoning : nil)
+                    reasoning: reasoningOfIDs(ids, before: at)
+                        ?? (found.state == .closed ? found.reasoning : nil))
             }
             if found.state == .closed {
                 return answered(found.answer, reasoning: found.reasoning)
