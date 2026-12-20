@@ -1172,9 +1172,11 @@ def _completed_before_record_entry(run_dir: str, config) -> dict | None:
     engine of this substrate from before the record gave every development
     generation the thinking switch alone (the legacy level, one budget shared
     by reasoning and answer), which is what a continuation of the same
-    checkpoint infers (``checkpointPredatesRecord``). Where the run does not
-    establish its engine (``config.json`` cannot be read, or names another
-    substrate), the settings are recorded as unknown. None when nothing is
+    checkpoint infers (``checkpointPredatesRecord``), with the effort that
+    input carried (``renderedReasoningEffort``, :func:`_legacy_rendering`).
+    Where the run does not establish its engine (``config.json`` cannot be
+    read, or names another substrate), or the rendered effort cannot be
+    worked out, the settings are recorded as unknown. None when nothing is
     to be said: a record exists, the study does not reason or has no
     reasoning budget (its sweeps always ran under the switch alone), or the
     run is the Mac's. Never a refusal. Swift twin:
@@ -1206,10 +1208,16 @@ def _completed_before_record_entry(run_dir: str, config) -> dict | None:
     study = {"devPrompts": {"reasoningEffort": declared,
                             "reasoningMaxTokens": budget,
                             "maxTokens": answer_budget}}
-    if substrate == _RECORDING_SUBSTRATE and isinstance(notes, dict):
+    rendered = (_legacy_rendering(snapshot, notes)
+                if substrate == _RECORDING_SUBSTRATE and isinstance(notes, dict)
+                else None)
+    if rendered is not None:
+        prompt_mode, rendered_effort = rendered
         return {"kind": sweep_workflow.DRIFT_COMPLETED_BEFORE_RECORD,
                 "ranUnder": {"devPrompts": {
+                    "promptMode": prompt_mode,
                     "reasoningEffort": prompt_render.LEGACY_THINKING_EFFORT,
+                    "renderedReasoningEffort": rendered_effort,
                     "reasoningMaxTokens": None,
                     "maxTokens": answer_budget}},
                 "studySettings": study}
@@ -1217,6 +1225,68 @@ def _completed_before_record_entry(run_dir: str, config) -> dict | None:
             "ranUnder": {"devPrompts": {}},
             sweep_workflow.RAN_UNDER_UNKNOWN_KEY: True,
             "studySettings": study}
+
+
+def _stamped_capabilities(stamp, model_id: str):
+    """A run's own capability stamp (``notes.modelCapabilities``, written by
+    ``Capabilities.stamp``) as the record the renderer reads, or None when it
+    is absent or not of the stamp's shape. Only the facts the rendering rule
+    reads are taken: the thinking switch, whether the template reads the
+    effort variable, its verdict on each level, and which facts a person
+    overrode. Swift twin: ``AgentPromotion.stampedCapabilities``."""
+    import dataclasses
+    from . import model_capabilities as mc
+    if not isinstance(stamp, dict):
+        return None
+    switch = stamp.get("thinkingSwitch")
+    read = stamp.get("effortVariableRead")
+    levels = stamp.get("effortLevels")
+    overrides = stamp.get("overrides")
+    if switch not in (mc.SUPPORTED, mc.UNSUPPORTED) \
+            or not (read is None or isinstance(read, bool)) \
+            or not (levels is None or (isinstance(levels, dict) and all(
+                isinstance(k, str) and v in mc.EFFORT_VERDICTS
+                for k, v in levels.items()))) \
+            or not (overrides is None or (isinstance(overrides, dict) and all(
+                isinstance(v, (str, bool)) for v in overrides.values()))):
+        return None
+    view = mc.effective({"modelID": model_id, "detected": {
+        "thinkingSwitch": switch, "effortVariableRead": read,
+        "effortLevels": levels}})
+    return dataclasses.replace(
+        view, overrides={k: {"value": v} for k, v in (overrides or {}).items()})
+
+
+def _legacy_rendering(snapshot: dict, notes: dict) -> tuple[str, str] | None:
+    """The prompt mode a sweep from before the generation record rendered its
+    development prompts with, and the effort that input carried for the
+    legacy thinking switch, by the rule a continuation of the same
+    checkpoint stamps (``agent_identity.rendered_effort`` on the legacy
+    level), with no model loaded: the run's own capability stamp where it is
+    readable, else the id heuristic, as every caller without a tokenizer
+    reads it. None when it cannot be worked out (no model id, a prompt mode
+    this engine does not know, a level the template rejects, or anything
+    raises), and the settings are then recorded as unknown. Swift twin:
+    ``AgentPromotion.legacyRendering``."""
+    from . import agent_identity, model_capabilities as mc, prompt_render
+    model_id = snapshot.get("modelID")
+    mode = snapshot.get("promptMode")
+    if mode is None or mode == "":
+        mode = prompt_render.CHAT_ASSISTANT
+    if not isinstance(model_id, str) or not model_id \
+            or mode not in (prompt_render.CHAT_ASSISTANT, prompt_render.RAW_COMPLETION):
+        return None
+    try:
+        record = (_stamped_capabilities(notes.get("modelCapabilities"), model_id)
+                  or prompt_render.capabilities_for(model_id))
+        if record.effort_verdict(prompt_render.LEGACY_THINKING_EFFORT) == mc.REJECTED:
+            # The engines disagree on what a rejected level renders as (this
+            # one refuses it before rendering); say nothing rather than guess.
+            return None
+        return mode, agent_identity.rendered_effort(
+            prompt_render.LEGACY_THINKING_EFFORT, model_id, record, prompt_mode=mode)
+    except Exception:  # never a refusal: the settings are recorded as unknown
+        return None
 
 
 def _sweep_run_continued_level(run_dir: str) -> tuple[str | None, bool] | None:

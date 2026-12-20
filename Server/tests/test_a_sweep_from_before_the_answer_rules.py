@@ -26,6 +26,7 @@ hold that commit (a shallow clone).
 """
 from __future__ import annotations
 
+import glob
 import json
 import os
 import shutil
@@ -138,16 +139,33 @@ def _fresh_memo():
     mc.forget_memo()
 
 
-def _study(root, name, *, concepts=("fear",)):
+#: A model id whose chat template, by the id heuristic, has a thinking
+#: switch and assumes the levels: the legacy switch renders as ``xhigh``.
+THINKING_MODEL = "Qwen/Qwen3-8B"
+
+
+def _study(root, name, *, concepts=("fear",), model_id=None):
     """The graded study (reasoning at ``low`` under its own budget, three
     alphas, one development prompt, one battery item), every cell eligible
-    by coherence, with ``concepts`` attached."""
+    by coherence, with ``concepts`` attached. ``model_id`` renames the
+    study's model, and its vector artifacts' with it."""
     _graded_study(root, name)
     for concept in concepts[1:]:
         _concept_fixture(root, concept)
         es.attach(name, [concept], root=root)
     d = es.load_raw(name, root)
     d["sweep"]["selection"] = {"constraints": {"coherenceFloor": 0.0}}
+    if model_id is not None:
+        d["modelID"] = model_id
+        for sidecar in glob.glob(os.path.join(root, "runs", "*", "*.json")):
+            with open(sidecar, encoding="utf-8") as handle:
+                text = handle.read()
+            if '"modelID"' in text:
+                record = json.loads(text)
+                if isinstance(record, dict) and "modelID" in record:
+                    record["modelID"] = model_id
+                    with open(sidecar, "w", encoding="utf-8") as handle:
+                        json.dump(record, handle)
     es.save_raw(d, root)
 
 
@@ -289,18 +307,21 @@ def _dev_rows(run_dir):
 def test_a_completed_earlier_sweep_promotes_at_the_level_its_cells_ran_at(
         tmp_path, earlier_engine):
     root = str(tmp_path)
-    _study(root, "c")
+    _study(root, "c", model_id=THINKING_MODEL)
     _earlier_sweep(earlier_engine, root, "c", steered=[ANSWERED])
     out = promote_mod.promote("c", "fear", root=root, log=lambda *_: None)
     variant = out["variant"]
     # The thinking switch alone: the legacy level, as a continuation of the
-    # same checkpoint would have said, never the declared ``low``.
+    # same checkpoint would have said, never the declared ``low``; this
+    # template takes the level, so its input carried xhigh.
     assert variant["reasoningEffort"] == "xhigh"
     promotion = variant["promotion"]
     (entry,) = promotion["generationDriftAtContinuation"]
     assert entry["kind"] == "completedBeforeRecord"
     assert entry["ranUnder"]["devPrompts"] == {
-        "reasoningEffort": "xhigh", "reasoningMaxTokens": None, "maxTokens": 16}
+        "promptMode": "chatAssistant", "reasoningEffort": "xhigh",
+        "renderedReasoningEffort": "xhigh", "reasoningMaxTokens": None,
+        "maxTokens": 16}
     assert entry["studySettings"]["devPrompts"] == {
         "reasoningEffort": "low", "reasoningMaxTokens": 32, "maxTokens": 16}
     note = promotion["generationDriftNote"]
@@ -313,6 +334,26 @@ def test_a_completed_earlier_sweep_promotes_at_the_level_its_cells_ran_at(
                          "cells ran at; in a run of this study it reasons under the "
                          "study's own reasoning budget, where its cells shared one "
                          "budget between reasoning and answer.")
+
+
+def test_a_completed_earlier_sweep_on_a_template_without_a_switch_does_not_think(
+        tmp_path, earlier_engine):
+    """The input of a model whose template has no thinking switch carried no
+    thinking, whatever the switch said: the agent does not think, as a
+    continuation of the same checkpoint would have stamped it (the rendered
+    level, never the switch's xhigh)."""
+    root = str(tmp_path)
+    _study(root, "o")    # the fixture's model id: no switch, by the heuristic
+    _earlier_sweep(earlier_engine, root, "o", steered=[ANSWERED])
+    out = promote_mod.promote("o", "fear", root=root, log=lambda *_: None)
+    variant = out["variant"]
+    assert "reasoningEffort" not in variant
+    assert variant["qwenThinkingEnabled"] is False
+    promotion = variant["promotion"]
+    (entry,) = promotion["generationDriftAtContinuation"]
+    assert entry["ranUnder"]["devPrompts"]["renderedReasoningEffort"] == "off"
+    assert promotion["generationDriftNote"].endswith(
+        "The agent does not think: its cells' input carried no thinking.")
 
 
 def test_a_completed_earlier_sweep_whose_winner_never_answered_is_held_back(

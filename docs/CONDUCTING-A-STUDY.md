@@ -580,10 +580,14 @@ record could not be read says so), and a promotion on the Mac takes the same
 level and stamps the agent the same way, including the sentence that says when
 the level could not be read from the record. A sweep that completed on the
 engine before it recorded these settings is read the same way at promotion: its
-cells ran under the thinking switch alone, so the agent thinks at that level,
-and its certificate says so. When the run does not say which engine generated
-it, the certificate says the settings are not recorded, and the agent takes the
-level the sweep's snapshot declares.
+cells ran under the thinking switch alone, so the agent thinks at the level
+that switch rendered as on the model's template (read from the run's own record
+of the template, else from the model's name): `xhigh` on a template that takes
+levels, `on` on one with a switch and no levels, and no thinking on one without
+a switch. Its certificate says so. When the run does not say which engine
+generated it, or the rendered level cannot be worked out, the certificate says
+the settings are not recorded, and the agent takes the level the sweep's
+snapshot declares.
 
 **On a sweep that reasons, a cell must answer to win.** Each development text is
 read for its answer, from the tokens the model generated, and its row in

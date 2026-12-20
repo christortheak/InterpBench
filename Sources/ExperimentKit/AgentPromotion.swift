@@ -604,8 +604,10 @@ public enum AgentPromotion {
     /// from before the record gave every development generation the
     /// thinking switch alone (the legacy level, one budget shared by
     /// reasoning and answer), which is what a continuation of the same
-    /// checkpoint infers. Where the run does not establish its engine
-    /// (`config.json` cannot be read, or names another substrate), the
+    /// checkpoint infers, with the effort that input carried
+    /// (`renderedReasoningEffort`, `legacyRendering`). Where the run does
+    /// not establish its engine (`config.json` cannot be read, or names
+    /// another substrate), or the rendered effort cannot be worked out, the
     /// settings are recorded as unknown. nil when nothing is to be said: a
     /// record exists, the study does not reason or has no reasoning budget,
     /// or the run is this engine's own (its sweeps never record their
@@ -653,13 +655,17 @@ public enum AgentPromotion {
                 "maxTokens": .number(Double(answerBudget)),
             ])
         ])
-        if substrate == .string("python-hf-transformers"), notes != nil {
+        if substrate == .string("python-hf-transformers"), let notes,
+            let rendered = legacyRendering(snapshot: snapshot, notes: notes)
+        {
             return .object([
                 "kind": .string(SweepGenerationDrift.completedBeforeRecord),
                 "ranUnder": .object([
                     "devPrompts": .object([
+                        "promptMode": .string(rendered.promptMode.rawValue),
                         "reasoningEffort": .string(
                             ReasoningEffort.legacy(qwenThinkingEnabled: true).rawValue),
+                        "renderedReasoningEffort": .string(rendered.effort.rawValue),
                         "reasoningMaxTokens": .null,
                         "maxTokens": .number(Double(answerBudget)),
                     ])
@@ -673,6 +679,93 @@ public enum AgentPromotion {
             SweepGenerationDrift.ranUnderUnknownKey: .bool(true),
             "studySettings": study,
         ])
+    }
+
+    /// The prompt mode a sweep from before the generation record rendered its
+    /// development prompts with, and the effort that input carried for the
+    /// legacy thinking switch, by the rule a continuation of the same
+    /// checkpoint stamps (`ModelVariantArtifact.renderedReasoningEffort` on
+    /// the legacy level), with no model loaded: the run's own capability
+    /// stamp where it is readable, else the id heuristic (never a record
+    /// registered by a loaded model, which the engine cannot see). nil when
+    /// it cannot be worked out (no model id, an unknown prompt mode, or a
+    /// level the template rejects), and the settings are then recorded as
+    /// unknown. Python twin: `promote._legacy_rendering`.
+    static func legacyRendering(
+        snapshot: [String: JSONValue], notes: [String: JSONValue]
+    ) -> (promptMode: ExperimentManifest.PromptMode, effort: ReasoningEffort)? {
+        guard case .string(let modelID)? = snapshot["modelID"], !modelID.isEmpty else {
+            return nil
+        }
+        let mode: ExperimentManifest.PromptMode
+        switch snapshot["promptMode"] {
+        case nil, .null?, .string("")?: mode = .chatAssistant
+        case .string(let spelled)?:
+            guard let known = ExperimentManifest.PromptMode(rawValue: spelled) else { return nil }
+            mode = known
+        default: return nil
+        }
+        let legacy = ReasoningEffort.legacy(qwenThinkingEnabled: true)
+        let record = stampedCapabilities(notes["modelCapabilities"], modelID: modelID)
+            ?? ModelCapabilities.heuristicView(modelID: modelID)
+        // The engines disagree on what a rejected level renders as; say
+        // nothing rather than guess.
+        if record.effortVerdict(legacy.rawValue) == .rejected { return nil }
+        return (mode, ModelVariantArtifact.renderedReasoningEffort(
+            legacy, modelID: modelID, promptMode: mode, capabilities: record))
+    }
+
+    /// A run's own capability stamp (`notes.modelCapabilities`, written by
+    /// `ModelCapabilities.stamp`) as the record the renderer reads, or nil
+    /// when it is absent or not of the stamp's shape. Only the facts the
+    /// rendering rule reads are taken. Python twin:
+    /// `promote._stamped_capabilities`.
+    static func stampedCapabilities(_ stamp: JSONValue?, modelID: String) -> ModelCapabilities? {
+        guard case .object(let fields)? = stamp,
+            case .string(let spelledSwitch)? = fields["thinkingSwitch"],
+            let thinkingSwitch = ModelCapabilities.ThinkingSwitch(rawValue: spelledSwitch)
+        else { return nil }
+        var read: Bool?
+        switch fields["effortVariableRead"] {
+        case nil, .null?: read = nil
+        case .bool(let flag)?: read = flag
+        default: return nil
+        }
+        var levels: [String: ModelCapabilities.EffortVerdict]?
+        switch fields["effortLevels"] {
+        case nil, .null?: levels = nil
+        case .object(let spelled)?:
+            var parsed: [String: ModelCapabilities.EffortVerdict] = [:]
+            for (level, verdict) in spelled {
+                guard case .string(let word) = verdict,
+                    let known = ModelCapabilities.EffortVerdict(rawValue: word)
+                else { return nil }
+                parsed[level] = known
+            }
+            levels = parsed
+        default: return nil
+        }
+        var overrides: [String: ModelCapabilities.Override] = [:]
+        switch fields["overrides"] {
+        case nil, .null?: break
+        case .object(let spelled)?:
+            for (key, value) in spelled {
+                switch value {
+                case .string(let text):
+                    overrides[key] = .init(value: .string(text), reason: "", setAt: "")
+                case .bool(let flag):
+                    overrides[key] = .init(value: .boolean(flag), reason: "", setAt: "")
+                default: return nil
+                }
+            }
+        default: return nil
+        }
+        return ModelCapabilities(
+            modelID: modelID, revision: nil, source: .heuristic, systemRole: .systemTurn,
+            foldSeparator: nil, thinkingSwitch: thinkingSwitch, thinkOpenInPrompt: nil,
+            effortVariableRead: read, effortLevels: levels,
+            thinkTokens: .init(open: nil, close: nil), architecture: nil,
+            templateSha256: nil, tokenizerConfigSha256: nil, overrides: overrides)
     }
 
     /// A whole number of at least one, as the Python engine reads a budget

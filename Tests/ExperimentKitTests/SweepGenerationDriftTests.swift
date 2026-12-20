@@ -106,7 +106,7 @@ import Testing
     /// `test_a_completed_sweep_from_before_the_record_reads_as_the_contract_says`.
     @Test func aCompletedSweepFromBeforeTheRecordReadsAsTheContractSays() throws {
         let contract = try contract()
-        #expect(contract.completedSweeps.count >= 10)
+        #expect(contract.completedSweeps.count >= 19)
         try withWorkspace { _ in
             for entry in contract.completedSweeps {
                 let label = entry.label
