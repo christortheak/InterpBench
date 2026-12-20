@@ -656,7 +656,12 @@ migration that rewrites frozen bytes.
     kept for diagnosis; and a raw completion whose prompt quotes a marker is
     decoded as the raw completion it is.
   - The two engines are held to one reading by a shared fixture
-    (`Tests/Fixtures/cross-engine/answer-reading.json`).
+    (`Tests/Fixtures/cross-engine/answer-reading.json`). One difference
+    remains: the Python engine's capability battery generates at the study's
+    level and reasoning budget and is read from the sampled tokens, and the
+    Mac's generates under the thinking switch alone and is read from its
+    text. Run the battery of a study that declares a level or a reasoning
+    budget on the Python engine.
 - **A sweep generates as its study runs** (Python engine; fifth review,
   finding E2). A sweep passed only the on-or-off thinking switch, so a study
   at any declared reasoning level was swept at the highest level under one
@@ -669,7 +674,8 @@ migration that rewrites frozen bytes.
     that never answered selects nothing, and the reason names the repair.
   - The judge is never sent an empty side. Where only the steered text has no
     answer, the pair is scored as the baseline preferred. Where the baseline
-    has none, the pair is left out for every cell.
+    has none, the pair is left out for every cell. A cell judged on no pairs
+    has no value (an empty `objective` in `sweep.csv`) and cannot win.
   - A reasoning sweep writes `sweep-answers.json` beside `sweep.csv`: each
     cell's and the baseline's answered counts, and the cells left out. The
     columns of `sweep.csv` and the shape of `recommendations.json` are
@@ -679,7 +685,10 @@ migration that rewrites frozen bytes.
     the grid stays one comparable grid. It logs one warning and is stamped
     (`generationDriftAtContinuation`), every recommendation carries a sentence
     saying what the cells ran under, and an agent promoted from it is recorded
-    at the level its cells ran at.
+    at the level its cells' prompts actually carried. A settings record that
+    is damaged or cannot be reproduced does not stop the sweep either: it
+    continues under the current settings, and the stamp says the grid is
+    mixed and keeps the record it could not read.
   - The Mac's own sweep does not follow this rule yet. Sweep a study that
     reasons on the Python engine.
 - **A replaced archive is compared with the record's own list of its files**
@@ -701,6 +710,13 @@ migration that rewrites frozen bytes.
     (`replacementNotCompared`, with `listUnusable` when a list is there).
   - A damaged list never stops the engine, and no name from one reaches a
     message unless it is a plain path inside the run.
+  - An archive that cannot be read, for any reason, is no readable archive:
+    the run is `unconfirmed` and its reference is kept. A corrupt compressed
+    body used to end the request with an error and leave the engine retrying
+    for good.
+  - The notes are the run's history. Each names the archive it is about, both
+    can stand on one record, and neither is lost when an archive is packed
+    again or when a person accepts the run as it stands.
 - **An import says what the record says about its evidence** (both clients;
   fifth review, finding E5). A record could say that the server's copy of a
   run no longer matched the imported archive, that the archive differs from
