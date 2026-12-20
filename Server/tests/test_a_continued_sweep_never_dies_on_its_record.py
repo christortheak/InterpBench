@@ -238,6 +238,49 @@ def test_a_record_the_renderer_refuses_is_unreadable_not_fatal(tmp_path):
     assert "rejected level" in continuation.log_line
 
 
+#: Earlier drift entries of shapes no engine writes, whose values would be
+#: unhashable if used as a lookup key or a set member (sixth review, N1).
+DAMAGED_HISTORY = [
+    [{"kind": []}],
+    [{"kind": {"mixedGrid": True}}],
+    [{"kind": "mixedGrid", "previous": {"devPrompts": {}},
+      "continuedUnder": {"devPrompts": {}}, "cellsUnderPrevious": [{"layer": []}]}],
+    [{"kind": "mixedGrid", "cellsUnderPrevious": [
+        {"concept": {"x": 1}, "layer": 2, "alpha": [0.2]}, "row", None]}],
+]
+
+
+@pytest.mark.parametrize("history", DAMAGED_HISTORY, ids=lambda h: json.dumps(h)[:48])
+def test_a_damaged_earlier_entry_never_stops_a_continuation(tmp_path, monkeypatch, history):
+    """A record that forces the mixed-grid fallback beside an earlier entry of
+    a shape no engine writes: the sweep continues to its end, the earlier
+    entry is kept as it was for diagnosis, and the new entry names the cells
+    that ran under the unread record."""
+    root = str(tmp_path)
+    _graded_study(root, "n1")
+    run_dir, _ = _graded_sweep(root, "n1", monkeypatch, park_after=4)
+    path = os.path.join(run_dir, "config.json")
+    with open(path, encoding="utf-8") as handle:
+        config = json.load(handle)
+    config["notes"]["sweepGeneration"] = {}
+    config["notes"]["generationDriftAtContinuation"] = history
+    _write_config(run_dir, json.dumps(config))
+    assert _graded_sweep(root, "n1", monkeypatch, run_directory=run_dir)[0] == run_dir
+    entries = _notes(run_dir)["generationDriftAtContinuation"]
+    assert entries[:len(history)] == history
+    (entry,) = entries[len(history):]
+    assert entry["kind"] == "mixedGrid"
+    assert entry["cellsUnderPrevious"] == [
+        {"concept": "fear", "layer": -1, "alpha": 0.0},
+        {"concept": "fear", "layer": 2, "alpha": 0.2}]
+    assert os.path.exists(os.path.join(run_dir, "recommendations.json"))
+    # Every reader passes over what it cannot phrase.
+    for damaged in history:
+        assert sw.readable_drift_entry(damaged) is (
+            damaged.get("kind") == "mixedGrid" and "previous" in damaged)
+    assert sw.generation_drift_note(entries) is not None
+
+
 def test_a_note_counts_a_non_list_of_cells_as_none():
     entry = {"kind": "mixedGrid", "previous": {"devPrompts": dict(DEV)},
              "continuedUnder": {"devPrompts": dict(DEV, renderedReasoningEffort="on")},

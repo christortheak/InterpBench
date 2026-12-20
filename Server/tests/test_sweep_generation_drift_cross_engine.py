@@ -71,3 +71,27 @@ def test_a_drift_record_that_cannot_be_read_is_no_drift(config, tmp_path):
     promote._stamp_promotion_drift(promotion, str(tmp_path), effort)
     assert sw.GENERATION_DRIFT_NOTE_KEY not in promotion
     assert sw.GENERATION_DRIFT_KEY not in promotion
+
+
+@pytest.mark.parametrize("case", CONTRACT["completedSweeps"], ids=lambda c: c["label"])
+def test_a_completed_sweep_from_before_the_record_reads_as_the_contract_says(
+        case, tmp_path):
+    """A sweep that COMPLETED with no record of its generation settings is
+    promoted at the level its engine establishes, with the note a
+    continuation of the same checkpoint gives, or with the settings said to be
+    unknown (sixth review, F4). The Mac's
+    ``aCompletedSweepFromBeforeTheRecordReadsAsTheContractSays``."""
+    expect = case["expect"]
+    run = CONTRACT["sweepRun"]
+    run_dir = tmp_path / "runs" / run
+    run_dir.mkdir(parents=True)
+    (run_dir / "experiment.json").write_text(json.dumps(case["snapshot"]), encoding="utf-8")
+    (run_dir / "config.json").write_text(case["config"], encoding="utf-8")
+    effort, thinking = promote._sweep_run_level(run, "pr", "fear", str(tmp_path))
+    assert effort == expect["agentReasoningEffort"]
+    assert thinking is expect["agentThinking"]
+    promotion = {"sweepRun": run}
+    promote._stamp_promotion_drift(promotion, str(tmp_path), effort)
+    assert promotion.get(sw.GENERATION_DRIFT_NOTE_KEY) == expect["certificateNote"]
+    assert (sw.GENERATION_DRIFT_KEY in promotion) is expect["certificateCarriesEntries"]
+    assert promotion.get(sw.GENERATION_DRIFT_KEY) == expect["certificateEntries"]

@@ -99,6 +99,31 @@ def no_answer_pair_score(cell_answered: bool, baseline_answered: bool):
     return None
 
 
+def settled_without_judge(cells, cell_unjudged: dict, baseline, criterion) -> str | None:
+    """A deferred reasoning sweep's concept for which no pair needed a judge
+    (no packet was emitted for it), settled here by the no-answer rules
+    (:func:`no_answer_pair_score`) as completion would settle it: each cell
+    scores 0.0 for every pair whose steered side wrote no answer, and a cell
+    with no such pair was judged on no pairs and has no value. The reason
+    the concept selects nothing, saying no judging was needed; None in the
+    case those rules could never give (a selected cell), which is left to
+    the ordinary deferred path."""
+    from dataclasses import replace
+    from . import sweep_selection as sel
+    scored = []
+    for cell in cells:
+        counts = cell_unjudged.get((cell.layer, cell.alpha)) or {}
+        steered_no_answer = int(counts.get("steeredNoAnswer") or 0)
+        scored.append(replace(cell, metric=0.0 if steered_no_answer else None))
+    if sel.select_cell(scored, baseline, criterion) is not None:
+        return None
+    return (sel.no_selection_reason(scored, baseline, criterion)
+            + " — no pair needed a judge: every development item was settled by "
+            "the no-answer rules (a steered reply with no answer scores 0.0, and "
+            "an item whose baseline wrote no answer is left out), so no judging "
+            "packet was emitted and nothing awaits judgment")
+
+
 def judge_preflight(manifest: manifest_module.Manifest, max_loaded: int | None, _log) -> None:
     """judgeScore judge-panel preflight, run at sweep START — before the study
     model loads, so an instrument problem aborts the sweep at start, never

@@ -369,6 +369,14 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
             _stamp_continuation(run_directory, continuation, resumed_rows,
                                 regenerates_baseline=(
                                     objective.metric == "judgeScore"))
+        if answers is not None:
+            # Rows written before a reasoning sweep counted its answers are
+            # read from their retained texts, or marked unknown; a concept
+            # selected from such rows is selected again under the answer
+            # rules (``sweep_evidence.settle_resumed_answers``).
+            for concept in sweep_evidence.settle_resumed_answers(
+                    run_directory, resumed_rows, len(dev.texts), _log):
+                resumed_recommendations.pop(concept, None)
         _log(f"resuming checkpointed sweep: {len(resumed_rows)} completed "
              f"cell row(s), {len(resumed_recommendations)} concept(s) "
              "already selected")
@@ -631,6 +639,7 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                  "comparison, and its counts travel with the selection")
 
         cells: list[sel.SweepCell] = []
+        packets_before = len(deferred_packets)
         # A deferred reasoning sweep's pairs left away from the judge, per
         # (layer, alpha) (``sweep_judging.emit_judging_packets``).
         cell_unjudged: dict = {}
@@ -790,6 +799,16 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
             # No reference to judge against: no packet was emitted for this
             # concept, and it selects nothing, saying why.
             recommendations[concept_name] = sel.unanswered_baseline_reason(baseline)
+            continue
+        settled = (sweep_judging.settled_without_judge(
+                       cells, cell_unjudged, baseline, criterion)
+                   if deferred_judging and len(deferred_packets) == packets_before
+                   and cell_unjudged else None)
+        if settled is not None:
+            # No pair of this concept needed a judge: it is final here, and
+            # never sends anyone to complete a judging job that does not exist.
+            recommendations[concept_name] = settled
+            _log(f"{concept_name}: {settled}")
             continue
         if deferred_judging:
             deferred_selection[concept_name] = {
@@ -1248,6 +1267,8 @@ def answer_count_fields(texts) -> dict:
 
 
 def cell_count_fields(cell) -> dict:
+    if cell.answers_unknown:
+        return {sweep_evidence.ROW_ANSWERS_UNKNOWN_KEY: True}
     if cell.generations is None:
         return {}
     return {ANSWERED_KEY: cell.answered, GENERATIONS_KEY: cell.generations}
@@ -1255,7 +1276,11 @@ def cell_count_fields(cell) -> dict:
 
 def resumed_answer_counts(row: dict) -> dict:
     """A journal row's counts as ``SweepCell`` keywords; none for a row of a
-    sweep that does not reason, or written before the counts existed."""
+    sweep that does not reason, or written before the counts existed, and
+    ``answers_unknown`` for one whose answers could not be established
+    (``sweep_evidence.settle_resumed_answers``)."""
+    if row.get(sweep_evidence.ROW_ANSWERS_UNKNOWN_KEY) is True:
+        return {"answers_unknown": True}
     if row.get(GENERATIONS_KEY) in (None, ""):
         return {}
     return {"answered": int(row[ANSWERED_KEY]),
@@ -1303,6 +1328,13 @@ GENERATION_DRIFT_NOTE_KEY = "generationDriftNote"
 DRIFT_PREDATES_RECORD = "checkpointPredatesRecord"
 DRIFT_RECORDED_KEPT = "recordedSettingsKept"
 DRIFT_MIXED = "mixedGrid"
+#: Not written into a run: what promotion reads for a sweep of a reasoning
+#: study that COMPLETED without a :data:`GENERATION_NOTES_KEY` record
+#: (``promote._completed_before_record_entry``). Its ``ranUnder`` is the
+#: legacy thinking switch alone where the run's engine establishes it, else
+#: empty with :data:`RAN_UNDER_UNKNOWN_KEY` true.
+DRIFT_COMPLETED_BEFORE_RECORD = "completedBeforeRecord"
+RAN_UNDER_UNKNOWN_KEY = "ranUnderUnknown"
 
 
 @dataclass
@@ -1511,9 +1543,15 @@ def _cell_names(rows) -> list[dict]:
 
 
 def _named_cell_key(cell):
+    """A named cell as a set key, or None for one that is not of the shape
+    the engine writes (a value that is a list or an object names no cell, and
+    is never inserted into a set)."""
     if not isinstance(cell, dict):
         return None
-    return (cell.get("concept"), cell.get("layer"), cell.get("alpha"))
+    key = (cell.get("concept"), cell.get("layer"), cell.get("alpha"))
+    if not all(v is None or isinstance(v, (str, int, float)) for v in key):
+        return None
+    return key
 
 
 def _stamp_continuation(run_directory: str, continuation: Continuation,
@@ -1593,7 +1631,21 @@ def generation_drift_note(entries: list) -> str | None:
         if not readable_drift_entry(e):
             continue
         kind = e.get("kind")
-        if kind in (DRIFT_PREDATES_RECORD, DRIFT_RECORDED_KEPT):
+        if kind == DRIFT_COMPLETED_BEFORE_RECORD:
+            study = _settings_phrase(e["studySettings"]["devPrompts"])
+            sentences.append(
+                "The settings this sweep's cells ran under are not recorded: "
+                "it completed without a record of its generation settings, "
+                "and nothing in the run establishes them; the study declares "
+                + study + "."
+                if e.get(RAN_UNDER_UNKNOWN_KEY) is True else
+                "This sweep's cells ran under "
+                + _settings_phrase(e["ranUnder"]["devPrompts"])
+                + ", not the study's declared " + study
+                + ": it completed under an engine that did not record its "
+                "generation settings, and an engine of that version gave every "
+                "generation the thinking switch alone.")
+        elif kind in (DRIFT_PREDATES_RECORD, DRIFT_RECORDED_KEPT):
             sentences.append(
                 "This sweep's cells ran under "
                 + _settings_phrase(e["ranUnder"]["devPrompts"])
@@ -1626,9 +1678,15 @@ def readable_drift_entry(entry) -> bool:
     """Whether a drift entry has the settings its kind's sentence reads."""
     if not isinstance(entry, dict):
         return False
+    kind = entry.get("kind")
+    # A kind of another shape (a list, an object) is no kind this engine
+    # writes: passed over, never an unhashable lookup.
+    if not isinstance(kind, str):
+        return False
     needed = {DRIFT_PREDATES_RECORD: ("ranUnder", "studySettings"),
               DRIFT_RECORDED_KEPT: ("ranUnder", "studySettings"),
-              DRIFT_MIXED: ("previous", "continuedUnder")}.get(entry.get("kind"))
+              DRIFT_COMPLETED_BEFORE_RECORD: ("ranUnder", "studySettings"),
+              DRIFT_MIXED: ("previous", "continuedUnder")}.get(kind)
     if needed is None:
         return False
     return all(isinstance(entry.get(key), dict)
@@ -1661,20 +1719,32 @@ ANSWERS_SCHEMA = 1
 def answers_summary(rows: list[dict]) -> dict | None:
     """Every concept's baseline and cell answered counts from the grid's
     rows, with the cells no development generation answered
-    (``excludedUnanswered``): what a grid needs to mark a cell. None on a
-    sweep that does not reason (no row carries counts)."""
-    if not any(r.get(GENERATIONS_KEY) not in (None, "") for r in rows):
+    (``excludedUnanswered``): what a grid needs to mark a cell. A row of a
+    continued sweep whose answers were read from its retained texts says so
+    (``sweep_evidence.ANSWERS_FROM_TEXT_KEY``), and one whose answers could
+    not be established is listed under ``answersUnknown`` with no counts.
+    None on a sweep that does not reason (no row carries counts)."""
+    unknown_key = sweep_evidence.ROW_ANSWERS_UNKNOWN_KEY
+    if not any(r.get(GENERATIONS_KEY) not in (None, "")
+               or r.get(unknown_key) is True for r in rows):
         return None
     concepts: dict = {}
     for r in rows:
-        if r.get(GENERATIONS_KEY) in (None, ""):
+        unknown = r.get(unknown_key) is True
+        if r.get(GENERATIONS_KEY) in (None, "") and not unknown:
             continue
         entry = concepts.setdefault(r["concept"], {"baseline": None,
                                                    "cells": [],
                                                    "excludedUnanswered": []})
+        if unknown:
+            entry.setdefault(unknown_key, []).append(
+                {"layer": int(r["layer"]), "alpha": float(r["alpha"])})
+            continue
         answered = int(r[ANSWERED_KEY])
         generations = int(r[GENERATIONS_KEY])
         counts = {ANSWERED_KEY: answered, GENERATIONS_KEY: generations}
+        if r.get(sweep_evidence.ANSWERS_FROM_TEXT_KEY) is True:
+            counts[sweep_evidence.ANSWERS_FROM_TEXT_KEY] = True
         if int(r["layer"]) == -1:
             entry["baseline"] = counts
             continue

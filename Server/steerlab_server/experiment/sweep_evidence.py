@@ -144,6 +144,8 @@ def _project_judgment_conditions(name, manifest, run_dir, root, _log) -> None:
 def _context_counts(info: dict) -> dict:
     """A selection-context entry's answered counts as ``SweepCell`` /
     ``BaselineCell`` keywords; none when it carries none."""
+    if info.get(ROW_ANSWERS_UNKNOWN_KEY) is True:
+        return {"answers_unknown": True}
     if info.get("devGenerations") is None:
         return {}
     return {"answered": int(info["answeredDevGenerations"]),
@@ -645,3 +647,156 @@ def load_sweep_progress(run_directory: str) -> tuple[list[dict], dict]:
     except OSError:
         pass
     return rows, recommendations
+
+
+# --- answers of rows written before a sweep counted them ---------------------
+
+
+#: The progress-journal row key (and ``sweep-answers.json`` cell key) that
+#: marks answered counts read from the row's retained development texts at a
+#: later continuation or promotion, because the engine that generated the row
+#: did not count them.
+ANSWERS_FROM_TEXT_KEY = "answersReadFromRetainedText"
+
+
+def load_dev_generations(run_directory: str) -> dict:
+    """Every retained development generation, by
+    ``(kind, concept, layer, alpha, promptIndex)``. The first record of a key
+    wins, as :func:`append_dev_generation` keeps only the first; malformed
+    lines are skipped, as :func:`load_dev_generation_keys` skips them."""
+    records: dict = {}
+    try:
+        with open(_dev_generations_path(run_directory),
+                  encoding="utf-8") as handle:
+            for line in handle:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                    key = _dev_generation_key(entry)
+                except (json.JSONDecodeError, TypeError, ValueError, KeyError,
+                        AttributeError):
+                    continue
+                records.setdefault(key, entry)
+    except OSError:
+        pass
+    return records
+
+
+def retained_reading_facts(run_directory: str):
+    """What reading a reasoning sweep's retained texts needs to know
+    (``answer_reading.RunFacts``): that the generations reasoned, and
+    whether the template opened the reasoning block in the prompt, from the
+    run's own capability stamp (``notes.modelCapabilities``), unknown when
+    the run has none. A reply with no tag at all is then not settled by its
+    text, and stays unknown (``answer_reading._unsettled``'s rule)."""
+    from . import answer_reading, prompt_render
+    opens = None
+    try:
+        with open(os.path.join(run_directory, "config.json"),
+                  encoding="utf-8") as handle:
+            notes = json.load(handle).get("notes")
+        found = notes.get("modelCapabilities", {}).get("thinkOpenInPrompt")
+        opens = found if isinstance(found, bool) else None
+    except (OSError, ValueError, AttributeError):
+        opens = None
+    return answer_reading.RunFacts(effort=prompt_render.LEGACY_THINKING_EFFORT,
+                                   opens_in_prompt=opens)
+
+
+def retained_answer_counts(generations: dict, *, kind: str, concept,
+                           layer: int, alpha: float, prompt_count: int,
+                           facts) -> dict | None:
+    """``{"answered", "generations"}`` for one cell (or the baseline: kind
+    ``baseline``, no concept, layer -1) of a reasoning sweep whose engine did
+    not count its answers, read from the cell's retained development texts
+    by the shared answer reading (``answer_reading.of_record``, by text, with
+    the record's own finish reason where it has one).
+
+    None when the answers cannot be established: a prompt's text is not
+    retained, was capped (``truncated``), or the shared reader calls its
+    reading unsettled. Never a guess."""
+    from . import answer_reading, truncation_gate
+    if prompt_count < 1:
+        return None
+    answered = 0
+    for index in range(prompt_count):
+        record = generations.get((kind, concept, int(layer), float(alpha), index))
+        if not isinstance(record, dict) or record.get("truncated") is True:
+            return None
+        text = record.get("text")
+        if not isinstance(text, str):
+            return None
+        status = record.get(answer_reading.STATUS_KEY)
+        if isinstance(status, str) and status in answer_reading.STATUSES:
+            # Read when it was generated: that reading wins.
+            answered += status == answer_reading.ANSWERED
+            continue
+        stored = {"output": text}
+        if isinstance(record.get(truncation_gate.RECORD_KEY), str):
+            stored[truncation_gate.RECORD_KEY] = record[truncation_gate.RECORD_KEY]
+        reading = answer_reading.of_record(stored, facts)
+        if reading.unsettled is not None or reading.status is None:
+            return None
+        answered += reading.has_answer
+    return {"answered": answered, "generations": prompt_count}
+
+
+#: The progress-journal row key (``true``) of a row of a reasoning sweep
+#: whose answers could not be established (:func:`retained_answer_counts`
+#: gave None). Its counts stay absent.
+ROW_ANSWERS_UNKNOWN_KEY = "answersUnknown"
+
+
+def settle_resumed_answers(run_directory: str, rows: list[dict],
+                           prompt_count: int, log=None) -> set:
+    """Give each completed row of a checkpointed REASONING sweep that carries
+    no answered counts (written by an engine before the sweep counted them)
+    the counts its retained development texts establish, marked
+    :data:`ANSWERS_FROM_TEXT_KEY`, or mark it
+    :data:`ROW_ANSWERS_UNKNOWN_KEY` when they cannot. The rows are changed in
+    place (the in-memory grid; the journal is never rewritten). Returns the
+    concepts that had such a row: their selection, if one was made before the
+    checkpoint, is made again under the answer rules, from these rows, with
+    no cell regenerated."""
+    from . import sweep_workflow as sw
+    legacy = [r for r in rows if r.get(sw.GENERATIONS_KEY) in (None, "")
+              and r.get(ROW_ANSWERS_UNKNOWN_KEY) is not True]
+    if not legacy:
+        return set()
+    generations = load_dev_generations(run_directory)
+    facts = retained_reading_facts(run_directory)
+    concepts: set = set()
+    read = unknown = 0
+    for row in legacy:
+        try:
+            layer, alpha = int(row["layer"]), float(row["alpha"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        concept = row.get("concept")
+        concepts.add(concept)
+        if layer == -1:
+            key = {"kind": "baseline", "concept": None, "layer": -1, "alpha": 0.0}
+        else:
+            key = {"kind": "cell", "concept": concept, "layer": layer,
+                   "alpha": alpha}
+        counts = retained_answer_counts(generations, prompt_count=prompt_count,
+                                        facts=facts, **key)
+        if counts is None:
+            row[ROW_ANSWERS_UNKNOWN_KEY] = True
+            unknown += 1
+            continue
+        row[sw.ANSWERED_KEY] = counts["answered"]
+        row[sw.GENERATIONS_KEY] = counts["generations"]
+        row[ANSWERS_FROM_TEXT_KEY] = True
+        read += 1
+    if log is not None:
+        log(f"⚠︎ {len(legacy)} completed row(s) of this reasoning sweep were "
+            "written by an engine that did not count their answers: "
+            f"{read} read from their retained development texts, {unknown} "
+            "that cannot be established (kept in the grid; a recommendation "
+            "resting on one is held back from promotion by the criterion); "
+            "a concept selected before the checkpoint is selected again under "
+            "the answer rules, with no cell regenerated")
+    return concepts

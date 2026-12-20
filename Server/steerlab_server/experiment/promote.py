@@ -742,6 +742,13 @@ def _mint(manifest, ref, name: str, concept: str, *, layer: int,
     identity, stamp the birth certificate, save the variant. The agent
     thinks at the level the sweep's cells ran at, read from the sweep run's
     own manifest snapshot, never the study's level now."""
+    # The answer rules a fresh reasoning sweep applies, for a recommendation
+    # made before them: a criterion promotion of a cell that never answered,
+    # or whose answers cannot be established, is held back.
+    answers_stamp = _require_established_answers(
+        selection, layer=layer, alpha=alpha, manual_override=manual_override,
+        name=name, concept=concept, root=root, request=request,
+        agent_name=agent_name)
     artifact, recipe_identity_hash = _matching_vector_artifact(
         manifest, ref, root, pins=pins)
     artifact_hash = _artifact_content_hash(artifact)
@@ -800,6 +807,9 @@ def _mint(manifest, ref, name: str, concept: str, *, layer: int,
             for key in ("metrics", "control"):
                 if key in selection:
                     promotion[key] = selection[key]
+    # A person who accepted a cell whose answers could not be established
+    # (``--cell … --reason …``) has it said on the certificate, plainly.
+    promotion.update(answers_stamp)
     if failure_sweep_run is not None:
         promotion["sweepRun"] = failure_sweep_run
     if selection_outcome is not None:
@@ -1006,21 +1016,207 @@ def _sweep_run_level(sweep_run, name: str, concept: str,
     return None, ran_at != prompt_render.REASONING_OFF
 
 
+def _retained_selection_answers(selection: dict, concept: str,
+                                root) -> tuple | None:
+    """For a recommendation of a reasoning sweep made before the sweep
+    counted its answers (its block carries no ``devAnswers``): the winning
+    cell's and the baseline's counts, each read from the run's retained
+    development texts (``sweep_evidence.retained_answer_counts``), None for
+    one that cannot be established. None when there is nothing to read: the
+    block carries its counts or the marker of a later continuation, names no
+    run, the run's study does not reason, or the run is the Mac's (whose
+    sweep generations do not reason)."""
+    from . import prompt_render, sweep_evidence, sweep_selection
+    if "devAnswers" in selection or sweep_selection.ANSWERS_UNKNOWN_KEY in selection:
+        return None
+    sweep_run = selection.get("sweepRun")
+    winning = selection.get("winningCell")
+    if not isinstance(sweep_run, str) or not sweep_run or not isinstance(winning, dict):
+        return None
+    run_dir = os.path.join(paths.runs_directory(root), sweep_run)
+    try:
+        with open(os.path.join(run_dir, "experiment.json"), encoding="utf-8") as handle:
+            snapshot = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(snapshot, dict) or prompt_render.read_reasoning_effort(
+            snapshot) in (prompt_render.REASONING_OFF,):
+        return None
+    try:
+        with open(os.path.join(run_dir, "config.json"), encoding="utf-8") as handle:
+            substrate = json.load(handle).get("substrate")
+    except (OSError, ValueError, AttributeError):
+        substrate = None
+    if substrate == _MAC_SUBSTRATE:
+        return None
+    try:
+        layer, alpha = int(winning["layer"]), float(winning["alpha"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    generations = sweep_evidence.load_dev_generations(run_dir)
+    prompt_count = 1 + max((key[4] for key in generations), default=-1)
+    facts = sweep_evidence.retained_reading_facts(run_dir)
+    cell = sweep_evidence.retained_answer_counts(
+        generations, kind="cell", concept=concept, layer=layer, alpha=alpha,
+        prompt_count=prompt_count, facts=facts)
+    baseline = sweep_evidence.retained_answer_counts(
+        generations, kind="baseline", concept=None, layer=-1, alpha=0.0,
+        prompt_count=prompt_count, facts=facts)
+    return cell, baseline
+
+
+def _require_established_answers(selection, *, layer: int, alpha: float,
+                                 manual_override: bool, name: str, concept: str,
+                                 root, request, agent_name) -> dict:
+    """Hold back a criterion promotion whose recommendation rests on answers
+    the sweep could not establish, or on a cell or baseline that never
+    answered, as a fresh reasoning sweep would never have recommended it.
+
+    - The recommendation carries ``answersUnknown`` (a continuation could not
+      establish them), or it was made before the answer rules and its
+      retained texts cannot establish them: refused for a criterion
+      promotion, with the established manual override as the repair (``--cell
+      <the winning cell> --reason …``). A promotion of that cell by hand is
+      minted, and its certificate carries the marker and its sentence.
+    - Made before the answer rules, and its retained texts show the winning
+      cell or the baseline never answered: refused for a criterion promotion
+      (the cell cannot win under the rules); the same override remains.
+
+    Returns the certificate fields to stamp (empty when there is nothing to
+    say)."""
+    from . import sweep_selection
+    if not isinstance(selection, dict):
+        return {}
+    marker = selection.get(sweep_selection.ANSWERS_UNKNOWN_KEY)
+    unknown = None
+    never = None
+    if isinstance(marker, dict):
+        unknown = (marker.get("winningCell") is True, marker.get("baseline") is True)
+    else:
+        found = _retained_selection_answers(selection, concept, root)
+        if found is not None:
+            cell, baseline = found
+            if cell is None or baseline is None:
+                unknown = (cell is None, baseline is None)
+            elif not cell["answered"] or not baseline["answered"]:
+                never = ("the winning cell" if not cell["answered"]
+                         else "the baseline")
+    if unknown is None and never is None:
+        return {}
+    same_cell = selection.get("winningCell") == {"layer": layer, "alpha": alpha}
+    if manual_override:
+        if unknown is None or not same_cell:
+            return {}
+        return {sweep_selection.ANSWERS_UNKNOWN_KEY: {
+                    "winningCell": unknown[0], "baseline": unknown[1]},
+                sweep_selection.ANSWERS_UNKNOWN_NOTE_KEY:
+                    sweep_selection.answers_unknown_note(*unknown, accepted=True)}
+    accept = dict(request or {})
+    accept["cell"] = (layer, alpha)
+    accept["override_reason"] = "<why accept this cell, given its answers>"
+    repair = ("promote the cell explicitly, with your reason: " + _promote_command(
+        name, concept, accept, agent_name=agent_name or f"{name}-{concept}-agent"))
+    if never is not None:
+        raise PromoteError(
+            f"the sweep recommended L{layer} α{alpha:g} for '{concept}' before it "
+            f"applied the answer rules, and {never} wrote no answer in any "
+            "development generation (read from the sweep's retained texts): a "
+            "sweep would not recommend it now, so it is not promoted by the "
+            "criterion",
+            gate=lifecycle_gates.PROMOTION_EVIDENCE,
+            repair=repair + "; or " + _sweep_again_repair(name, concept))
+    raise PromoteError(
+        f"the sweep's recommendation for '{concept}' (L{layer} α{alpha:g}) rests "
+        "on answers that could not be established: "
+        + sweep_selection.answers_unknown_note(*unknown),
+        gate=lifecycle_gates.PROMOTION_EVIDENCE, repair=repair)
+
+
 def _sweep_run_generation_drift(run_dir: str) -> list:
     """The drift entries a sweep run's ``config.json`` records for a
-    continuation under settings other than its study's (empty when none)."""
+    continuation under settings other than its study's (empty when none),
+    or, for a sweep of a reasoning study that completed with no record of
+    its generation settings at all, the entry promotion infers for it
+    (:func:`_completed_before_record_entry`)."""
     from . import sweep_workflow
     try:
         with open(os.path.join(run_dir, "config.json"), encoding="utf-8") as handle:
-            notes = json.load(handle).get("notes")
-    except (OSError, ValueError, AttributeError):
-        return []
+            config = json.load(handle)
+    except (OSError, ValueError):
+        config = None
+    notes = config.get("notes") if isinstance(config, dict) else None
     entries = (notes.get(sweep_workflow.GENERATION_DRIFT_KEY)
                if isinstance(notes, dict) else None)
     # Only entries of the shape the engine writes: a damaged one is passed
     # over (``sweep_workflow.readable_drift_entry``), never an error.
-    return ([e for e in entries if sweep_workflow.readable_drift_entry(e)]
-            if isinstance(entries, list) else [])
+    readable = ([e for e in entries if sweep_workflow.readable_drift_entry(e)]
+                if isinstance(entries, list) else [])
+    if readable:
+        return readable
+    inferred = _completed_before_record_entry(run_dir, config)
+    return [] if inferred is None else [inferred]
+
+
+#: The compute substrates whose sweep generations ran under the thinking
+#: switch alone until they recorded their settings (this engine's), and the
+#: one that never records them (the Mac's, whose sweeps this engine never
+#: describes).
+_RECORDING_SUBSTRATE = SUBSTRATE
+_MAC_SUBSTRATE = "swift-mlx"
+
+
+def _completed_before_record_entry(run_dir: str, config) -> dict | None:
+    """What promotion reads for a sweep of a reasoning study, with its own
+    reasoning budget, that completed with no record of the settings its
+    generations ran under (``sweep_workflow.GENERATION_NOTES_KEY``): an
+    engine of this substrate from before the record gave every development
+    generation the thinking switch alone (the legacy level, one budget shared
+    by reasoning and answer), which is what a continuation of the same
+    checkpoint infers (``checkpointPredatesRecord``). Where the run does not
+    establish its engine (``config.json`` cannot be read, or names another
+    substrate), the settings are recorded as unknown. None when nothing is
+    to be said: a record exists, the study does not reason or has no
+    reasoning budget (its sweeps always ran under the switch alone), or the
+    run is the Mac's. Never a refusal. Swift twin:
+    ``AgentPromotion.completedBeforeRecordEntry``."""
+    from . import prompt_render, sweep_workflow
+    try:
+        with open(os.path.join(run_dir, "experiment.json"), encoding="utf-8") as handle:
+            snapshot = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(snapshot, dict):
+        return None
+    declared = prompt_render.read_reasoning_effort(snapshot)
+    budget = prompt_render.read_reasoning_max_tokens(snapshot)
+    if declared not in prompt_render.REASONING_EFFORTS \
+            or declared == prompt_render.REASONING_OFF or budget is None:
+        return None
+    notes = config.get("notes", {}) if isinstance(config, dict) else None
+    if isinstance(notes, dict) and sweep_workflow.GENERATION_NOTES_KEY in notes:
+        return None
+    substrate = config.get("substrate") if isinstance(config, dict) else None
+    if substrate == _MAC_SUBSTRATE:
+        return None
+    spec = snapshot.get("sweep")
+    answer_budget = spec.get("maxTokens") if isinstance(spec, dict) else None
+    if isinstance(answer_budget, bool) or not isinstance(answer_budget, int) \
+            or answer_budget < 1:
+        answer_budget = 80  # the sweep's own default when none is declared
+    study = {"devPrompts": {"reasoningEffort": declared,
+                            "reasoningMaxTokens": budget,
+                            "maxTokens": answer_budget}}
+    if substrate == _RECORDING_SUBSTRATE and isinstance(notes, dict):
+        return {"kind": sweep_workflow.DRIFT_COMPLETED_BEFORE_RECORD,
+                "ranUnder": {"devPrompts": {
+                    "reasoningEffort": prompt_render.LEGACY_THINKING_EFFORT,
+                    "reasoningMaxTokens": None,
+                    "maxTokens": answer_budget}},
+                "studySettings": study}
+    return {"kind": sweep_workflow.DRIFT_COMPLETED_BEFORE_RECORD,
+            "ranUnder": {"devPrompts": {}},
+            sweep_workflow.RAN_UNDER_UNKNOWN_KEY: True,
+            "studySettings": study}
 
 
 def _sweep_run_continued_level(run_dir: str) -> tuple[str | None, bool] | None:
@@ -1043,7 +1239,8 @@ def _sweep_run_continued_level(run_dir: str) -> tuple[str | None, bool] | None:
     from . import prompt_render, sweep_workflow
     whole = [e for e in _sweep_run_generation_drift(run_dir)
              if e.get("kind") in (sweep_workflow.DRIFT_PREDATES_RECORD,
-                                  sweep_workflow.DRIFT_RECORDED_KEPT)]
+                                  sweep_workflow.DRIFT_RECORDED_KEPT,
+                                  sweep_workflow.DRIFT_COMPLETED_BEFORE_RECORD)]
     if not whole:
         return None
     dev = whole[-1]["ranUnder"]["devPrompts"]
