@@ -453,8 +453,20 @@ def evaluate(name: str, root: str | None = None, source_run: str | None = None,
     # declared = today's behavior byte-for-byte. Swift twin:
     # ``evaluatePairedJudge``.
     from . import exclusions as exclusions_mod
+    from . import answer_reading
     exclusion_rules = exclusions_mod.declared_rules(manifest.raw)
     exclusion_stamp = None
+    # A resume decides how it reads its records BEFORE anything filters
+    # them, so its attention checks read as the first attempt's did: under
+    # the facts it saved, or on whole replies when it continues the
+    # whole-output reading (``evaluation_evidence.continuation_mode``, the
+    # same decision the judged sides follow below). A fresh evaluation
+    # reads under the workspace's facts.
+    resumed_before, resumed_has_rows = (
+        evaluation_evidence.peek_resumed_context(resume_from, root)
+        if resume_from else (None, False))
+    continuation, continued_facts = evaluation_evidence.continuation_mode(
+        resumed_before, resumed_has_rows)
     if exclusion_rules:
         checks: dict[str, dict] = {}
         if exclusions_mod.needs_checks(exclusion_rules):
@@ -472,12 +484,21 @@ def evaluate(name: str, root: str | None = None, source_run: str | None = None,
                 task_inputs.load_prompts(manifest, None, root))
             if not checks:
                 raise RuntimeError(exclusions_mod.NO_CHECKS_MESSAGE)
-        from . import answer_reading
+        check_facts = (continued_facts if continued_facts is not None
+                       else answer_reading.RunFacts.for_run(manifest.raw, root))
+        # Only a study that reasons has a whole-output reading to continue;
+        # every other study's checks read whole replies anyway.
+        whole_checks = (continuation == evaluation_evidence.CONTINUE_WHOLE_OUTPUT
+                        and answer_reading.run_reasons(generations, check_facts))
         generations, exclusion_stamp = exclusions_mod.apply(
             generations, exclusion_rules, checks,
             note=exclusions_mod.EVALUATE_NOTE,
             scope=exclusions_mod.SCOPE_SAMPLED_RECORDS,
-            facts=answer_reading.RunFacts.for_run(manifest.raw, root))
+            facts=check_facts, whole_outputs=whole_checks)
+        if whole_checks:
+            _log(f"exclusions: '{resume_from}' continues the whole-output "
+                 "reading, so its attention checks grade whole replies, as "
+                 "the session that began it did")
         _log(f"exclusions: {exclusion_stamp['excludedRecords']} record(s) "
              f"excluded before judging by {len(exclusion_rules)} declared "
              "rule(s); surviving N per condition: "
@@ -610,12 +631,16 @@ def evaluate(name: str, root: str | None = None, source_run: str | None = None,
     # judging nothing (the exact failure mode of the old (promptID, seed)
     # join under per-condition derived seeds). Fires before the custody fork
     # so inline and deferred paths refuse identically.
-    if not paired_judge._pair_generations(generations):
+    # A resume whose first attempt recorded its eligible pairs continues even
+    # when none survive now: the change is said and recorded below, never a
+    # refusal that would strand the verdicts already paid for.
+    resumed_eligible = bool(resume_from and isinstance(
+        (resumed_before or {}).get(evaluation_evidence.ELIGIBLE_PAIRS_KEY), dict))
+    if not paired_judge._pair_generations(generations) and not resumed_eligible:
         raise RuntimeError(paired_judge.NO_PAIRS_MESSAGE)
     # Each side a judge reads is the record's ANSWER, never its reasoning
     # (``answer_reading``); the run's facts read a record an older engine
     # wrote without the answer beside it.
-    from . import answer_reading
     answer_facts = answer_reading.RunFacts.for_run(manifest.raw, root)
     # Which reading the sides use, recorded for a study that reasons (the
     # judging context, the judging manifest, and the report); None on every
@@ -686,10 +711,24 @@ def evaluate(name: str, root: str | None = None, source_run: str | None = None,
     context = evaluation_evidence.judging_context(manifest, spec, run_dir, rubric_hash,
                                rubric_file, roster, side_reading=side_reading,
                                reading_facts=answer_facts)
+    if exclusion_rules:
+        # What this attempt finds eligible, saved so a resume can compare.
+        context[evaluation_evidence.ELIGIBLE_PAIRS_KEY] = \
+            evaluation_evidence.eligible_pairs(
+                paired_judge._pair_generations(generations))
     resumable: dict = {}
+    eligible_change = None
     if resume_from:
         resumable = evaluation_evidence.load_resumable_judgments(
             name, resume_from, root, context, _log)
+        if exclusion_rules:
+            eligible_change, line = evaluation_evidence.eligible_sample_change(
+                resume_from, resumed_before,
+                context[evaluation_evidence.ELIGIBLE_PAIRS_KEY])
+            if eligible_change is not None:
+                context[evaluation_evidence.ELIGIBLE_CHANGE_KEY] = eligible_change
+            if line is not None:
+                _log(line)
         if resumable:
             # Honest about WHEN, not just what (2026-07-24). A resumed
             # evaluation is judged across two sessions, and an external
@@ -795,7 +834,8 @@ def evaluate(name: str, root: str | None = None, source_run: str | None = None,
                         on_judgment=_persist,
                         on_invalid=status.note_invalid_response,
                         existing=reusable or None, facts=answer_facts,
-                        whole_outputs=whole_outputs)
+                        whole_outputs=whole_outputs,
+                        allow_empty=resumed_eligible)
                     if judge_report.get("reusedJudgments"):
                         _log(f"judge '{ref.name}': reused "
                              f"{judge_report['reusedJudgments']} judgment(s) from "
@@ -945,6 +985,10 @@ def evaluate(name: str, root: str | None = None, source_run: str | None = None,
         # and what was read, counted.
         report[answer_reading.SIDE_READING_KEY] = side_reading
         report[answer_reading.SIDE_READINGS_KEY] = side_readings
+    if eligible_change is not None:
+        # A resume whose eligible pairs are not the first attempt's says so
+        # where the verdicts are read.
+        report[evaluation_evidence.ELIGIBLE_CHANGE_KEY] = eligible_change
     if resume_from:
         # A multi-session evaluation is a DIFFERENT evidentiary object from
         # one judged in a single sitting, and the report says so rather than

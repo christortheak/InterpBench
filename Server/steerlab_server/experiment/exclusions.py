@@ -372,7 +372,8 @@ def _endpoint_rule_fired(record: dict, rule: dict) -> bool:
 
 
 def _fired_rules(record: dict, rules: list[dict],
-                 checks: dict[str, dict], facts=None) -> list[str]:
+                 checks: dict[str, dict], facts=None,
+                 whole_outputs: bool = False) -> list[str]:
     fired: list[str] = []
     for rule in rules:
         rule_id = rule["rule"]
@@ -388,6 +389,15 @@ def _fired_rules(record: dict, rules: list[dict],
             # record that did not reason is graded whole, as always.
             from . import answer_reading
             if check is None:
+                continue
+            if whole_outputs:
+                # An evaluation continued under the whole-output reading
+                # checks the whole reply, as the session that began it did
+                # (every release before 2026-12-19), so its eligible sample
+                # is that session's.
+                if not scoring.is_correct(record.get("output", ""),
+                                          check["expected"], check.get("grading")):
+                    fired.append(rule_id)
                 continue
             reading = answer_reading.of_record(record, facts)
             if not (reading.has_answer and scoring.is_correct(
@@ -420,7 +430,7 @@ def _instrument_fired_rules(record: dict, rules: list[dict],
 def apply(records: list[dict], rules: list[dict], checks: dict[str, dict], *,
           note: str = NOTE,
           scope: str = SCOPE_ALL_RECORD_TYPES,
-          facts=None) -> tuple[list[dict], dict]:
+          facts=None, whole_outputs: bool = False) -> tuple[list[dict], dict]:
     """Apply validated rules to a run's records: returns (surviving records,
     exclusion stamp). The DECLARED scope decides which record types are
     considered — ``allRecordTypes`` (the analyze default): sampled
@@ -441,7 +451,9 @@ def apply(records: list[dict], rules: list[dict], checks: dict[str, dict], *,
     calls). ``facts`` (the run's ``answer_reading.RunFacts``) is how the
     attention check reads a reasoning record an older engine wrote without
     its answer beside it; both callers (analyze and evaluate) pass the
-    run's."""
+    run's. ``whole_outputs`` grades the attention check on each whole reply
+    instead: only for an evaluation continued under the whole-output
+    reading, never for a fresh evaluation or an analysis."""
     consider_instruments = scope == SCOPE_ALL_RECORD_TYPES
 
     def _kind(record: dict) -> str:
@@ -460,7 +472,7 @@ def apply(records: list[dict], rules: list[dict], checks: dict[str, dict], *,
     for index, record in enumerate(records):
         if _kind(record) != "sampled":
             continue
-        fired = _fired_rules(record, rules, checks, facts)
+        fired = _fired_rules(record, rules, checks, facts, whole_outputs)
         fired_by_index[index] = fired
         cell = (str(record.get("condition", "")),
                 str(record.get("promptID", "")))

@@ -495,22 +495,134 @@ def _continue_side_reading(resume_from, before: dict, context: dict, rows,
     key = answer_reading.SIDE_READING_KEY
     if context.get(key) is None:
         return
-    saved = answer_reading.RunFacts.from_saved(
-        before.get(answer_reading.READING_FACTS_KEY))
-    if saved is not None:
+    mode, saved = continuation_mode(before, bool(rows))
+    if mode == CONTINUE_SAVED:
         context[answer_reading.READING_FACTS_KEY] = saved.saved()
-        return
-    if not rows:
-        return
-    earlier = before.get(key) or answer_reading.SIDES_WHOLE_OUTPUT
-    if earlier == answer_reading.SIDES_WHOLE_OUTPUT:
-        context[key] = earlier
+    elif mode == CONTINUE_WHOLE_OUTPUT:
+        context[key] = answer_reading.SIDES_WHOLE_OUTPUT
         # Facts do not decide a whole-output reading; none are saved, so a
         # later resume of this one continues it the same way.
         context.pop(answer_reading.READING_FACTS_KEY, None)
         log(answer_reading.continued_whole_output_warning(f"'{resume_from}'"))
-        return
-    log(answer_reading.unsaved_facts_warning(f"'{resume_from}'"))
+    elif mode == CONTINUE_UNSAVED:
+        log(answer_reading.unsaved_facts_warning(f"'{resume_from}'"))
+
+
+#: How a resumed evaluation reads its records (:func:`continuation_mode`).
+CONTINUE_SAVED = "savedFacts"
+CONTINUE_WHOLE_OUTPUT = "wholeOutput"
+CONTINUE_UNSAVED = "unsavedFacts"
+
+
+def continuation_mode(before: dict | None, has_rows: bool):
+    """How a resume of the partial whose judging context is ``before``
+    reads its records, decided once so the attention checks and the judged
+    sides read alike: ``(CONTINUE_SAVED, facts)`` when the first attempt
+    saved its facts; ``(CONTINUE_WHOLE_OUTPUT, None)`` when it judged whole
+    outputs (no ``sideReading``, or ``wholeOutput`` with no saved facts)
+    and has verdicts to keep; ``(CONTINUE_UNSAVED, None)`` when it recorded
+    a reading but saved no facts; ``(None, None)`` otherwise (read as a
+    fresh evaluation reads)."""
+    from . import answer_reading
+    if not isinstance(before, dict):
+        return None, None
+    saved = answer_reading.RunFacts.from_saved(
+        before.get(answer_reading.READING_FACTS_KEY))
+    if saved is not None:
+        return CONTINUE_SAVED, saved
+    if not has_rows:
+        return None, None
+    earlier = before.get(answer_reading.SIDE_READING_KEY) or answer_reading.SIDES_WHOLE_OUTPUT
+    if earlier == answer_reading.SIDES_WHOLE_OUTPUT:
+        return CONTINUE_WHOLE_OUTPUT, None
+    return CONTINUE_UNSAVED, None
+
+
+def peek_resumed_context(resume_from: str | None, root: str | None):
+    """The partial's judging context and whether it holds any verdict row,
+    read leniently BEFORE anything filters the source records: ``(None,
+    False)`` when it cannot be read. Never refuses; every pin is checked,
+    and every refusal raised, by :func:`load_resumable_judgments`."""
+    if not resume_from or "/" in resume_from or os.sep in resume_from \
+            or resume_from in (".", ".."):
+        return None, False
+    partial = os.path.join(paths.runs_directory(root), resume_from)
+    try:
+        with open(os.path.join(partial, JUDGING_CONTEXT_FILENAME),
+                  encoding="utf-8") as handle:
+            before = json.load(handle)
+    except (OSError, ValueError):
+        return None, False
+    has_rows = False
+    try:
+        with open(os.path.join(partial, "judgments.jsonl"), encoding="utf-8") as handle:
+            for line in handle:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    break
+                if isinstance(row, dict) and row.get("judge"):
+                    has_rows = True
+                    break
+    except OSError:
+        pass
+    return (before if isinstance(before, dict) else None), has_rows
+
+
+#: The pairs an evaluation that declares exclusion rules found eligible,
+#: saved with its judging context (``eligiblePairs``): ``count``, ``sha256``
+#: of the ordered keys' canonical JSON, and ``keys``, each
+#: ``[promptID, sampleIndex, condition]`` in judging order.
+ELIGIBLE_PAIRS_KEY = "eligiblePairs"
+#: How a resume's eligible pairs differ from the first attempt's
+#: (``eligibleSampleChange``, in the context and the report; absent when
+#: they are the same).
+ELIGIBLE_CHANGE_KEY = "eligibleSampleChange"
+#: How many added or removed keys the change names; the counts are whole.
+ELIGIBLE_CHANGE_KEYS_SHOWN = 20
+
+
+def eligible_pairs(pairs) -> dict:
+    keys = [[p["promptID"], p.get("sampleIndex") or 0, p["condition"]] for p in pairs]
+    digest = hashlib.sha256(json.dumps(keys, sort_keys=True, separators=(",", ":"),
+                                       ensure_ascii=False).encode("utf-8")).hexdigest()
+    return {"count": len(keys), "sha256": digest, "keys": keys}
+
+
+def eligible_sample_change(resume_from: str, before: dict | None, now: dict):
+    """``(change, line)`` for a resume: ``change`` is the record for
+    :data:`ELIGIBLE_CHANGE_KEY` (None when the eligible pairs are the
+    first attempt's), ``line`` the one loud line to log (None when there is
+    nothing to say). A first attempt that saved no record cannot be
+    compared, and says so."""
+    recorded = (before or {}).get(ELIGIBLE_PAIRS_KEY)
+    if not isinstance(recorded, dict) or not isinstance(recorded.get("keys"), list):
+        return ({"resumedFrom": resume_from, "firstAttemptRecorded": False,
+                 "now": now["count"]},
+                f"WARNING: '{resume_from}' saved no record of the pairs it "
+                "found eligible (earlier engines saved none), so "
+                "this resume cannot compare its sample with the first "
+                f"attempt's; {now['count']} pair(s) are eligible now.")
+    first = [tuple(k) for k in recorded["keys"] if isinstance(k, list)]
+    current = [tuple(k) for k in now["keys"]]
+    first_set, current_set = set(first), set(current)
+    if first_set == current_set:
+        return None, None
+    added = [list(k) for k in current if k not in first_set]
+    removed = [list(k) for k in first if k not in current_set]
+    shown = ELIGIBLE_CHANGE_KEYS_SHOWN
+    change = {"resumedFrom": resume_from, "firstAttemptRecorded": True,
+              "firstAttempt": len(first), "now": len(current),
+              "added": {"count": len(added), "keys": added[:shown]},
+              "removed": {"count": len(removed), "keys": removed[:shown]}}
+    line = (f"WARNING: the eligible sample changed since '{resume_from}' "
+            f"began: {len(first)} pair(s) were eligible then and "
+            f"{len(current)} are now ({len(added)} added, {len(removed)} "
+            "removed). Verdicts on pairs still eligible are reused; those on "
+            f"removed pairs stay in '{resume_from}' and are not counted here; "
+            f"added pairs are judged fresh. The report records it "
+            f"({ELIGIBLE_CHANGE_KEY}).")
+    return change, line
 
 
 def judgment_stamp_judge(judgment: dict, ref) -> None:

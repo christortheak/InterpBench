@@ -5801,7 +5801,21 @@ record written since. A partial evaluation whose context records no
 judges the rest the same way, says so in one `WARNING` line, and stamps the
 report `sideReading: wholeOutput`. One that records a reading but saved no
 facts (an engine before 2026-12-20 saved none) is finished under the facts
-the workspace gives now, with a `WARNING` line saying so. Run a fresh evaluate for one reading throughout.
+the workspace gives now, with a `WARNING` line saying so. Run a fresh evaluate
+for one reading throughout. A resume decides how it reads its records before
+its declared exclusion rules run, so its attention checks admit what the first
+attempt admitted: under the saved facts, or, when it continues the
+whole-output reading, on whole replies, as that session checked them (a fresh
+evaluation and `analyze` keep the answer rule). An evaluation that declares
+exclusion rules saves the pairs it found eligible (`eligiblePairs`: `count`,
+`sha256`, and the ordered `keys`, each `[promptID, sampleIndex, condition]`).
+A resume whose eligible pairs differ never refuses: one `WARNING` line gives
+the counts before any judge is called, verdicts on pairs still eligible are
+reused, those on removed pairs stay in the partial run, and the context and
+the report record `eligibleSampleChange` (`firstAttempt`, `now`, and `added`
+and `removed`, each a `count` with at most 20 `keys`). A partial that saved no
+such record says its sample cannot be compared (`firstAttemptRecorded:
+false`).
 Deferred packets carry the same keys in `judging-manifest.json` (and the
 flag in `judging-map.json`), and packets emitted before they existed complete
 with the report stamped `wholeOutput`. The per-response coder's report
