@@ -315,19 +315,29 @@ ADVISORY_LIST_CAP = 200
 _MAX_COUNT = 2 ** 53 - 1
 #: The longest string taken from a record that an advisory repeats.
 _MAX_TEXT = 1000
+#: Shown as ``?``: C0 and C1 controls and DEL; the line and paragraph
+#: separators; every bidirectional mark, embedding, override, and isolate
+#: (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069); the byte
+#: order mark; every surrogate code point (a lone one is no text, and JSON
+#: can carry it); and the replacement character U+FFFD, which a reader that
+#: cannot hold a lone surrogate puts in its place, so every reader shows
+#: the same ``?`` for it.
 _UNSAFE = frozenset(
-    [*range(0, 32), 127, *range(0x80, 0xA0), 0x2028, 0x2029,
-     *range(0x202A, 0x202F), *range(0x2066, 0x206A), 0x200E, 0x200F, 0xFEFF])
+    [*range(0, 32), 127, *range(0x80, 0xA0), 0x061C, 0x2028, 0x2029,
+     *range(0x202A, 0x202F), *range(0x2066, 0x206A), 0x200E, 0x200F, 0xFEFF,
+     *range(0xD800, 0xE000), 0xFFFD])
 
 
 def _text(value, limit: int = _MAX_TEXT) -> str | None:
-    """A string from a record, safe to print on one line: every control,
-    line-breaking, or direction-changing character is shown as ``?``, and
-    a long one is cut. None for anything that is not a non-empty string."""
+    """A string from a record, safe to print on one line: every character
+    of :data:`_UNSAFE` is shown as ``?``, and one longer than ``limit``
+    characters is cut there and ends in ``…`` (cut first, so a long one
+    costs no more than a short one). None for anything that is not a
+    non-empty string."""
     if not isinstance(value, str) or not value:
         return None
-    safe = "".join("?" if ord(ch) in _UNSAFE else ch for ch in value)
-    return safe if len(safe) <= limit else safe[:limit] + "…"
+    safe = "".join("?" if ord(ch) in _UNSAFE else ch for ch in value[:limit])
+    return safe if len(value) <= limit else safe + "…"
 
 
 def _all_names(value) -> list[str]:
@@ -399,12 +409,6 @@ def _facts(**said) -> dict:
             if value is not None and value != [] and value is not False}
 
 
-def _the_same(one, other) -> bool:
-    return (isinstance(one, dict) and isinstance(other, dict)
-            and one.get("bundlePath") == other.get("bundlePath")
-            and one.get("bundleSha256") == other.get("bundleSha256"))
-
-
 def evidence_advisory(record) -> dict | None:
     """What a job's record says about the archive it offers that a
     researcher should know when it is imported, or ``None`` when it says
@@ -439,6 +443,8 @@ def evidence_advisory(record) -> dict | None:
             affectedFiles=affected, affectedFilesCount=affected_count,
             affectedFilesTruncated=cut, reason=_text(discrepancy.get("reason")),
             since=_time(discrepancy.get("since")))
+        # Which of the two changed is not known (the directory, or the
+        # archive at the path), so it is not said.
         messages.append(
             "On the server, the run's directory no longer matches the "
             "archive that was imported"
@@ -446,8 +452,7 @@ def evidence_advisory(record) -> dict | None:
                f"{'differs' if affected_count == 1 else 'differ'}" if affected else "")
             + (" (the list is cut short)" if cut else "")
             + ". The imported copy is the archive the record names as the "
-              "run's evidence, and nothing needs doing to use it; the "
-              "server's copy changed after that archive was taken.")
+              "run's evidence, and nothing needs doing to use it.")
 
     departs = said.get("departsFromVerified")
     if isinstance(departs, dict):
@@ -491,6 +496,12 @@ def evidence_advisory(record) -> dict | None:
             "imported archive is the version they accepted, taken on their "
             "word and not held to the evidence verified before it.")
 
+    # The two notes of the run's history each name the archive they are
+    # about (``recorded``), and say what happened then, in the past: each
+    # stays on the record whatever archive the record names since, so
+    # neither says what is at the path now. The engine writes both on one
+    # record (an archive taken without comparison, and a later one that
+    # held more than ITS list), and each is said of its own archive.
     uncompared = said.get("replacementNotCompared")
     if isinstance(uncompared, dict):
         unusable = _text(uncompared.get("listUnusable"))
@@ -499,13 +510,13 @@ def evidence_advisory(record) -> dict | None:
             reason=_text(uncompared.get("reason")), listUnusable=unusable,
             since=_time(uncompared.get("since")))
         messages.append(
-            "The archive the run's record first named "
+            "An archive the run's record named "
             f"({_archive_words(uncompared.get('recorded'))}) is no longer on "
-            "the server. The archive now at its path was taken as the run's "
-            "evidence without being compared with it, because "
-            + (f"the record's list of the original's files could not be used "
+            "the server. The archive put at its path in its place was taken "
+            "as the run's evidence without being compared with it, because "
+            + (f"the record's list of its files could not be used "
                f"({unusable})." if unusable
-               else "the record lists no files for the original."))
+               else "the record listed no files for it."))
 
     gained = said.get("gainedSinceRecorded")
     if isinstance(gained, dict):
@@ -517,42 +528,56 @@ def evidence_advisory(record) -> dict | None:
             gainedCount=count,
             truncated=_flag(gained.get("truncated")) or listed > len(names),
             since=_time(gained.get("since")))
-        if "replacementNotCompared" in facts:
-            # Never both from the engine: said as the record gives it,
-            # without claiming a comparison the other note says was not made.
-            messages.append(
-                "The record also names files the archive now at that path "
-                f"holds beyond the record's list: {_named(names, count) or 'none'}.")
-        else:
-            messages.append(
-                "The archive the run's record first named "
-                f"({_archive_words(gained.get('recorded'))}) is no longer on "
-                "the server. The archive now at its path holds every file the "
-                "record listed for it, with the bytes listed"
-                + (f", and also {_named(names, count)}, which the list did "
-                   "not name" if names else ", and more")
-                + ". It was taken as the run's evidence, as a later archive "
-                  "that holds more would be.")
+        # Only what is known: the replacement held every listed file as
+        # listed, and these besides. Whether the archive the record named
+        # held them too (a list can leave a file out) is not known.
+        messages.append(
+            "An archive the run's record named "
+            f"({_archive_words(gained.get('recorded'))}) is no longer on "
+            "the server. The archive put at its path in its place held every "
+            "file the record listed for it, with the bytes listed"
+            + (f", and also {_named(names, count)}, which that list did not "
+               "name" if names else ", and files that list did not name")
+            + ". Whether the archive the record named held "
+            + ("that file" if names and count == 1 else "those files")
+            + ", and with which bytes, is not known. It was taken as the "
+              "run's evidence.")
 
-    gone: list[dict] = []
+    # The archives a record keeps as history, each once by its path and
+    # digest as the record spells them, in one pass, and only the first
+    # ``ADVISORY_LIST_CAP`` made safe: a list of thousands costs one pass,
+    # and its true count is kept.
+    seen: set = set()
+    raw: list = []
     for place in (result, result.get("runResult"), result.get("result")):
         listed = place.get("unavailableEvidenceBundles") if isinstance(place, dict) else None
         for one in (listed if isinstance(listed, list) else []):
-            pair = _pair(one)
-            if pair is None or not pair["bundlePath"] or any(
-                    _the_same(pair, had) for had in gone):
+            if not isinstance(one, dict):
                 continue
-            gone.append(_facts(**pair, since=_time(one.get("since")),
-                               why=_text(one.get("why"))))
-    if gone:
-        facts["unavailableEvidenceBundles"] = gone[:ADVISORY_LIST_CAP]
-        facts["unavailableEvidenceBundlesCount"] = len(gone)
-        said_already = [(facts.get(kind) or {}).get("recorded") for kind in (
-            "replacementNotCompared", "gainedSinceRecorded")]
-        others = [one for one in gone if not any(
-            _the_same({"bundlePath": one.get("bundlePath"),
-                       "bundleSha256": one.get("bundleSha256")}, recorded)
-            for recorded in said_already)]
+            path, digest = one.get("bundlePath"), one.get("bundleSha256")
+            if not isinstance(path, str) or not path:
+                continue
+            key = (path, digest if isinstance(digest, str) else None)
+            if key in seen:
+                continue
+            seen.add(key)
+            raw.append((key, one))
+    if raw:
+        gone = [_facts(**_pair(one), since=_time(one.get("since")),
+                       why=_text(one.get("why")))
+                for _key, one in raw[:ADVISORY_LIST_CAP]]
+        facts["unavailableEvidenceBundles"] = gone
+        facts["unavailableEvidenceBundlesCount"] = len(raw)
+        # An archive a note already names is said by that note.
+        said_already = set()
+        for kind in ("replacementNotCompared", "gainedSinceRecorded"):
+            note = said.get(kind)
+            recorded = note.get("recorded") if isinstance(note, dict) else None
+            if isinstance(recorded, dict) and isinstance(recorded.get("bundlePath"), str):
+                digest = recorded.get("bundleSha256")
+                said_already.add((recorded["bundlePath"],
+                                  digest if isinstance(digest, str) else None))
+        others = [one for key, one in raw if key not in said_already]
         if others:
             shown = "; ".join(_archive_words(one) for one in others[:_SHOWN_FILES])
             if len(others) > _SHOWN_FILES:

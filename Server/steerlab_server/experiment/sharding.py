@@ -1064,6 +1064,15 @@ def merge_shard_runs(name: str, shard_dirs: list[str], *, root: str,
     return merged_dir
 
 
+class NothingToComplete(ShardMergeError):
+    """A merge completion found no stream of the merged run to complete:
+    the run LACKS the file, which its parts do not contradict. What the run
+    is held to is then what its record says (``api.jobs``): an empty stage
+    directory was called "not what its retained parts rebuild", and its
+    pipeline unconfirmed, while the archive its record names held every
+    file of it (a second independent review, 2026-12-19)."""
+
+
 class NotAsVerified(ShardMergeError):
     """A merge completion would add a file whose rebuilt bytes are not the
     ones the caller says were verified (``complete_merged_run``,
@@ -2333,7 +2342,7 @@ def _verify_stream(path: str, expected: bytes, *, what: str, merged_dir: str,
             actual = handle.read()
     except FileNotFoundError:
         if required:
-            raise ShardMergeError(
+            raise NothingToComplete(
                 f"merge completion refused: {merged_dir} has no {what} — "
                 "there is nothing to complete; assemble a fresh merge instead")
         return

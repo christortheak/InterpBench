@@ -75,7 +75,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import tarfile
 import time
 from dataclasses import dataclass, field
 
@@ -431,6 +430,69 @@ def shown(member: str, run_id: str) -> str:
     return relative if owner == run_id else f"../{owner}/{relative}"
 
 
+def runs_of_the_job(real: str, run_id: str, *, archive: "_Archive | None" = None,
+                    baseline: "Baseline | None" = None) -> set:
+    """The runs an archive of the run at ``real`` may hold files of: the
+    run itself, every run its pipeline's ledger names (whether or not its
+    directory is there now), every run the archive at the recorded path
+    holds where that archive is of this run, and every run the store's
+    account holds. What the job IS, never what happens to be on disk at
+    the moment: a pipeline that had lost a stage's directory called its
+    own sound list "files of a run that this archive is not of", and a
+    replacement with changed weights was ready (a second independent
+    review, 2026-12-19). A list pasted from another job names runs none of
+    these do, and stays unusable."""
+    runs = {run_id}
+    runs |= _ledger_runs(real)
+    if archive is not None and archive.is_of(run_id):
+        runs |= {member.split("/", 2)[1] for member in run_members(archive.carried)}
+    if baseline is not None:
+        runs |= {member.split("/", 2)[1] for member in run_members(
+            baseline.members if isinstance(baseline.members, dict) else {})}
+    return runs
+
+
+def _ledger_runs(real: str) -> set:
+    """The run IDs a pipeline's ledger names (its stages' run directories
+    and its promoted agents' runs), read as references: a directory that
+    is gone is still named. Empty for a run with no ledger, or one that
+    cannot be read."""
+    path = os.path.join(real, "pipeline.json")
+    if not os.path.isfile(path):
+        return set()
+    try:
+        with open(path, encoding="utf-8") as handle:
+            ledger = json.load(handle)
+        if not isinstance(ledger, dict):
+            return set()
+        ledger = bundles.resolve_ledger(ledger, real)
+    except Exception:  # noqa: BLE001 - a ledger that cannot be read names none
+        return set()
+    root = os.path.realpath(os.path.dirname(real.rstrip(os.sep)))
+    named: set = set()
+
+    def add(candidate) -> None:
+        if not isinstance(candidate, str) or not candidate:
+            return
+        try:
+            resolved = os.path.realpath(candidate)
+        except (ValueError, OSError):
+            return
+        if resolved.startswith(root + os.sep):
+            named.add(resolved[len(root) + 1:].split(os.sep, 1)[0])
+
+    stages = ledger.get("stageResults")
+    for entry in (stages.values() if isinstance(stages, dict) else ()):
+        entry = entry if isinstance(entry, dict) else {}
+        add(entry.get("runDirectory"))
+        concepts = entry.get("concepts")
+        for pin in (concepts.values() if isinstance(concepts, dict) else ()):
+            artifact = pin.get("path") if isinstance(pin, dict) else pin
+            if isinstance(artifact, str) and artifact:
+                add(os.path.dirname(artifact))
+    return named
+
+
 class _Archive:
     def __init__(self, path: str):
         self.path = path
@@ -442,7 +504,13 @@ class _Archive:
         try:
             self.sha256 = bundles.sha256_file(path)
             self.meta, self.carried = bundles.read_evidence_archive(path)
-        except (OSError, EOFError, ValueError, tarfile.TarError) as exc:
+        except bundles.ARCHIVE_READ_ERRORS as exc:
+            # Whatever reading a damaged archive raises: no readable
+            # archive is at the path (a corrupt compressed body raised
+            # ``zlib.error`` through every path that read it: a request
+            # answered 500, and the controller called the run's record one
+            # that names no archive, for good; a second independent
+            # review, 2026-12-19).
             self.error = f"{type(exc).__name__}: {exc}"
 
     def is_of(self, run_id: str) -> bool:
@@ -599,7 +667,7 @@ def survey(packaged: str, *, baseline: Baseline | None = None,
     if (usable and found.unavailable is not None and not on_a_word
             and (behind or baseline is None or not baseline.bundle_path
                  or the_replacements_own or the_recorded_pairs_account)):
-        owners = {member.split("/", 2)[1] for member in today} | {run_id}
+        owners = runs_of_the_job(real, run_id, archive=theirs, baseline=baseline)
         listed, unusable = receipt_list(named, run_id, runs=owners)
         if listed is None and unusable is None and the_recorded_pairs_account:
             # No list on the record, and an account of the recorded pair
@@ -737,7 +805,8 @@ def survey(packaged: str, *, baseline: Baseline | None = None,
         # evidence on the next pass (an independent review, 2026-12-19,
         # follow-up to E4).
         receipt, _unusable = receipt_list(
-            named, run_id, runs={member.split("/", 2)[1] for member in today} | {run_id})
+            named, run_id, runs=runs_of_the_job(
+                real, run_id, archive=theirs, baseline=baseline))
         if receipt:
             for member, digest in receipt.items():
                 found.established.setdefault(member, digest)
@@ -830,12 +899,21 @@ def decide(found: Survey, *, must_hold=(), must_be_complete: bool = False,
                 # so was every run whose first decision could not finish.
                 # Two independent reviews, 2026-12-19.)
                 over = _departs(found.over, said.get("members"), found.run_id)
+        # A note of the archive put at the recorded path is said only where
+        # that archive, those very bytes, IS the evidence: one that was not
+        # taken (a new archive was published from the directory instead) was
+        # said to have been "taken as the run's evidence", and the note
+        # differed by which route decided first (a second independent
+        # review, 2026-12-19).
+        taken = (said.get("state") == readiness.READY and theirs is not None
+                 and isinstance(evidence, dict)
+                 and os.path.realpath(str(evidence.get("bundlePath")))
+                 == os.path.realpath(theirs.path)
+                 and evidence.get("bundleSha256") == theirs.sha256)
         return Decision(established=found.established, basis=found.basis,
                         unavailable=found.unavailable, over=over,
-                        uncompared=(found.uncompared if said.get("state")
-                                    == readiness.READY else None),
-                        gained=(found.gained if said.get("state")
-                                == readiness.READY else None), **said)
+                        uncompared=found.uncompared if taken else None,
+                        gained=found.gained if taken else None, **said)
 
     if found.nothing_to_go_by:
         return result(state=readiness.UNCONFIRMED, outcome=readiness.UNCONFIRMED,
@@ -926,8 +1004,13 @@ def decide(found: Survey, *, must_hold=(), must_be_complete: bool = False,
     # A file with other bytes is a person's to decide; but a directory
     # whose ledger makes no archive at all is not one any word can have
     # packaged as it stands: its files are put back first.
-    state = (readiness.UNCONFIRMED
-             if "changed" in found.lost.values() and not ledger_says
+    # The archive put at the recorded path in place of the one the record
+    # named, holding a listed file with other bytes than listed, is a file
+    # with other bytes too: putting the run's files back does not answer
+    # it, and a person decides.
+    changed = ("changed" in found.lost.values()
+               or bool((found.replaced or {}).get("changed")))
+    state = (readiness.UNCONFIRMED if changed and not ledger_says
              else readiness.INCOMPLETE)
     return result(state=state, outcome=state, reasons=reasons,
                   affected_files=files, no_word_packages=bool(ledger_says))

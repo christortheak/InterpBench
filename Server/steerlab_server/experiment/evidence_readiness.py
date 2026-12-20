@@ -613,7 +613,7 @@ def share_receipts(result) -> None:
 
 
 def gained_since_recorded(gained: dict | None, before, *, now: float,
-                          same_archive: bool) -> dict | None:
+                          same_archive: bool = False) -> dict | None:
     """What a record says where its evidence rests on an archive put at
     the recorded path in place of the one the record named, which holds
     every file the record's receipt lists, as it lists it, and more
@@ -621,11 +621,17 @@ def gained_since_recorded(gained: dict | None, before, *, now: float,
     ``recorded`` (the pair the record named), ``gained`` (the files beyond
     the receipt, capped like every list on a record), ``gainedCount``, and
     ``since``. ``before``: what the record already says, kept while the
-    record names the same archive and this decision found nothing new."""
+    record is ready and this decision found nothing new, or found the same
+    recorded pair again. It is a fact of the run's history, as
+    ``replacementNotCompared`` is: an archive packed again (the same
+    members, another digest) does not end it (it did, and the other note
+    stayed; a second independent review, 2026-12-19). ``same_archive`` is
+    no longer consulted, and is accepted for the callers that pass it."""
+    del same_archive
     if gained:
         recorded = gained.get("recorded") or {}
         names = [str(one) for one in (gained.get("gained") or [])]
-        if isinstance(before, dict) and same_archive and before.get(
+        if isinstance(before, dict) and before.get(
                 "recorded") == {"bundlePath": recorded.get("bundlePath"),
                                 "bundleSha256": recorded.get("bundleSha256")}:
             return before
@@ -636,8 +642,7 @@ def gained_since_recorded(gained: dict | None, before, *, now: float,
         if len(names) > MAX_AFFECTED_FILES:
             said["truncated"] = True
         return said
-    if isinstance(before, dict) and same_archive and isinstance(
-            before.get("recorded"), dict):
+    if isinstance(before, dict) and isinstance(before.get("recorded"), dict):
         return before
     return None
 
