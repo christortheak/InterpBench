@@ -1078,6 +1078,12 @@ def _stamp_promotion_drift(promotion: dict, root, swept_effort) -> None:
         tail = (" The level its cells ran at could not be read from the "
                 "record; the agent takes the level the sweep's snapshot "
                 "declares.")
+    elif whole and continued == (None, False):
+        # The cells' input carried no thinking (a rendered ``off``): the
+        # agent does not think, and the certificate says so. Swift twin:
+        # ``SweepGenerationDrift.certificateTail``.
+        tail = (" The agent does not think: its cells' input carried no "
+                "thinking.")
     elif whole and swept_effort:
         shared = not whole[-1]["ranUnder"]["devPrompts"].get("reasoningMaxTokens")
         tail = (f" The agent thinks at reasoning effort {swept_effort}, the "

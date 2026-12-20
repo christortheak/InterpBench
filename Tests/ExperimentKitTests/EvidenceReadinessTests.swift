@@ -327,8 +327,12 @@ struct EvidenceReadinessTests {
     @Test func theSentencesAreThePythonClientsCharacterForCharacter() throws {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appending(components: "Fixtures", "evidence-readiness", "advisory-sentences.json")
-        let all = try JSONDecoder().decode(Sentences.self, from: Data(contentsOf: url)).cases
-        #expect(all.count >= 20)
+        // The cases carry lone surrogate escapes, as a server's record can:
+        // read as a job record is read (`JSONSurrogates.repairing`).
+        let all = try JSONDecoder().decode(
+            Sentences.self, from: JSONSurrogates.repairing(Data(contentsOf: url))
+        ).cases
+        #expect(all.count >= 28)
         for one in all {
             let said = EvidenceReadiness.advisory(jobResult: one.result)
             guard let expected = one.advisory else {
@@ -348,6 +352,80 @@ struct EvidenceReadinessTests {
             counts["unavailableEvidenceBundlesCount"] = advisory.unavailableEvidenceBundlesCount
             #expect(counts == expected.counts, "\(one.case)")
         }
+    }
+
+    /// Foundation refuses a whole JSON document for one unpaired surrogate
+    /// escape; a job record can carry one (a file name in an evidence note),
+    /// and an import must never fail on a note. The job reads repair it to
+    /// U+FFFD first, which the advisory shows as `?`, as the Python client
+    /// shows the lone surrogate. A pair, and an escaped backslash before
+    /// `u`, are left as they were.
+    @Test func aLoneSurrogateInARecordIsShownAsThePythonClientShowsIt() throws {
+        let raw = #"{"a": "c\ud800d", "b": "e\udc00f", "c": "\ud83d\ude00", "#
+            + #""d": "x\\ud800", "e": "y\ud800"}"#
+        #expect(throws: (any Error).self) {
+            try JSONDecoder().decode([String: String].self, from: Data(raw.utf8))
+        }
+        let read = try JSONDecoder().decode(
+            [String: String].self, from: JSONSurrogates.repairing(Data(raw.utf8)))
+        #expect(read["a"] == "c\u{FFFD}d")
+        #expect(read["b"] == "e\u{FFFD}f")
+        #expect(read["c"] == "\u{1F600}")
+        #expect(read["d"] == #"x\ud800"#)
+        #expect(read["e"] == "y\u{FFFD}")
+        let clean = Data(#"{"a": "plain"}"#.utf8)
+        #expect(JSONSurrogates.repairing(clean) == clean)
+        // A job listing whose note names such a file decodes, and says `?`.
+        let listing = #"{"jobs": [{"id": "job-1", "kind": "experiment:run", "#
+            + #""status": "succeeded", "createdAt": 1, "logTail": [], "executor": "slurm", "#
+            + #""cancellationRequested": false, "result": {"#
+            + #""evidenceBundle": {"bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz", "#
+            + #""bundleSha256": "\#(String(repeating: "ab", count: 32))"}, "#
+            + #""evidenceReadiness": {"state": "ready", "#
+            + #""bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz", "#
+            + #""bundleSha256": "\#(String(repeating: "ab", count: 32))", "#
+            + #""discrepancy": {"affectedFiles": ["c\ud800d.csv"]}}}}]}"#
+        struct Listing: Decodable { var jobs: [RemoteJobRecord] }
+        let jobs = try JSONDecoder().decode(
+            Listing.self, from: JSONSurrogates.repairing(Data(listing.utf8))
+        ).jobs
+        let advisory = try #require(EvidenceReadiness.advisory(jobResult: jobs.first?.result))
+        #expect(advisory.files == ["c?d.csv"])
+    }
+
+    /// The archives a record keeps as history are read in one pass: tens of
+    /// thousands of them, most distinct, cost one walk, are counted once
+    /// each by the record's own spelling, and are named ten at a time.
+    @Test func aLongHistoryIsReadInOnePass() throws {
+        let total = 40_000
+        var gone: [JSONValue] = (0..<total).map {
+            .object(["bundlePath": .string("/r/runs/x/old-\($0).evidence-bundle.tar.gz"),
+                     "bundleSha256": .string(String(format: "%064lx", $0))])
+        }
+        gone += gone.prefix(5000)  // repeats, counted once
+        let started = Date()
+        let advisory = try #require(EvidenceReadiness.advisory(jobResult: ready([:], gone: gone)))
+        #expect(Date().timeIntervalSince(started) < 5)
+        #expect(advisory.unavailableEvidenceBundlesCount == total)
+        let sentence = try #require(advisory.messages.last)
+        #expect(sentence.hasPrefix("\(total) archives the run's record named before are"))
+        #expect(sentence.contains("; and \(total - 10) more)"))
+    }
+
+    /// A note suppresses the archive it names by the record's own spelling:
+    /// two archives that read alike once made safe stay two, and only the
+    /// one the note names is left out of the history sentence.
+    @Test func aNoteSuppressesOnlyTheArchiveItNamesAsTheRecordSpellsIt() throws {
+        let one = JSONValue.object([
+            "bundlePath": .string("/r/runs/x/a\u{7}.tar.gz"), "bundleSha256": .string("aa")])
+        let two = JSONValue.object([
+            "bundlePath": .string("/r/runs/x/a\u{8}.tar.gz"), "bundleSha256": .string("aa")])
+        let advisory = try #require(EvidenceReadiness.advisory(jobResult: ready(
+            ["replacementNotCompared": .object(["recorded": one])], gone: [one, two])))
+        #expect(advisory.unavailableEvidenceBundlesCount == 2)
+        let history = try #require(advisory.messages.last)
+        #expect(history.hasPrefix("An archive the run's record named before is"))
+        #expect(history.contains("(a?.tar.gz, sha256 aa…)"))
     }
 
     private func ready(_ notes: [String: JSONValue], gone: [JSONValue]? = nil) -> [String: JSONValue] {

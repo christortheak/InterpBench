@@ -145,6 +145,13 @@ public enum SweepGenerationDrift {
             return " The level its cells ran at could not be read from the record; the "
                 + "agent takes the level the sweep's snapshot declares."
         }
+        // The cells' input carried no thinking (a rendered `off`): the agent
+        // does not think, and the certificate says so.
+        if !whole.isEmpty, let level = continuedLevel(entries), level.effort == nil,
+            !level.thinking
+        {
+            return " The agent does not think: its cells' input carried no thinking."
+        }
         guard let last = whole.last, let sweptEffort else {
             return " The agent thinks at the study's level; the winning cell may have run "
                 + "under either setting."
