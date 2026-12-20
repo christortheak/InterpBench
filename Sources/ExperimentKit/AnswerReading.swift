@@ -1,0 +1,307 @@
+import Foundation
+import SteeringKit
+
+/// The ANSWER of one generation, told apart from its reasoning once.
+///
+/// A generation's recorded `output` is everything the model wrote: under a
+/// reasoning study that is a reasoning block and then the answer, in one
+/// string. Every reader that scores what the model ANSWERED — the categorical
+/// choice and the numeric parsers (`ExperimentTasks.judicialParses`),
+/// generated-text battery grading (`CapabilityBattery.scoreItem`), the
+/// failed-attention-check exclusion, the paired judge's two sides, the
+/// per-response coder, and the re-read of stored choices (`ChoiceReread`) —
+/// reads the answer this type derives, never the whole string. A reader that
+/// took the whole string read the reasoning as the answer: `NO because …`
+/// followed by the answer `YES` parsed as NO, and a reply with no answer at
+/// all earned whatever its reasoning mentioned first.
+///
+/// What this type never does:
+///
+/// - change `output`, the sampled ids, or `finishReason`. The reading is
+///   ADDED beside them (`answer`, `answerStatus` on a record);
+/// - touch a generation that did not reason. A study whose reasoning is off
+///   reads its whole reply as the answer exactly as it always did, even when
+///   the text happens to contain a `<think>` tag, and its records gain no key;
+/// - change what the text metrics (`wordCount`, `distinct2`,
+///   `markerDensity`) or the reader scores (`readerScores`) measure: the
+///   whole output, as for every completed study.
+///
+/// THE RULE: only a LEADING reasoning block is reasoning (`ReasoningSplit`,
+/// the splitter the panel runner already uses). A `<think>` aside after the
+/// answer, or a literal tag inside the visible answer, is content.
+///
+/// - With the sampled ids in hand (a generation under a declared reasoning
+///   budget, which this engine decodes token by token), the boundary is the
+///   first `</think>` id. A generation whose ids never cross it wrote no
+///   answer.
+/// - With text alone (every other generation, and every stored record), the
+///   splitter finds the block, and the record's own facts settle what text
+///   cannot: its `finishReason` (a reply cut off inside its reasoning has no
+///   answer) and, when known, whether the prompt opened the block (then a
+///   reply with no tag at all is all reasoning).
+///
+/// The status (`answerStatus`) is `answered`, `noAnswer` (the model stopped
+/// without writing an answer), or `cutOffInReasoning` (a token cap ended the
+/// generation before its reasoning closed). Only `answered` carries an
+/// answer. A reply without one is never a parsed choice and never earns
+/// credit, whatever its finish reason was.
+///
+/// Python twin: `steerlab_server/experiment/answer_reading.py`. The two are
+/// pinned to the same readings by
+/// `Tests/Fixtures/cross-engine/answer-reading.json`. This engine has no
+/// message-channel model, so the twin's channel boundary has no counterpart
+/// here.
+public struct AnswerReading: Sendable, Equatable {
+
+    /// The record keys a reasoning generation's record gains.
+    public static let answerKey = "answer"
+    public static let statusKey = "answerStatus"
+
+    public enum Status: String, Sendable, CaseIterable, Codable {
+        case answered
+        case noAnswer
+        case cutOffInReasoning
+    }
+
+    /// nil when there is no answer, or — for a generation that did not
+    /// reason — never: then it is the whole output.
+    public let answer: String?
+    public let reasoning: String?
+    /// nil for a generation that did not reason: nothing was split.
+    public let status: Status?
+
+    public init(answer: String?, reasoning: String?, status: Status?) {
+        self.answer = answer
+        self.reasoning = reasoning
+        self.status = status
+    }
+
+    /// Whether the generation reasoned and was read as such.
+    public var structured: Bool { status != nil }
+    public var hasAnswer: Bool { answer != nil }
+
+    /// What a reader that scores the answer reads: the answer, or the empty
+    /// string when there is none.
+    public var text: String { answer ?? "" }
+
+    /// A generation that did not reason: the whole output is the answer.
+    public static func unstructured(_ output: String) -> AnswerReading {
+        AnswerReading(answer: output, reasoning: nil, status: nil)
+    }
+
+    private static func answered(_ answer: String, reasoning: String?) -> AnswerReading {
+        if ReasoningSplit.trimmingWhitespace(answer).isEmpty {
+            return AnswerReading(answer: nil, reasoning: reasoning, status: .noAnswer)
+        }
+        return AnswerReading(answer: answer, reasoning: reasoning, status: .answered)
+    }
+
+    private static func unanswered(reasoning: String?, finishReason: String?) -> AnswerReading {
+        let cut = finishReason.map(ExperimentTasks.FinishReason.isCutOff) ?? false
+        return AnswerReading(
+            answer: nil, reasoning: reasoning, status: cut ? .cutOffInReasoning : .noAnswer)
+    }
+
+    /// The answer, the reasoning, and the answer status of one generation.
+    ///
+    /// `reasoning` says whether the generation was asked to reason (or ran on
+    /// a template that always does); false reads the whole output as the
+    /// answer, unchanged. `tokenIDs` with `thinkCloseID` gives the true
+    /// boundary; `decode` decodes the answer ids when the text carries no
+    /// closing tag where the ids do. Python twin: `answer_reading.read`
+    /// (without its message-channel boundary).
+    public static func read(
+        _ output: String, reasoning: Bool, finishReason: String? = nil,
+        opensInPrompt: Bool? = nil, tokenIDs: [Int]? = nil, thinkCloseID: Int? = nil,
+        decode: (([Int]) -> String)? = nil
+    ) -> AnswerReading {
+        guard reasoning else { return unstructured(output) }
+        let found = ReasoningSplit.split(output)
+        if let ids = tokenIDs, !ids.isEmpty, let close = thinkCloseID {
+            guard let at = ids.firstIndex(of: close) else {
+                // The ids never left the reasoning. One exception: a model
+                // whose prompt did NOT open the block, and which wrote no
+                // block of its own, answered directly.
+                if opensInPrompt == false, found.state == .none {
+                    return answered(output, reasoning: nil)
+                }
+                return unanswered(
+                    reasoning: found.reasoning ?? output, finishReason: finishReason)
+            }
+            if found.state == .closed {
+                return answered(found.answer, reasoning: found.reasoning)
+            }
+            if let decode {
+                return answered(decode(Array(ids[(at + 1)...])), reasoning: nil)
+            }
+            return answered(found.answer, reasoning: found.reasoning)
+        }
+        // Text alone.
+        switch found.state {
+        case .closed:
+            return answered(found.answer, reasoning: found.reasoning)
+        case .unclosed:
+            return unanswered(reasoning: found.reasoning, finishReason: finishReason)
+        case .none:
+            if opensInPrompt == true
+                || finishReason == ExperimentTasks.FinishReason.lengthInReasoning
+            {
+                return unanswered(reasoning: output, finishReason: finishReason)
+            }
+            return answered(output, reasoning: nil)
+        }
+    }
+
+    // MARK: - Live generations
+
+    /// Whether a generation reasons: its effort is on, or its template
+    /// reasons whatever is declared (a raw completion never reaches the
+    /// template). Python twin: the test in `answer_reading.live_reader`.
+    static func reasons(
+        effort: ReasoningEffort, modelID: String,
+        promptMode: ExperimentManifest.PromptMode
+    ) -> Bool {
+        effort.isOn
+            || MultiAgentRunner.templateAlwaysReasons(modelID: modelID, promptMode: promptMode)
+    }
+
+    // MARK: - Stored records
+
+    /// What a completed run says about how its generations reasoned: the
+    /// study's declared effort (`reasoningEffort`, or the legacy
+    /// `qwenThinkingEnabled`), and, when a probed capability record says so,
+    /// whether its template opens the reasoning block in the prompt. Python
+    /// twin: `answer_reading.RunFacts`.
+    public struct RunFacts: Sendable, Equatable {
+        /// As declared, verbatim (a malformed value is kept, and reads as
+        /// reasoning, as the Python twin's does).
+        public var effort: String
+        public var opensInPrompt: Bool?
+
+        public init(effort: String = ReasoningEffort.off.rawValue, opensInPrompt: Bool? = nil) {
+            self.effort = effort
+            self.opensInPrompt = opensInPrompt
+        }
+
+        /// The effort a manifest's settings declare: a non-off
+        /// `reasoningEffort` wins, else a legacy `qwenThinkingEnabled: true`
+        /// means xhigh, else the value as spelled, else off. Python twin:
+        /// `prompt_render.read_reasoning_effort`.
+        static func effort(declared: String?, legacyThinking: Bool) -> String {
+            let off = ReasoningEffort.off.rawValue
+            if let declared, declared != off { return declared }
+            if legacyThinking { return ReasoningEffort.legacyThinking.rawValue }
+            return declared ?? off
+        }
+
+        public static func fromSettings(
+            _ settings: [String: Any]?, opensInPrompt: Bool? = nil
+        ) -> RunFacts {
+            guard let settings else { return RunFacts() }
+            let declared: String? =
+                switch settings["reasoningEffort"] {
+                case nil, is NSNull: nil
+                case let text as String: text
+                case let other?: "\(other)"
+                }
+            let legacy = (settings["qwenThinkingEnabled"] as? Bool) ?? false
+            return RunFacts(
+                effort: effort(declared: declared, legacyThinking: legacy),
+                opensInPrompt: opensInPrompt)
+        }
+
+        /// The facts of a run from its own settings (the manifest snapshot in
+        /// its `experiment.json`), with whether its template opens the block
+        /// in the prompt read from the workspace's probed capability record
+        /// when there is one. Never throws: what cannot be read stays
+        /// unknown, and the text decides. Python twin: `RunFacts.for_run`.
+        public static func forRun(_ settings: [String: Any]?, workspaceRoot: URL?) -> RunFacts {
+            guard let settings else { return RunFacts() }
+            var opens: Bool?
+            if let workspaceRoot, let modelID = settings["modelID"] as? String, !modelID.isEmpty,
+                settings["promptMode"] as? String
+                    != ExperimentManifest.PromptMode.rawCompletion.rawValue,
+                let found = ModelCapabilitiesStore.lookup(
+                    modelID: modelID, revision: settings["modelRevision"] as? String,
+                    root: workspaceRoot),
+                found.isProbed
+            {
+                opens = found.thinkOpenInPrompt
+            }
+            return fromSettings(settings, opensInPrompt: opens)
+        }
+
+        /// `forRun` from a run directory's `experiment.json`.
+        public static func forRun(directory: URL, workspaceRoot: URL?) -> RunFacts {
+            let settings =
+                (try? Data(contentsOf: directory.appending(component: "experiment.json")))
+                .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            return forRun(settings, workspaceRoot: workspaceRoot)
+        }
+
+        /// `forRun` from a decoded manifest.
+        public static func forManifest(
+            _ manifest: ExperimentManifest, workspaceRoot: URL?
+        ) -> RunFacts {
+            var settings: [String: Any] = [
+                "modelID": manifest.modelID,
+                "qwenThinkingEnabled": manifest.qwenThinkingEnabled ?? false,
+            ]
+            if let effort = manifest.reasoningEffort { settings["reasoningEffort"] = effort }
+            if let revision = manifest.modelRevision { settings["modelRevision"] = revision }
+            if let mode = manifest.promptMode { settings["promptMode"] = mode.rawValue }
+            return forRun(settings, workspaceRoot: workspaceRoot)
+        }
+
+        static func effortReasons(_ effort: String) -> Bool {
+            !effort.isEmpty && effort != ReasoningEffort.off.rawValue
+        }
+
+        /// Whether this record's generation reasoned: an agent arm by the
+        /// level it ran at (`agentReasoningEffort`), every other arm by the
+        /// study's effort. A panel turn is never read as reasoning here.
+        public func reasons(_ record: [String: Any]) -> Bool {
+            if AnswerReading.isPanelTurn(record) { return false }
+            if let agent = record["agentReasoningEffort"] as? String {
+                return Self.effortReasons(agent)
+            }
+            return Self.effortReasons(effort)
+        }
+    }
+
+    /// A panel turn flattened into a run's records. Its `output` is already
+    /// the answer the panel routed; it is never split again. Python twin:
+    /// `answer_reading.is_panel_turn`.
+    public static func isPanelTurn(_ record: [String: Any]) -> Bool {
+        record["reasoningStatus"] != nil || record["turnID"] != nil
+    }
+
+    /// A stored record's reading. A record that carries its own
+    /// (`answerStatus`), written when it was generated, wins. An older record
+    /// is read by text, with its own `finishReason`, under `facts`; without
+    /// facts, or for a study that did not reason, the whole output is the
+    /// answer. Python twin: `answer_reading.of_record`.
+    public static func ofRecord(_ record: [String: Any], facts: RunFacts?) -> AnswerReading {
+        let output = (record["output"] as? String) ?? ""
+        if let raw = record[statusKey] as? String, let status = Status(rawValue: raw) {
+            guard status == .answered, let answer = record[answerKey] as? String else {
+                return AnswerReading(
+                    answer: nil, reasoning: nil,
+                    status: status == .answered ? .noAnswer : status)
+            }
+            return AnswerReading(answer: answer, reasoning: nil, status: .answered)
+        }
+        guard let facts, facts.reasons(record) else { return unstructured(output) }
+        return read(
+            output, reasoning: true, finishReason: record["finishReason"] as? String,
+            opensInPrompt: facts.opensInPrompt)
+    }
+
+    /// `ofRecord` for one JSONL line; a line that is not a JSON object reads
+    /// as an empty, unstructured reply.
+    public static func ofRecord(jsonLine: Data, facts: RunFacts?) -> AnswerReading {
+        let record =
+            (try? JSONSerialization.jsonObject(with: jsonLine)) as? [String: Any] ?? [:]
+        return ofRecord(record, facts: facts)
+    }
+}

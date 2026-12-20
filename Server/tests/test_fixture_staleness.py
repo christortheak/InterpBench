@@ -474,6 +474,11 @@ def test_every_committed_fixture_has_a_staleness_test():
         # regenerated; checked inline in test_choice_reread.py and
         # ChoiceRereadTests.swift.
         "choice-reread.json",
+        # Hand-authored contract (2026-12-19): the answer of a generation that
+        # reasoned, told apart from its reasoning, and what the readers that
+        # score the answer read from it. Never regenerated; checked inline in
+        # test_answer_reading_cross_engine.py and AnswerReadingTests.swift.
+        "answer-reading.json",
         # Hand-authored contract (2026-10-25): which records of its source run
         # an analysis read, the source's status, and each comparison with the
         # run as it stands, with its sentence. Never regenerated; checked

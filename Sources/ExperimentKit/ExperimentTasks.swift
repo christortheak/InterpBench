@@ -535,10 +535,24 @@ public enum ExperimentTasks {
             // subscript would remove it instead.
             endpoints.updateValue(parsed, forKey: "parsedMonths")
         }
+        // A generation that reasoned is graded on its answer (none: the
+        // empty string); every other record on its whole output.
+        let answerText: String? =
+            record.answerStatus == nil ? nil : (record.answer ?? nil) ?? ""
         return ExclusionEngine.RecordView(
             condition: record.condition, seed: record.seed,
             promptID: record.promptID, output: record.output,
-            endpoints: endpoints)
+            endpoints: endpoints, answerText: answerText)
+    }
+
+    /// What the attention check grades for one stored record when it
+    /// carries its own answer reading (`answerStatus`): the answer, or the
+    /// empty string when it wrote none; nil (grade the whole output) for
+    /// every other record. Read without the run's facts, as the server's
+    /// exclusions read it (`answer_reading.answer_text(record)`).
+    static func recordedAnswerText(jsonLine: Data) -> String? {
+        let reading = AnswerReading.ofRecord(jsonLine: jsonLine, facts: nil)
+        return reading.structured ? reading.text : nil
     }
 
     /// Record-level parsed endpoints for the analyze path, read from the raw
@@ -1881,6 +1895,19 @@ public enum ExperimentTasks {
         /// about one generation. A generation cut off inside its reasoning
         /// block never started an answer, so it is truncated too.
         var hitTokenCap: Bool { FinishReason.isCutOff(finishReason) }
+        /// The answer, told apart from the reasoning ONCE, where the
+        /// generation is (`AnswerReading`): from the sampled ids under a
+        /// declared reasoning budget, otherwise from the text with this
+        /// generation's finish reason and whether its prompt opened the
+        /// block. nil for a generation that did not reason (and for a value
+        /// built by hand), which every reader takes as the whole text.
+        var answerReading: AnswerReading? = nil
+        /// The sampled ids, on the budgeted path only (the chunk path never
+        /// sees them), and the ids after the first `</think>` decoded with
+        /// special tokens skipped — what the reading falls back to when the
+        /// text carries no closing tag where the ids do.
+        var tokenIDs: [Int]? = nil
+        var answerAfterClose: String? = nil
     }
 
     /// The closed vocabulary of a generation record's `finishReason`
@@ -1995,6 +2022,12 @@ public enum ExperimentTasks {
                 closeID: closeID)
         }
         let outerBound = budget?.outerBound ?? maxTokens
+        // Whether this generation reasons, and so is read for its answer
+        // (`AnswerReading`); and whether its own rendered prompt opened the
+        // reasoning block, read from the prompt's tail.
+        let reasons = AnswerReading.reasons(
+            effort: effort, modelID: modelID, promptMode: promptMode)
+        let opensInPrompt: Bool? = reasons ? ReasoningSplit.opensReasoning(promptTail) : nil
         try await validateContextBudget(
             container,
             modelID: modelID,
@@ -2014,6 +2047,16 @@ public enum ExperimentTasks {
                 container, input: input, parameters: parameters,
                 budget: budget, seed: seed, onChunk: onChunk)
             measured.promptTail = promptTail
+            if reasons {
+                // The true boundary: the sampled ids, and the first
+                // `</think>` id among them.
+                let decodedAnswer = measured.answerAfterClose
+                measured.answerReading = AnswerReading.read(
+                    measured.text, reasoning: true, finishReason: measured.finishReason,
+                    opensInPrompt: opensInPrompt, tokenIDs: measured.tokenIDs,
+                    thinkCloseID: budget.closeID,
+                    decode: decodedAnswer.map { text in { _ in text } })
+            }
             return measured
         }
         let stream = try await SeededGeneration.chunks(
@@ -2044,9 +2087,17 @@ public enum ExperimentTasks {
         if let onChunk, text.count != lastProgressCount {
             await onChunk(text)
         }
+        // No ids on this path (the stream hands back text): the text rule,
+        // with this generation's finish reason and whether its prompt opened
+        // the block.
         return MeasuredGeneration(
             promptTokenCount: promptTokenCount, promptTail: promptTail, text: text,
-            finishReason: finishReason)
+            finishReason: finishReason,
+            answerReading: reasons
+                ? AnswerReading.read(
+                    text, reasoning: true, finishReason: finishReason,
+                    opensInPrompt: opensInPrompt)
+                : nil)
     }
 
     /// The token-by-token decode under a declared reasoning budget: the same
@@ -2123,7 +2174,18 @@ public enum ExperimentTasks {
             finishReason = budget.finishReason(
                 tokens: outcome.tokens, stopIDs: outcome.stopIDs)
         }
-        return MeasuredGeneration(promptTokenCount: promptTokenCount, text: text, finishReason: finishReason)
+        // The answer ids, decoded once here (the container is in hand): what
+        // follows the first `</think>` id, special tokens skipped.
+        var answerAfterClose: String?
+        if let close = outcome.tokens.firstIndex(of: budget.closeID) {
+            let answerIDs = Array(outcome.tokens[(close + 1)...])
+            answerAfterClose = await container.perform { context in
+                context.tokenizer.decode(tokenIds: answerIDs, skipSpecialTokens: true)
+            }
+        }
+        return MeasuredGeneration(
+            promptTokenCount: promptTokenCount, text: text, finishReason: finishReason,
+            tokenIDs: outcome.tokens, answerAfterClose: answerAfterClose)
     }
 
     public static func preparedPromptTokenCount(
@@ -2835,6 +2897,7 @@ public enum ExperimentTasks {
             if let shouldCancel, await shouldCancel() { return nil }
             let score = try await battery.scoreItem(
                 item, arming: arming,
+                templateAlwaysReasons: backends.alwaysReasons(arming),
                 generate: backends.generate, choice: backends.choice)
             if score.correct { correct += 1 }
         }
@@ -3216,16 +3279,26 @@ public enum ExperimentTasks {
     /// A DECLARED registry parser (`numericParser`, resolved once at run
     /// start) wins over the historical caseFamily rule — same dispatch as
     /// the server's `_execute_condition`.
+    ///
+    /// Both parses read the ANSWER (`answerReading`, the generation's own
+    /// reading; nil reads the whole output, as for a generation that did not
+    /// reason): a reasoning block that tries out an option or a number is
+    /// not the reply's, and a reply with no answer is no choice and no
+    /// number, whatever its finish reason. Server twin: the parse block of
+    /// `condition_execution.execute_condition`.
     static func judicialParses(
         output: String, options: [String]?, caseFamily: String?,
         numericParser: ParserRegistry.ResolvedNumericParser? = nil,
-        hitTokenCap: Bool = false
+        hitTokenCap: Bool = false,
+        answerReading: AnswerReading? = nil
     ) -> (parsedMonths: Double??, parsedChoice: String??) {
+        let reading = answerReading ?? .unstructured(output)
+        let answered = reading.text
         let parsedMonths: Double?? =
             if let numericParser {
-                .some(numericParser.parse(output))
+                .some(reading.hasAnswer ? numericParser.parse(answered) : nil)
             } else if caseFamily == "sentencing" {
-                .some(Judicial.parseMonths(output))
+                .some(reading.hasAnswer ? Judicial.parseMonths(answered) : nil)
             } else {
                 .none
             }
@@ -3235,8 +3308,10 @@ public enum ExperimentTasks {
                 // turns it into a counted failure so a declared
                 // unparseableEndpoint exclusion sees it (`parseChoice`).
                 .some(
-                    Judicial.parseChoice(
-                        output, options: options, truncated: hitTokenCap))
+                    reading.hasAnswer
+                        ? Judicial.parseChoice(
+                            answered, options: options, truncated: hitTokenCap)
+                        : nil)
             } else {
                 .none
             }
@@ -3284,13 +3359,18 @@ public enum ExperimentTasks {
         // loops pass the stream's own stop reason (`MeasuredGeneration`).
         // ONE notion of truncation, so the stamped field and the choice
         // parser can never disagree about the same generation.
-        finishReason: String = FinishReason.stop
+        finishReason: String = FinishReason.stop,
+        // The generation's own reading of its answer (`MeasuredGeneration
+        // .answerReading`); nil for a generation that did not reason, whose
+        // record gains no key and is parsed whole, as always.
+        answerReading: AnswerReading? = nil
     ) -> GenerationRecord {
         let parses = judicialParses(
             output: output, options: prompt.options,
             caseFamily: manifest.caseFamily, numericParser: numericParser,
-            hitTokenCap: FinishReason.isCutOff(finishReason))
-        return GenerationRecord(
+            hitTokenCap: FinishReason.isCutOff(finishReason),
+            answerReading: answerReading)
+        var record = GenerationRecord(
             experiment: manifest.name,
             experimentHash: experimentHash,
             modelID: manifest.modelID,
@@ -3331,6 +3411,13 @@ public enum ExperimentTasks {
             scriptedTranscript: prompt.transcript != nil ? true : nil,
             transcript: prompt.transcript,
             factors: prompt.factors)
+        // Additive, and only on a generation that reasoned: the answer and
+        // whether one was written. `output` stays the whole text.
+        if let answerReading, let status = answerReading.status {
+            record.answer = .some(answerReading.answer)
+            record.answerStatus = status.rawValue
+        }
+        return record
     }
 
     /// The answer-token-logprob record factory — shared by the ordinary and
@@ -4087,7 +4174,8 @@ public enum ExperimentTasks {
                         readerScores: readerScores,
                         randomVectorAlgorithm: randomAlgorithm,
                         numericParser: numericParser,
-                        finishReason: generation.finishReason)
+                        finishReason: generation.finishReason,
+                        answerReading: generation.answerReading)
                     if manifest.exclusionRules?.isEmpty == false {
                         exclusionViews.append(exclusionView(of: record))
                     }
@@ -5096,7 +5184,8 @@ public enum ExperimentTasks {
                                         promptMode: promptMode).rawValue },
                                 readerScores: readerScores,
                                 numericParser: numericParser,
-                                finishReason: generation.finishReason)
+                                finishReason: generation.finishReason,
+                                answerReading: generation.answerReading)
                             if pinnedManifest.exclusionRules?.isEmpty == false {
                                 exclusionViews.append(exclusionView(of: record))
                             }
@@ -5999,6 +6088,12 @@ public enum ExperimentTasks {
             sourceRunDirectory,
             manifest: manifest,
             generations: loaded.map(\.record))
+        // Each side a judge reads, and each response the coder reads, is the
+        // record's ANSWER, never its reasoning (`AnswerReading`); the run's
+        // facts read a record an older engine wrote without the answer
+        // beside it. Server twin: `answer_facts` in `evaluation_workflow`.
+        let answerFacts = AnswerReading.RunFacts.forManifest(
+            manifest, workspaceRoot: ExperimentStore.workspaceRoot)
 
         // Declared exclusion rules join HERE — BEFORE judging, so no judge
         // call is ever spent on an excluded record. Pairwise deletion
@@ -6047,7 +6142,8 @@ public enum ExperimentTasks {
                         promptID: entry.record.promptID,
                         output: entry.record.output,
                         endpoints: analysisEndpoints(
-                            jsonLine: entry.line, names: endpointNames))
+                            jsonLine: entry.line, names: endpointNames),
+                        answerText: Self.recordedAnswerText(jsonLine: entry.line))
                 },
                 note: ExclusionEngine.evaluateNote,
                 scope: ExclusionEngine.scopeSampledRecords)
@@ -6109,6 +6205,7 @@ public enum ExperimentTasks {
                 cancel: cancel,
                 progress: progress,
                 subsample: subsample,
+                answerFacts: answerFacts,
                 onInvalidVerdict: onInvalidVerdict)
         }
         if subsample != nil {
@@ -6269,8 +6366,13 @@ public enum ExperimentTasks {
                     condition: generation.condition,
                     seed: generation.seed,
                     promptID: generation.promptID)
-                let responseA = flip ? generation.output : base.output
-                let responseB = flip ? base.output : generation.output
+                // Both sides are the records' ANSWERS (`AnswerReading`): a
+                // reasoning reply's reasoning is never judged, and one that
+                // wrote no answer is judged as the empty response it is.
+                let baseAnswer = base.answerText(facts: answerFacts)
+                let variantAnswer = generation.answerText(facts: answerFacts)
+                let responseA = flip ? variantAnswer : baseAnswer
+                let responseB = flip ? baseAnswer : variantAnswer
                 func obtainVerdict() async throws -> PairedJudgeResponse {
                     if let fake = judgeOverrideForTesting {
                         try await fake(
@@ -6755,6 +6857,7 @@ public enum ExperimentTasks {
         cancel: CancelPoller,
         progress: StudyTaskProgressHandler?,
         subsample: EvaluateSubsample.Request? = nil,
+        answerFacts: AnswerReading.RunFacts? = nil,
         onInvalidVerdict: (@Sendable ([String: String]) async -> Void)?
     ) async throws -> URL {
         guard !generations.isEmpty else {
@@ -6866,8 +6969,12 @@ public enum ExperimentTasks {
                         condition: generation.condition,
                         promptID: generation.promptID))
                 let sampleIndex = generation.sampleIndex ?? 0
+                // The coder reads the record's ANSWER (`AnswerReading`),
+                // never the reasoning before it; `wordCount` below keeps its
+                // meaning, the whole output. Server twin:
+                // `_evaluate_response_coding`.
                 let codingPrompt = ResponseCoding.buildPrompt(
-                    schema: schema, response: generation.output,
+                    schema: schema, response: generation.answerText(facts: answerFacts),
                     taskPrompt: generation.prompt.isEmpty
                         ? nil : generation.prompt)
                 let verdict: ResponseCoding.Verdict

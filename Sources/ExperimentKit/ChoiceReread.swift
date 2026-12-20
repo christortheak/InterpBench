@@ -27,6 +27,15 @@ import Foundation
 /// stored null for a reply cut off at the length limit. Both are counted
 /// separately.
 ///
+/// **Reasoning replies (2026-12-19).** A reply that reasoned is read from
+/// its ANSWER, never from its reasoning (`AnswerReading`): the answer the
+/// record carries when an engine that reads answers wrote one, otherwise the
+/// answer read from its text by the run's declared reasoning effort, its own
+/// `finishReason`, and its leading reasoning block. A reply with no answer is
+/// no choice. The stamp then carries an additive `answerReading` block,
+/// present only when some record was read that way. A study whose reasoning
+/// is off is read whole, exactly as before.
+///
 /// Server twin: `steerlab_server/experiment/choice_reread.py`, which also
 /// answers `results check-choices` for both clients. The hand-written fixture
 /// `Tests/Fixtures/cross-engine/choice-reread.json` holds the two to the same
@@ -59,6 +68,15 @@ public enum ChoiceReread {
         + "were read as complete replies, and those with none as possibly cut "
         + "off, so only a JSON answer, the answer key, or a reply that is "
         + "exactly an option can give them one."
+
+    /// The `answerReading` block's note. Python twin: `ANSWER_NOTE`
+    /// (byte-identical).
+    static let answerNote =
+        "These replies reasoned before answering. Each was read from its "
+        + "answer alone, never from its reasoning; a reply with no answer "
+        + "is no choice. wholeReply is what reading the whole reply, "
+        + "reasoning included, gives; answerOnly is the reading used. The "
+        + "stored values in the run are unchanged."
 
     // MARK: - The stamp (cross-engine shape)
 
@@ -130,6 +148,65 @@ public enum ChoiceReread {
         }
     }
 
+    /// The additive `answerReading` block's counts: `readFromAnswer` counts
+    /// reasoning replies read from their answer, `noAnswer` those of them
+    /// with no answer (no choice), and `answerDiffersFromWholeReply` those
+    /// whose answer-only reading differs from the reading of the whole
+    /// reply. Python twin: `ANSWER_COUNT_KEYS`.
+    public struct AnswerCounts: Codable, Equatable, Sendable {
+        public var readFromAnswer = 0
+        public var noAnswer = 0
+        public var answerDiffersFromWholeReply = 0
+
+        public init() {}
+    }
+
+    /// One reasoning reply to look at: what was stored, what reading the
+    /// whole reply gives, what its answer alone gives (the reading used),
+    /// and its answer status.
+    public struct AnswerExample: Codable, Equatable, Sendable {
+        public let line: Int
+        public let condition: String
+        public let promptID: String
+        public let sampleIndex: Int?
+        public let stored: String?
+        public let wholeReply: String?
+        public let answerOnly: String?
+        public let answerStatus: String
+
+        enum CodingKeys: String, CodingKey {
+            case line, condition, promptID, sampleIndex, stored, wholeReply, answerOnly,
+                answerStatus
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(line, forKey: .line)
+            try container.encode(condition, forKey: .condition)
+            try container.encode(promptID, forKey: .promptID)
+            try container.encodeIfPresent(sampleIndex, forKey: .sampleIndex)
+            try container.encode(stored, forKey: .stored)
+            try container.encode(wholeReply, forKey: .wholeReply)
+            try container.encode(answerOnly, forKey: .answerOnly)
+            try container.encode(answerStatus, forKey: .answerStatus)
+        }
+    }
+
+    /// The additive `answerReading` block: present only when some record
+    /// was read from its answer. Python twin: the block `reread` adds.
+    public struct AnswerReadingBlock: Codable, Equatable, Sendable {
+        public var total = AnswerCounts()
+        public var conditions: [String: AnswerCounts] = [:]
+        /// `noAnswer` and `answerDiffersFromWholeReply`, the first few of
+        /// each in file order.
+        public var examples: [String: [AnswerExample]] = [
+            "noAnswer": [], "answerDiffersFromWholeReply": [],
+        ]
+        public var note = ChoiceReread.answerNote
+
+        public init() {}
+    }
+
     /// Where the options were read from.
     public struct TaskPrompts: Codable, Equatable, Sendable {
         public let file: String
@@ -149,6 +226,8 @@ public enum ChoiceReread {
         public let conditions: [String: Counts]
         public let examples: [String: [Example]]
         public let note: String
+        /// Additive: only a run with reasoning replies carries it.
+        public var answerReading: AnswerReadingBlock? = nil
     }
 
     // MARK: - Lines
@@ -314,16 +393,24 @@ public enum ChoiceReread {
         var total = Counts()
         var conditions: [String: Counts] = [:]
         var examples: [String: [Example]] = [:]
+        /// nil when no record was read from its answer.
+        var answerReading: AnswerReadingBlock?
     }
 
     /// Re-read every line of `text` that carries `parsedChoice`. Refuses when
     /// a record names an item the verified file offers no options for, or
     /// carries its own `taskPromptsHash` naming another file. Python twin:
     /// `reread`.
+    ///
+    /// `facts` says how the run reasoned, for a record that does not carry
+    /// its own answer. A reasoning reply is read from its answer, and the
+    /// result then holds `answerReading`.
     static func reread(
-        generations text: String, options: [String: [String]], promptsHash: String?
+        generations text: String, options: [String: [String]], promptsHash: String?,
+        facts: AnswerReading.RunFacts? = nil
     ) throws -> Result {
         var result = Result()
+        var answerBlock = AnswerReadingBlock()
         var candidates: [Kind: [String: [Example]]] = [:]
         var unmatched: [String] = []
         for (offset, raw) in lines(of: text).enumerated() {
@@ -350,12 +437,59 @@ public enum ChoiceReread {
             // length limit, so it is read as possibly cut off: only a JSON
             // answer, the answer key, or a whole-reply match can give it one
             // (Python twin: the same rule in `reread`).
-            let fresh = Judicial.parseChoice(
-                output, options: itemOptions,
-                truncated: (reason.map(ExperimentTasks.FinishReason.isCutOff) ?? false)
-                    || (!recorded && stored == nil))
+            let truncated =
+                (reason.map(ExperimentTasks.FinishReason.isCutOff) ?? false)
+                || (!recorded && stored == nil)
+            let whole = Judicial.parseChoice(
+                output, options: itemOptions, truncated: truncated)
+            // A reasoning reply is read from its ANSWER; one without an
+            // answer is no choice (`AnswerReading`). Every other reply is
+            // read whole.
+            let reading = AnswerReading.ofRecord(record, facts: facts)
+            let fresh: String? =
+                if reading.structured {
+                    reading.hasAnswer
+                        ? Judicial.parseChoice(
+                            reading.text, options: itemOptions, truncated: truncated)
+                        : nil
+                } else {
+                    whole
+                }
             result.fresh[line] = .some(fresh)
             let condition = (record["condition"] as? String) ?? ""
+            var sampleIndex: Int?
+            if let number = record["sampleIndex"] as? NSNumber,
+                CFGetTypeID(number) != CFBooleanGetTypeID(),
+                !CFNumberIsFloatType(number)
+            {
+                sampleIndex = number.intValue
+            }
+            if let status = reading.status {
+                let differs = fresh != whole
+                func tally(_ counts: inout AnswerCounts) {
+                    counts.readFromAnswer += 1
+                    if !reading.hasAnswer { counts.noAnswer += 1 }
+                    if differs { counts.answerDiffersFromWholeReply += 1 }
+                }
+                tally(&answerBlock.total)
+                tally(&answerBlock.conditions[condition, default: AnswerCounts()])
+                let shown = AnswerExample(
+                    line: line, condition: condition, promptID: promptID,
+                    sampleIndex: sampleIndex, stored: stored, wholeReply: whole,
+                    answerOnly: fresh, answerStatus: status.rawValue)
+                if !reading.hasAnswer,
+                    answerBlock.examples["noAnswer", default: []].count < examplesPerKind
+                {
+                    answerBlock.examples["noAnswer", default: []].append(shown)
+                }
+                if differs,
+                    answerBlock.examples["answerDiffersFromWholeReply", default: []].count
+                        < examplesPerKind
+                {
+                    answerBlock.examples["answerDiffersFromWholeReply", default: []]
+                        .append(shown)
+                }
+            }
             let change = kind(stored: stored, fresh: fresh)
             result.total.observe(change, finishReasonRecorded: recorded)
             result.conditions[condition, default: Counts()]
@@ -363,13 +497,6 @@ public enum ChoiceReread {
             if let change {
                 var shown = candidates[change, default: [:]][condition, default: []]
                 if shown.count < examplesPerKind {
-                    var sampleIndex: Int?
-                    if let number = record["sampleIndex"] as? NSNumber,
-                        CFGetTypeID(number) != CFBooleanGetTypeID(),
-                        !CFNumberIsFloatType(number)
-                    {
-                        sampleIndex = number.intValue
-                    }
                     shown.append(
                         Example(
                             line: line, condition: condition, promptID: promptID,
@@ -412,6 +539,9 @@ public enum ChoiceReread {
             }
             result.examples[kind.rawValue] = picked
         }
+        if answerBlock.total.readFromAnswer > 0 {
+            result.answerReading = answerBlock
+        }
         return result
     }
 
@@ -423,14 +553,17 @@ public enum ChoiceReread {
         let (options, source) = try taskPromptOptions(
             runDirectory: runDirectory, workspaceRoot: workspaceRoot, study: study)
         let result = try reread(
-            generations: generations, options: options, promptsHash: source.sha256)
+            generations: generations, options: options, promptsHash: source.sha256,
+            facts: AnswerReading.RunFacts.forRun(
+                directory: runDirectory, workspaceRoot: workspaceRoot))
         return (
             result.fresh,
             Stamp(
                 parserVersion: Judicial.choiceParserVersion,
                 sourceRun: runDirectory.lastPathComponent, runUnchanged: true,
                 taskPrompts: source, total: result.total, conditions: result.conditions,
-                examples: result.examples, note: note)
+                examples: result.examples, note: note,
+                answerReading: result.answerReading)
         )
     }
 
@@ -489,7 +622,9 @@ public enum ChoiceReread {
             let (options, source) = try? taskPromptOptions(
                 runDirectory: runDirectory, workspaceRoot: workspaceRoot, study: study),
             let result = try? reread(
-                generations: text, options: options, promptsHash: source.sha256),
+                generations: text, options: options, promptsHash: source.sha256,
+                facts: AnswerReading.RunFacts.forRun(
+                    directory: runDirectory, workspaceRoot: workspaceRoot)),
             result.total.changed > 0
         else { return nil }
         return (result.total.changed, result.total.storedChoices)

@@ -29,6 +29,11 @@ extension ExperimentTasks {
     /// identically under every condition and the intervention is the only
     /// thing that differs.
     struct BatteryBackends {
+        /// Whether this back-end's template reasons whatever an arming
+        /// declares (a raw completion never does). A generated item from
+        /// such a template is graded on its answer. Server twin:
+        /// `generate_fn.always_reasons`.
+        let alwaysReasons: (_ arming: BatteryArming) -> Bool
         let generate: (_ prompt: String, _ arming: BatteryArming) async throws -> String
         let choice:
             (_ prompt: String, _ options: [String], _ arming: BatteryArming) async throws
@@ -43,6 +48,10 @@ extension ExperimentTasks {
         onChunk: GenerationChunkHandler? = nil
     ) -> BatteryBackends {
         BatteryBackends(
+            alwaysReasons: { arming in
+                MultiAgentRunner.templateAlwaysReasons(
+                    modelID: modelID, promptMode: arming.promptMode)
+            },
             generate: { prompt, arming in
                 try await generate(
                     container, prompt: prompt, modelID: modelID,
@@ -101,6 +110,7 @@ extension ExperimentTasks {
         record.armingSystemPromptHash = .some(fields.systemPromptHash)
         record.armingSystemPromptComposition = fields.composition
         record.armingMaxTokens = fields.maxTokens
+        record.answerStatus = score.answerStatus
         return record
     }
 
@@ -157,6 +167,7 @@ extension ExperimentTasks {
             scores.append(
                 try await battery.scoreItem(
                     item, arming: arming,
+                    templateAlwaysReasons: backends.alwaysReasons(arming),
                     generate: backends.generate, choice: backends.choice))
         }
         return scoreBatteryReadings(

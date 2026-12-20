@@ -172,6 +172,16 @@ extension ExperimentTasks {
         /// to absent — these records are write-only on this substrate.
         let parsedMonths: Double??
         let parsedChoice: String??
+        /// The ANSWER of a generation that reasoned, told apart from its
+        /// reasoning (`AnswerReading`), and whether one was written:
+        /// `answered`, `noAnswer`, or `cutOffInReasoning`. Additive
+        /// (2026-12-19) and written only on a generation that reasoned, so a
+        /// study whose reasoning is off keeps its record bytes. `answer` is
+        /// JSON `null` when there is none (the double Optional: outer nil ⇒
+        /// key omitted). `output` keeps the whole text either way. Server
+        /// twin: `answer_reading.AnswerReading.record_fields`.
+        var answer: String?? = nil
+        var answerStatus: String? = nil
         /// RepE reader scores of the sampled OUTPUT text, one per pinned
         /// reader concept — stamped when `outcomeInstruments` contains
         /// "repeReaderScore" (server `_reader_scores` twin). The capture is
@@ -449,6 +459,11 @@ extension ExperimentTasks {
         var armingSystemPromptHash: String?? = nil
         var armingSystemPromptComposition: BatteryArmingCompositionStamp? = nil
         var armingMaxTokens: Int? = nil
+        /// A generated format-2 reading that reasoned: whether it wrote an
+        /// answer (`AnswerReading`). Absent on every other row, format-1
+        /// rows included, whose key set is historical. Server twin: the
+        /// `answerStatus` field `battery.score_item` returns.
+        var answerStatus: String? = nil
     }
 
     /// One reasoning-style feature's per-condition aggregate (cross-engine
@@ -802,6 +817,35 @@ extension ExperimentTasks {
         let promptID: String
         let prompt: String
         let output: String
+        /// What `AnswerReading.ofRecord` reads to find the record's ANSWER,
+        /// which is what a judge and the per-response coder read: the
+        /// reading the record carries (a generation that reasoned, written
+        /// by an engine that reads answers), else the facts an older
+        /// record's text is read by. All absent on a record that did not
+        /// reason, which is read whole.
+        var answer: String? = nil
+        var answerStatus: String? = nil
+        var finishReason: String? = nil
+        var agentReasoningEffort: String? = nil
+        /// Present only on a panel turn, whose `output` is already its
+        /// answer; read for their presence, so any JSON value decodes.
+        var reasoningStatus: JSONValue? = nil
+        var turnID: JSONValue? = nil
+
+        /// The record's answer under `facts` (the run's
+        /// `AnswerReading.RunFacts`): the answer, the empty string when a
+        /// reply that reasoned wrote none, the whole output when it did not
+        /// reason. Server twin: `answer_reading.answer_text`.
+        func answerText(facts: AnswerReading.RunFacts?) -> String {
+            var record: [String: Any] = ["output": output]
+            if let answer { record["answer"] = answer }
+            if let answerStatus { record["answerStatus"] = answerStatus }
+            if let finishReason { record["finishReason"] = finishReason }
+            if let agentReasoningEffort { record["agentReasoningEffort"] = agentReasoningEffort }
+            if reasoningStatus != nil { record["reasoningStatus"] = true }
+            if turnID != nil { record["turnID"] = true }
+            return AnswerReading.ofRecord(record, facts: facts).text
+        }
     }
 
     struct PairedJudgeRecord: Codable {
