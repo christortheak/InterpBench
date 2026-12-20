@@ -1,5 +1,5 @@
 {
-  "about": "What a job record's evidenceReadiness says, whether a reader may offer the archive the record names, and which archive that is: `selects` is the path and the digest together (null where nothing is offered), and `conflict` is a record that names one path under two digests with nothing to say which, so that a reader offers nothing and says so. `offersItsArchive` is the engine's reading (an archive is named, and the record does not say it is not ready); a reader offers one where that holds and there is no conflict. Read by the engine's tests, the Python client's, and the app's (EvidenceReadinessTests). `advisory` (absent: none) is what a reader says with an import that goes ahead: `kinds`, in the order discrepancy, departsFromVerified, acceptedAsItStands, replacementNotCompared, unavailableEvidenceBundles; every file named, sorted; and, for a departure, the full counts. `advisory.says` are phrases each reader's sentences must contain, and `advisory.saysNot` phrases they must not.",
+  "about": "What a job record's evidenceReadiness says, whether a reader may offer the archive the record names, and which archive that is: `selects` is the path and the digest together (null where nothing is offered), and `conflict` is a record that names one path under two digests with nothing to say which, so that a reader offers nothing and says so. `offersItsArchive` is the engine's reading (an archive is named, and the record does not say it is not ready); a reader offers one where that holds and there is no conflict. Read by the engine's tests, the Python client's, and the app's (EvidenceReadinessTests). `advisory` (absent: none) is what a reader says with an import that goes ahead: `kinds`, in the order discrepancy, departsFromVerified, acceptedAsItStands, replacementNotCompared, gainedSinceRecorded, unavailableEvidenceBundles; every file named, sorted; and, for a departure, the full counts. `advisory.says` are phrases each reader's sentences must contain, and `advisory.saysNot` phrases they must not.",
   "cases": [
     {
       "case": "a record nothing has examined reads as it always did",
@@ -600,6 +600,9 @@
           "no longer matches the archive that was imported",
           "'tables/effects.csv' differs",
           "the archive the record names as the run's evidence"
+        ],
+        "saysNot": [
+          "the server's copy changed"
         ]
       },
       "case": "ready, and the server's run directory no longer holds what the verified archive holds: the archive is offered, and the difference is said",
@@ -766,10 +769,11 @@
         ],
         "says": [
           "without being compared with it",
-          "the record lists no files for the original"
+          "the record listed no files for it"
         ],
         "saysNot": [
-          "An archive the run's record named before"
+          "An archive the run's record named before",
+          "now at its path"
         ]
       },
       "case": "ready on an archive put in place of the recorded one, with nothing to compare it with: offered, and said",
@@ -871,11 +875,14 @@
           "unavailableEvidenceBundles"
         ],
         "says": [
-          "holds every file the record listed for it",
-          "'added-later.json', which the list did not name"
+          "held every file the record listed for it",
+          "'added-later.json', which that list did not name",
+          "is not known"
         ],
         "saysNot": [
-          "An archive the run's record named before"
+          "An archive the run's record named before",
+          "now at its path",
+          "as a later archive that holds more would be"
         ]
       },
       "case": "ready on an archive put in place of the recorded one that holds every listed file and more: offered, and the files beyond the list said",
@@ -934,8 +941,9 @@
           "could not be used (the record's list gives one file two different digests)"
         ],
         "saysNot": [
-          "lists no files",
-          "An archive the run's record named before"
+          "listed no files",
+          "An archive the run's record named before",
+          "now at its path"
         ]
       },
       "case": "ready on an archive put in place of the recorded one, whose recorded list could not be used: offered, and why said",
@@ -1040,6 +1048,151 @@
       "selects": {
         "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.repaired-1.evidence-bundle.tar.gz",
         "bundleSha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+      },
+      "state": "ready"
+    },
+    {
+      "advisory": {
+        "files": [
+          "tables/late.csv"
+        ],
+        "kinds": [
+          "replacementNotCompared",
+          "gainedSinceRecorded",
+          "unavailableEvidenceBundles"
+        ],
+        "says": [
+          "sha256 c0c0c0c0c0c0",
+          "sha256 c1c1c1c1c1c1",
+          "without being compared with it",
+          "'tables/late.csv', which that list did not name"
+        ],
+        "saysNot": [
+          "now at its path",
+          "also names files",
+          "An archive the run's record named before"
+        ]
+      },
+      "case": "ready after an archive taken without comparison, and then one that held more than its list: offered, and each note said of its own archive",
+      "conflict": false,
+      "offersItsArchive": true,
+      "ready": true,
+      "result": {
+        "evidenceBundle": {
+          "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+          "bundleSha256": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
+        },
+        "evidenceReadiness": {
+          "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+          "bundleSha256": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef",
+          "checkedAt": 1797000000.0,
+          "gainedSinceRecorded": {
+            "gained": [
+              "tables/late.csv"
+            ],
+            "gainedCount": 1,
+            "recorded": {
+              "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+              "bundleSha256": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+            },
+            "since": 1797000000.0
+          },
+          "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run",
+          "runId": "20260707T000000000-exp-demo-run",
+          "schema": 1,
+          "state": "ready",
+          "replacementNotCompared": {
+            "recorded": {
+              "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+              "bundleSha256": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
+            },
+            "reason": "The archive at this path is not the one the record named: its digest differs, and the record lists no members for the one it named, so the archive that is there now could not be compared with it. Nothing on record contradicts it, and it was taken as the run's evidence. The archive the record named is not on this server.",
+            "since": 1796000000.0
+          }
+        },
+        "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run",
+        "unavailableEvidenceBundles": [
+          {
+            "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+            "bundleSha256": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+            "since": 1796000000.0,
+            "why": "the file at this path now has another digest"
+          },
+          {
+            "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+            "bundleSha256": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+            "since": 1797000000.0,
+            "why": "the file at this path now has another digest"
+          }
+        ]
+      },
+      "selects": {
+        "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+        "bundleSha256": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
+      },
+      "state": "ready"
+    },
+    {
+      "advisory": {
+        "files": [],
+        "kinds": [
+          "acceptedAsItStands",
+          "replacementNotCompared",
+          "unavailableEvidenceBundles"
+        ],
+        "says": [
+          "A person accepted this run as it stands",
+          "without being compared with it"
+        ],
+        "saysNot": [
+          "An archive the run's record named before",
+          "now at its path"
+        ]
+      },
+      "case": "ready on an archive put in place of the recorded one, which a person then accepted as it stands: offered, and both said",
+      "conflict": false,
+      "offersItsArchive": true,
+      "ready": true,
+      "result": {
+        "evidenceBundle": {
+          "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+          "bundleSha256": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
+        },
+        "evidenceReadiness": {
+          "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+          "bundleSha256": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef",
+          "checkedAt": 1797000000.0,
+          "replacementNotCompared": {
+            "reason": "The archive at this path is not the one the record named.",
+            "recorded": {
+              "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+              "bundleSha256": "abababababababababababababababababababababababababababababababab"
+            },
+            "since": 1797000000.0
+          },
+          "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run",
+          "runId": "20260707T000000000-exp-demo-run",
+          "schema": 1,
+          "state": "ready",
+          "acceptedAsItStands": {
+            "at": 1797000001.0,
+            "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+            "bundleSha256": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
+          }
+        },
+        "runDirectory": "/remote/runs/20260707T000000000-exp-demo-run",
+        "unavailableEvidenceBundles": [
+          {
+            "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+            "bundleSha256": "abababababababababababababababababababababababababababababababab",
+            "since": 1797000000.0,
+            "why": "the file at this path now has another digest"
+          }
+        ]
+      },
+      "selects": {
+        "bundlePath": "/remote/runs/20260707T000000000-exp-demo-run/20260707T000000000-exp-demo-run.evidence-bundle.tar.gz",
+        "bundleSha256": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
       },
       "state": "ready"
     }

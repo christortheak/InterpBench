@@ -16,11 +16,13 @@ import json
 import os
 import re
 import shutil
+import struct
 import sys
 import tarfile
 import tempfile
 import time
 import traceback
+import zlib
 from dataclasses import dataclass
 from typing import Iterable
 
@@ -857,6 +859,16 @@ def reads_whole(bundle_path: str) -> bool:
         return False
 
 
+#: What reading a damaged archive (:func:`read_evidence_archive`) can raise:
+#: a file that is not there or cannot be opened, a stream cut short, a
+#: corrupt compressed body (``zlib.error``, which is none of the others),
+#: a header that does not unpack, a member that is not an archive member,
+#: a document that is not JSON or not text. Every reader on the evidence
+#: paths takes any of these as "no readable archive at this path".
+ARCHIVE_READ_ERRORS = (OSError, EOFError, ValueError, tarfile.TarError,
+                       zlib.error, struct.error, LookupError, UnicodeError)
+
+
 def read_evidence_archive(bundle_path: str) -> tuple[dict | None, dict[str, str]]:
     """An evidence archive as it is on disk, read once: its own document
     (``steerlab-evidence.json``; None when it carries none) and the SHA-256
@@ -966,7 +978,7 @@ def evidence_archive_differences(bundle_path: str, run_directory: str, *,
                            "digest the record names for it: it is not the "
                            "archive that was recorded")]
         meta, carried = read_evidence_archive(bundle_path)
-    except (OSError, EOFError, ValueError, tarfile.TarError) as exc:
+    except ARCHIVE_READ_ERRORS as exc:
         return [(None, f"the archive {bundle_path} cannot be read "
                        f"({type(exc).__name__}: {exc})")]
     return list(run_differences(meta, carried, run_directory))

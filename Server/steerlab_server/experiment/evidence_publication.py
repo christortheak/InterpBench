@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import os
 import shutil
-import tarfile
 import tempfile
 import time
 
@@ -153,7 +152,7 @@ def account_of(bundle_path: str, directory: str, *, must_hold=(),
                            "digest the record names for it")], None
         meta, carried = (read if read is not None
                          else bundles.read_evidence_archive(bundle_path))
-    except (OSError, EOFError, ValueError, tarfile.TarError) as exc:
+    except bundles.ARCHIVE_READ_ERRORS as exc:
         return [(None, f"the archive {bundle_path} cannot be read "
                        f"({type(exc).__name__}: {exc})")], None
     said: list[tuple[str | None, str]] = []
@@ -416,7 +415,7 @@ def publish(directory: str, *, must_hold=(), must_be_complete: bool = False,
         try:
             read = bundles.read_evidence_archive(path)
             digest = bundles.sha256_file(path)
-        except (OSError, EOFError, ValueError, tarfile.TarError) as exc:
+        except bundles.ARCHIVE_READ_ERRORS as exc:
             return name, [(None, f"the archive {path} cannot be read "
                                  f"({type(exc).__name__}: {exc})")], None
         account, meta = account_of(path, real, must_hold=must_hold,

@@ -55,5 +55,21 @@ def test_the_shared_sentences_hold_every_combination_and_limit():
     names = {case["case"] for case in _cases()}
     for needed in ("accepted and discrepancy", "uncompared and gained",
                    "uncompared, unusable", "two differ, cut short", "twelve differ",
-                   "twelve gone", "gone, suppressed by gained", "unsafe names"):
+                   "twelve gone", "gone, suppressed by gained", "unsafe names",
+                   "uncompared, then a later archive that held more: each of its own archive",
+                   "accepted beside an uncompared archive",
+                   "two hundred and fifty differ: capped at two hundred, counted",
+                   "two hundred and fifty gone, with repeats: capped, counted once each",
+                   "an Arabic letter mark and lone surrogates",
+                   "gained, one named: only what is known"):
         assert needed in names
+    # The limits are pinned past the cap, and the unsafe text as JSON
+    # carries it (a lone surrogate is an escape no text can hold).
+    raw = FIXTURE.read_text(encoding="utf-8")
+    assert "\\u061c" in raw and "\\ud800" in raw
+    cases = {case["case"]: case for case in _cases()}
+    capped = cases["two hundred and fifty differ: capped at two hundred, counted"]["advisory"]
+    assert len(capped["files"]) == 200 and capped["filesCount"] == 250
+    gone = cases["two hundred and fifty gone, with repeats: capped, counted once each"]
+    assert len(gone["result"]["unavailableEvidenceBundles"]) == 300
+    assert gone["advisory"]["counts"]["unavailableEvidenceBundlesCount"] == 250

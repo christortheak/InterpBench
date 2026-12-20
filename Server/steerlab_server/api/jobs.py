@@ -782,53 +782,48 @@ def package_evidence_on_demand(run_directory: str, records, *,
         # place alone, a record that named this path under another digest
         # anywhere was never brought into line; an import by its receipt
         # failed, and both clients refuse one path under two digests).
+        took = said.get("acceptedAsItStands")
         return (isinstance(reference, dict)
                 and evidence_readiness.names_only(job.result, evidence)
                 and bool(said.get("discrepancy")) == bool(decision.discrepancy)
                 and bool(said.get("departsFromVerified")) == bool(decision.over)
-                and (not decision.uncompared
-                     or bool(said.get("replacementNotCompared")))
-                and (not getattr(decision, "gained", None)
-                     or bool(said.get("gainedSinceRecorded"))))
+                and all(bool(said.get(key)) == bool(answer.get(key))
+                        for key in HISTORY_NOTES)
+                # A person's word on a run whose record asks for that review
+                # (an archive put in place of the recorded one) is recorded,
+                # once, for this archive.
+                and not (as_it_stands
+                         and any(said.get(key) for key in HISTORY_NOTES)
+                         and not (isinstance(took, dict) and took.get(
+                             "bundleSha256") == evidence.get("bundleSha256"))))
     answer = {**evidence, "reused": decision.reused}
     # An archive put at the recorded path in place of the one the record
-    # named, that could not be compared with it: said in the answer as the
-    # record says it, with the record's own time where it already does.
-    earlier_note = None
+    # named, that could not be compared with it, or that held more than
+    # the record's list: said in the answer exactly as the controller
+    # writes it on the record (``JobManager._name_as_evidence``), from what
+    # a ready record already says, whichever route decides first and in
+    # whichever order (the answer and the record differed by route; a
+    # second independent review, 2026-12-19).
+    earlier_notes: dict = {}
     for job in naming:
         try:
             place, _directory = JobManager._evidence_place(job.result or {})
             said = (place or {}).get(evidence_readiness.KEY)
-            if (evidence_readiness.is_ready(said)
-                    and evidence_readiness.names_only(job.result, evidence)
-                    and isinstance(said.get("replacementNotCompared"), dict)):
-                earlier_note = said["replacementNotCompared"]
-                break
+            if not evidence_readiness.is_ready(said):
+                continue
+            for key in HISTORY_NOTES:
+                if key not in earlier_notes and isinstance(said.get(key), dict):
+                    earlier_notes[key] = said[key]
         except Exception:  # noqa: BLE001 - then it is said as of now
             continue
     note = evidence_readiness.replacement_not_compared(
-        decision.uncompared, earlier_note, now=time.time())
-    if note is not None and not (
-            decision.basis == evidence_decision.ACCEPTED and not decision.uncompared):
+        decision.uncompared, earlier_notes.get("replacementNotCompared"),
+        now=time.time())
+    if note is not None:
         answer["replacementNotCompared"] = note
-    # And one that holds more than the record's receipt lists.
-    earlier_gained = None
-    for job in naming:
-        try:
-            place, _directory = JobManager._evidence_place(job.result or {})
-            said = (place or {}).get(evidence_readiness.KEY)
-            if (evidence_readiness.is_ready(said)
-                    and evidence_readiness.names_only(job.result, evidence)
-                    and isinstance(said.get("gainedSinceRecorded"), dict)):
-                earlier_gained = said["gainedSinceRecorded"]
-                break
-        except Exception:  # noqa: BLE001 - then it is said as of now
-            continue
     gained = evidence_readiness.gained_since_recorded(
-        decision.gained, earlier_gained, now=time.time(),
-        same_archive=earlier_gained is not None)
-    if gained is not None and not (
-            decision.basis == evidence_decision.ACCEPTED and not decision.gained):
+        decision.gained, earlier_notes.get("gainedSinceRecorded"), now=time.time())
+    if gained is not None:
         answer["gainedSinceRecorded"] = gained
     if decision.discrepancy:
         answer["discrepancy"] = _evidence_discrepancy(decision, real)
@@ -876,6 +871,12 @@ def package_evidence_on_demand(run_directory: str, records, *,
         except Exception:  # noqa: BLE001 - the answer does not depend on it
             pass
     return answer, any(not in_line(job) for job in naming)
+
+
+#: The notes of a run's history that a ready record keeps whatever archive
+#: it names since (``evidence_readiness.replacement_not_compared`` and
+#: ``gained_since_recorded``).
+HISTORY_NOTES = ("replacementNotCompared", "gainedSinceRecorded")
 
 
 def _is_a_possible_path(path: str) -> bool:
@@ -5634,6 +5635,13 @@ class JobManager:
                 shard_job_ids=[child.id for child in children],
                 log=job.log, even_if_complete=True, proved=proved,
                 expected=verified or None, only=taken_with)
+        except sharding.NothingToComplete as exc:
+            # The run lacks what a completion starts from: its parts do not
+            # contradict it, they have nothing to complete. What the run is
+            # held to is what its record says, by the rule.
+            job.log(f"{exc}. The run's parts are not consulted further: "
+                    "its evidence is decided by what its record says")
+            return "notNeeded", None, partials
         except sharding.NotAsVerified as exc:
             job.log(f"{exc}. The run's parts are not consulted further: "
                     "what was verified as its evidence is not what they "
@@ -6190,13 +6198,15 @@ class JobManager:
             over = {**over, "since": departs["since"]}
         # An archive put at the recorded path in place of the one the
         # record named, with nothing to compare it with: said, and kept
-        # on the record for as long as it is ready, until a person takes
-        # the run as it stands (``evidence_decision``, E4).
+        # on the record for as long as it is ready, as a fact of the run's
+        # history (``evidence_decision``, E4). A person who then takes the
+        # run as it stands gives the review the note asks for: that is
+        # recorded beside it (``acceptedAsItStands``), and the note stays.
         uncompared = evidence_readiness.replacement_not_compared(
             getattr(decision, "uncompared", None),
             earlier.get("replacementNotCompared")
             if evidence_readiness.is_ready(earlier) else None, now=now)
-        if uncompared is not None and accepted is None:
+        if uncompared is not None:
             said["replacementNotCompared"] = uncompared
             if uncompared["since"] == now:
                 job.log(f"the archive at {evidence.get('bundlePath')} has "
@@ -6212,9 +6222,8 @@ class JobManager:
         gained = evidence_readiness.gained_since_recorded(
             getattr(decision, "gained", None),
             earlier.get("gainedSinceRecorded")
-            if evidence_readiness.is_ready(earlier) else None, now=now,
-            same_archive=evidence_readiness._same_archive(earlier, evidence))
-        if gained is not None and accepted is None:
+            if evidence_readiness.is_ready(earlier) else None, now=now)
+        if gained is not None:
             said["gainedSinceRecorded"] = gained
             if gained["since"] == now:
                 job.log(f"the archive at {evidence.get('bundlePath')} has "

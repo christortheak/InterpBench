@@ -5572,10 +5572,10 @@ def _run_wire(client, invocation: Invocation, *, stages: dict, common: dict,
         reference = (None if not_ready is not None or conflict is not None
                      else client.evidence_reference(job_id, record=record))
         # What the record says about the archive it offers that does not
-        # stop the import (the server's copy changed since; a later
-        # archive differs from an earlier verified one; a person accepted
-        # the run as it stands; an archive could not be compared with the
-        # one it replaced): said on stderr, in the document, and in the
+        # stop the import (the run directory and the archive no longer
+        # match; a later archive differs from an earlier verified one; a
+        # person accepted the run as it stands; an archive could not be
+        # compared with the one it replaced): said on stderr, in the document, and in the
         # provenance the import writes (an independent review, 2026-12-19,
         # E5: the import succeeded and said nothing of it).
         evidence_advisory = (_evidence_advisory(record, "import")

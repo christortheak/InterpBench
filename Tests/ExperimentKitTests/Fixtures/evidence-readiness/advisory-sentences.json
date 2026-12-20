@@ -14,7 +14,7 @@
      "discrepancy"
     ],
     "messages": [
-     "On the server, the run's directory no longer matches the archive that was imported: 't.csv' differs. The imported copy is the archive the record names as the run's evidence, and nothing needs doing to use it; the server's copy changed after that archive was taken."
+     "On the server, the run's directory no longer matches the archive that was imported: 't.csv' differs. The imported copy is the archive the record names as the run's evidence, and nothing needs doing to use it."
     ]
    },
    "case": "one file differs",
@@ -49,7 +49,7 @@
      "discrepancy"
     ],
     "messages": [
-     "On the server, the run's directory no longer matches the archive that was imported: 'b.csv' and 'a.csv' differ (the list is cut short). The imported copy is the archive the record names as the run's evidence, and nothing needs doing to use it; the server's copy changed after that archive was taken."
+     "On the server, the run's directory no longer matches the archive that was imported: 'b.csv' and 'a.csv' differ (the list is cut short). The imported copy is the archive the record names as the run's evidence, and nothing needs doing to use it."
     ]
    },
    "case": "two differ, cut short",
@@ -96,7 +96,7 @@
      "discrepancy"
     ],
     "messages": [
-     "On the server, the run's directory no longer matches the archive that was imported: 'f00.csv', 'f01.csv', 'f02.csv', 'f03.csv', 'f04.csv', 'f05.csv', 'f06.csv', 'f07.csv', 'f08.csv', 'f09.csv', and 2 more differ. The imported copy is the archive the record names as the run's evidence, and nothing needs doing to use it; the server's copy changed after that archive was taken."
+     "On the server, the run's directory no longer matches the archive that was imported: 'f00.csv', 'f01.csv', 'f02.csv', 'f03.csv', 'f04.csv', 'f05.csv', 'f06.csv', 'f07.csv', 'f08.csv', 'f09.csv', and 2 more differ. The imported copy is the archive the record names as the run's evidence, and nothing needs doing to use it."
     ]
    },
    "case": "twelve differ",
@@ -142,7 +142,7 @@
      "acceptedAsItStands"
     ],
     "messages": [
-     "On the server, the run's directory no longer matches the archive that was imported: 't.csv' differs. The imported copy is the archive the record names as the run's evidence, and nothing needs doing to use it; the server's copy changed after that archive was taken.",
+     "On the server, the run's directory no longer matches the archive that was imported: 't.csv' differs. The imported copy is the archive the record names as the run's evidence, and nothing needs doing to use it.",
      "A person accepted this run as it stands on the server: the imported archive is the version they accepted, taken on their word and not held to the evidence verified before it."
     ]
    },
@@ -292,7 +292,7 @@
      "replacementNotCompared"
     ],
     "messages": [
-     "The archive the run's record first named (run.evidence-bundle.tar.gz, sha256 abababababab\u2026) is no longer on the server. The archive now at its path was taken as the run's evidence without being compared with it, because the record lists no files for the original."
+     "An archive the run's record named (run.evidence-bundle.tar.gz, sha256 abababababab\u2026) is no longer on the server. The archive put at its path in its place was taken as the run's evidence without being compared with it, because the record listed no files for it."
     ]
    },
    "case": "uncompared, no list",
@@ -323,7 +323,7 @@
      "replacementNotCompared"
     ],
     "messages": [
-     "The archive the run's record first named (old.tar.gz) is no longer on the server. The archive now at its path was taken as the run's evidence without being compared with it, because the record's list of the original's files could not be used (the list is not a list)."
+     "An archive the run's record named (old.tar.gz) is no longer on the server. The archive put at its path in its place was taken as the run's evidence without being compared with it, because the record's list of its files could not be used (the list is not a list)."
     ]
    },
    "case": "uncompared, unusable",
@@ -360,8 +360,8 @@
      "gainedSinceRecorded"
     ],
     "messages": [
-     "The archive the run's record first named (run.evidence-bundle.tar.gz, sha256 abababababab\u2026) is no longer on the server. The archive now at its path was taken as the run's evidence without being compared with it, because the record lists no files for the original.",
-     "The record also names files the archive now at that path holds beyond the record's list: 'late.csv' and 'later.csv'."
+     "An archive the run's record named (run.evidence-bundle.tar.gz, sha256 abababababab\u2026) is no longer on the server. The archive put at its path in its place was taken as the run's evidence without being compared with it, because the record listed no files for it.",
+     "An archive the run's record named (run.evidence-bundle.tar.gz, sha256 abababababab\u2026) is no longer on the server. The archive put at its path in its place held every file the record listed for it, with the bytes listed, and also 'late.csv' and 'later.csv', which that list did not name. Whether the archive the record named held those files, and with which bytes, is not known. It was taken as the run's evidence."
     ]
    },
    "case": "uncompared and gained",
@@ -406,8 +406,8 @@
      "gainedSinceRecorded"
     ],
     "messages": [
-     "The archive the run's record first named (an archive) is no longer on the server. The archive now at its path was taken as the run's evidence without being compared with it, because the record lists no files for the original.",
-     "The record also names files the archive now at that path holds beyond the record's list: none."
+     "An archive the run's record named (an archive) is no longer on the server. The archive put at its path in its place was taken as the run's evidence without being compared with it, because the record listed no files for it.",
+     "An archive the run's record named (an archive) is no longer on the server. The archive put at its path in its place held every file the record listed for it, with the bytes listed, and files that list did not name. Whether the archive the record named held those files, and with which bytes, is not known. It was taken as the run's evidence."
     ]
    },
    "case": "uncompared and gained nothing",
@@ -436,7 +436,7 @@
      "gainedSinceRecorded"
     ],
     "messages": [
-     "The archive the run's record first named (run.evidence-bundle.tar.gz, sha256 abababababab\u2026) is no longer on the server. The archive now at its path holds every file the record listed for it, with the bytes listed, and more. It was taken as the run's evidence, as a later archive that holds more would be."
+     "An archive the run's record named (run.evidence-bundle.tar.gz, sha256 abababababab\u2026) is no longer on the server. The archive put at its path in its place held every file the record listed for it, with the bytes listed, and files that list did not name. Whether the archive the record named held those files, and with which bytes, is not known. It was taken as the run's evidence."
     ]
    },
    "case": "gained, none named",
@@ -472,7 +472,7 @@
      "gainedSinceRecorded"
     ],
     "messages": [
-     "The archive the run's record first named (run.evidence-bundle.tar.gz, sha256 abababababab\u2026) is no longer on the server. The archive now at its path holds every file the record listed for it, with the bytes listed, and also 'late.csv', which the list did not name. It was taken as the run's evidence, as a later archive that holds more would be."
+     "An archive the run's record named (run.evidence-bundle.tar.gz, sha256 abababababab\u2026) is no longer on the server. The archive put at its path in its place held every file the record listed for it, with the bytes listed, and also 'late.csv', which that list did not name. Whether the archive the record named held that file, and with which bytes, is not known. It was taken as the run's evidence."
     ]
    },
    "case": "gained, named",
@@ -617,7 +617,7 @@
      "unavailableEvidenceBundles"
     ],
     "messages": [
-     "The archive the run's record first named (old.tar.gz, sha256 cdcdcdcdcdcd\u2026) is no longer on the server. The archive now at its path holds every file the record listed for it, with the bytes listed, and also 'g', which the list did not name. It was taken as the run's evidence, as a later archive that holds more would be."
+     "An archive the run's record named (old.tar.gz, sha256 cdcdcdcdcdcd\u2026) is no longer on the server. The archive put at its path in its place held every file the record listed for it, with the bytes listed, and also 'g', which that list did not name. Whether the archive the record named held that file, and with which bytes, is not known. It was taken as the run's evidence."
     ]
    },
    "case": "gone, suppressed by gained",
@@ -660,7 +660,7 @@
      "unavailableEvidenceBundles"
     ],
     "messages": [
-     "The archive the run's record first named (old.tar.gz, sha256 cdcdcdcdcdcd\u2026) is no longer on the server. The archive now at its path was taken as the run's evidence without being compared with it, because the record lists no files for the original.",
+     "An archive the run's record named (old.tar.gz, sha256 cdcdcdcdcdcd\u2026) is no longer on the server. The archive put at its path in its place was taken as the run's evidence without being compared with it, because the record listed no files for it.",
      "An archive the run's record named before is no longer on the server (older.tar.gz); the record keeps it as history, and the imported archive is the one the record names now."
     ]
    },
@@ -710,8 +710,8 @@
      "gainedSinceRecorded"
     ],
     "messages": [
-     "On the server, the run's directory no longer matches the archive that was imported: '?[31mred?[0m', 'a?b', and '?evil' differ. The imported copy is the archive the record names as the run's evidence, and nothing needs doing to use it; the server's copy changed after that archive was taken.",
-     "The archive the run's record first named (?[31mred?[0m, sha256 ?eeeeeeeeeee\u2026) is no longer on the server. The archive now at its path holds every file the record listed for it, with the bytes listed, and also 'zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\u2026', which the list did not name. It was taken as the run's evidence, as a later archive that holds more would be."
+     "On the server, the run's directory no longer matches the archive that was imported: '?[31mred?[0m', 'a?b', and '?evil' differ. The imported copy is the archive the record names as the run's evidence, and nothing needs doing to use it.",
+     "An archive the run's record named (?[31mred?[0m, sha256 ?eeeeeeeeeee\u2026) is no longer on the server. The archive put at its path in its place held every file the record listed for it, with the bytes listed, and also 'zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\u2026', which that list did not name. Whether the archive the record named held that file, and with which bytes, is not known. It was taken as the run's evidence."
     ]
    },
    "case": "unsafe names",
@@ -757,7 +757,7 @@
      "gainedSinceRecorded"
     ],
     "messages": [
-     "The archive the run's record first named (an archive) is no longer on the server. The archive now at its path holds every file the record listed for it, with the bytes listed, and more. It was taken as the run's evidence, as a later archive that holds more would be."
+     "An archive the run's record named (an archive) is no longer on the server. The archive put at its path in its place held every file the record listed for it, with the bytes listed, and files that list did not name. Whether the archive the record named held those files, and with which bytes, is not known. It was taken as the run's evidence."
     ]
    },
    "case": "notes of the wrong shape",
@@ -813,6 +813,1989 @@
       "bundleSha256": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
      }
     ]
+   }
+  },
+  {
+   "advisory": {
+    "counts": {
+     "gainedCount": 1,
+     "unavailableEvidenceBundlesCount": 2
+    },
+    "files": [
+     "tables/late.csv"
+    ],
+    "filesCount": 1,
+    "kinds": [
+     "replacementNotCompared",
+     "gainedSinceRecorded",
+     "unavailableEvidenceBundles"
+    ],
+    "messages": [
+     "An archive the run's record named (run.evidence-bundle.tar.gz, sha256 c0c0c0c0c0c0\u2026) is no longer on the server. The archive put at its path in its place was taken as the run's evidence without being compared with it, because the record listed no files for it.",
+     "An archive the run's record named (run.evidence-bundle.tar.gz, sha256 c1c1c1c1c1c1\u2026) is no longer on the server. The archive put at its path in its place held every file the record listed for it, with the bytes listed, and also 'tables/late.csv', which that list did not name. Whether the archive the record named held that file, and with which bytes, is not known. It was taken as the run's evidence."
+    ]
+   },
+   "case": "uncompared, then a later archive that held more: each of its own archive",
+   "result": {
+    "evidenceBundle": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab"
+    },
+    "evidenceReadiness": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab",
+     "gainedSinceRecorded": {
+      "gained": [
+       "tables/late.csv"
+      ],
+      "gainedCount": 1,
+      "recorded": {
+       "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+       "bundleSha256": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+      }
+     },
+     "replacementNotCompared": {
+      "reason": "\u2026",
+      "recorded": {
+       "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+       "bundleSha256": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
+      }
+     },
+     "state": "ready"
+    },
+    "unavailableEvidenceBundles": [
+     {
+      "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+      "bundleSha256": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+      "bundleSha256": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+     }
+    ]
+   }
+  },
+  {
+   "advisory": {
+    "counts": {
+     "unavailableEvidenceBundlesCount": 1
+    },
+    "files": [],
+    "filesCount": 0,
+    "kinds": [
+     "acceptedAsItStands",
+     "replacementNotCompared",
+     "unavailableEvidenceBundles"
+    ],
+    "messages": [
+     "A person accepted this run as it stands on the server: the imported archive is the version they accepted, taken on their word and not held to the evidence verified before it.",
+     "An archive the run's record named (run.evidence-bundle.tar.gz, sha256 c0c0c0c0c0c0\u2026) is no longer on the server. The archive put at its path in its place was taken as the run's evidence without being compared with it, because the record listed no files for it."
+    ]
+   },
+   "case": "accepted beside an uncompared archive",
+   "result": {
+    "evidenceBundle": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab"
+    },
+    "evidenceReadiness": {
+     "acceptedAsItStands": {
+      "at": 1.0,
+      "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+      "bundleSha256": "abababababababababababababababababababababababababababababababab"
+     },
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab",
+     "replacementNotCompared": {
+      "recorded": {
+       "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+       "bundleSha256": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
+      }
+     },
+     "state": "ready"
+    },
+    "unavailableEvidenceBundles": [
+     {
+      "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+      "bundleSha256": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
+     }
+    ]
+   }
+  },
+  {
+   "advisory": {
+    "counts": {
+     "affectedFilesCount": 250
+    },
+    "files": [
+     "f000.csv",
+     "f001.csv",
+     "f002.csv",
+     "f003.csv",
+     "f004.csv",
+     "f005.csv",
+     "f006.csv",
+     "f007.csv",
+     "f008.csv",
+     "f009.csv",
+     "f010.csv",
+     "f011.csv",
+     "f012.csv",
+     "f013.csv",
+     "f014.csv",
+     "f015.csv",
+     "f016.csv",
+     "f017.csv",
+     "f018.csv",
+     "f019.csv",
+     "f020.csv",
+     "f021.csv",
+     "f022.csv",
+     "f023.csv",
+     "f024.csv",
+     "f025.csv",
+     "f026.csv",
+     "f027.csv",
+     "f028.csv",
+     "f029.csv",
+     "f030.csv",
+     "f031.csv",
+     "f032.csv",
+     "f033.csv",
+     "f034.csv",
+     "f035.csv",
+     "f036.csv",
+     "f037.csv",
+     "f038.csv",
+     "f039.csv",
+     "f040.csv",
+     "f041.csv",
+     "f042.csv",
+     "f043.csv",
+     "f044.csv",
+     "f045.csv",
+     "f046.csv",
+     "f047.csv",
+     "f048.csv",
+     "f049.csv",
+     "f050.csv",
+     "f051.csv",
+     "f052.csv",
+     "f053.csv",
+     "f054.csv",
+     "f055.csv",
+     "f056.csv",
+     "f057.csv",
+     "f058.csv",
+     "f059.csv",
+     "f060.csv",
+     "f061.csv",
+     "f062.csv",
+     "f063.csv",
+     "f064.csv",
+     "f065.csv",
+     "f066.csv",
+     "f067.csv",
+     "f068.csv",
+     "f069.csv",
+     "f070.csv",
+     "f071.csv",
+     "f072.csv",
+     "f073.csv",
+     "f074.csv",
+     "f075.csv",
+     "f076.csv",
+     "f077.csv",
+     "f078.csv",
+     "f079.csv",
+     "f080.csv",
+     "f081.csv",
+     "f082.csv",
+     "f083.csv",
+     "f084.csv",
+     "f085.csv",
+     "f086.csv",
+     "f087.csv",
+     "f088.csv",
+     "f089.csv",
+     "f090.csv",
+     "f091.csv",
+     "f092.csv",
+     "f093.csv",
+     "f094.csv",
+     "f095.csv",
+     "f096.csv",
+     "f097.csv",
+     "f098.csv",
+     "f099.csv",
+     "f100.csv",
+     "f101.csv",
+     "f102.csv",
+     "f103.csv",
+     "f104.csv",
+     "f105.csv",
+     "f106.csv",
+     "f107.csv",
+     "f108.csv",
+     "f109.csv",
+     "f110.csv",
+     "f111.csv",
+     "f112.csv",
+     "f113.csv",
+     "f114.csv",
+     "f115.csv",
+     "f116.csv",
+     "f117.csv",
+     "f118.csv",
+     "f119.csv",
+     "f120.csv",
+     "f121.csv",
+     "f122.csv",
+     "f123.csv",
+     "f124.csv",
+     "f125.csv",
+     "f126.csv",
+     "f127.csv",
+     "f128.csv",
+     "f129.csv",
+     "f130.csv",
+     "f131.csv",
+     "f132.csv",
+     "f133.csv",
+     "f134.csv",
+     "f135.csv",
+     "f136.csv",
+     "f137.csv",
+     "f138.csv",
+     "f139.csv",
+     "f140.csv",
+     "f141.csv",
+     "f142.csv",
+     "f143.csv",
+     "f144.csv",
+     "f145.csv",
+     "f146.csv",
+     "f147.csv",
+     "f148.csv",
+     "f149.csv",
+     "f150.csv",
+     "f151.csv",
+     "f152.csv",
+     "f153.csv",
+     "f154.csv",
+     "f155.csv",
+     "f156.csv",
+     "f157.csv",
+     "f158.csv",
+     "f159.csv",
+     "f160.csv",
+     "f161.csv",
+     "f162.csv",
+     "f163.csv",
+     "f164.csv",
+     "f165.csv",
+     "f166.csv",
+     "f167.csv",
+     "f168.csv",
+     "f169.csv",
+     "f170.csv",
+     "f171.csv",
+     "f172.csv",
+     "f173.csv",
+     "f174.csv",
+     "f175.csv",
+     "f176.csv",
+     "f177.csv",
+     "f178.csv",
+     "f179.csv",
+     "f180.csv",
+     "f181.csv",
+     "f182.csv",
+     "f183.csv",
+     "f184.csv",
+     "f185.csv",
+     "f186.csv",
+     "f187.csv",
+     "f188.csv",
+     "f189.csv",
+     "f190.csv",
+     "f191.csv",
+     "f192.csv",
+     "f193.csv",
+     "f194.csv",
+     "f195.csv",
+     "f196.csv",
+     "f197.csv",
+     "f198.csv",
+     "f199.csv"
+    ],
+    "filesCount": 250,
+    "kinds": [
+     "discrepancy"
+    ],
+    "messages": [
+     "On the server, the run's directory no longer matches the archive that was imported: 'f000.csv', 'f001.csv', 'f002.csv', 'f003.csv', 'f004.csv', 'f005.csv', 'f006.csv', 'f007.csv', 'f008.csv', 'f009.csv', and 240 more differ (the list is cut short). The imported copy is the archive the record names as the run's evidence, and nothing needs doing to use it."
+    ]
+   },
+   "case": "two hundred and fifty differ: capped at two hundred, counted",
+   "result": {
+    "evidenceBundle": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab"
+    },
+    "evidenceReadiness": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab",
+     "discrepancy": {
+      "affectedFiles": [
+       "f000.csv",
+       "f001.csv",
+       "f002.csv",
+       "f003.csv",
+       "f004.csv",
+       "f005.csv",
+       "f006.csv",
+       "f007.csv",
+       "f008.csv",
+       "f009.csv",
+       "f010.csv",
+       "f011.csv",
+       "f012.csv",
+       "f013.csv",
+       "f014.csv",
+       "f015.csv",
+       "f016.csv",
+       "f017.csv",
+       "f018.csv",
+       "f019.csv",
+       "f020.csv",
+       "f021.csv",
+       "f022.csv",
+       "f023.csv",
+       "f024.csv",
+       "f025.csv",
+       "f026.csv",
+       "f027.csv",
+       "f028.csv",
+       "f029.csv",
+       "f030.csv",
+       "f031.csv",
+       "f032.csv",
+       "f033.csv",
+       "f034.csv",
+       "f035.csv",
+       "f036.csv",
+       "f037.csv",
+       "f038.csv",
+       "f039.csv",
+       "f040.csv",
+       "f041.csv",
+       "f042.csv",
+       "f043.csv",
+       "f044.csv",
+       "f045.csv",
+       "f046.csv",
+       "f047.csv",
+       "f048.csv",
+       "f049.csv",
+       "f050.csv",
+       "f051.csv",
+       "f052.csv",
+       "f053.csv",
+       "f054.csv",
+       "f055.csv",
+       "f056.csv",
+       "f057.csv",
+       "f058.csv",
+       "f059.csv",
+       "f060.csv",
+       "f061.csv",
+       "f062.csv",
+       "f063.csv",
+       "f064.csv",
+       "f065.csv",
+       "f066.csv",
+       "f067.csv",
+       "f068.csv",
+       "f069.csv",
+       "f070.csv",
+       "f071.csv",
+       "f072.csv",
+       "f073.csv",
+       "f074.csv",
+       "f075.csv",
+       "f076.csv",
+       "f077.csv",
+       "f078.csv",
+       "f079.csv",
+       "f080.csv",
+       "f081.csv",
+       "f082.csv",
+       "f083.csv",
+       "f084.csv",
+       "f085.csv",
+       "f086.csv",
+       "f087.csv",
+       "f088.csv",
+       "f089.csv",
+       "f090.csv",
+       "f091.csv",
+       "f092.csv",
+       "f093.csv",
+       "f094.csv",
+       "f095.csv",
+       "f096.csv",
+       "f097.csv",
+       "f098.csv",
+       "f099.csv",
+       "f100.csv",
+       "f101.csv",
+       "f102.csv",
+       "f103.csv",
+       "f104.csv",
+       "f105.csv",
+       "f106.csv",
+       "f107.csv",
+       "f108.csv",
+       "f109.csv",
+       "f110.csv",
+       "f111.csv",
+       "f112.csv",
+       "f113.csv",
+       "f114.csv",
+       "f115.csv",
+       "f116.csv",
+       "f117.csv",
+       "f118.csv",
+       "f119.csv",
+       "f120.csv",
+       "f121.csv",
+       "f122.csv",
+       "f123.csv",
+       "f124.csv",
+       "f125.csv",
+       "f126.csv",
+       "f127.csv",
+       "f128.csv",
+       "f129.csv",
+       "f130.csv",
+       "f131.csv",
+       "f132.csv",
+       "f133.csv",
+       "f134.csv",
+       "f135.csv",
+       "f136.csv",
+       "f137.csv",
+       "f138.csv",
+       "f139.csv",
+       "f140.csv",
+       "f141.csv",
+       "f142.csv",
+       "f143.csv",
+       "f144.csv",
+       "f145.csv",
+       "f146.csv",
+       "f147.csv",
+       "f148.csv",
+       "f149.csv",
+       "f150.csv",
+       "f151.csv",
+       "f152.csv",
+       "f153.csv",
+       "f154.csv",
+       "f155.csv",
+       "f156.csv",
+       "f157.csv",
+       "f158.csv",
+       "f159.csv",
+       "f160.csv",
+       "f161.csv",
+       "f162.csv",
+       "f163.csv",
+       "f164.csv",
+       "f165.csv",
+       "f166.csv",
+       "f167.csv",
+       "f168.csv",
+       "f169.csv",
+       "f170.csv",
+       "f171.csv",
+       "f172.csv",
+       "f173.csv",
+       "f174.csv",
+       "f175.csv",
+       "f176.csv",
+       "f177.csv",
+       "f178.csv",
+       "f179.csv",
+       "f180.csv",
+       "f181.csv",
+       "f182.csv",
+       "f183.csv",
+       "f184.csv",
+       "f185.csv",
+       "f186.csv",
+       "f187.csv",
+       "f188.csv",
+       "f189.csv",
+       "f190.csv",
+       "f191.csv",
+       "f192.csv",
+       "f193.csv",
+       "f194.csv",
+       "f195.csv",
+       "f196.csv",
+       "f197.csv",
+       "f198.csv",
+       "f199.csv",
+       "f200.csv",
+       "f201.csv",
+       "f202.csv",
+       "f203.csv",
+       "f204.csv",
+       "f205.csv",
+       "f206.csv",
+       "f207.csv",
+       "f208.csv",
+       "f209.csv",
+       "f210.csv",
+       "f211.csv",
+       "f212.csv",
+       "f213.csv",
+       "f214.csv",
+       "f215.csv",
+       "f216.csv",
+       "f217.csv",
+       "f218.csv",
+       "f219.csv",
+       "f220.csv",
+       "f221.csv",
+       "f222.csv",
+       "f223.csv",
+       "f224.csv",
+       "f225.csv",
+       "f226.csv",
+       "f227.csv",
+       "f228.csv",
+       "f229.csv",
+       "f230.csv",
+       "f231.csv",
+       "f232.csv",
+       "f233.csv",
+       "f234.csv",
+       "f235.csv",
+       "f236.csv",
+       "f237.csv",
+       "f238.csv",
+       "f239.csv",
+       "f240.csv",
+       "f241.csv",
+       "f242.csv",
+       "f243.csv",
+       "f244.csv",
+       "f245.csv",
+       "f246.csv",
+       "f247.csv",
+       "f248.csv",
+       "f249.csv"
+      ]
+     },
+     "state": "ready"
+    }
+   }
+  },
+  {
+   "advisory": {
+    "counts": {
+     "unavailableEvidenceBundlesCount": 250
+    },
+    "files": [],
+    "filesCount": 0,
+    "kinds": [
+     "unavailableEvidenceBundles"
+    ],
+    "messages": [
+     "250 archives the run's record named before are no longer on the server (run.repaired-0.evidence-bundle.tar.gz, sha256 000000000000\u2026; run.repaired-1.evidence-bundle.tar.gz, sha256 000000000000\u2026; run.repaired-2.evidence-bundle.tar.gz, sha256 000000000000\u2026; run.repaired-3.evidence-bundle.tar.gz, sha256 000000000000\u2026; run.repaired-4.evidence-bundle.tar.gz, sha256 000000000000\u2026; run.repaired-5.evidence-bundle.tar.gz, sha256 000000000000\u2026; run.repaired-6.evidence-bundle.tar.gz, sha256 000000000000\u2026; run.repaired-7.evidence-bundle.tar.gz, sha256 000000000000\u2026; run.repaired-8.evidence-bundle.tar.gz, sha256 000000000000\u2026; run.repaired-9.evidence-bundle.tar.gz, sha256 000000000000\u2026; and 240 more); the record keeps them as history, and the imported archive is the one the record names now."
+    ]
+   },
+   "case": "two hundred and fifty gone, with repeats: capped, counted once each",
+   "result": {
+    "evidenceBundle": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab"
+    },
+    "evidenceReadiness": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab",
+     "state": "ready"
+    },
+    "unavailableEvidenceBundles": [
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-1.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000001"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-2.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000002"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-3.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000003"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-4.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000004"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-5.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000005"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-6.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000006"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-7.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000007"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-8.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000008"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-9.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000009"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-10.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000000a"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-11.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000000b"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-12.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000000c"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-13.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000000d"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-14.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000000e"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-15.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000000f"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-16.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000010"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-17.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000011"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-18.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000012"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-19.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000013"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-20.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000014"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-21.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000015"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-22.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000016"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-23.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000017"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-24.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000018"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-25.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000019"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-26.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000001a"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-27.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000001b"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-28.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000001c"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-29.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000001d"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-30.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000001e"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-31.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000001f"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-32.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000020"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-33.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000021"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-34.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000022"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-35.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000023"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-36.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000024"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-37.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000025"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-38.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000026"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-39.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000027"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-40.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000028"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-41.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000029"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-42.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000002a"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-43.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000002b"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-44.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000002c"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-45.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000002d"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-46.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000002e"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-47.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000002f"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-48.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000030"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-49.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000031"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-50.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000032"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-51.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000033"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-52.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000034"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-53.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000035"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-54.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000036"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-55.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000037"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-56.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000038"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-57.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000039"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-58.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000003a"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-59.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000003b"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-60.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000003c"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-61.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000003d"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-62.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000003e"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-63.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000003f"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-64.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000040"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-65.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000041"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-66.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000042"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-67.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000043"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-68.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000044"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-69.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000045"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-70.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000046"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-71.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000047"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-72.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000048"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-73.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000049"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-74.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000004a"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-75.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000004b"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-76.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000004c"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-77.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000004d"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-78.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000004e"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-79.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000004f"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-80.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000050"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-81.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000051"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-82.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000052"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-83.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000053"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-84.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000054"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-85.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000055"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-86.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000056"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-87.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000057"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-88.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000058"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-89.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000059"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-90.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000005a"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-91.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000005b"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-92.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000005c"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-93.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000005d"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-94.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000005e"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-95.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000005f"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-96.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000060"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-97.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000061"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-98.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000062"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-99.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000063"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-100.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000064"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-101.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000065"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-102.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000066"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-103.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000067"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-104.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000068"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-105.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000069"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-106.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000006a"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-107.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000006b"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-108.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000006c"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-109.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000006d"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-110.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000006e"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-111.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000006f"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-112.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000070"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-113.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000071"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-114.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000072"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-115.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000073"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-116.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000074"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-117.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000075"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-118.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000076"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-119.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000077"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-120.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000078"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-121.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000079"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-122.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000007a"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-123.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000007b"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-124.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000007c"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-125.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000007d"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-126.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000007e"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-127.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000007f"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-128.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000080"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-129.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000081"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-130.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000082"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-131.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000083"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-132.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000084"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-133.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000085"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-134.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000086"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-135.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000087"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-136.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000088"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-137.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000089"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-138.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000008a"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-139.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000008b"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-140.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000008c"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-141.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000008d"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-142.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000008e"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-143.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000008f"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-144.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000090"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-145.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000091"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-146.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000092"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-147.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000093"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-148.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000094"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-149.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000095"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-150.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000096"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-151.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000097"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-152.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000098"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-153.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000099"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-154.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000009a"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-155.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000009b"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-156.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000009c"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-157.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000009d"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-158.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000009e"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-159.evidence-bundle.tar.gz",
+      "bundleSha256": "000000000000000000000000000000000000000000000000000000000000009f"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-160.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000a0"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-161.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000a1"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-162.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000a2"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-163.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000a3"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-164.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000a4"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-165.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000a5"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-166.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000a6"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-167.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000a7"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-168.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000a8"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-169.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000a9"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-170.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000aa"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-171.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000ab"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-172.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000ac"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-173.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000ad"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-174.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000ae"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-175.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000af"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-176.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000b0"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-177.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000b1"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-178.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000b2"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-179.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000b3"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-180.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000b4"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-181.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000b5"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-182.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000b6"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-183.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000b7"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-184.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000b8"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-185.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000b9"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-186.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000ba"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-187.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000bb"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-188.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000bc"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-189.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000bd"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-190.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000be"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-191.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000bf"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-192.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000c0"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-193.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000c1"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-194.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000c2"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-195.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000c3"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-196.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000c4"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-197.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000c5"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-198.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000c6"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-199.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000c7"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-200.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000c8"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-201.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000c9"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-202.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000ca"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-203.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000cb"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-204.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000cc"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-205.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000cd"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-206.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000ce"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-207.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000cf"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-208.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000d0"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-209.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000d1"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-210.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000d2"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-211.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000d3"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-212.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000d4"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-213.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000d5"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-214.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000d6"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-215.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000d7"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-216.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000d8"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-217.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000d9"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-218.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000da"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-219.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000db"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-220.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000dc"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-221.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000dd"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-222.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000de"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-223.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000df"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-224.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000e0"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-225.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000e1"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-226.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000e2"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-227.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000e3"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-228.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000e4"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-229.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000e5"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-230.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000e6"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-231.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000e7"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-232.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000e8"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-233.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000e9"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-234.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000ea"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-235.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000eb"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-236.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000ec"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-237.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000ed"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-238.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000ee"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-239.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000ef"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-240.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000f0"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-241.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000f1"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-242.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000f2"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-243.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000f3"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-244.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000f4"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-245.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000f5"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-246.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000f6"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-247.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000f7"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-248.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000f8"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-249.evidence-bundle.tar.gz",
+      "bundleSha256": "00000000000000000000000000000000000000000000000000000000000000f9"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     },
+     {
+      "bundlePath": "/r/runs/x/run.repaired-0.evidence-bundle.tar.gz",
+      "bundleSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+     }
+    ]
+   }
+  },
+  {
+   "advisory": {
+    "counts": {
+     "affectedFilesCount": 3
+    },
+    "files": [
+     "a?b.csv",
+     "c?d.csv",
+     "e?f.csv"
+    ],
+    "filesCount": 3,
+    "kinds": [
+     "discrepancy"
+    ],
+    "messages": [
+     "On the server, the run's directory no longer matches the archive that was imported: 'a?b.csv', 'c?d.csv', and 'e?f.csv' differ. The imported copy is the archive the record names as the run's evidence, and nothing needs doing to use it."
+    ]
+   },
+   "case": "an Arabic letter mark and lone surrogates",
+   "result": {
+    "evidenceBundle": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab"
+    },
+    "evidenceReadiness": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab",
+     "discrepancy": {
+      "affectedFiles": [
+       "a\u061cb.csv",
+       "c\ud800d.csv",
+       "e\udc00f.csv"
+      ]
+     },
+     "state": "ready"
+    }
+   }
+  },
+  {
+   "advisory": {
+    "counts": {
+     "gainedCount": 1
+    },
+    "files": [
+     "tables/effects.csv"
+    ],
+    "filesCount": 1,
+    "kinds": [
+     "gainedSinceRecorded"
+    ],
+    "messages": [
+     "An archive the run's record named (run.evidence-bundle.tar.gz, sha256 c0c0c0c0c0c0\u2026) is no longer on the server. The archive put at its path in its place held every file the record listed for it, with the bytes listed, and also 'tables/effects.csv', which that list did not name. Whether the archive the record named held that file, and with which bytes, is not known. It was taken as the run's evidence."
+    ]
+   },
+   "case": "gained, one named: only what is known",
+   "result": {
+    "evidenceBundle": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab"
+    },
+    "evidenceReadiness": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab",
+     "gainedSinceRecorded": {
+      "gained": [
+       "tables/effects.csv"
+      ],
+      "recorded": {
+       "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+       "bundleSha256": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
+      }
+     },
+     "state": "ready"
+    }
+   }
+  },
+  {
+   "advisory": {
+    "counts": {
+     "unavailableEvidenceBundlesCount": 3
+    },
+    "files": [],
+    "filesCount": 0,
+    "kinds": [
+     "unavailableEvidenceBundles"
+    ],
+    "messages": [
+     "3 archives the run's record named before are no longer on the server (a?.evidence-bundle.tar.gz, sha256 abababababab\u2026; a?.evidence-bundle.tar.gz, sha256 abababababab\u2026; b.evidence-bundle.tar.gz); the record keeps them as history, and the imported archive is the one the record names now."
+    ]
+   },
+   "case": "gone that read alike once made safe: counted by the record's own spelling",
+   "result": {
+    "evidenceBundle": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab"
+    },
+    "evidenceReadiness": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab",
+     "state": "ready"
+    },
+    "unavailableEvidenceBundles": [
+     {
+      "bundlePath": "/r/runs/x/a\u0001.evidence-bundle.tar.gz",
+      "bundleSha256": "abababababababababababababababababababababababababababababababab"
+     },
+     {
+      "bundlePath": "/r/runs/x/a\u0002.evidence-bundle.tar.gz",
+      "bundleSha256": "abababababababababababababababababababababababababababababababab"
+     },
+     {
+      "bundlePath": "/r/runs/x/a\u0002.evidence-bundle.tar.gz",
+      "bundleSha256": "abababababababababababababababababababababababababababababababab"
+     },
+     {
+      "bundlePath": "/r/runs/x/b.evidence-bundle.tar.gz",
+      "bundleSha256": 5
+     },
+     {
+      "bundlePath": "/r/runs/x/b.evidence-bundle.tar.gz"
+     },
+     {
+      "bundlePath": ""
+     },
+     {
+      "bundleSha256": "abababababababababababababababababababababababababababababababab"
+     },
+     "x"
+    ]
+   }
+  },
+  {
+   "advisory": {
+    "counts": {
+     "affectedFilesCount": 1
+    },
+    "files": [
+     "g?h.csv"
+    ],
+    "filesCount": 1,
+    "kinds": [
+     "discrepancy"
+    ],
+    "messages": [
+     "On the server, the run's directory no longer matches the archive that was imported: 'g?h.csv' differs. The imported copy is the archive the record names as the run's evidence, and nothing needs doing to use it."
+    ]
+   },
+   "case": "a replacement character",
+   "result": {
+    "evidenceBundle": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab"
+    },
+    "evidenceReadiness": {
+     "bundlePath": "/r/runs/x/run.evidence-bundle.tar.gz",
+     "bundleSha256": "abababababababababababababababababababababababababababababababab",
+     "discrepancy": {
+      "affectedFiles": [
+       "g\ufffdh.csv"
+      ]
+     },
+     "state": "ready"
+    }
    }
   }
  ]

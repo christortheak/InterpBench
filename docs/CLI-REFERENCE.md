@@ -634,23 +634,25 @@ Four traps specific to this verb:
   `evidenceReadiness` is read as before.
 - **What a record says about evidence it offers comes home with it.** A
   record can offer its archive and still say something about it: the
-  server's run directory no longer holds what the verified archive holds
-  (`discrepancy`), the archive is a later one that lacks, or holds with
-  other bytes, files an earlier verified archive held
-  (`departsFromVerified`), a person accepted the run as it stands
-  (`acceptedAsItStands`), the archive at the recorded path replaced the one
-  the record named and could not be compared with it
-  (`replacementNotCompared`), the archive at the recorded path replaced the
-  one the record named and holds files its list did not name
-  (`gainedSinceRecorded`), or an archive the record named before is no
-  longer on the server (`unavailableEvidenceBundles`). None of it stops the
+  server's run directory and that archive no longer match (`discrepancy`),
+  the archive is a later one that lacks, or holds with other bytes, files
+  an earlier verified archive held (`departsFromVerified`), a person
+  accepted the run as it stands (`acceptedAsItStands`), an archive put at
+  the recorded path in place of one the record named was taken without
+  being compared with it (`replacementNotCompared`), or held every file the
+  record listed and files the list did not name (`gainedSinceRecorded`),
+  or an archive the record named before is no longer on the server
+  (`unavailableEvidenceBundles`). The two notes of a replacement are the
+  run's history: each names the archive it is about, and both can be on
+  one record. None of it stops the
   import, and the exit stays `0`. `run` and `runner evidence` say it in
   `result.evidenceAdvisory`: its `kinds`, in that order, the `files` the
   record names (relative to the run directory, sorted), one sentence for
   each kind in `messages`, and the facts for each kind under its own name.
   Every list is capped at 200, with its true count beside it (`filesCount`,
   and each note's own count), and every name and sentence taken from the
-  record is made safe to print on one line. Where the record's note cannot
+  record is made safe to print on one line (a control, line-breaking, or
+  direction-changing character, or a lone surrogate, is shown as `?`). Where the record's note cannot
   be read at all, there is no advisory, one stderr line says so, and the
   import goes ahead. In human mode each sentence is a
   `run[import]: about this evidence: …` line (`run[evidence]: …` for

@@ -702,8 +702,10 @@ before anything is taken from it:
   not the archive the record named, though, so the record says what it holds
   beyond the receipt, under `evidenceReadiness.gainedSinceRecorded`
   (`recorded`, the pair the record named, `gained`, the files, capped at 200
-  with `truncated` set where it was cut, `gainedCount`, and `since`). The note
-  stays while the record names that archive.
+  with `truncated` set where it was cut, `gainedCount`, and `since`). Whether
+  the archive the record named held those files too is not known: a list
+  that is complete in form and leaves a file out cannot be told from an
+  archive that gained it.
 - **Other members.** The receipt's list is the earlier word, and the run is
   held to it. The archive at the path is not taken, and is left exactly as it
   is. A missing file that the retained parts of a split run rebuild byte for
@@ -718,9 +720,28 @@ before anything is taken from it:
   nothing contradicts the archive at the path: it is taken, and the record
   says that it was not compared, under
   `evidenceReadiness.replacementNotCompared` (`recorded`, the pair the record
-  named, `reason`, and `since`). The note stays on the record while the
-  evidence is ready, through later archives of the run, until a person takes
-  the run as it stands.
+  named, `reason`, and `since`).
+
+Either note is written only where the archive at the recorded path, with the
+digest that is on disk, is the archive taken as the run's evidence. Where the
+engine publishes a new archive of the run's directory instead (the store's
+account says what was verified, and the directory holds it), the replacement
+was never taken and neither note is written. This holds whichever route
+decides first, and an answer over HTTP carries a note exactly where the
+record does.
+
+Both notes are the run's history. Each names the archive it is about
+(`recorded`) and the time it was first said (`since`), and stays on the
+record for as long as the evidence is ready: through later archives of the
+run, and when the archive is compressed again. Both can be on one record: an
+archive taken without comparison, then a later one at the same path that held
+everything ITS list named and more, give a `replacementNotCompared` about the
+first pair and a `gainedSinceRecorded` about the second. A note found again
+for another recorded pair replaces the note of that kind, and the earlier
+pair is still listed as gone. A person's word on a ready run that carries
+either note (`--as-it-stands`) is the review the note asks for: the engine
+records `acceptedAsItStands` for that archive, once, and the note stays
+beside it.
 
 In every case the pair the record named is kept as history under
 `result.unavailableEvidenceBundles` (or under `withheld`, where the evidence
@@ -747,8 +768,9 @@ with the earlier pair under `unavailableEvidenceBundles`, and the reference
 that now names the bytes on disk carries no list of its own.
 
 Where the bytes the record names are not there to read at all (no file is at
-the path, or it is not an archive), nothing is taken from the receipt's list
-alone. With an account in the store, the run is held to that account: a
+the path, a directory is, the file cannot be opened, or it cannot be read as
+an archive for any reason a reader gives, a compressed body that is cut short
+or corrupt included), nothing is taken from the receipt's list alone. With an account in the store, the run is held to that account: a
 later archive that holds what was verified is the evidence, and one that
 does not is not. With no account, the evidence is `unconfirmed`, whatever a
 later archive beside it holds, because nothing that can be read says what
@@ -764,15 +786,17 @@ run's record), in either order, and after a restart.
 | --- | --- | --- |
 | First decision for a record an earlier release wrote, archive as recorded | `ready`, with no note, and an account of that archive's members (`basis` `archive`) | The archive imports as it always did, with no advisory |
 | Recompression: the archive at the path has another digest and the same members as the receipt lists (digests compared without regard to case or a `sha256:` prefix) | `ready`, with no note; the record names the digest on disk; the recorded pair is under `unavailableEvidenceBundles` | The archive imports, with an advisory that an archive the record named before is no longer on the server |
-| An archive at the path that lacks a file the receipt lists, or holds one with other bytes | `incomplete` (only missing) or `unconfirmed`, the files named, and the recorded pair, with its list, under `withheld`; or, where the retained parts of a split run put a lost file back, `ready` on a new archive, with the replacement under `supersededEvidenceBundles` | No archive is offered until a person decides; or the archive of the run as it was verified imports |
-| An archive at the path with every member the receipt lists, as it lists them, and more | `ready` on that archive, with `gainedSinceRecorded` naming the files beyond the receipt; the recorded pair under `unavailableEvidenceBundles` | The archive imports, with an advisory that names the files it holds beyond the record's list |
+| An archive at the path that lacks a file the receipt lists, or holds one with other bytes | Where the run's directory still holds every file as the receipt lists it, `ready` on a new archive made from it (or, where the retained parts of a split run put a lost file back, on the archive of the run as it was verified), with the replacement left as it is. Otherwise `unconfirmed` (a listed file has other bytes, in the directory or in the archive at the path) or `incomplete` (files are only missing, or a pipeline's ledger names a stage directory that is gone: it is to be put back first), the files named, and the recorded pair, with its list, under `withheld` | The archive of the run as it was verified imports; or no archive is offered until a person decides |
+| A pipeline whose stage directory is gone or emptied | The receipt's list is read for every run the job is (the pipeline, every run its ledger names whether or not its directory is there now, and the runs its account and the archive at the path hold), never only for the runs whose files are on disk; then as the rows above and below | As the rows above and below |
+| An archive at the path with every member the receipt lists, as it lists them, and more | `ready` on that archive, with `gainedSinceRecorded` naming the files beyond the receipt; the recorded pair under `unavailableEvidenceBundles`. Where the store's account says what was verified and the directory holds it, a new archive of the directory is the evidence instead, and no note is written | The archive imports, with an advisory that names the files it held beyond the record's list, and says whether the archive the record named held them is not known |
 | Either of the two rows above, after the store lost its account or could not write it | The same: the list kept on the withheld pair is what the run is held to | The same |
-| An archive at the path, and no list on the record to compare it with | `ready`, with `replacementNotCompared`; the recorded pair under `unavailableEvidenceBundles` | The archive imports, with an advisory that it was taken without being compared with the archive the record first named, because the record lists no files for it |
-| An archive at the path, and a list on the record that cannot be used (not a list, an entry that is not a file and a digest, a path that is not plain or climbs out of the run, files of another run, one file under two digests, or no file of the run) | `ready`, with `replacementNotCompared` and its `listUnusable` saying why; no name from that list is recorded anywhere | The archive imports, with an advisory that it was taken without being compared, because the record's list could not be used, and why |
-| No readable archive at the recorded path, and another archive of the run beside it | Held to the store's account where there is one (`ready` on an archive that holds what was verified, otherwise `unconfirmed` with the files named); with no account, `unconfirmed`, and no file named | The verified archive imports, or nothing is offered until a person decides |
+| An archive at the path, and no list on the record to compare it with | `ready`, with `replacementNotCompared`; the recorded pair under `unavailableEvidenceBundles` | The archive imports, with an advisory that an archive put at that path in place of the one the record named was taken without being compared with it, because the record listed no files for it |
+| An archive at the path, and a list on the record that cannot be used (not a list, an entry that is not a file and a digest, a path that is not plain or climbs out of the run, files of a run the job is not, as in a list from another job, one file under two digests, or no file of the run) | `ready`, with `replacementNotCompared` and its `listUnusable` saying why. Nothing from that list reaches `evidenceReadiness`, the store's account, or any message; the list itself stays on the record, with its pair, under `unavailableEvidenceBundles[].entries` | The archive imports, with an advisory that it was taken without being compared, because the record's list could not be used, and why |
+| An archive taken without comparison, then a later archive at the same path that holds everything the record's list of the first names, and more | `ready`, with `replacementNotCompared` about the first recorded pair and `gainedSinceRecorded` about the second; both pairs under `unavailableEvidenceBundles` | The archive imports, with one sentence for each note, each naming its own archive |
+| No readable archive at the recorded path (no file, a directory, a file that cannot be opened, a cut-short or corrupt compressed body, or bytes that are not an archive), and another archive of the run beside it | Held to the store's account where there is one (`ready` on an archive that holds what was verified, otherwise `unconfirmed` with the files named); with no account, `unconfirmed`, and no file named | The verified archive imports, or nothing is offered until a person decides |
 | Supersession: a later archive of the run lacks or changes a file an earlier verified archive held | `ready` on the later archive, with `departsFromVerified` | The archive imports, with an advisory that names the files and the earlier archive |
-| The run's directory changed after its archive was taken as the evidence | `ready` on that archive, with `discrepancy` | The archive imports, with an advisory that the server's copy differs, naming the files |
-| Explicit acceptance (`--as-it-stands`) | `ready` on exactly the accepted archive, with `acceptedAsItStands` | The archive imports, with an advisory that a person accepted the run as it stands; with `discrepancy` as well where the directory changed after |
+| The run's directory and the archive that is its evidence no longer match (the directory changed, or the archive at the path did) | `ready` on that archive, with `discrepancy` | The archive imports, with an advisory that the server's run directory and the imported archive differ, naming the files; which of the two changed is not said |
+| Explicit acceptance (`--as-it-stands`) | `ready` on exactly the accepted archive, with `acceptedAsItStands`. On a ready run that carries `replacementNotCompared` or `gainedSinceRecorded`, the word is recorded for the archive the record names, once, and the note stays beside it | The archive imports, with an advisory that a person accepted the run as it stands; with `discrepancy` as well where the directory changed after, and with the note of the replacement where there is one |
 
 A list that is complete in form and simply leaves a file out cannot be told
 from an archive that gained that file, and is read as one: the advisory then
@@ -791,22 +815,25 @@ both clients share. It is read from the record's `evidenceReadiness` and from
 `unavailableEvidenceBundles` wherever the record keeps it, and it has these
 kinds, always in this order:
 
-- `discrepancy`: the server's run directory no longer holds what the
-  archive the record names holds. The imported copy is that archive, and
-  nothing needs doing to use it. Beside `acceptedAsItStands` it is the
-  archive a person accepted, not one that was verified.
+- `discrepancy`: the server's run directory and the archive the record
+  names no longer match. The imported copy is that archive, and nothing
+  needs doing to use it. Which of the two changed is not said, because the
+  record cannot tell. Beside `acceptedAsItStands` it is the archive a person
+  accepted, not one that was verified.
 - `departsFromVerified`: the imported archive is a later one that lacks, or
   holds with other bytes, files an earlier verified archive held. The
   earlier archive is named by its file name and the start of its digest.
 - `acceptedAsItStands`: a person accepted the run as it stands, and the
   imported archive rests on their word.
-- `replacementNotCompared`: the archive at the recorded path replaced the
-  one the record named, and was taken without being compared with it,
-  because the record lists no files for the original, or because its list
-  could not be used (`listUnusable` says why).
-- `gainedSinceRecorded`: the archive at the recorded path replaced the one
-  the record named, and holds every file the record's list names, with the
-  bytes listed, and files the list did not name.
+- `replacementNotCompared`: an archive the record named (`recorded`) is no
+  longer on the server, and the archive put at its path in its place was
+  taken without being compared with it, because the record listed no files
+  for it, or because its list could not be used (`listUnusable` says why).
+- `gainedSinceRecorded`: an archive the record named (`recorded`) is no
+  longer on the server, and the archive put at its path in its place held
+  every file the record's list named, with the bytes listed, and files the
+  list did not name. Whether the archive the record named held those too is
+  not known, and the sentence says so.
 - `unavailableEvidenceBundles`: an archive the record named before is no
   longer on the server. The record keeps it as history.
 
@@ -819,19 +846,30 @@ the record only where it is a JSON number with no fractional part, from 0 to
 2^53 − 1 (`5` and `5.0` alike), and not a boolean; otherwise the length of
 the list is the count.
 Every name and sentence taken from a record is made safe to print on one
-line: a control, line-breaking, or direction-changing character is shown as
-`?`, and a very long string is cut. A note that is not shaped as the engine
+line: each of these is shown as `?`: the C0 and C1 controls and DEL, the line
+and paragraph separators (U+2028, U+2029), every bidirectional mark,
+embedding, override, and isolate (U+061C, U+200E, U+200F, U+202A to U+202E,
+and U+2066 to U+2069), the byte order mark (U+FEFF), every surrogate code
+point (a lone one is no text, and JSON can carry it), and the replacement
+character (U+FFFD), which a reader that cannot hold a lone surrogate puts in
+its place. A string longer than
+1,000 characters (128 for a digest) is cut there and ends in `…`. A note that is not shaped as the engine
 writes it is read for what it does say. Where reading the note fails all the
 same, there is no advisory, one line on stderr says the record's note could
 not be read, and the import goes ahead. A record that offers no archive gives
 no advisory: what it says is then the reason nothing is offered.
 
-The sentence for `unavailableEvidenceBundles` leaves out the pair that
-`replacementNotCompared` or `gainedSinceRecorded` already names as the one
-the record first named, and is not written when nothing else is left. The
-engine never writes `replacementNotCompared` and `gainedSinceRecorded`
-together; a record that has both is read for both, and the second sentence
-then claims no comparison.
+The archives a record keeps under `unavailableEvidenceBundles`, in any of
+the places it keeps them, are read in one pass, each once by its path and its
+digest as the record spells them (an item without a path is passed over), and
+only the first 200 are carried, with `unavailableEvidenceBundlesCount` the
+number of distinct ones. The sentence for them leaves out every pair that
+`replacementNotCompared` or `gainedSinceRecorded` names as its `recorded`
+(compared as the record spells them), since that note's own sentence names
+it, names at most ten of the rest and says how many more, and is not written
+when nothing else is left. Both notes can be on one record, each about its
+own archive, and each sentence speaks of the past: neither says what is at
+the path now.
 
 The Python client puts it under `result.evidenceAdvisory` in the `--json`
 document of `steerlab run` and `steerlab runner evidence`: `kinds`, `files`
