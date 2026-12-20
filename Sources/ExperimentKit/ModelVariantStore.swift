@@ -415,6 +415,13 @@ public struct ModelVariantArtifact: Codable, Sendable, Equatable {
         /// `promote._require_established_answers`.
         public var answersUnknown: JSONValue? = nil
         public var answersUnknownNote: String? = nil
+        /// When a person promoted, with an explicit cell, from a reasoning
+        /// sweep whose grid was scored, in whole or in part, before the
+        /// answer rules: `true` (cross-engine key `scoredBeforeAnswerRules`)
+        /// and the sentence (`scoredBeforeAnswerRulesNote`). Absent
+        /// everywhere else. Server twin: `promote._require_established_answers`.
+        public var scoredBeforeAnswerRules: Bool? = nil
+        public var scoredBeforeAnswerRulesNote: String? = nil
         public var substrate: String
         public var appVersion: String
 

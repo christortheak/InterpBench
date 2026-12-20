@@ -708,6 +708,23 @@ extension ExperimentStoreTests {
             .write(to: directory.appending(component: "experiment.json"))
     }
 
+    /// What a reasoning sweep's recommendation says of its answers, added to
+    /// a run's entries: one without it was scored before the answer rules,
+    /// and is not promoted by the criterion.
+    static func giveAnswerCounts(sweepRun: String) throws {
+        let file = ExperimentStore.runsDirectory.appending(component: sweepRun)
+            .appending(component: "recommendations.json")
+        var all = try #require(
+            try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        for (concept, value) in all {
+            guard var entry = value as? [String: Any] else { continue }
+            entry["devAnswers"] = ["answered": 1, "generations": 1]
+            entry["baselineDevAnswers"] = ["answered": 1, "generations": 1]
+            all[concept] = entry
+        }
+        try JSONSerialization.data(withJSONObject: all).write(to: file)
+    }
+
     @Test func promoteMintsAgentWithBirthCertificate() throws {
         try withTempWorkspace { root in
             let provenance = try promotableExperiment(name: "pr")
@@ -763,6 +780,7 @@ extension ExperimentStoreTests {
             try Self.plantLevelSnapshot(
                 in: ExperimentStore.runsDirectory.appending(component: provenance.sweepRun),
                 effort: "medium")
+            try Self.giveAnswerCounts(sweepRun: provenance.sweepRun)
             // …and the study's level moved after it (set-sampling): the
             // default path, through the recommended condition, still mints
             // at the level the sweep's cells ran at (FR6-B round 3).
@@ -841,6 +859,7 @@ extension ExperimentStoreTests {
             let provenance = try promotableExperiment(name: "pr")
             let run = ExperimentStore.runsDirectory.appending(component: provenance.sweepRun)
             try Self.plantLevelSnapshot(in: run, effort: "low")
+            try Self.giveAnswerCounts(sweepRun: provenance.sweepRun)
             try JSONEncoder().encode(
                 ["notes": JSONValue.object(["generationDriftAtContinuation": entries])]
             ).write(to: run.appending(component: "config.json"))
@@ -952,6 +971,43 @@ extension ExperimentStoreTests {
             } catch let error as ExperimentError {
                 #expect(error.reason.contains("could not be established"))
             }
+        }
+    }
+
+    /// A completed sweep of a reasoning study whose recommendation carries
+    /// no answer counts was scored before the answer rules (by an engine
+    /// that judged and graded whole replies): the Mac declines it by the
+    /// criterion, as the engine does, mints it by hand with the certificate
+    /// marked, and returns that agent on a retry. Server twin:
+    /// `test_a_completed_grid_of_an_engine_that_scored_whole_replies`.
+    @Test func aCompletedSweepScoredBeforeTheAnswerRulesIsPromotedOnlyByHand() throws {
+        try withTempWorkspace { root in
+            let provenance = try promotableExperiment(name: "sb")
+            let run = ExperimentStore.runsDirectory.appending(component: provenance.sweepRun)
+            try Self.plantLevelSnapshot(in: run, effort: "low")
+            _ = try plantVectorArtifact(in: root)
+            do {
+                _ = try AgentPromotion.promote(
+                    experimentName: "sb", concept: "fear", log: { _ in })
+                Issue.record("a grid scored before the answer rules must not be promoted by the criterion")
+            } catch let error as ExperimentError {
+                #expect(error.reason.contains("not promoted by the criterion"))
+                #expect(error.lifecycleRefusal?.repairAction.contains("--cell") == true)
+            }
+            let minted = try AgentPromotion.promote(
+                experimentName: "sb", concept: "fear", cell: (layer: 3, alpha: 0.4),
+                overrideReason: "read the grid by hand", log: { _ in })
+            let promotion = try #require(minted.artifact.promotion)
+            #expect(promotion.promotedBy == "manualOverride")
+            #expect(promotion.scoredBeforeAnswerRules == true)
+            #expect(
+                promotion.scoredBeforeAnswerRulesNote
+                    == AgentPromotion.scoredBeforeRulesCertificateNote)
+            #expect(promotion.answersUnknown == nil)
+            let again = try AgentPromotion.promote(
+                experimentName: "sb", concept: "fear", cell: (layer: 3, alpha: 0.4),
+                overrideReason: "read the grid by hand", log: { _ in })
+            #expect(again.artifact == minted.artifact)
         }
     }
 

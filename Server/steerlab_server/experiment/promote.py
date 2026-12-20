@@ -1073,71 +1073,126 @@ def _retained_selection_answers(selection: dict, concept: str,
     return cell, baseline
 
 
+def answer_rules_decision(block, snapshot, substrate) -> dict:
+    """Whether a sweep's recommendation was scored, in whole or in part,
+    before the answer rules, by what the run itself carries (no text is
+    read): the block's :data:`sweep_selection.SCORED_BEFORE_RULES_KEY` or
+    ``answersUnknown`` marker (a continuation of an older grid), or a block
+    with no ``devAnswers`` from a run whose snapshot says the study reasons,
+    on any engine but the Mac's (whose sweeps do not read answers). The same
+    rule the Mac applies (``AgentPromotion.answerRulesDecision``).
+
+    ``{"scoredBefore": bool, "completedBefore": bool, "unknown": (winning,
+    baseline) | None}``."""
+    from . import prompt_render, sweep_selection
+    if not isinstance(block, dict):
+        return {"scoredBefore": False, "completedBefore": False, "unknown": None}
+    marker = block.get(sweep_selection.ANSWERS_UNKNOWN_KEY)
+    unknown = ((marker.get("winningCell") is True, marker.get("baseline") is True)
+               if isinstance(marker, dict) else None)
+    completed = ("devAnswers" not in block and isinstance(snapshot, dict)
+                 and prompt_render.read_reasoning_effort(snapshot)
+                 != prompt_render.REASONING_OFF
+                 and substrate != _MAC_SUBSTRATE)
+    scored = (isinstance(block.get(sweep_selection.SCORED_BEFORE_RULES_KEY), dict)
+              or isinstance(marker, dict) or completed)
+    return {"scoredBefore": scored, "completedBefore": completed, "unknown": unknown}
+
+
+def _sweep_run_answer_inputs(selection, concept: str, root):
+    """The sweep run's own recommendation for ``concept`` (never the
+    manifest's projection of it, which a client may have saved without keys
+    it does not know), its manifest snapshot, and the substrate its
+    ``config.json`` names; ``(None, None, None)`` where unreadable."""
+    sweep_run = selection.get("sweepRun") if isinstance(selection, dict) else None
+    if not isinstance(sweep_run, str) or not sweep_run \
+            or os.path.basename(sweep_run) != sweep_run or sweep_run in (".", ".."):
+        return None, None, None
+    run_dir = os.path.join(paths.runs_directory(root), sweep_run)
+
+    def read(name):
+        try:
+            with open(os.path.join(run_dir, name), encoding="utf-8") as handle:
+                found = json.load(handle)
+        except (OSError, ValueError):
+            return None
+        return found if isinstance(found, dict) else None
+    entries = read("recommendations.json") or {}
+    config = read("config.json") or {}
+    return entries.get(concept), read("experiment.json"), config.get("substrate")
+
+
 def _require_established_answers(selection, *, layer: int, alpha: float,
                                  manual_override: bool, name: str, concept: str,
                                  root, request, agent_name) -> dict:
-    """Hold back a criterion promotion whose recommendation rests on answers
-    the sweep could not establish, or on a cell or baseline that never
-    answered, as a fresh reasoning sweep would never have recommended it.
+    """Hold back a criterion promotion from a reasoning sweep whose grid was
+    scored, in whole or in part, before the answer rules
+    (:func:`answer_rules_decision`): its judge scores and battery accuracies
+    were earned on whole replies, so the criterion's comparison is not one a
+    sweep that reads answers would make. Nothing is rescored.
 
-    - The recommendation carries ``answersUnknown`` (a continuation could not
-      establish them), or it was made before the answer rules and its
-      retained texts cannot establish them: refused for a criterion
-      promotion, with the established manual override as the repair (``--cell
-      <the winning cell> --reason …``). A promotion of that cell by hand is
-      minted, and its certificate carries the marker and its sentence.
-    - Made before the answer rules, and its retained texts show the winning
-      cell or the baseline never answered: refused for a criterion promotion
-      (the cell cannot win under the rules); the same override remains.
+    - A criterion promotion is refused, with the established manual override
+      (``--cell <the winning cell> --reason …``) as the repair and sweeping
+      again as the alternative. Where the retained texts of a sweep completed
+      before the rules show its winning cell or its baseline never answered,
+      the refusal says that specifically; where a continuation could not
+      establish the answers (``answersUnknown``), it says that.
+    - A promotion by hand is minted; its certificate says a person accepted a
+      cell from such a grid, and, for the recommended cell itself, whose
+      answers could not be established.
 
     Returns the certificate fields to stamp (empty when there is nothing to
-    say)."""
+    say). Called before the idempotency check, whose retry is never refused
+    (``_mint`` holds the refusal)."""
     from . import sweep_selection
     if not isinstance(selection, dict):
         return {}
-    marker = selection.get(sweep_selection.ANSWERS_UNKNOWN_KEY)
-    unknown = None
-    never = None
-    if isinstance(marker, dict):
-        unknown = (marker.get("winningCell") is True, marker.get("baseline") is True)
-    else:
-        found = _retained_selection_answers(selection, concept, root)
-        if found is not None:
-            cell, baseline = found
-            if cell is None or baseline is None:
-                unknown = (cell is None, baseline is None)
-            elif not cell["answered"] or not baseline["answered"]:
-                never = ("the winning cell" if not cell["answered"]
-                         else "the baseline")
-    if unknown is None and never is None:
+    block, snapshot, substrate = _sweep_run_answer_inputs(selection, concept, root)
+    decision = answer_rules_decision(block, snapshot, substrate)
+    if not decision["scoredBefore"]:
         return {}
-    same_cell = selection.get("winningCell") == {"layer": layer, "alpha": alpha}
+    unknown = decision["unknown"]
+    if unknown is not None and not any(unknown):
+        unknown = None
+    same_cell = block.get("winningCell") == {"layer": layer, "alpha": alpha}
     if manual_override:
-        if unknown is None or not same_cell:
-            return {}
-        return {sweep_selection.ANSWERS_UNKNOWN_KEY: {
-                    "winningCell": unknown[0], "baseline": unknown[1]},
-                sweep_selection.ANSWERS_UNKNOWN_NOTE_KEY:
-                    sweep_selection.answers_unknown_note(*unknown, accepted=True)}
+        stamp = {sweep_selection.SCORED_BEFORE_RULES_KEY: True,
+                 sweep_selection.SCORED_BEFORE_RULES_NOTE_KEY:
+                     sweep_selection.SCORED_BEFORE_RULES_CERTIFICATE_NOTE}
+        if unknown is not None and same_cell:
+            stamp.update({sweep_selection.ANSWERS_UNKNOWN_KEY: {
+                              "winningCell": unknown[0], "baseline": unknown[1]},
+                          sweep_selection.ANSWERS_UNKNOWN_NOTE_KEY:
+                              sweep_selection.answers_unknown_note(
+                                  *unknown, accepted=True)})
+        return stamp
     accept = dict(request or {})
     accept["cell"] = (layer, alpha)
-    accept["override_reason"] = "<why accept this cell, given its answers>"
+    accept["override_reason"] = "<why accept this cell, given how it was scored>"
     repair = ("promote the cell explicitly, with your reason: " + _promote_command(
-        name, concept, accept, agent_name=agent_name or f"{name}-{concept}-agent"))
-    if never is not None:
-        raise PromoteError(
-            f"the sweep recommended L{layer} α{alpha:g} for '{concept}' before it "
-            f"applied the answer rules, and {never} wrote no answer in any "
-            "development generation (read from the sweep's retained texts): a "
-            "sweep would not recommend it now, so it is not promoted by the "
-            "criterion",
-            gate=lifecycle_gates.PROMOTION_EVIDENCE,
-            repair=repair + "; or " + _sweep_again_repair(name, concept))
-    raise PromoteError(
-        f"the sweep's recommendation for '{concept}' (L{layer} α{alpha:g}) rests "
-        "on answers that could not be established: "
-        + sweep_selection.answers_unknown_note(*unknown),
-        gate=lifecycle_gates.PROMOTION_EVIDENCE, repair=repair)
+        name, concept, accept, agent_name=agent_name or f"{name}-{concept}-agent")
+        + "; or " + _sweep_again_repair(name, concept))
+    if decision["completedBefore"]:
+        found = _retained_selection_answers(block, concept, root)
+        if found is not None and found[0] is not None and found[1] is not None \
+                and (not found[0]["answered"] or not found[1]["answered"]):
+            never = "the winning cell" if not found[0]["answered"] else "the baseline"
+            raise PromoteError(
+                f"the sweep recommended L{layer} α{alpha:g} for '{concept}' before "
+                f"it applied the answer rules, and {never} wrote no answer in any "
+                "development generation (read from the sweep's retained texts): a "
+                "sweep would not recommend it now, so it is not promoted by the "
+                "criterion",
+                gate=lifecycle_gates.PROMOTION_EVIDENCE, repair=repair)
+    reason = (f"the sweep's recommendation for '{concept}' (L{layer} α{alpha:g}) is "
+              "not promoted by the criterion: its grid was scored, in whole or in "
+              "part, before the answer rules, so its judge scores and battery "
+              "accuracies were earned on whole replies and are not comparable with "
+              "a grid scored on answers")
+    if unknown is not None:
+        reason += (", and it rests on answers that could not be established: "
+                   + sweep_selection.answers_unknown_note(*unknown))
+    raise PromoteError(reason, gate=lifecycle_gates.PROMOTION_EVIDENCE, repair=repair)
 
 
 def _sweep_run_generation_drift(run_dir: str) -> list:
@@ -1220,7 +1275,7 @@ def _completed_before_record_entry(run_dir: str, config) -> dict | None:
                 if substrate == _RECORDING_SUBSTRATE and isinstance(notes, dict)
                 else None)
     if rendered is not None:
-        prompt_mode, rendered_effort = rendered
+        prompt_mode, rendered_effort, read_from = rendered
         return {"kind": sweep_workflow.DRIFT_COMPLETED_BEFORE_RECORD,
                 "ranUnder": {"devPrompts": {
                     "promptMode": prompt_mode,
@@ -1228,6 +1283,7 @@ def _completed_before_record_entry(run_dir: str, config) -> dict | None:
                     "renderedReasoningEffort": rendered_effort,
                     "reasoningMaxTokens": None,
                     "maxTokens": answer_budget}},
+                sweep_workflow.RENDERING_READ_FROM_KEY: read_from,
                 "studySettings": study}
     return {"kind": sweep_workflow.DRIFT_COMPLETED_BEFORE_RECORD,
             "ranUnder": {"devPrompts": {}},
@@ -1265,14 +1321,16 @@ def _stamped_capabilities(stamp, model_id: str):
         view, overrides={k: {"value": v} for k, v in (overrides or {}).items()})
 
 
-def _legacy_rendering(snapshot: dict, notes: dict) -> tuple[str, str] | None:
+def _legacy_rendering(snapshot: dict, notes: dict) -> tuple[str, str, str] | None:
     """The prompt mode a sweep from before the generation record rendered its
     development prompts with, and the effort that input carried for the
     legacy thinking switch, by the rule a continuation of the same
     checkpoint stamps (``agent_identity.rendered_effort`` on the legacy
     level), with no model loaded: the run's own capability stamp where it is
     readable, else the id heuristic, as every caller without a tokenizer
-    reads it. None when it cannot be worked out (no model id, a prompt mode
+    reads it, with which of the two it was (the drift entry's
+    ``renderingReadFrom``, so a level inferred from a name is never read as
+    observed). None when it cannot be worked out (no model id, a prompt mode
     this engine does not know, a level the template rejects, or anything
     raises), and the settings are then recorded as unknown. Swift twin:
     ``AgentPromotion.legacyRendering``."""
@@ -1284,15 +1342,18 @@ def _legacy_rendering(snapshot: dict, notes: dict) -> tuple[str, str] | None:
     if not isinstance(model_id, str) or not model_id \
             or mode not in (prompt_render.CHAT_ASSISTANT, prompt_render.RAW_COMPLETION):
         return None
+    from . import sweep_workflow
     try:
-        record = (_stamped_capabilities(notes.get("modelCapabilities"), model_id)
-                  or prompt_render.capabilities_for(model_id))
+        stamped = _stamped_capabilities(notes.get("modelCapabilities"), model_id)
+        record = stamped or prompt_render.capabilities_for(model_id)
         if record.effort_verdict(prompt_render.LEGACY_THINKING_EFFORT) == mc.REJECTED:
             # The engines disagree on what a rejected level renders as (this
             # one refuses it before rendering); say nothing rather than guess.
             return None
         return mode, agent_identity.rendered_effort(
-            prompt_render.LEGACY_THINKING_EFFORT, model_id, record, prompt_mode=mode)
+            prompt_render.LEGACY_THINKING_EFFORT, model_id, record, prompt_mode=mode), (
+            sweep_workflow.RENDERING_FROM_STAMP if stamped is not None
+            else sweep_workflow.RENDERING_FROM_MODEL_NAME)
     except Exception:  # never a refusal: the settings are recorded as unknown
         return None
 

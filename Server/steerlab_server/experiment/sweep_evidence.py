@@ -803,11 +803,26 @@ def settle_resumed_answers(run_directory: str, rows: list[dict],
         row[ANSWERS_FROM_TEXT_KEY] = True
         read += 1
     if log is not None:
-        log(f"⚠︎ {len(legacy)} completed row(s) of this reasoning sweep were "
-            "written by an engine that did not count their answers: "
-            f"{read} read from their retained development texts, {unknown} "
-            "that cannot be established (kept in the grid; a recommendation "
-            "resting on one is held back from promotion by the criterion); "
-            "a concept selected before the checkpoint is selected again under "
-            "the answer rules, with no cell regenerated")
+        log(f"⚠︎ SCORED BEFORE THE ANSWER RULES: {len(legacy)} completed row(s) "
+            "of this reasoning sweep were written by an engine that did not "
+            f"read their answers: {read} counted from their retained "
+            f"development texts, {unknown} that cannot be established. Their "
+            "judge scores and battery accuracies were earned on whole replies "
+            "and are not comparable with the rows scored here; every "
+            "recommendation of this sweep says so (scoredBeforeAnswerRules) "
+            "and is not promoted by the criterion. A concept selected before "
+            "the checkpoint is selected again under the answer rules, with no "
+            "cell regenerated")
     return concepts
+
+
+def rows_scored_before_rules(rows: list[dict]) -> int:
+    """How many of a reasoning sweep's rows were written by an engine that
+    did not count their answers at generation time: those
+    :func:`settle_resumed_answers` read from retained texts or found unknown,
+    and any it could not read at all."""
+    from . import sweep_workflow as sw
+    return sum(1 for r in rows
+               if r.get(ANSWERS_FROM_TEXT_KEY) is True
+               or r.get(ROW_ANSWERS_UNKNOWN_KEY) is True
+               or r.get(sw.GENERATIONS_KEY) in (None, ""))
