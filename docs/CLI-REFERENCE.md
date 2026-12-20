@@ -2215,7 +2215,13 @@ rendered command carries `--reread-choices`, or the in-process route echoes
 `rereadChoices: true`). The repair is to bring that engine up to date (for a
 cluster site, `steerlab-cli cluster push --site <id>`), then analyze again.
 An ordinary analysis whose run the current parser would read differently
-carries the non-blocking `storedChoicesReadDifferently` advisory.
+carries the non-blocking `storedChoicesReadDifferently` advisory. On the
+Python engine, an ordinary analysis of a reasoning run whose records hold
+stored choices but no `answerStatus` (an engine before 2026-12-19 read those
+choices from the whole reply, reasoning included) logs an `ADVISORY:` line
+naming `--reread-choices` as the repair and appends it to the analysis
+directory's `advisories.txt`. It uses the stored values as they are and
+changes nothing in the run.
 
 A reply that reasoned is re-read from its answer, never from its reasoning
 (on the Python engine since 2026-12-19): the `answer` the record carries,
@@ -2228,7 +2234,15 @@ none), and `answerDiffersFromWholeReply` (how many the answer alone reads
 differently from the whole reply, reasoning included), per condition and in
 total, with up to five records of each of the last two kinds showing the
 stored choice, the whole-reply reading (`wholeReply`), and the reading used
-(`answerOnly`). The stored values stay in the run. The Mac's re-read still
+(`answerOnly`). Two kinds of record the text cannot settle are counted
+apart and keep the whole-reply reading: `promptFormUnknown`, a reply with no
+reasoning tag at all on a reasoning study whose prompt form is unknown (no
+capability record says whether the template opens the reasoning block in the
+prompt, so the reply may be all reasoning or a direct answer; probing the
+model settles it), and `agentReasoningUnknown`, an agent arm's reply written
+before agents recorded the level they ran at (`agentReasoningEffort`). Up to
+five of them are listed under `unsettled`. Neither is counted in
+`readFromAnswer`. The stored values stay in the run. The Mac's re-read still
 reads the whole reply, so the two engines' counts can differ on a reasoning
 run until the Mac's change lands.
 
@@ -5758,6 +5772,18 @@ exits **0**, not an error.
 judging only the cells it never decided, reusing the verdicts already produced.
 Every pin of the partial run is verified first: a differing rubric, epoch,
 source run, or judge configuration refuses rather than merging two evaluations.
+On a study that reasons, the judging context and the judge report record which
+reading the judges' sides used (`sideReading`: `answer` for a fresh
+evaluation, the answer alone; `wholeOutput` for the whole output, reasoning
+included, which every release before 2026-12-19 judged). A partial evaluation
+whose context records no `sideReading` was judged on whole outputs: the resume
+keeps its verdicts and judges the rest the same way, says so in one `WARNING`
+line, and stamps the report `sideReading: wholeOutput`. Run a fresh evaluate
+to judge answers alone. Deferred packets carry the same key in
+`judging-manifest.json`, and packets emitted before it existed complete with
+the report stamped `wholeOutput`. The per-response coder's report carries
+`sideReading: answer` on a study that reasons. A study that does not reason
+gains no key anywhere.
 
 **`complete-judgment` — phase 2 of a deferred evaluate, headless** (added
 2026-08-10 for judging clients with no HTTP access to the engine, e.g. the
@@ -5953,29 +5979,58 @@ with it, because the Mac has no implementation of such a model.
 **What reads the answer, and what reads the whole output (since
 2026-12-19).** A generation that reasons records its whole text in `output`,
 reasoning included, and on the Python engine two more keys beside it:
-`answerStatus` (`answered`, `noAnswer`, or `cutOffInReasoning`) and `answer`
-(the text after the leading reasoning block, or null when there is none).
-The engine finds the boundary from the sampled token ids: the first
-`</think>` token for a `<think>` family, whether the template opened the block
-in the prompt (Qwen3.8) or the model did, and the token that opens the
-answer message for a model that writes separate messages. Only a leading
-block is reasoning: a `<think>` aside after the answer, or a literal tag
-inside it, stays in the answer. These readers score the answer and never the
-reasoning: the categorical choice (`parsedChoice`), the numeric parsers
-(`parsedMonths`), generated-text battery grading, the failed-attention-check
-exclusion, the paired judge on both sides, the deferred judging packets, the
-per-response coder, and the choice re-read. A reply with no answer is no
-choice, is graded incorrect, and reaches a judge as an empty response,
-whatever its finish reason. These keep reading the whole output, as they did
-for every completed study: `wordCount`, `distinct2`, `markerDensity`, the
-reader scores (`readerScores`), and the coder's `wordCount`. Compare them
-across arms that reason alike, or compute them from `answer` yourself. A
-study whose reasoning is off gains neither key and reads exactly as before,
-even when its text contains a tag. A record an older engine wrote is read by
-its text at re-read and judging time: the study's declared effort says
+`answerStatus` and `answer` (the text after the leading reasoning block, or
+null when there is none). `answerStatus` is `answered`, `noAnswer`,
+`cutOffInReasoning`, or `unclear`. `unclear` arises only for a model that
+writes its reasoning as a separate message, which the Mac engine does not
+run: the loaded tokenizer cannot resolve the message markers, or the sampled
+tokens never opened a message, so the text may be private reasoning. Such a
+record also carries `reasoningChannelProblem` (`markersUnresolved` or
+`noMessageOpened`, the panel's key and values), and no reader parses, grades,
+or judges it.
+
+The sampled token ids decide where the answer starts: the first `</think>`
+token for a `<think>` family, whether the template opened the block in the
+prompt (Qwen3.8) or the model did, and the token that opens the answer
+message for a model that writes separate messages. The answer is what the
+tokens after that point decode to, so a `</think>` the reasoning writes as
+ordinary text never moves the boundary. Only a leading block is reasoning: a
+`<think>` aside after the answer, or a literal tag inside it, stays in the
+answer.
+
+These readers score the answer and never the reasoning: the categorical
+choice (`parsedChoice`), the numeric parsers (`parsedMonths`), generated-text
+battery grading (read from the sampled ids, with the finish reason taken
+against the budgets the battery generated under, exactly as the run's own
+record is), the failed-attention-check exclusion, the paired judge on both
+sides, the deferred judging packets, the per-response coder, and the choice
+re-read. A reply with no answer is no choice, is graded incorrect, and
+reaches a judge or the coder as an empty response, whatever its finish
+reason.
+
+These keep reading the whole output, as they did for every completed study:
+`wordCount`, `distinct2`, `markerDensity`, the reader scores
+(`readerScores`), the coder's `wordCount`, the reasoning-style taxonomy
+scores (the `rs_<featureID>` endpoints of `analyze` and `rescore-style`, and
+the run report's `reasoningStyle` summary), the quote check of an adjudicated
+endpoint (a quote must appear in the record's `output`), and `results
+export`, which copies records as they are. Compare them across arms that
+reason alike, or compute them from `answer` yourself.
+
+A study whose reasoning is off gains neither key and reads exactly as
+before, even when its text contains a tag. A study on a template that always
+reasons (Muse Glimmer 1.5) records both keys whatever it declares, because its
+template reasons anyway. A record an older engine wrote is read by its text
+at re-read, exclusion, and judging time: the study's declared effort says
 whether it reasoned, its `finishReason` says whether it was cut off, and its
-leading block is the reasoning. The Mac engine does not yet read the answer
-apart from the reasoning; its records carry neither key.
+leading block is the reasoning. A reply with no tag at all is all reasoning
+when the template opens the block in the prompt and a direct answer when it
+does not; when no capability record says which (the id heuristic does not
+know), the reading is not settled, keeps the whole reply as every earlier
+release read it, and the re-read counts it apart (`promptFormUnknown`). An
+agent arm's record from before agents recorded their level is counted apart
+the same way (`agentReasoningUnknown`). The Mac engine does not yet read the
+answer apart from the reasoning; its records carry neither key.
 
 The same template writes today's date into the system block unless
 `current_date` is given. When the record says an empty value removes the

@@ -174,20 +174,34 @@ is recorded `lengthInReasoning`, which the truncation gate counts as cut off.
 
 **What a sampled answer is scored from, when the study reasons.** The record
 keeps the whole text in `output`, reasoning included. On the Python engine it
-also carries `answerStatus` (`answered`, `noAnswer`, or `cutOffInReasoning`)
-and `answer`, the text after the leading reasoning block, found at the
-boundary the sampled tokens mark. The parsed choice, a numeric endpoint,
-generated-text battery grading, the failed-attention-check exclusion, the
-paired judge, the per-response coder, and the choice re-read all read the
-answer, so a reasoning block that tries out "NO" before the model answers
-"YES" is scored as YES. A reply with no answer has no choice and earns no
-credit, even when the model stopped on its own. Ask for the answer in JSON or
+also carries `answerStatus` (`answered`, `noAnswer`, `cutOffInReasoning`, or,
+for a model that writes its reasoning as a separate message the engine could
+not read, `unclear`) and `answer`, the text after the leading reasoning
+block. The sampled tokens decide where the answer starts, so a `</think>`
+written as ordinary text inside the reasoning never moves it. The parsed
+choice, a numeric endpoint, generated-text battery grading (read from the
+sampled tokens, as the run's own record is), the failed-attention-check
+exclusion, the paired judge, the per-response coder, and the choice re-read
+all read the answer, so a reasoning block that tries out "NO" before the
+model answers "YES" is scored as YES. A reply with no answer has no choice
+and earns no credit, even when the model stopped on its own. A judged
+evaluation of a reasoning study says which reading its sides used
+(`sideReading`), and one begun on whole outputs before this change finishes
+on them and says so. Ask for the answer in JSON or
 after "Final answer:" anyway: a short, marked answer is the reading least
 likely to be cut off. The text measures (`wordCount`, `distinct2`,
 `markerDensity`) and the reader scores keep their meaning, the whole output,
-as in every study analysed before this change; a deliberate study of the
-reasoning itself reads them there, and a study of the answer's length reads
-`answer`. A study whose reasoning is off is scored exactly as before. The
+as in every study analysed before this change; so do the reasoning-style
+scores, the quote check of an adjudicated endpoint, and the results export.
+A deliberate study of the reasoning itself reads them there, and a study of
+the answer's length reads `answer`. A study whose reasoning is off is scored
+exactly as before, except on a template that always reasons (Muse Glimmer
+1.5), whose records carry the answer whatever the study declares. Records an
+older engine wrote are read from their text; analyze advises
+`--reread-choices` for their stored choices, and the re-read counts apart the
+replies their text cannot settle (a reply with no tag when no probed
+capability record says whether the template opens the reasoning block, so
+probe the model first). The
 Mac engine does not yet separate the answer, so prefer the Python engine for
 a reasoning study scored from sampled answers until it does (CLI-REFERENCE
 §4.4).
