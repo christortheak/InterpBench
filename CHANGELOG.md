@@ -740,6 +740,56 @@ migration that rewrites frozen bytes.
   any probabilities computed from them are not. Read ranks on this family,
   not scores or probabilities. LoRA training and the lens norm path are not
   qualified on it.
+- **A judge never compares an answer with a whole reply** (both engines;
+  sixth review, finding F3). An older record of a study that reasons cannot
+  always say where its answer is: a reply with no reasoning tag when no
+  capability record says how the template opens the block, or an agent arm
+  written before agents recorded their level. Such a record keeps its whole
+  reply, and a paired judge could be shown that beside the other side's
+  answer alone while the log said both were answers.
+  - When either side of a pair is not settled, both sides are shown whole, as
+    every release before this reading judged them. The pair's row says so
+    (`sideReading: wholeOutput`, `unsettled`), and a warning with the counts,
+    the reasons, and the repair is logged before any judge or coder is called.
+  - The judging context and the report count what was read (`sideReadings`:
+    pairs or records by reading, and the unresolved records by kind).
+    `sideReading` is `answer`, `wholeOutput`, or the new value `mixed` when an
+    evaluation's pairs were read both ways.
+  - An evaluation saves the facts it read under at its first attempt
+    (`readingFacts`), and a resume reads with them, so a capability record
+    added between attempts cannot change what the remaining judges see
+    (Python engine; the Mac has no evaluation resume). A partial evaluation
+    from before this record is finished as before, with a warning.
+- **A missing answer cannot pass an attention check** (both engines; sixth
+  review, finding N2). A reply known to have no answer fails the check before
+  the declared pattern runs. A pattern that matches empty text used to pass
+  it. Records that did not reason are graded as before.
+- **A sweep row from before the answer rules is held to them** (sixth review,
+  findings F4, F5, and N1). A checkpoint or a finished sweep written by an
+  engine that did not count answers carried none, and a cell that never
+  answered could be selected and promoted.
+  - A continued sweep reads those rows' answers from the development texts
+    the sweep kept (`answersReadFromRetainedText`), and applies the rules a
+    fresh sweep applies. A concept selected before the checkpoint is selected
+    again from its rows, and no cell is generated again.
+  - Where the kept texts cannot say (missing, capped, or not settled), the
+    grid and the recommendation stay readable and are marked
+    (`answersUnknown`, `answersUnknownNote`), and `promote` by the criterion
+    is refused. The repair is the existing override, `--cell <layer>:<alpha>
+    --reason "…"`, and the certificate then says a person accepted the cell.
+    The same holds at promotion for a sweep the earlier engine finished. The
+    columns of `sweep.csv` and the existing keys of `recommendations.json`
+    are unchanged.
+  - An agent promoted from a sweep the earlier engine finished is recorded
+    at the level its cells' input carried, worked out from the run's own
+    capability stamp, as a continued sweep records it. Where that cannot be
+    worked out, the certificate says so and the agent takes the declared
+    level.
+  - A deferred sweep in which no pair needs a judge finishes with no
+    selection and says why. It used to report that packets were waiting when
+    none had been written.
+  - A drift entry or a cell record of an unexpected shape never stops a
+    continuation.
 
 ## [0.9.26] — 2026-12-10
 
