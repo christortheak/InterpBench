@@ -56,7 +56,7 @@ import Testing
 
     @Test func aContinuedSweepReadsAsTheContractSays() throws {
         let contract = try contract()
-        #expect(contract.cases.count >= 6)
+        #expect(contract.cases.count >= 15)
         try withWorkspace { _ in
             for entry in contract.cases {
                 let label = entry.label
@@ -82,7 +82,7 @@ import Testing
                 #expect(stamp?.note == entry.expect.certificateNote, "\(label)")
                 #expect((stamp != nil) == entry.expect.certificateCarriesEntries, "\(label)")
                 // Only the entries every reader saw, as the Python engine
-                // copies them (`_readable_drift_entry`).
+                // copies them (`readable_drift_entry`).
                 #expect(stamp?.entries == entry.expect.certificateEntries, "\(label)")
             }
         }

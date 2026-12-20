@@ -1,5 +1,5 @@
 {
-  "about": "Generated from the Python engine (2026-12-19): a sweep run's generationDriftAtContinuation entries (config.json notes), the note a recommendation carries for them (sweep_workflow.generation_drift_note), and what promoting from that run gives: the agent's reasoning level (promote._sweep_run_level, Swift AgentPromotion.sweepRunLevel) and the note the birth certificate carries (promote._stamp_promotion_drift). Only entries of the shape the engine writes are read, by every reader (sweep_workflow._readable_drift_entry, Swift SweepGenerationDrift.readable): a damaged entry or one of an unknown kind is passed over, and certificateEntries is what the certificate copies. A cellsUnderPrevious that is not a list names no rows. Checked by test_sweep_generation_drift_cross_engine.py and SweepGenerationDriftTests.swift.",
+  "about": "Generated from the Python engine (2026-12-19): a sweep run's generationDriftAtContinuation entries (config.json notes), the note a recommendation carries for them (sweep_workflow.generation_drift_note), and what promoting from that run gives: the agent's reasoning level (promote._sweep_run_level, Swift AgentPromotion.sweepRunLevel) and the note the birth certificate carries (promote._stamp_promotion_drift). Only entries of the shape the engine writes are read, by every reader (sweep_workflow.readable_drift_entry, Swift SweepGenerationDrift.readable): a damaged entry or one of an unknown kind is passed over, and certificateEntries is what the certificate copies. A cellsUnderPrevious that is not a list names no rows; a mixed grid whose earlier record could not be read (previousUnreadable) names it as such. The agent takes the level its cells' input carried (renderedReasoningEffort, else reasoningEffort; off gives an agent that does not think), and a record with neither says so on the certificate. Checked by test_sweep_generation_drift_cross_engine.py and SweepGenerationDriftTests.swift.",
   "sweepRun": "20261219T000000000-exp-pr-sweep",
   "cases": [
     {
@@ -772,6 +772,466 @@
             },
             "cellsUnderPrevious": "fear",
             "baselineRegenerated": false
+          }
+        ]
+      }
+    },
+    {
+      "label": "a mixed grid whose earlier record could not be read, kept verbatim",
+      "snapshotEffort": "low",
+      "entries": [
+        {
+          "kind": "mixedGrid",
+          "previous": {
+            "devPrompts": {}
+          },
+          "continuedUnder": {
+            "devPrompts": {
+              "promptMode": "chatAssistant",
+              "reasoningEffort": "low",
+              "renderedReasoningEffort": "low",
+              "reasoningMaxTokens": 256,
+              "maxTokens": 64
+            },
+            "battery": {
+              "reasoningEffort": "low",
+              "reasoningMaxTokens": 256,
+              "maxTokens": 24
+            }
+          },
+          "previousUnreadable": true,
+          "previousRecord": {
+            "devPrompts": {
+              "reasoningEffort": "ultra",
+              "maxTokens": 64
+            }
+          },
+          "cellsUnderPrevious": [
+            {
+              "concept": "fear",
+              "layer": 2,
+              "alpha": 0.2
+            }
+          ],
+          "baselineRegenerated": false
+        }
+      ],
+      "expect": {
+        "note": "This grid is mixed: 1 row(s) completed before a checkpoint ran under settings whose record could not be read, and the rest under reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64 (the earlier settings could not be reproduced; generationDriftAtContinuation names the cells).",
+        "agentReasoningEffort": "low",
+        "agentThinking": true,
+        "certificateNote": "This grid is mixed: 1 row(s) completed before a checkpoint ran under settings whose record could not be read, and the rest under reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64 (the earlier settings could not be reproduced; generationDriftAtContinuation names the cells). The agent thinks at the study's level; the winning cell may have run under either setting.",
+        "certificateCarriesEntries": true,
+        "certificateEntries": [
+          {
+            "kind": "mixedGrid",
+            "previous": {
+              "devPrompts": {}
+            },
+            "continuedUnder": {
+              "devPrompts": {
+                "promptMode": "chatAssistant",
+                "reasoningEffort": "low",
+                "renderedReasoningEffort": "low",
+                "reasoningMaxTokens": 256,
+                "maxTokens": 64
+              },
+              "battery": {
+                "reasoningEffort": "low",
+                "reasoningMaxTokens": 256,
+                "maxTokens": 24
+              }
+            },
+            "previousUnreadable": true,
+            "previousRecord": {
+              "devPrompts": {
+                "reasoningEffort": "ultra",
+                "maxTokens": 64
+              }
+            },
+            "cellsUnderPrevious": [
+              {
+                "concept": "fear",
+                "layer": 2,
+                "alpha": 0.2
+              }
+            ],
+            "baselineRegenerated": false
+          }
+        ]
+      }
+    },
+    {
+      "label": "a mixed grid whose config.json could not be read, no record kept",
+      "snapshotEffort": "low",
+      "entries": [
+        {
+          "kind": "mixedGrid",
+          "previous": {
+            "devPrompts": {}
+          },
+          "continuedUnder": {
+            "devPrompts": {
+              "promptMode": "chatAssistant",
+              "reasoningEffort": "low",
+              "renderedReasoningEffort": "low",
+              "reasoningMaxTokens": 256,
+              "maxTokens": 64
+            },
+            "battery": {
+              "reasoningEffort": "low",
+              "reasoningMaxTokens": 256,
+              "maxTokens": 24
+            }
+          },
+          "previousUnreadable": true,
+          "cellsUnderPrevious": [
+            {
+              "concept": "fear",
+              "layer": 2,
+              "alpha": 0.2
+            },
+            {
+              "concept": "fear",
+              "layer": 3,
+              "alpha": 0.2
+            }
+          ],
+          "baselineRegenerated": true
+        }
+      ],
+      "expect": {
+        "note": "This grid is mixed: 2 row(s) completed before a checkpoint ran under settings whose record could not be read, and the rest under reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64 (the earlier settings could not be reproduced; generationDriftAtContinuation names the cells).",
+        "agentReasoningEffort": "low",
+        "agentThinking": true,
+        "certificateNote": "This grid is mixed: 2 row(s) completed before a checkpoint ran under settings whose record could not be read, and the rest under reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64 (the earlier settings could not be reproduced; generationDriftAtContinuation names the cells). The agent thinks at the study's level; the winning cell may have run under either setting.",
+        "certificateCarriesEntries": true,
+        "certificateEntries": [
+          {
+            "kind": "mixedGrid",
+            "previous": {
+              "devPrompts": {}
+            },
+            "continuedUnder": {
+              "devPrompts": {
+                "promptMode": "chatAssistant",
+                "reasoningEffort": "low",
+                "renderedReasoningEffort": "low",
+                "reasoningMaxTokens": 256,
+                "maxTokens": 64
+              },
+              "battery": {
+                "reasoningEffort": "low",
+                "reasoningMaxTokens": 256,
+                "maxTokens": 24
+              }
+            },
+            "previousUnreadable": true,
+            "cellsUnderPrevious": [
+              {
+                "concept": "fear",
+                "layer": 2,
+                "alpha": 0.2
+              },
+              {
+                "concept": "fear",
+                "layer": 3,
+                "alpha": 0.2
+              }
+            ],
+            "baselineRegenerated": true
+          }
+        ]
+      }
+    },
+    {
+      "label": "a switch-only template rendered the legacy level as on",
+      "snapshotEffort": "low",
+      "entries": [
+        {
+          "kind": "checkpointPredatesRecord",
+          "ranUnder": {
+            "devPrompts": {
+              "promptMode": "chatAssistant",
+              "reasoningEffort": "xhigh",
+              "renderedReasoningEffort": "on",
+              "reasoningMaxTokens": null,
+              "maxTokens": 64
+            },
+            "battery": {
+              "reasoningEffort": "xhigh",
+              "reasoningMaxTokens": null,
+              "maxTokens": 24
+            }
+          },
+          "studySettings": {
+            "devPrompts": {
+              "promptMode": "chatAssistant",
+              "reasoningEffort": "low",
+              "renderedReasoningEffort": "low",
+              "reasoningMaxTokens": 256,
+              "maxTokens": 64
+            },
+            "battery": {
+              "reasoningEffort": "low",
+              "reasoningMaxTokens": 256,
+              "maxTokens": 24
+            }
+          }
+        }
+      ],
+      "expect": {
+        "note": "This sweep's cells ran under reasoning effort xhigh (rendered as on) under one budget of 64 tokens shared by reasoning and answer, not the study's declared reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64: it was checkpointed before the engine recorded its generation settings, and continued under the settings its completed cells ran under.",
+        "agentReasoningEffort": "on",
+        "agentThinking": true,
+        "certificateNote": "This sweep's cells ran under reasoning effort xhigh (rendered as on) under one budget of 64 tokens shared by reasoning and answer, not the study's declared reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64: it was checkpointed before the engine recorded its generation settings, and continued under the settings its completed cells ran under. The agent thinks at reasoning effort on, the level its cells ran at; in a run of this study it reasons under the study's own reasoning budget, where its cells shared one budget between reasoning and answer.",
+        "certificateCarriesEntries": true,
+        "certificateEntries": [
+          {
+            "kind": "checkpointPredatesRecord",
+            "ranUnder": {
+              "devPrompts": {
+                "promptMode": "chatAssistant",
+                "reasoningEffort": "xhigh",
+                "renderedReasoningEffort": "on",
+                "reasoningMaxTokens": null,
+                "maxTokens": 64
+              },
+              "battery": {
+                "reasoningEffort": "xhigh",
+                "reasoningMaxTokens": null,
+                "maxTokens": 24
+              }
+            },
+            "studySettings": {
+              "devPrompts": {
+                "promptMode": "chatAssistant",
+                "reasoningEffort": "low",
+                "renderedReasoningEffort": "low",
+                "reasoningMaxTokens": 256,
+                "maxTokens": 64
+              },
+              "battery": {
+                "reasoningEffort": "low",
+                "reasoningMaxTokens": 256,
+                "maxTokens": 24
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "label": "cells whose input carried no thinking",
+      "snapshotEffort": "low",
+      "entries": [
+        {
+          "kind": "checkpointPredatesRecord",
+          "ranUnder": {
+            "devPrompts": {
+              "promptMode": "chatAssistant",
+              "reasoningEffort": "xhigh",
+              "renderedReasoningEffort": "off",
+              "reasoningMaxTokens": null,
+              "maxTokens": 64
+            },
+            "battery": {
+              "reasoningEffort": "xhigh",
+              "reasoningMaxTokens": null,
+              "maxTokens": 24
+            }
+          },
+          "studySettings": {
+            "devPrompts": {
+              "promptMode": "chatAssistant",
+              "reasoningEffort": "low",
+              "renderedReasoningEffort": "low",
+              "reasoningMaxTokens": 256,
+              "maxTokens": 64
+            },
+            "battery": {
+              "reasoningEffort": "low",
+              "reasoningMaxTokens": 256,
+              "maxTokens": 24
+            }
+          }
+        }
+      ],
+      "expect": {
+        "note": "This sweep's cells ran under reasoning effort xhigh (rendered as off) under one budget of 64 tokens shared by reasoning and answer, not the study's declared reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64: it was checkpointed before the engine recorded its generation settings, and continued under the settings its completed cells ran under.",
+        "agentReasoningEffort": null,
+        "agentThinking": false,
+        "certificateNote": "This sweep's cells ran under reasoning effort xhigh (rendered as off) under one budget of 64 tokens shared by reasoning and answer, not the study's declared reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64: it was checkpointed before the engine recorded its generation settings, and continued under the settings its completed cells ran under. The agent thinks at the study's level; the winning cell may have run under either setting.",
+        "certificateCarriesEntries": true,
+        "certificateEntries": [
+          {
+            "kind": "checkpointPredatesRecord",
+            "ranUnder": {
+              "devPrompts": {
+                "promptMode": "chatAssistant",
+                "reasoningEffort": "xhigh",
+                "renderedReasoningEffort": "off",
+                "reasoningMaxTokens": null,
+                "maxTokens": 64
+              },
+              "battery": {
+                "reasoningEffort": "xhigh",
+                "reasoningMaxTokens": null,
+                "maxTokens": 24
+              }
+            },
+            "studySettings": {
+              "devPrompts": {
+                "promptMode": "chatAssistant",
+                "reasoningEffort": "low",
+                "renderedReasoningEffort": "low",
+                "reasoningMaxTokens": 256,
+                "maxTokens": 64
+              },
+              "battery": {
+                "reasoningEffort": "low",
+                "reasoningMaxTokens": 256,
+                "maxTokens": 24
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "label": "a rendered value that is not a level falls back to the declared one",
+      "snapshotEffort": "high",
+      "entries": [
+        {
+          "kind": "recordedSettingsKept",
+          "ranUnder": {
+            "devPrompts": {
+              "promptMode": "chatAssistant",
+              "reasoningEffort": "medium",
+              "renderedReasoningEffort": "ultra",
+              "reasoningMaxTokens": 128,
+              "maxTokens": 32
+            },
+            "battery": {
+              "reasoningEffort": "medium",
+              "reasoningMaxTokens": 128,
+              "maxTokens": 24
+            }
+          },
+          "studySettings": {
+            "devPrompts": {
+              "promptMode": "chatAssistant",
+              "reasoningEffort": "high",
+              "renderedReasoningEffort": "high",
+              "reasoningMaxTokens": 128,
+              "maxTokens": 32
+            },
+            "battery": {
+              "reasoningEffort": "high",
+              "reasoningMaxTokens": 128,
+              "maxTokens": 24
+            }
+          }
+        }
+      ],
+      "expect": {
+        "note": "This sweep's cells ran under reasoning effort medium (rendered as ultra) with a reasoning budget of 128 tokens beside an answer budget of 32, not the study's declared reasoning effort high with a reasoning budget of 128 tokens beside an answer budget of 32: it continued under the settings recorded at its checkpoint.",
+        "agentReasoningEffort": "medium",
+        "agentThinking": true,
+        "certificateNote": "This sweep's cells ran under reasoning effort medium (rendered as ultra) with a reasoning budget of 128 tokens beside an answer budget of 32, not the study's declared reasoning effort high with a reasoning budget of 128 tokens beside an answer budget of 32: it continued under the settings recorded at its checkpoint. The agent thinks at reasoning effort medium, the level its cells ran at.",
+        "certificateCarriesEntries": true,
+        "certificateEntries": [
+          {
+            "kind": "recordedSettingsKept",
+            "ranUnder": {
+              "devPrompts": {
+                "promptMode": "chatAssistant",
+                "reasoningEffort": "medium",
+                "renderedReasoningEffort": "ultra",
+                "reasoningMaxTokens": 128,
+                "maxTokens": 32
+              },
+              "battery": {
+                "reasoningEffort": "medium",
+                "reasoningMaxTokens": 128,
+                "maxTokens": 24
+              }
+            },
+            "studySettings": {
+              "devPrompts": {
+                "promptMode": "chatAssistant",
+                "reasoningEffort": "high",
+                "renderedReasoningEffort": "high",
+                "reasoningMaxTokens": 128,
+                "maxTokens": 32
+              },
+              "battery": {
+                "reasoningEffort": "high",
+                "reasoningMaxTokens": 128,
+                "maxTokens": 24
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "label": "a record with no readable level",
+      "snapshotEffort": "low",
+      "entries": [
+        {
+          "kind": "recordedSettingsKept",
+          "ranUnder": {
+            "devPrompts": {
+              "reasoningEffort": "ultra",
+              "maxTokens": 16
+            }
+          },
+          "studySettings": {
+            "devPrompts": {
+              "promptMode": "chatAssistant",
+              "reasoningEffort": "low",
+              "renderedReasoningEffort": "low",
+              "reasoningMaxTokens": 256,
+              "maxTokens": 64
+            },
+            "battery": {
+              "reasoningEffort": "low",
+              "reasoningMaxTokens": 256,
+              "maxTokens": 24
+            }
+          }
+        }
+      ],
+      "expect": {
+        "note": "This sweep's cells ran under reasoning effort ultra under one budget of 16 tokens shared by reasoning and answer, not the study's declared reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64: it continued under the settings recorded at its checkpoint.",
+        "agentReasoningEffort": "low",
+        "agentThinking": true,
+        "certificateNote": "This sweep's cells ran under reasoning effort ultra under one budget of 16 tokens shared by reasoning and answer, not the study's declared reasoning effort low with a reasoning budget of 256 tokens beside an answer budget of 64: it continued under the settings recorded at its checkpoint. The level its cells ran at could not be read from the record; the agent takes the level the sweep's snapshot declares.",
+        "certificateCarriesEntries": true,
+        "certificateEntries": [
+          {
+            "kind": "recordedSettingsKept",
+            "ranUnder": {
+              "devPrompts": {
+                "reasoningEffort": "ultra",
+                "maxTokens": 16
+              }
+            },
+            "studySettings": {
+              "devPrompts": {
+                "promptMode": "chatAssistant",
+                "reasoningEffort": "low",
+                "renderedReasoningEffort": "low",
+                "reasoningMaxTokens": 256,
+                "maxTokens": 64
+              },
+              "battery": {
+                "reasoningEffort": "low",
+                "reasoningMaxTokens": 256,
+                "maxTokens": 24
+              }
+            }
           }
         ]
       }

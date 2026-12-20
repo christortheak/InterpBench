@@ -529,13 +529,14 @@ public enum AgentPromotion {
                 repair: sweepThenPromoteRepair(experimentName, concept))
         }
         // A sweep continued from a checkpoint under the settings its
-        // completed cells ran under ran at THAT level, not the one its
-        // snapshot declares: the agent takes it. Server twin:
-        // `promote._sweep_run_continued_effort`.
-        if let continued = SweepGenerationDrift.continuedEffort(
+        // completed cells ran under ran at THAT level (what their input
+        // carried), not the one its snapshot declares: the agent takes it,
+        // and does not think when that input carried no thinking. Server
+        // twin: `promote._sweep_run_continued_level`.
+        if let continued = SweepGenerationDrift.continuedLevel(
             sweepRunGenerationDrift(runDirectory))
         {
-            return (continued, true)
+            return continued
         }
         if spelled == ranAt, level.isOn { return (level, true) }
         return (nil, level.isOn)

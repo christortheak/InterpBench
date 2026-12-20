@@ -25,6 +25,10 @@ public enum SweepGenerationDrift {
     static let recordedKept = "recordedSettingsKept"
     /// Some cells ran under one setting and the rest under another.
     static let mixed = "mixedGrid"
+    /// On a mixed entry: the earlier settings' record could not be read
+    /// (`previousRecord` keeps it verbatim, when there was one). Python twin:
+    /// `sweep_workflow.PREVIOUS_UNREADABLE_KEY`.
+    static let previousUnreadableKey = "previousUnreadable"
 
     /// The entries as sentences a reader of a recommendation sees, or nil
     /// when there are none. Only readable entries (`readable`) are phrased.
@@ -51,9 +55,15 @@ public enum SweepGenerationDrift {
                 // A `cellsUnderPrevious` that is not a list names no rows.
                 var cells = 0
                 if case .array(let named)? = e["cellsUnderPrevious"] { cells = named.count }
+                // A record the engine could not read is kept verbatim under
+                // `previousRecord`, and its `previous` is an empty shape:
+                // said as what it is, never as "reasoning effort None".
+                let earlier =
+                    e[previousUnreadableKey] == .bool(true)
+                    ? "settings whose record could not be read" : settingsPhrase(previous)
                 sentences.append(
                     "This grid is mixed: \(cells) row(s) completed before a checkpoint ran "
-                        + "under " + settingsPhrase(previous) + ", and the rest under "
+                        + "under " + earlier + ", and the rest under "
                         + settingsPhrase(continued)
                         + " (the earlier settings could not be reproduced; "
                         + "\(entriesKey) names the cells).")
@@ -68,7 +78,7 @@ public enum SweepGenerationDrift {
     /// `continuedUnder` for a mixed grid) each carry a `devPrompts` object.
     /// Every reader here (the note, the continued level, the certificate's
     /// tail, and the entries the certificate copies) sees only these.
-    /// Python twin: `sweep_workflow._readable_drift_entry`.
+    /// Python twin: `sweep_workflow.readable_drift_entry`.
     static func readable(_ entry: JSONValue) -> Bool {
         guard case .object(let e) = entry, case .string(let kind)? = e["kind"] else {
             return false
@@ -98,26 +108,44 @@ public enum SweepGenerationDrift {
     }
 
     /// The level every cell of a sweep continued under its checkpoint's
-    /// settings ran at, when an entry says so: the last readable whole-grid
-    /// entry's `ranUnder.devPrompts.reasoningEffort`, when it is a level and
-    /// not off. nil otherwise, a mixed grid included (its effort is the
-    /// study's; only its rendering differs). Python twin:
-    /// `promote._sweep_run_continued_effort`.
-    static func continuedEffort(_ entries: JSONValue?) -> ReasoningEffort? {
+    /// settings ran at, as a promoted agent spells it (effort, thinking),
+    /// when the last readable whole-grid entry says so; nil otherwise, a
+    /// mixed grid included (its effort is the study's; only its rendering
+    /// differs). The level is what the cells' input actually carried:
+    /// `ranUnder.devPrompts.renderedReasoningEffort` (a template with a
+    /// thinking switch and no levels renders the legacy `xhigh` as `on`),
+    /// else its `reasoningEffort` when the rendered value is not a level.
+    /// `off` gives an agent that does not think. With neither readable, nil,
+    /// and the certificate says the level could not be read. Python twin:
+    /// `promote._sweep_run_continued_level`.
+    static func continuedLevel(
+        _ entries: JSONValue?
+    ) -> (effort: ReasoningEffort?, thinking: Bool)? {
         guard let last = wholeEntries(entries).last,
-            case .string(let spelled)? = devPrompts(last["ranUnder"])?["reasoningEffort"],
-            let effort = ReasoningEffort(rawValue: spelled), effort != .off
+            let dev = devPrompts(last["ranUnder"])
         else { return nil }
-        return effort
+        for key in ["renderedReasoningEffort", "reasoningEffort"] {
+            guard case .string(let spelled)? = dev[key],
+                let effort = ReasoningEffort(rawValue: spelled)
+            else { continue }
+            return effort == .off ? (nil, false) : (effort, true)
+        }
+        return nil
     }
 
-    /// The tail a promoted agent's certificate adds to the note: the level
-    /// the agent took, and, when its cells shared one budget between
-    /// reasoning and answer, that a run of the study reasons under the
-    /// study's own budget. Read from the readable entries only. Python twin:
-    /// the tail in `promote._stamp_promotion_drift`.
+    /// The tail a promoted agent's certificate adds to the note: that the
+    /// level could not be read, or the level the agent took and, when its
+    /// cells shared one budget between reasoning and answer, that a run of
+    /// the study reasons under the study's own budget. Read from the
+    /// readable entries only. Python twin: the tail in
+    /// `promote._stamp_promotion_drift`.
     static func certificateTail(_ entries: JSONValue?, sweptEffort: ReasoningEffort?) -> String {
-        guard let last = wholeEntries(entries).last, let sweptEffort else {
+        let whole = wholeEntries(entries)
+        if !whole.isEmpty, continuedLevel(entries) == nil {
+            return " The level its cells ran at could not be read from the record; the "
+                + "agent takes the level the sweep's snapshot declares."
+        }
+        guard let last = whole.last, let sweptEffort else {
             return " The agent thinks at the study's level; the winning cell may have run "
                 + "under either setting."
         }
