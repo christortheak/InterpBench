@@ -179,11 +179,14 @@ for a model that writes its reasoning as a separate message the engine could
 not read, `unclear`) and `answer`, the text after the leading reasoning
 block. The sampled tokens decide where the answer starts, so a `</think>`
 written as ordinary text inside the reasoning never moves it. The parsed
-choice, a numeric endpoint, generated-text battery grading (read from the
-sampled tokens, as the run's own record is), the failed-attention-check
-exclusion, the paired judge, the per-response coder, and the choice re-read
-all read the answer, so a reasoning block that tries out "NO" before the
-model answers "YES" is scored as YES. A reply with no answer has no choice
+choice, a numeric endpoint, generated-text battery grading, the
+failed-attention-check exclusion, the paired judge, the per-response coder,
+and the choice re-read all read the answer, so a reasoning block that tries
+out "NO" before the model answers "YES" is scored as YES. The Mac capability
+battery is the exception to the sampled tokens: it generates under the
+thinking switch alone and is read from its text, so a study that declares a
+level or a reasoning budget should run its battery on the Python engine (see
+the battery paragraph of the sweep section). A reply with no answer has no choice
 and earns no credit, even when the model stopped on its own. A judged
 evaluation of a reasoning study says which reading its sides used
 (`sideReading`), and one begun on whole outputs before this change finishes
@@ -602,10 +605,16 @@ a run's do, so on a reasoning sweep they measure reasoning and answer together.
 A sweep that does not reason records none of this, and its rows and selection
 are unchanged.
 
-The same rule reaches a run's and a validation's capability battery: a format-1
-battery reads each arm at that arm's own level and with the study's reasoning
-budget (an agent arm at the agent's level), and its `battery.jsonl` rows then
-record `armingReasoningEffort` and `armingReasoningMaxTokens`.
+On the Python engine the same rule reaches a run's and a validation's
+capability battery: a format-1 battery reads each arm at that arm's own level
+and with the study's reasoning budget (an agent arm at the agent's level), each
+item is read from the sampled ids, and its `battery.jsonl` rows then record
+`armingReasoningEffort` and `armingReasoningMaxTokens`. The Mac battery does
+not: it generates under the thinking switch alone (the highest level, one
+budget shared by reasoning and answer), whatever level or reasoning budget the
+study declares, and reads each item from its text, its finish reason, and its
+rendered prompt. A study that declares a level or a reasoning budget should run
+its capability battery on the Python engine.
 
 ### 4.5 `promote` — arms are born from evidence
 

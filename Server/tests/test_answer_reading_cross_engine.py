@@ -98,3 +98,15 @@ def test_the_words_about_answers_are_the_contracts():
     assert answer_reading.stored_choices_advisory(records, facts) == \
         words["storedChoicesAdvisoryForTwo"]
     assert answer_reading.side_reading_note() == words["sideReadingNote"]
+
+
+@pytest.mark.parametrize("case", CONTRACT["sentences"]["storedChoicesAdvisoryCases"],
+                         ids=lambda c: c["label"])
+def test_the_analyze_advisory_tells_apart_what_the_reread_settles(case):
+    """The stored choices the re-read reads from an answer are told apart
+    from those whose text cannot settle the reading, each kind said only
+    when it has a count; the Mac checks the same cases."""
+    facts = answer_reading.RunFacts(effort=case["effort"],
+                                    opens_in_prompt=case["opensInPrompt"])
+    assert answer_reading.stored_choices_counts(case["records"], facts) == case["counts"]
+    assert answer_reading.stored_choices_advisory(case["records"], facts) == case["advisory"]

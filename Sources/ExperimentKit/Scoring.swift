@@ -589,12 +589,18 @@ public struct CapabilityBattery: Sendable {
     /// (the back-end's template reasons whatever is declared). `output` stays
     /// the whole text; a reading that did not reason is graded exactly as
     /// before. A back-end that reads its own generation (`generateReading`,
-    /// `ExperimentTasks.BatteryBackends`) reads it as a run's arm does, with
-    /// the finish reason and whether the item's own render opened the
-    /// reasoning block; it is then the only call for the item. Its reading
-    /// is nil for a generation that did not reason, which is read from its
-    /// text exactly as before. Server twin: `battery.score_item` (the
-    /// `generate_fn.generate_reading` hook) and `_reads_reasoning`.
+    /// `ExperimentTasks.BatteryBackends`) hands back the reading it took;
+    /// it is then the only call for the item. On this engine that reading
+    /// comes from the reply's text, its finish reason, and whether the
+    /// item's own render opened the reasoning block, never from the sampled
+    /// ids: the battery generates under the thinking switch alone, with no
+    /// study level and no reasoning budget
+    /// (`ExperimentTasks.batteryReasoningSettings`). Its reading is nil for
+    /// a generation that did not reason, which is read from its text exactly
+    /// as before. Server twin: `battery.score_item` (the
+    /// `generate_fn.generate_reading` hook, which on that engine generates
+    /// at the study's level and budget and reads the sampled ids) and
+    /// `_reads_reasoning`.
     public func scoreItem(
         _ item: Item,
         arming: BatteryArming,

@@ -1,5 +1,6 @@
 import Foundation
 import MLXLMCommon
+import SteeringKit
 
 /// Running a capability battery on THIS engine — the Swift twin of the
 /// server's battery scoring path (`steerlab_server/experiment/tasks.py`
@@ -35,18 +36,40 @@ extension ExperimentTasks {
         /// `generate_fn.always_reasons`.
         let alwaysReasons: (_ arming: BatteryArming) -> Bool
         let generate: (_ prompt: String, _ arming: BatteryArming) async throws -> String
-        /// The item generated and read as a run's arm reads its own
-        /// generation (`generateMeasured`'s `answerReading`: the sampled ids
-        /// where the decode keeps them, the finish reason, and whether this
-        /// item's render opened the reasoning block). The call is the one
-        /// `generate` makes, so a battery that does not reason makes the same
-        /// calls and reads its text as before (the reading is nil). Server
-        /// twin: `runtime_backends.battery_backends`' `generate_reading`.
+        /// The item generated and read (`generateMeasured`'s
+        /// `answerReading`). The call is the one `generate` makes: under the
+        /// thinking switch alone, with no study level and no reasoning
+        /// budget (`batteryReasoningSettings`), so the decode keeps no ids
+        /// and the reading comes from the reply's text, its finish reason,
+        /// and whether this item's render opened the reasoning block. It is
+        /// NOT how a run's arm of a study that declares a level or a
+        /// reasoning budget generates on this engine (token by token under
+        /// the budget, read from the sampled ids). A battery that does not
+        /// reason makes the same calls and reads its text as before (the
+        /// reading is nil). Server twin:
+        /// `runtime_backends.battery_backends`' `generate_reading`, which
+        /// generates at the study's level and budget.
         let generateReading:
             (_ prompt: String, _ arming: BatteryArming) async throws -> (String, AnswerReading?)
         let choice:
             (_ prompt: String, _ options: [String], _ arming: BatteryArming) async throws
                 -> (selected: String, probability: [String: Double])
+    }
+
+    /// The reasoning level and budget a battery generation is given beyond
+    /// its thinking switch: none. `BatteryArming` carries neither, so a
+    /// battery item generates at the legacy level the switch implies (the
+    /// highest, when it is on) under one budget, `maxTokens`, shared by
+    /// reasoning and answer, whatever the study declares. Whether the Mac
+    /// battery (and the Mac sweep) should generate at the study's level and
+    /// budget, as the Python engine's do, is an open decision; until it is
+    /// made the documents say this, and
+    /// `AnswerReadingTests.theMacBatteryGeneratesUnderTheThinkingSwitchAlone`
+    /// pins it so the sentence cannot go stale silently.
+    static func batteryReasoningSettings(
+        _ arming: BatteryArming
+    ) -> (effort: ReasoningEffort?, maxTokens: Int?) {
+        (nil, nil)
     }
 
     /// `onChunk` streams a GENERATED item's partial text to the caller's
@@ -74,6 +97,7 @@ extension ExperimentTasks {
             },
             generateReading: { prompt, arming in
                 // `generate` above is exactly this call's text.
+                let settings = batteryReasoningSettings(arming)
                 let measured = try await generateMeasured(
                     container, prompt: prompt, modelID: modelID,
                     maxTokens: arming.maxTokens,
@@ -82,6 +106,8 @@ extension ExperimentTasks {
                     promptMode: arming.promptMode,
                     systemPrompt: arming.systemPrompt,
                     qwenThinkingEnabled: arming.qwenThinkingEnabled,
+                    reasoningEffort: settings.effort,
+                    reasoningMaxTokens: settings.maxTokens,
                     onChunk: onChunk)
                 return (measured.text, measured.answerReading)
             },

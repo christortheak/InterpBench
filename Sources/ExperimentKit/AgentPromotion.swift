@@ -565,7 +565,9 @@ public enum AgentPromotion {
             ExperimentStore.runsDirectory.appending(component: sweepRun))
         guard let note = SweepGenerationDrift.note(entries) else { return nil }
         return (
-            entries,
+            // Only the entries every reader here saw, as the Python engine
+            // copies them.
+            SweepGenerationDrift.readableRecord(entries),
             note + SweepGenerationDrift.certificateTail(entries, sweptEffort: sweptEffort)
         )
     }

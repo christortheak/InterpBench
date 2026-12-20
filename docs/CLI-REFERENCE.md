@@ -2222,10 +2222,16 @@ An ordinary analysis whose run the current parser would read differently
 carries the non-blocking `storedChoicesReadDifferently` advisory. On either
 engine, an ordinary analysis of a reasoning run whose records hold stored
 choices but no `answerStatus` (an engine before 2026-12-19 read those choices
-from the whole reply, reasoning included) logs an `ADVISORY:` line naming
-`--reread-choices` as the repair and writes it to the analysis directory's
-`advisories.txt`. It uses the stored values as they are and changes nothing
-in the run.
+from the whole reply, reasoning included) logs an `ADVISORY:` line and writes
+it to the analysis directory's `advisories.txt`. The line counts two groups
+apart and names only a group that has records. For choices the re-read would
+read from an answer, it names `--reread-choices` as the repair. For choices
+whose text cannot settle the reading, which the re-read keeps as stored, it
+says so and what settles them: for `promptFormUnknown`, probing the model
+(`model capabilities --probe`) so a capability record says whether its
+template opens the reasoning block in the prompt; for `agentReasoningUnknown`,
+nothing, so read those results knowing it. It uses the stored values as they
+are and changes nothing in the run.
 
 A reply that reasoned is re-read from its answer, never from its reasoning
 (on both engines since 2026-12-19): the `answer` the record carries,
@@ -6010,13 +6016,21 @@ answer.
 
 These readers score the answer and never the reasoning: the categorical
 choice (`parsedChoice`), the numeric parsers (`parsedMonths`), generated-text
-battery grading (read from the sampled ids, with the finish reason taken
-against the budgets the battery generated under, exactly as the run's own
-record is), the failed-attention-check exclusion, the paired judge on both
+battery grading, the failed-attention-check exclusion, the paired judge on both
 sides, the deferred judging packets, the per-response coder, and the choice
 re-read. A reply with no answer is no choice, is graded incorrect, and
 reaches a judge or the coder as an empty response, whatever its finish
 reason.
+
+The two engines generate a capability battery differently. On the Python
+engine the battery generates at the study's level and with its reasoning
+budget, and each item is read from the sampled ids, with the finish reason
+taken against the budgets it generated under, as the run's own record is. On
+the Mac the battery generates under the thinking switch alone (the highest
+level, one budget shared by reasoning and answer), whatever level or
+reasoning budget the study declares, and each item is read from its text, its
+finish reason, and its rendered prompt. A study that declares a level or a
+reasoning budget should run its capability battery on the Python engine.
 
 These keep reading the whole output, as they did for every completed study:
 `wordCount`, `distinct2`, `markerDensity`, the reader scores

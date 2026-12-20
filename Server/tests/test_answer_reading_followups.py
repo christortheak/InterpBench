@@ -483,6 +483,26 @@ def test_analyze_advises_the_reread_for_reasoning_records_read_whole(tmp_path):
     assert {name: Path(run_dir, name).read_bytes() for name in os.listdir(run_dir)} == before
 
 
+def test_analyze_does_not_send_unsettled_choices_to_the_reread(tmp_path):
+    """Replies with no reasoning tag, on a model with no capability record:
+    the re-read would keep them whole, so the advisory names the probe that
+    settles them, never --reread-choices as their repair."""
+    records = _choice_records(with_status=False)
+    for record in records:
+        record["output"] = "B"
+    root, _run_dir, study = _analyze_workspace(tmp_path, records)
+    lines: list = []
+    out = tasks.analyze(study, root=root, log=lines.append)
+    advisory = [line for line in lines if line.startswith("ADVISORY:")
+                and "stored choice(s)" in line]
+    assert len(advisory) == 1
+    assert "cannot settle the reading" in advisory[0]
+    assert "model capabilities --probe" in advisory[0]
+    assert "Re-run analyze with --reread-choices" not in advisory[0]
+    with open(os.path.join(out, "advisories.txt"), encoding="utf-8") as handle:
+        assert "model capabilities --probe" in handle.read()
+
+
 @pytest.mark.parametrize("with_status,reread", [(True, False), (False, True)])
 def test_analyze_is_silent_when_the_choices_were_read_from_the_answer(
         tmp_path, with_status, reread):
