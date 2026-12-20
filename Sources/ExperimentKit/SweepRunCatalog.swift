@@ -230,6 +230,10 @@ public enum SweepRunCatalog {
         /// A reasoning sweep's cell that wrote no answer in any development
         /// generation: measured, and not eligible.
         case unanswered
+        /// An inline judgeScore sweep's cell judged on no pairs: it has no
+        /// value, so it is not eligible (Python twin:
+        /// `sweep_selection.cell_eligible`, which needs a value).
+        case unjudged
     }
 
     public static func cellState(
@@ -250,6 +254,12 @@ public enum SweepRunCatalog {
         // its objective (Python twin: `sweep_selection.cell_eligible`).
         if answers?.isUnanswered(layer: row.layer, alpha: row.alpha) == true {
             return .unanswered
+        }
+        // A cell judged on no pairs has no value to rank.
+        if answers?.isJudgedOnNoPairs(
+            layer: row.layer, alpha: row.alpha, objective: row.objective) == true
+        {
+            return .unjudged
         }
         if let baseline {
             let eligible =
@@ -289,6 +299,12 @@ public enum SweepRunCatalog {
     public struct AnswerCounts: Sendable, Equatable {
         public var answered: Int
         public var generations: Int
+        /// On an inline judgeScore sweep that reasons: how many of the
+        /// cell's pairs were judged (a pair whose baseline wrote no answer
+        /// is left out). 0 means the cell was judged on no pairs and has no
+        /// value. nil everywhere else. Python twin:
+        /// `sweep_workflow.JUDGE_SCORED_PAIRS_KEY`.
+        public var judgeScoredPairs: Int? = nil
         public init(answered: Int, generations: Int) {
             self.answered = answered
             self.generations = generations
@@ -314,6 +330,19 @@ public enum SweepRunCatalog {
         /// The cells none of whose development generations wrote an answer,
         /// as the run names them.
         public var excludedUnanswered: [ExperimentManifest.SelectionProvenance.Cell] = []
+
+        /// Whether the sweep judged its cells inline on answers (its cells
+        /// carry `judgeScoredPairs`), so an empty objective means no pairs.
+        public var isJudgedOnAnswers: Bool {
+            cells.contains { $0.counts.judgeScoredPairs != nil }
+        }
+
+        /// Whether a cell was judged on no pairs: its count is 0, or its
+        /// objective is empty on a sweep judged on answers.
+        public func isJudgedOnNoPairs(layer: Int, alpha: Double, objective: Double?) -> Bool {
+            if counts(layer: layer, alpha: alpha)?.judgeScoredPairs == 0 { return true }
+            return isJudgedOnAnswers && objective == nil
+        }
 
         public func counts(layer: Int, alpha: Double) -> AnswerCounts? {
             cells.first { $0.layer == layer && abs($0.alpha - alpha) < 1e-9 }?.counts
@@ -357,7 +386,11 @@ public enum SweepRunCatalog {
                 let answered = count(object["answeredDevGenerations"]),
                 let generations = count(object["devGenerations"]), answered <= generations
             else { return nil }
-            return AnswerCounts(answered: answered, generations: generations)
+            var counts = AnswerCounts(answered: answered, generations: generations)
+            // Additive, and only on an inline judgeScore sweep that reasons;
+            // a value that is not a count is no count.
+            counts.judgeScoredPairs = count(object["judgeScoredPairs"])
+            return counts
         }
         func cell(_ value: JSONValue) -> (layer: Int, alpha: Double)? {
             guard case .object(let object) = value,

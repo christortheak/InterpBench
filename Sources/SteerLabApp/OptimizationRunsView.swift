@@ -1270,7 +1270,9 @@ struct OptimizationRunsView: View {
                     // and a winner is badged in words.
                     Text(cellNumber(row, criterion: criterion))
                         .font(.caption.monospacedDigit())
-                        .strikethrough(state == .failedConstraint || state == .unanswered)
+                        .strikethrough(
+                            state == .failedConstraint || state == .unanswered
+                                || state == .unjudged)
                     if state == .winner {
                         Text("✓ winner")
                             .font(.caption2.weight(.bold))
@@ -1281,6 +1283,10 @@ struct OptimizationRunsView: View {
                     }
                     if state == .unanswered {
                         Text("✕ no answer")
+                            .font(.caption2.weight(.bold))
+                    }
+                    if state == .unjudged {
+                        Text("✕ no pairs")
                             .font(.caption2.weight(.bold))
                     }
                 }
@@ -1311,7 +1317,7 @@ struct OptimizationRunsView: View {
         switch state {
         case .winner: .green.opacity(0.3)
         case .pass: .secondary.opacity(0.1)
-        case .failedConstraint, .unanswered: .red.opacity(0.16)
+        case .failedConstraint, .unanswered, .unjudged: .red.opacity(0.16)
         case .baseline: .blue.opacity(0.12)
         }
     }
@@ -1350,10 +1356,11 @@ struct OptimizationRunsView: View {
         let objectivePart = criterion.metric == "markerDensity"
             ? ""
             : "\(criterion.metric) "
-                + "\(row.objective.map(format) ?? "not recorded (pre-objective run)"), "
+                + "\(row.objective.map(format) ?? (state == .unjudged ? "none (judged on no pairs)" : "not recorded (pre-objective run)")), "
         // A reasoning sweep says how many development generations answered.
         let answerPart = answers.map {
             ", answered \($0.answered) of \($0.generations) development generations"
+                + ($0.judgeScoredPairs.map { ", judged on \($0) pair(s)" } ?? "")
         } ?? ""
         return "L\(row.layer) α\(format(row.alpha)) — " + objectivePart + diagnostics
             + answerPart + " · \(stateLabel(state)). Click to read its replies and select "
@@ -1366,6 +1373,7 @@ struct OptimizationRunsView: View {
         case .pass: "passes constraints"
         case .failedConstraint: "fails a declared constraint"
         case .unanswered: "wrote no answer in any development generation, so it cannot be selected"
+        case .unjudged: SweepGridPresentation.unjudgedDetail
         case .baseline: "baseline"
         }
     }

@@ -113,7 +113,7 @@ struct SweepPanelModelTests {
 struct SweepGridPresentationTests {
 
     private func row(
-        _ layer: Int, _ alpha: Double, objective: Double,
+        _ layer: Int, _ alpha: Double, objective: Double?,
         distinct2: Double = 0.9, battery: Double = 0.9
     ) -> SweepRunCatalog.Row {
         SweepRunCatalog.Row(
@@ -233,6 +233,88 @@ struct SweepGridPresentationTests {
             "the baseline wrote no answer in any of its 4 development generation(s), so the "
                 + "comparison has no reference and no cell can be selected"
         ])
+    }
+
+    /// A cell judged on no pairs has no value: `sweep.csv` leaves its
+    /// `objective` empty, which reads as no value (never zero).
+    @Test func anEmptyObjectiveIsNoValue() throws {
+        let rows = try SweepRunCatalog.parseCSV(
+            "concept,layer,alpha,markerDensity,distinct2,batteryAccuracy,objective\n"
+                + "pw,-1,0,0.1,0.9,0.9,0.5\n"
+                + "pw,31,0.05,0.2,0.9,0.9,\n"
+                + "pw,31,0.1,0.2,0.9,0.9,0\n")
+        #expect(rows.count == 3)
+        #expect(rows[1].objective == nil)
+        #expect(rows[2].objective == 0)
+    }
+
+    private static let judgedAnswersJSON = #"""
+        {"schema": 1, "concepts": {"pw": {
+          "baseline": {"answeredDevGenerations": 1, "devGenerations": 4},
+          "cells": [
+            {"layer": 31, "alpha": 0.05, "answeredDevGenerations": 4, "devGenerations": 4,
+             "judgeScoredPairs": 0},
+            {"layer": 41, "alpha": 0.05, "answeredDevGenerations": 4, "devGenerations": 4,
+             "judgeScoredPairs": 1},
+            {"layer": 41, "alpha": 0.1, "answeredDevGenerations": 4, "devGenerations": 4,
+             "judgeScoredPairs": 1}],
+          "excludedUnanswered": []}}}
+        """#
+
+    /// A cell of an inline judgeScore sweep that reasons, judged on no pairs
+    /// (its count is 0, or its objective is empty), has no value: it cannot
+    /// win, stays out of the colour range, and says why. Python twin:
+    /// `sweep_selection.cell_eligible` (a cell needs a value).
+    @Test func aCellJudgedOnNoPairsCannotWinAndSaysSo() throws {
+        let answers = try #require(
+            SweepRunCatalog.parseAnswers(Data(Self.judgedAnswersJSON.utf8))["pw"])
+        #expect(answers.counts(layer: 31, alpha: 0.05)?.judgeScoredPairs == 0)
+        #expect(answers.counts(layer: 41, alpha: 0.05)?.judgeScoredPairs == 1)
+        let rows = [
+            baseline,
+            row(31, 0.05, objective: nil),  // judged on no pairs
+            row(31, 0.1, objective: nil),  // no counts, and no value on a judged sweep
+            row(41, 0.05, objective: 0.5),
+            row(41, 0.1, objective: 1.0),
+        ]
+        let grid = SweepGridPresentation.grid(
+            concept: "pw", rows: rows, recommendation: .failure("none"), answers: answers)
+        let detail =
+            "judged on no pairs (the baseline answered no development prompt), so it has "
+            + "no judgeScore and cannot be selected"
+        for (layer, alpha) in [(31, 0.05), (31, 0.1)] {
+            let cell = try #require(grid.cell(layer: layer, alpha: alpha))
+            #expect(cell.state == .unjudged, "L\(layer) α\(alpha)")
+            #expect(cell.isStruckThrough)
+            #expect(cell.intensity == nil)
+            #expect(cell.answerDetail == detail)
+        }
+        // The ramp spans the judged cells only.
+        #expect(grid.cell(layer: 41, alpha: 0.05)?.state == .pass)
+        #expect(grid.cell(layer: 41, alpha: 0.05)?.intensity == 0.0)
+        #expect(grid.cell(layer: 41, alpha: 0.1)?.intensity == 1.0)
+        // The state rule itself, under a declared judgeScore criterion.
+        let criterion = SweepRunCatalog.displayCriterion(
+            .init(objective: .init(metric: "judgeScore")))
+        #expect(
+            SweepRunCatalog.cellState(
+                row: rows[1], baseline: baseline, criterion: criterion, winner: nil,
+                answers: answers) == .unjudged)
+        // A count that is not a count is no count; the cell is still read.
+        let odd = Self.judgedAnswersJSON.replacingOccurrences(
+            of: #""judgeScoredPairs": 0"#, with: #""judgeScoredPairs": "none""#)
+        let read = try #require(SweepRunCatalog.parseAnswers(Data(odd.utf8))["pw"])
+        #expect(read.counts(layer: 31, alpha: 0.05)?.judgeScoredPairs == nil)
+        #expect(read.counts(layer: 31, alpha: 0.05)?.answered == 4)
+    }
+
+    /// A sweep that does not reason marks no cell as judged on no pairs,
+    /// whatever its objective column holds.
+    @Test func aSweepThatDoesNotReasonMarksNoCellUnjudged() {
+        let grid = SweepGridPresentation.grid(
+            concept: "pw", rows: [baseline, row(31, 0.05, objective: nil)],
+            recommendation: nil)
+        #expect(grid.cell(layer: 31, alpha: 0.05)?.state == .pass)
     }
 
     @Test func aSweepThatDoesNotReasonShowsNoCounts() {

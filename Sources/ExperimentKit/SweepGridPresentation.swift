@@ -48,7 +48,7 @@ public enum SweepGridPresentation {
         /// it is not eligible. Hiding it would misrepresent the sweep;
         /// showing it plain would misrepresent the result.
         public var isStruckThrough: Bool {
-            state == .failedConstraint || state == .unanswered
+            state == .failedConstraint || state == .unanswered || state == .unjudged
         }
     }
 
@@ -179,7 +179,7 @@ public enum SweepGridPresentation {
                 winner: winner, answers: answers)
         }
         func isEligible(_ state: SweepRunCatalog.CellState) -> Bool {
-            state != .failedConstraint && state != .unanswered
+            state != .failedConstraint && state != .unanswered && state != .unjudged
         }
 
         // The ramp spans only ELIGIBLE cells: a constraint-failed cell's
@@ -204,7 +204,9 @@ public enum SweepGridPresentation {
                 batteryAccuracy: row.batteryAccuracy,
                 state: cellState, answers: counts,
                 answerDetail: cellState == .unanswered
-                    ? unansweredDetail(counts) : counts.flatMap(answerDetail),
+                    ? unansweredDetail(counts)
+                    : cellState == .unjudged
+                        ? unjudgedDetail : counts.flatMap(answerDetail),
                 intensity: intensity)
         }
 
@@ -240,6 +242,12 @@ public enum SweepGridPresentation {
         guard counts.partlyAnswered else { return nil }
         return "answered in \(counts.answered) of \(counts.generations) development generations"
     }
+
+    /// A cell of an inline judgeScore sweep that reasons judged on no
+    /// pairs: every pair's baseline wrote no answer, so it has no value.
+    public static let unjudgedDetail =
+        "judged on no pairs (the baseline answered no development prompt), so it has no "
+        + "judgeScore and cannot be selected"
 
     static func unansweredDetail(_ counts: SweepRunCatalog.AnswerCounts?) -> String {
         guard let counts, counts.generations > 0 else {
