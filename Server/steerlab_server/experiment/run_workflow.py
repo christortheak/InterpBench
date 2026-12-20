@@ -875,6 +875,11 @@ def _run_capability_battery(model, name, manifest, bundles, conditions, root,
                 record["batteryHash"] = digest
                 record["correct"] = fields["correct"]
                 record.update(arming.reasoning_record_fields())
+                # A reading that reasoned was graded on its answer
+                # (``battery.score_item``): the row says whether it wrote
+                # one. Absent on every reading that did not reason.
+                if "answerStatus" in fields:
+                    record["answerStatus"] = fields["answerStatus"]
             writer.emit(record)
         return True
 

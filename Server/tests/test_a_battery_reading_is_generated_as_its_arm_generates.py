@@ -164,6 +164,11 @@ def test_a_runs_battery_reads_the_study_and_the_agent_at_their_own_levels(
         effort = level if row["condition"] == "baseline" else agent_level
         assert row["armingReasoningEffort"] == effort
         assert row["armingReasoningMaxTokens"] == BUDGET
+        # And whether the reading wrote an answer at all, as the grader
+        # read it: a row graded on its answer says which kind of reply it
+        # graded.
+        assert row["answerStatus"] in ("answered", "noAnswer",
+                                       "cutOffInReasoning")
 
 
 @pytest.mark.parametrize("study, agent", [
