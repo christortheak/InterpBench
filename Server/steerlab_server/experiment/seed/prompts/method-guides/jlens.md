@@ -645,9 +645,21 @@ on the Mac, then the same staging, `science-plan`, `science-submit`, and
 `science-fetch` path as every managed operation). The engine keeps the table
 afterwards, so later derivations with the same corpus are stamped at derive
 time. The extraction method guide (`science guide extraction`) has the full
-command sequence and what the imported run folder holds. Attach the result to
-a study through `agent create`: `experiment attach-artifact` refuses a J-lens
-direction by its method.
+command sequence and what the imported run folder holds.
+
+A direction with norms reaches a study by either of two routes. When the layer
+and strength are already known, `agent create --vector runs/<run>/<name>`
+makes the agent by hand. When a sweep should choose them, `experiment
+attach-artifact <study> <concept> --artifact runs/<run>/<name>` pins it as a
+concept: validate skips it with the reason, `sweep` and `promote` treat it like
+any other concept, and the promoted agent carries the lens provenance. Attach
+refuses a record whose lens provenance is missing or does not hash to its
+`jlens:` identity; derive it again. Freeze then names the lens and says
+whether a passing qualification of it is recorded on this model. That
+qualification is advice, not a gate, and nothing held out validates the
+direction itself. Both routes give the same direction at the same layer and
+strength the same injection. A study that pins a lens direction runs on the
+Python engine, not on the Mac's MLX engine.
 
 ## Probe a prompt set on a cluster GPU
 

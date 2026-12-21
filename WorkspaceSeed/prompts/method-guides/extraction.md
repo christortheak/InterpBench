@@ -105,9 +105,12 @@ verifies every file against the export, and imports it into the workspace with
 a custody receipt: `runs/<vector-norms run>/` holds the new artifact (the same
 name, or `outputName`), `residual-norm-table.json` (the table its norms came
 from), `norms-report.json`, and `config.json` with the pinned revision. Use
-the new artifact in `agent create --vector runs/<vector-norms run>/<name>`,
-which is the supported route for a J-lens direction: `experiment
-attach-artifact` refuses a J-lens direction by its method.
+the new artifact. A J-lens direction reaches a study by either of two routes.
+When the layer and strength are already known, `agent create --vector
+runs/<vector-norms run>/<name>` makes the agent by hand. When a sweep should
+choose them, `experiment attach-artifact <study> <concept> --artifact
+runs/<vector-norms run>/<name>` pins it as a concept, and `sweep` and
+`promote` mint the agent.
 
 On a controller with no GPU session, `POST /api/vectors/backfill-norms`
 (`steerlab runner science-call vector-norms --action

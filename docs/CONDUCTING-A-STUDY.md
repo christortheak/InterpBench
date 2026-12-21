@@ -421,6 +421,20 @@ reference class is, and why a small family's own centroid is not usable as a
 zero. `--project-neutral K` is legacy pooled projection: draft-only, and
 verification-blocked.
 
+A direction no recipe can re-derive enters through `attach-artifact
+<study> <concept> --artifact runs/<run>/<name>` instead, which pins the
+vector's tensor and record by SHA-256 rather than a stimulus hash: an OptVec
+direction, an imported Gemma Scope SAE feature, a direction derived from a
+fitted RepE reader, or a J-lens token direction. These have no stimuli and no
+held-out `validation.jsonl`, so validate skips them with the reason, and freeze
+names their evidence in an advisory (the OptVec eval run, or the lens and
+whether a passing qualification of it is recorded on this model) instead of
+gating on it. The record must carry residual norms, and a J-lens direction must
+also carry the lens provenance its `jlens:` identity hashes. Sweep and promote
+then treat the concept like any other. A J-lens direction is derived on the
+Python engine, so a study that pins one runs there, not on the Mac's MLX
+engine.
+
 Reading position and rendering are declarations, not defaults you inherit.
 `--reading-position` takes one of eight named labels and is strict-parsed — a
 writer never falls back, so an unknown label, or a template role asked for under
