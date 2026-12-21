@@ -6184,10 +6184,12 @@ public struct ExperimentCLIRunner: Sendable {
                 }
                 cell = (layer: layer, alpha: alpha)
             }
+            var notes: [String] = []
             let record = try AgentPromotion.promote(
                 experimentName: args[1], concept: args[2],
                 agentName: flag("--agent-name"), cell: cell,
                 overrideReason: flag("--reason"),
+                note: { notes.append($0) },
                 log: { self.sink.out($0) })
             var payload: [String: JSONValue] = [
                 "experiment": .string(args[1]),
@@ -6195,6 +6197,10 @@ public struct ExperimentCLIRunner: Sendable {
                 "agentName": .string(record.artifact.name),
                 "artifact": .string(record.url.path),
             ]
+            // What promotion says of the run it used (it was not the
+            // concept's most recent sweep). Absent when there is nothing to
+            // say (server twin: the same key in cli.py's promote payload).
+            if !notes.isEmpty { payload["notes"] = .array(notes.map { .string($0) }) }
             if cell != nil {
                 payload["promotedBy"] = .string("manualOverride")
                 if let reason = flag("--reason") {

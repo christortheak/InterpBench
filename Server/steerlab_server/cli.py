@@ -3337,6 +3337,10 @@ def _experiment(args: list[str]):
                     .get("poleProvenance")}
                    if (variant.get("promotion") or {}).get("poleProvenance")
                    else {}),
+                # What promotion says of the run it used (it was not the
+                # concept's most recent sweep). Absent when there is nothing
+                # to say.
+                **({"notes": record["notes"]} if record.get("notes") else {}),
             },
             next_action=next_action(
                 f"experiment confirm {name} --agent {variant.get('name', '?')}"))

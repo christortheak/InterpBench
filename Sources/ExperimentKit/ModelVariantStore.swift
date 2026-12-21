@@ -344,6 +344,11 @@ public struct ModelVariantArtifact: Codable, Sendable, Equatable {
         /// deviation instead of merely flagging it.
         public var overrideReason: String?
         public var sweepRun: String?
+        /// The judgment run whose recommendation this is, when the sweep was
+        /// judged after it ran (cross-engine key `judgmentRun`; server twin:
+        /// `promote._mint`). Absent for a sweep that judged inline, and then
+        /// never encoded, so every other certificate's bytes are unchanged.
+        public var judgmentRun: String? = nil
         public var criterion: ExperimentManifest.SweepSelection?
         public var devPromptsHash: String?
         /// The generation length the sweep's metrics were measured at,

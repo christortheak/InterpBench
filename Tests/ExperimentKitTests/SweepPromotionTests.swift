@@ -1057,6 +1057,164 @@ extension ExperimentStoreTests {
         }
     }
 
+    /// Turn the study's inline sweep into one the Python engine ran and left
+    /// "awaiting judgment", with, when `judged`, the judgment run that
+    /// completed it. Returns the judgment run's name.
+    private func deferSweep(
+        _ provenance: ExperimentManifest.SelectionProvenance, name: String, judged: Bool
+    ) throws -> String {
+        let runs = ExperimentStore.runsDirectory
+        let run = runs.appending(component: provenance.sweepRun)
+        func object(_ url: URL) throws -> [String: Any] {
+            try #require(
+                try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        }
+        func write(_ value: [String: Any], _ url: URL) throws -> String {
+            let data = try JSONSerialization.data(withJSONObject: value)
+            try data.write(to: url)
+            return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        }
+        let recommendations = run.appending(component: "recommendations.json")
+        var block = try #require(try object(recommendations)["fear"] as? [String: Any])
+        _ = try write(
+            ["fear": "awaiting judgment — blinded packets emitted; judge them on the Mac, "
+                + "then complete-judgment computes the selection"], recommendations)
+        try Data((SweepRunCatalog.csvHeader + "\nfear,-1,0,0.01,0.8,1.0,50,false,1").utf8)
+            .write(to: run.appending(component: "sweep.csv"))
+        // The study as the sweep found it: without the projection.
+        var snapshot = try ExperimentStore.load(name: name)
+        snapshot.conditions = []
+        try JSONEncoder().encode(snapshot).write(to: run.appending(component: "experiment.json"))
+        _ = try write(
+            ["substrate": "python-hf-transformers", "experimentHash": "of-the-other-engine"],
+            run.appending(component: "config.json"))
+        let pin = String(repeating: "a", count: 64)
+        _ = try write(
+            ["experiment": name, "sweepRun": provenance.sweepRun, "packetsSha256": pin,
+             "experimentHash": "of-the-other-engine"],
+            run.appending(component: "judging-manifest.json"))
+        let judgment = "20260708T000000000-exp-\(name)-sweep-judgment"
+        guard judged else { return judgment }
+        let folder = runs.appending(component: judgment)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        block["judgedOn"] = "client"
+        block["judgmentRun"] = judgment
+        let selected = try write(
+            ["fear": block], folder.appending(component: "recommendations.json"))
+        let rows = try write(["winner": "A"], folder.appending(component: "judgments.jsonl"))
+        _ = try write(
+            ["schema": 1, "experiment": name, "sweepRun": provenance.sweepRun,
+             "packetsSha256": pin, "experimentHashAtJudgment": "of-the-other-engine",
+             "judgmentsSha256": rows, "recommendationsSha256": selected],
+            folder.appending(component: "judgment-source.json"))
+        return judgment
+    }
+
+    /// A deferred sweep whose judging is complete is promoted from the
+    /// judgment run, with no run named and pinned, and its certificate names
+    /// both runs. Server twin: `test_a_completed_deferred_winner_is_promoted`.
+    @Test(arguments: ["condition", "no condition", "pinned"])
+    func aCompletedDeferredSweepIsPromoted(route: String) throws {
+        try withTempWorkspace { root in
+            let provenance = try promotableExperiment(name: "dw")
+            // The engine that ran the sweep extracted the vector too.
+            _ = try plantVectorArtifact(in: root, substrate: "python-hf-transformers")
+            let judgment = try deferSweep(provenance, name: "dw", judged: true)
+            if route == "no condition" {
+                var manifest = try ExperimentStore.load(name: "dw")
+                manifest.conditions = []
+                try ExperimentStore.save(manifest)
+            }
+            let record = try AgentPromotion.promote(
+                experimentName: "dw", concept: "fear",
+                pins: route == "pinned" ? .init(sweepRun: provenance.sweepRun) : nil,
+                log: { _ in })
+            let promotion = try #require(record.artifact.promotion)
+            #expect(promotion.promotedBy == "criterion")
+            #expect(promotion.sweepRun == provenance.sweepRun)
+            #expect(promotion.judgmentRun == judgment)
+            #expect(promotion.winningCell == provenance.winningCell)
+            #expect(promotion.metrics == provenance.metrics)
+            #expect(record.artifact.injections.first?.layer == 3)
+            // The agent's file keeps it through a decode and a save.
+            let read = try JSONDecoder().decode(
+                ModelVariantArtifact.self, from: Data(contentsOf: record.url))
+            #expect(read.promotion?.judgmentRun == judgment)
+        }
+    }
+
+    /// A sweep nobody has finished judging, and one whose judgment was
+    /// altered, are refused before anything is written.
+    @Test(arguments: [false, true])
+    func aDeferredSweepWithoutAUsableCompletionIsRefused(pinned: Bool) throws {
+        try withTempWorkspace { root in
+            let provenance = try promotableExperiment(name: "aw")
+            _ = try plantVectorArtifact(in: root)
+            let judgment = try deferSweep(provenance, name: "aw", judged: false)
+            func refusal() throws -> ExperimentError {
+                do {
+                    _ = try AgentPromotion.promote(
+                        experimentName: "aw", concept: "fear",
+                        pins: pinned ? .init(sweepRun: provenance.sweepRun) : nil,
+                        log: { _ in })
+                } catch let error as ExperimentError {
+                    return error
+                }
+                throw ExperimentError(reason: "it was promoted")
+            }
+            let awaiting = try refusal()
+            #expect(awaiting.reason.contains("is awaiting judgment for 'fear'"))
+            let command = "steerlab-server experiment complete-sweep-judgment aw "
+                + "--awaiting-run \(provenance.sweepRun) --judgments <judgments-file>"
+            #expect(awaiting.reason.contains(command))
+            let repair = try #require(awaiting.lifecycleRefusal?.repairAction)
+            #expect(repair.contains(command))
+            // The last command is spelled for the program that takes it.
+            #expect(
+                repair.hasSuffix(
+                    pinned
+                        ? "steerlab-server experiment promote aw fear --sweep-run "
+                            + provenance.sweepRun
+                        : "steerlab-cli experiment promote aw fear"))
+
+            let folder = ExperimentStore.runsDirectory.appending(component: judgment)
+            try? FileManager.default.removeItem(at: folder)
+            try plantCompletedConditionRun(provenance: provenance)
+            _ = try deferSweep(provenance, name: "aw", judged: true)
+            try Data("{}".utf8).write(to: folder.appending(component: "judgments.jsonl"))
+            let altered = try refusal()
+            #expect(altered.reason.contains("judgments.jsonl does not hash to its stamp"))
+            #expect(ModelVariantStore.scan().isEmpty)
+        }
+    }
+
+    /// The draft names sweep A; a later sweep B found nothing. A is used, and
+    /// the log and the caller are told. Naming the newest says nothing.
+    /// Server twin: `test_the_newer_sweep_found_no_winner`.
+    @Test func promotionSaysWhenANewerSweepIsNotUsed() throws {
+        try withTempWorkspace { root in
+            let provenance = try promotableExperiment(name: "nn")
+            _ = try plantVectorArtifact(in: root)
+            var notes: [String] = []
+            var lines: [String] = []
+            _ = try AgentPromotion.promote(
+                experimentName: "nn", concept: "fear", agentName: "first",
+                note: { notes.append($0) }, log: { lines.append($0) })
+            #expect(notes.isEmpty)
+            let newer = "20260709T000000000-exp-nn-sweep"
+            try plantSweepRun(
+                in: root, run: newer, recommendations: #"{"fear": "no eligible cell"}"#)
+            let record = try AgentPromotion.promote(
+                experimentName: "nn", concept: "fear", agentName: "second",
+                note: { notes.append($0) }, log: { lines.append($0) })
+            #expect(record.artifact.promotion?.sweepRun == provenance.sweepRun)
+            let note = try #require(notes.first)
+            #expect(notes.count == 1 && note.contains(provenance.sweepRun) && note.contains(newer))
+            #expect(note.contains("it found no eligible winner (no eligible cell)"))
+            #expect(lines.contains { $0.contains(note) })
+        }
+    }
+
     // MARK: mirrored-pole inheritance (promotion.poleProvenance)
 
     private static let parentStimulusHash = String(repeating: "p", count: 64)

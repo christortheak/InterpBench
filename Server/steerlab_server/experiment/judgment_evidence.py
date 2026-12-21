@@ -98,6 +98,8 @@ def find_judgment_run(name: str, sweep_run: str,
             # 2026-07-18, fourth pass). Immutability means we never
             # overwrite it; a re-judge creates a fresh run.
             continue
+        if not isinstance(marker, dict):
+            continue  # damaged: it names no sweep, as an unreadable one
         if marker.get("sweepRun") != sweep_run:
             continue
         run_dir = os.path.join(runs_root, entry)

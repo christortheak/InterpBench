@@ -281,10 +281,175 @@ def _evidence_layer(value, source: str) -> int:
     return layer
 
 
-def _run_evidence(sweep_run: str, concept: str) -> str:
-    """How :func:`_evidence_layer` names a sweep run's recommendation."""
-    return (f"sweep run '{sweep_run}' (recommendations.json, the winningCell "
+def _run_evidence(sweep_run: str, concept: str,
+                  judgment_run: str | None = None) -> str:
+    """How :func:`_evidence_layer` names a sweep run's recommendation (for a
+    deferred sweep, its judgment run's)."""
+    source = (f"sweep run '{sweep_run}'" if judgment_run is None
+              else f"judgment run '{judgment_run}'")
+    return (f"{source} (recommendations.json, the winningCell "
             f"for '{concept}')")
+
+
+# --- a deferred sweep, completed by a judgment run -----------------------------
+
+#: How a deferred sweep's own ``recommendations.json`` entry begins while its
+#: packets wait to be judged (``sweep_workflow`` writes it). The entry never
+#: changes: the selection is in the judgment run that completes the sweep.
+AWAITING_JUDGMENT = "awaiting judgment"
+
+
+class _UnusableCompletion(PromoteError):
+    """A sweep's judgment run is there and cannot be relied on. ``reason`` is
+    what a promotion by hand records of it."""
+
+    def __init__(self, sweep_run: str, name: str, concept: str, reason: str):
+        self.reason = reason
+        super().__init__(
+            f"promote: the judgment that completed sweep run '{sweep_run}' "
+            f"cannot be used for '{concept}': {reason}",
+            gate=lifecycle_gates.PROMOTION_EVIDENCE,
+            repair=("put the judgment run's folder back as it was written (copy it "
+                    "again from where the sweep was judged) and promote again; or "
+                    + _sweep_again_repair(name, concept)))
+
+
+def awaiting_judgment(entry) -> bool:
+    """Whether a sweep run's own entry for a concept says its packets were
+    emitted for judging elsewhere."""
+    return isinstance(entry, str) and entry.startswith(AWAITING_JUDGMENT)
+
+
+def completed_judgment(name: str, concept: str, sweep_run: str,
+                       root) -> tuple[str, object] | None:
+    """``(judgment run, its entry for the concept)`` of the completed judgment
+    of a deferred sweep, or None when none has completed it.
+
+    The judgment run is the one the draft's projection uses, chosen and
+    verified by the same function (``judgment_evidence.find_judgment_run``).
+    One that names this sweep and does not verify is refused, never read as
+    absent. The entry is a selection block, or the reason nothing was
+    selected. Swift twin: ``AgentPromotion.completedJudgment``."""
+    from . import judgment_evidence
+    try:
+        found = judgment_evidence.find_judgment_run(name, sweep_run, root)
+    except ValueError as exc:
+        raise _UnusableCompletion(sweep_run, name, concept, str(exc)) from exc
+    if found is None:
+        return None
+    run_dir, _marker = found
+    judgment_run = os.path.basename(run_dir)
+    try:
+        with open(os.path.join(run_dir, "recommendations.json"),
+                  encoding="utf-8") as handle:
+            entries = json.load(handle)
+    except (OSError, ValueError):
+        entries = None
+    entry = entries.get(concept) if isinstance(entries, dict) else None
+    if not isinstance(entry, (dict, str)):
+        raise _UnusableCompletion(
+            sweep_run, name, concept,
+            f"judgment run '{judgment_run}' carries no recommendation for it")
+    if isinstance(entry, dict):
+        named = (entry.get("sweepRun"), entry.get("judgmentRun", judgment_run))
+        if named != (sweep_run, judgment_run):
+            raise _UnusableCompletion(
+                sweep_run, name, concept,
+                f"judgment run '{judgment_run}' carries a recommendation stamped "
+                f"for sweep run '{named[0]}' and judgment run '{named[1]}', so its "
+                "evidence does not name itself (copied or edited run?)")
+        entry = {**entry, "judgmentRun": judgment_run}
+    return judgment_run, entry
+
+
+def _awaiting_refusal(name: str, concept: str, sweep_run: str, *,
+                      pinned: bool) -> PromoteError:
+    """The refusal for a sweep nobody has finished judging."""
+    import shlex
+    command = " ".join(shlex.quote(word) for word in (
+        "steerlab-server", "experiment", "complete-sweep-judgment", name,
+        "--awaiting-run", sweep_run)) + " --judgments <judgments-file>"
+    again = " ".join(shlex.quote(word) for word in (
+        ["steerlab-server", "experiment", "promote", name, concept]
+        + (["--sweep-run", sweep_run] if pinned else [])))
+    return PromoteError(
+        f"sweep run '{sweep_run}' is awaiting judgment for '{concept}': its "
+        "blinded packets were emitted, and no completed judgment of them is in "
+        "this workspace's runs/ folder, so there is no recommendation to promote "
+        f"yet. Judge the packets, then complete the sweep: {command}",
+        gate=lifecycle_gates.PROMOTION_EVIDENCE,
+        repair=(f"judge the packets, then complete the sweep: {command} (if it was "
+                "completed in another workspace, copy that judgment run's folder "
+                f"into runs/ instead); then promote again: {again}"))
+
+
+def _settled_entry(name: str, concept: str, sweep_run: str, entry, root, *,
+                   by_hand: bool, pinned: bool = False) -> tuple[object, str | None]:
+    """``(entry, judgment run)``: a sweep run's entry for the concept, or, for
+    a deferred sweep, the entry of the judgment run that completed it.
+
+    A sweep still awaiting judgment, and one whose completion does not verify,
+    are refused; by hand (an explicit cell) neither stops a person, and the
+    entry says what was there instead."""
+    if not awaiting_judgment(entry):
+        return entry, None
+    try:
+        found = completed_judgment(name, concept, sweep_run, root)
+    except _UnusableCompletion as unusable:
+        if not by_hand:
+            raise
+        return (f"{entry} (a judgment run completed it and cannot be used: "
+                f"{unusable.reason})"), None
+    if found is None:
+        if not by_hand:
+            raise _awaiting_refusal(name, concept, sweep_run, pinned=pinned)
+        return entry, None
+    judgment_run, judged = found
+    return judged, judgment_run
+
+
+def newer_sweep_note(name: str, concept: str, used_run, root) -> str | None:
+    """What promotion says when the run it uses is not the concept's most
+    recent sweep: both runs, and why the newer one is not used. None when it
+    is the most recent. A note only: nothing here refuses, and a newer run
+    that cannot be read is described, not raised. Swift twin:
+    ``AgentPromotion.newerSweepNote``."""
+    newest = next(_sweep_entries(name, concept, root), None)
+    if newest is None or not isinstance(used_run, str) or newest[0] <= used_run:
+        return None
+    newer, entry = newest
+    ambiguous = False
+    try:
+        entry, _ = _settled_entry(name, concept, newer, entry, root, by_hand=False)
+    except _UnusableCompletion:
+        why = "the judgment that completed it could not be verified"
+    except PromoteError:
+        why = "it is awaiting judgment"
+    else:
+        if not isinstance(entry, dict):
+            why = f"it found no eligible winner ({entry})"
+        else:
+            _, snapshot, substrate = sweep_run_answer_inputs(
+                {"sweepRun": newer}, concept, root)
+            if entry.get("sweepRun") != newer:
+                why = "its recommendation does not name its own run"
+            elif answer_rules_decision(entry, snapshot, substrate)["scoredBefore"]:
+                why = ("its winner is held back, because its grid was scored, in whole "
+                       "or in part, before the answer rules")
+            else:
+                why = (f"the study's condition '{concept}-recommended' still names the "
+                       "earlier run")
+                ambiguous = True
+    note = (f"this promotion of '{concept}' uses sweep run '{used_run}', which is not "
+            f"the most recent sweep of '{concept}'. The newer sweep run '{newer}' was "
+            f"not used: {why}")
+    if ambiguous:
+        import shlex
+        note += ". To promote the newer one, name it: " + " ".join(
+            shlex.quote(word) for word in (
+                "steerlab-server", "experiment", "promote", name, concept,
+                "--sweep-run", newer))
+    return note
 
 
 def _whole_cell(cell, what: str):
@@ -330,7 +495,12 @@ def promote(name: str, concept: str, agent_name: str | None = None,
     else changes. A rejected record, or one describing a different feature
     than the artifact being promoted, refuses.
 
-    Returns ``{"variant": <dict>, "path": ..., "hash": ..., "runDirectory": ...}``.
+    A deferred sweep is promoted from the judgment run that completed it
+    (:func:`completed_judgment`); the certificate names both runs.
+
+    Returns ``{"variant": <dict>, "path": ..., "hash": ..., "runDirectory": ...}``,
+    and ``"notes"`` (a list of sentences) when there is something to say of
+    the run used (:func:`newer_sweep_note`).
     """
     manifest = Manifest.load(name, root)
     ref = next((c for c in manifest.concepts if c.name == concept), None)
@@ -380,6 +550,8 @@ def promote(name: str, concept: str, agent_name: str | None = None,
     # deviated from.
     failure_sweep_run: str | None = None
     selection_outcome: str | None = None
+    #: The judgment run whose outcome that was, for a deferred sweep.
+    failure_judgment_run: str | None = None
 
     if cell is None:
         if recommended is not None:
@@ -397,7 +569,7 @@ def promote(name: str, concept: str, agent_name: str | None = None,
             # certificate can only carry the evidence's own criterion,
             # metrics, and control outcome (rounds 3–4).
             selection = _condition_run_evidence(concept, selection, layer,
-                                                alpha, root, log)
+                                                alpha, root, log, name)
             promoted_by = "criterion"
         else:
             # No stamped manifest condition. A sweep on a FROZEN manifest
@@ -416,6 +588,8 @@ def promote(name: str, concept: str, agent_name: str | None = None,
                             f"steerlab-server experiment promote {name} "
                             f"{concept}"))
             newest_run, entry = evidence
+            entry, judgment_run = _settled_entry(name, concept, newest_run, entry,
+                                                 root, by_hand=False)
             if not isinstance(entry, dict):
                 raise PromoteError(
                     f"the sweep selected no cell for '{concept}': {entry} — a "
@@ -437,7 +611,8 @@ def promote(name: str, concept: str, agent_name: str | None = None,
                             "rather than promoting from it)"))
             selection = entry
             layer = _evidence_layer(winning["layer"],
-                                    _run_evidence(newest_run, concept))
+                                    _run_evidence(newest_run, concept,
+                                                  judgment_run))
             alpha = float(winning["alpha"])
             # The sweep writes norm-unit cells; a run-evidence promotion gets
             # the same defaults the sweep stamps on the manifest.
@@ -466,21 +641,47 @@ def promote(name: str, concept: str, agent_name: str | None = None,
                             f"steerlab-server experiment promote {name} "
                             f"{concept}"))
             run_name, entry = evidence
+            entry, judgment_run = _settled_entry(name, concept, run_name, entry,
+                                                 root, by_hand=True)
             if isinstance(entry, dict):
                 selection = entry
             else:
                 failure_sweep_run = run_name
                 selection_outcome = str(entry)
+                failure_judgment_run = judgment_run
+        else:
+            # The draft's condition projects a deferred sweep's judgment: the
+            # certificate copies that judgment run's block, as the criterion's
+            # path does. With no judgment run here, the condition's own block
+            # stands, as an inline sweep's does.
+            own, _, _ = sweep_run_answer_inputs(selection, concept, root)
+            entry, judgment_run = _settled_entry(
+                name, concept, str(selection.get("sweepRun")), own, root, by_hand=True)
+            if awaiting_judgment(own) and entry != own:
+                if isinstance(entry, dict):
+                    selection = entry
+                else:
+                    failure_sweep_run = selection.get("sweepRun")
+                    selection_outcome = str(entry)
+                    failure_judgment_run = judgment_run
+                    selection = None
 
-    return _mint(manifest, ref, name, concept, layer=layer, alpha=alpha,
+    note = (newer_sweep_note(name, concept,
+                             (selection or {}).get("sweepRun") or failure_sweep_run, root)
+            if recommended is not None else None)
+    if note is not None:
+        log(f"⚠︎ {note}")
+    minted = _mint(manifest, ref, name, concept, layer=layer, alpha=alpha,
                  band_width=band_width,
                  alpha_in_norm_units=alpha_in_norm_units,
                  promoted_by=promoted_by, selection=selection,
                  manual_override=(cell is not None),
                  override_reason=override_reason,
                  failure_sweep_run=failure_sweep_run,
+                 failure_judgment_run=failure_judgment_run,
                  selection_outcome=selection_outcome, agent_name=agent_name,
                  root=root, log=log, qualification=qualification, request=request)
+    return minted if note is None else {**minted, "notes": [note]}
 
 
 def _promote_pinned(manifest, ref, name: str, concept: str,
@@ -579,7 +780,7 @@ def _require_entry_names_its_run(entry, sweep_run: str, concept: str) -> None:
 
 
 def _condition_run_evidence(concept: str, selection, layer: int,
-                            alpha: float, root, log) -> dict:
+                            alpha: float, root, log, name: str) -> dict:
     """The manifest's ``<concept>-recommended`` condition is a PROJECTION of
     a sweep run, not evidence in itself (review 2026-08-03 rounds 3–4, P2/P1):
     require the run its selection names to carry the final completion marker
@@ -621,6 +822,24 @@ def _condition_run_evidence(concept: str, selection, layer: int,
             "evidence; re-run the sweep") from None
     entry = (recommendations.get(concept)
              if isinstance(recommendations, dict) else None)
+    judgment_run = None
+    if awaiting_judgment(entry):
+        claimed = selection.get("judgmentRun")
+        if completed_judgment(name, concept, sweep_run, root) is None \
+                and isinstance(claimed, str) and claimed:
+            # The draft was completed, elsewhere: its own projection changed
+            # it since the sweep, so completing here again would be refused.
+            raise PromoteError(
+                f"promote: condition '{concept}-recommended' comes from judgment "
+                f"run '{claimed}', which completed sweep run '{sweep_run}' and is "
+                "not in this workspace's runs/ folder, so its recommendation "
+                "cannot be checked",
+                gate=lifecycle_gates.PROMOTION_EVIDENCE,
+                repair=(f"copy the folder runs/{claimed} from the workspace where "
+                        "the sweep was judged into this workspace's runs/ folder, "
+                        "and promote again; or " + _sweep_again_repair(name, concept)))
+        entry, judgment_run = _settled_entry(name, concept, sweep_run, entry, root,
+                                             by_hand=False)
     winning = entry.get("winningCell") if isinstance(entry, dict) else None
     if not isinstance(winning, dict):
         raise PromoteError(
@@ -631,7 +850,8 @@ def _condition_run_evidence(concept: str, selection, layer: int,
     if winning.get("layer") is not None:
         # Before the comparison: `int()` made a recorded 3.75 agree with a
         # condition at layer 3.
-        _evidence_layer(winning["layer"], _run_evidence(sweep_run, concept))
+        _evidence_layer(winning["layer"],
+                        _run_evidence(sweep_run, concept, judgment_run))
     try:
         run_layer = int(winning.get("layer"))
         run_alpha = float(winning.get("alpha"))
@@ -685,8 +905,10 @@ def _promote_from_sweep_run(manifest, ref, name: str, concept: str,
         raise PromoteError(
             f"sweep run '{sweep_run}' carries no recommendation entry for "
             f"'{concept}'")
-    entry = recommendations[concept]
-    failure_sweep_run = selection_outcome = None
+    entry, judgment_run = _settled_entry(
+        name, concept, sweep_run, recommendations[concept], root,
+        by_hand=cell is not None, pinned=True)
+    failure_sweep_run = failure_judgment_run = selection_outcome = None
     if isinstance(entry, dict):
         winning = entry.get("winningCell")
         if not (isinstance(winning, dict)
@@ -698,7 +920,8 @@ def _promote_from_sweep_run(manifest, ref, name: str, concept: str,
         selection = entry
         if cell is None:
             layer = _evidence_layer(winning["layer"],
-                                    _run_evidence(sweep_run, concept))
+                                    _run_evidence(sweep_run, concept,
+                                                  judgment_run))
             alpha = float(winning["alpha"])
             promoted_by = "criterion"
         else:
@@ -717,6 +940,7 @@ def _promote_from_sweep_run(manifest, ref, name: str, concept: str,
         layer, alpha = int(cell[0]), float(cell[1])
         promoted_by = "manualOverride"
         failure_sweep_run, selection_outcome = sweep_run, str(entry)
+        failure_judgment_run = judgment_run
         log(f"⚠︎ promote --cell L{layer} α{alpha:g}: overriding a FAILED "
             f"selection for '{concept}' — stamped promotedBy=manualOverride")
     if pins is not None:
@@ -727,6 +951,7 @@ def _promote_from_sweep_run(manifest, ref, name: str, concept: str,
                  manual_override=(cell is not None),
                  override_reason=override_reason,
                  failure_sweep_run=failure_sweep_run,
+                 failure_judgment_run=failure_judgment_run,
                  selection_outcome=selection_outcome, agent_name=agent_name,
                  root=root, log=log, pins=pins, qualification=qualification,
                  request=request)
@@ -737,7 +962,8 @@ def _mint(manifest, ref, name: str, concept: str, *, layer: int,
           promoted_by: str, selection, manual_override: bool,
           override_reason, failure_sweep_run, selection_outcome, agent_name,
           root, log, pins: PromotionPins | None = None,
-          qualification: str | None = None, request: dict | None = None) -> dict:
+          qualification: str | None = None, request: dict | None = None,
+          failure_judgment_run: str | None = None) -> dict:
     """The shared minting tail: match the vector artifact by full recipe
     identity, stamp the birth certificate, save the variant. The agent
     thinks at the level the sweep's cells ran at, read from the sweep run's
@@ -804,7 +1030,10 @@ def _mint(manifest, ref, name: str, concept: str, *, layer: int,
         # certificate carries the winning cell's distinct2, and a coherence
         # number without the generation length it was measured at is exactly
         # the c18 trap the sweep-side stamp exists to prevent.
-        for key in ("sweepRun", "criterion", "devPromptsHash", "devMaxTokens"):
+        # A deferred sweep's block also names the run that judged it
+        # (``judgmentRun``); no inline sweep's does.
+        for key in ("sweepRun", "judgmentRun", "criterion", "devPromptsHash",
+                    "devMaxTokens"):
             if key in selection:
                 promotion[key] = selection[key]
         same_cell = (not manual_override or selection.get("winningCell") ==
@@ -818,6 +1047,8 @@ def _mint(manifest, ref, name: str, concept: str, *, layer: int,
     promotion.update(answers_stamp)
     if failure_sweep_run is not None:
         promotion["sweepRun"] = failure_sweep_run
+    if failure_judgment_run is not None:
+        promotion["judgmentRun"] = failure_judgment_run
     if selection_outcome is not None:
         promotion["selectionOutcome"] = selection_outcome
     # WHICH bytes were injected, not merely which recipe they claim.
@@ -1533,11 +1764,27 @@ def _newest_sweep_evidence(experiment: str, concept: str, root: str | None):
     selection-provenance dict or the failure message the sweep recorded.
     Returns ``(run_dir_basename, entry)`` or ``None``.
     """
+    for dirname, entry in _sweep_entries(experiment, concept, root):
+        if isinstance(entry, dict):
+            # Self-identity applies to the AMBIENT fallback too (review
+            # 2026-08-03 round 6, P1): a directory whose entry stamps
+            # another run refuses LOUDLY here — silently skipping to an
+            # older run would promote from different evidence while hiding
+            # the corruption. Failure strings carry no stamp to check.
+            _require_entry_names_its_run(entry, dirname, concept)
+        return dirname, entry
+    return None
+
+
+def _sweep_entries(experiment: str, concept: str, root: str | None):
+    """Each sweep run of the experiment that carries an entry for the
+    concept, newest first, as ``(run_dir_basename, entry)``: the discovery
+    rule :func:`_newest_sweep_evidence` states."""
     runs_root = paths.runs_directory(root)
     try:
         entries = sorted(os.listdir(runs_root))
     except OSError:
-        return None
+        return
     # Timestamp-prefixed names: reverse-lexicographic is newest-first.
     for dirname in reversed(entries):
         if not _sweep_run_name_matches(dirname, experiment):
@@ -1561,16 +1808,7 @@ def _newest_sweep_evidence(experiment: str, concept: str, root: str | None):
             continue
         if concept not in recommendations:
             continue
-        entry = recommendations[concept]
-        if isinstance(entry, dict):
-            # Self-identity applies to the AMBIENT fallback too (review
-            # 2026-08-03 round 6, P1): a directory whose entry stamps
-            # another run refuses LOUDLY here — silently skipping to an
-            # older run would promote from different evidence while hiding
-            # the corruption. Failure strings carry no stamp to check.
-            _require_entry_names_its_run(entry, dirname, concept)
-        return dirname, entry
-    return None
+        yield dirname, recommendations[concept]
 
 
 def _matching_vector_artifact(manifest: Manifest, ref, root: str | None,

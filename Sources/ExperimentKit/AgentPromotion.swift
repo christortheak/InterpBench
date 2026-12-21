@@ -82,6 +82,9 @@ public enum AgentPromotion {
         cell: (layer: Int, alpha: Double)? = nil,
         overrideReason: String? = nil,
         pins: Pins? = nil,
+        // What a caller's envelope repeats of the run used (`newerSweepNote`);
+        // the same sentence goes to `log`.
+        note: (String) -> Void = { _ in },
         log: (String) -> Void = { print($0) }
     ) throws -> ModelVariantRecord {
         let manifest = try ExperimentStore.load(name: experimentName)
@@ -158,15 +161,30 @@ public enum AgentPromotion {
 
         /// The sweep evidence this promotion is entitled to read: the pinned
         /// run when pinned, the newest matching run otherwise. Under pins the
-        /// ambient lookup is never reached.
+        /// ambient lookup is never reached. A deferred sweep's evidence is
+        /// the judgment run that completed it (`settledEntry`), kept in
+        /// `judged` for the certificate and the answer rules.
+        var judged: JudgedEntry?
         func sweepEvidence() throws
             -> (runName: String, recommendation: SweepRunCatalog.Recommendation)?
         {
+            let runName: String
+            let own: SweepRunCatalog.Recommendation
             if let pins {
-                return pinnedEvidence.map { (pins.sweepRun, $0) }
+                guard let pinnedEvidence else { return nil }
+                (runName, own) = (pins.sweepRun, pinnedEvidence)
+            } else {
+                guard
+                    let newest = try newestSweepEvidence(
+                        experiment: experimentName, concept: concept)
+                else { return nil }
+                (runName, own) = (newest.runName, newest.recommendation)
             }
-            return try newestSweepEvidence(
-                experiment: experimentName, concept: concept)
+            let settled = try Self.settledEntry(
+                experiment: experimentName, concept: concept, sweepRun: runName,
+                entry: own, byHand: cell != nil, pinned: pins != nil)
+            judged = settled.judged
+            return (runName, settled.entry)
         }
 
         let layer: Int
@@ -215,6 +233,31 @@ public enum AgentPromotion {
                     failureSweepRun = evidence.runName
                     selectionOutcome = message
                 }
+            } else if let sweepRun = selection?.sweepRun, Self.isPlainRunName(sweepRun),
+                let own = (try? Data(
+                    contentsOf: ExperimentStore.runsDirectory.appending(
+                        components: sweepRun, "recommendations.json")))
+                    .flatMap({ try? SweepRunCatalog.parseRecommendations($0) })?[concept],
+                Self.isAwaitingJudgment(own)
+            {
+                // The draft's condition projects a deferred sweep's judgment:
+                // the certificate copies that judgment run's block, as the
+                // criterion's path does. With no judgment run here, the
+                // condition's own block stands, as an inline sweep's does.
+                let settled = try Self.settledEntry(
+                    experiment: experimentName, concept: concept, sweepRun: sweepRun,
+                    entry: own, byHand: true, pinned: false)
+                if settled.entry != own {
+                    judged = settled.judged
+                    switch settled.entry {
+                    case .selected(let provenance):
+                        selection = provenance
+                    case .failure(let message):
+                        selection = nil
+                        failureSweepRun = sweepRun
+                        selectionOutcome = message
+                    }
+                }
             }
         } else if let recommended, let slot = recommended.slots.first {
             layer = slot.layer
@@ -227,10 +270,12 @@ public enum AgentPromotion {
             // the RUN's entry as the certificate source, so the birth
             // certificate can only carry the evidence's own criterion,
             // metrics, and control outcome (rounds 3–4).
-            selection = try Self.conditionRunEvidence(
+            let evidence = try Self.conditionRunEvidence(
                 concept: concept, selection: recommended.selection,
                 layer: slot.layer, alpha: slot.alpha,
                 experimentName: experimentName, log: log)
+            selection = evidence.provenance
+            judged = evidence.judged
             promotedBy = "criterion"
         } else {
             // No stamped manifest condition. A sweep on a FROZEN manifest
@@ -264,6 +309,17 @@ public enum AgentPromotion {
                         + "is the only way to promote from this sweep",
                     repair: "steerlab-cli experiment promote \(experimentName) \(concept) --cell <layer>:<alpha> --reason \"<why this cell, given the sweep selected none>\"")
             }
+        }
+
+        // The draft's condition can name an earlier sweep than the concept's
+        // most recent one. That choice stands, and is said.
+        if recommended != nil,
+            let line = Self.newerSweepNote(
+                experiment: experimentName, concept: concept,
+                usedRun: selection?.sweepRun ?? failureSweepRun)
+        {
+            log("⚠︎ \(line)")
+            note(line)
         }
 
         // A pinned cell must AGREE with the sweep's recommendation.
@@ -338,7 +394,7 @@ public enum AgentPromotion {
                     "layer": .number(Double($0.winningCell.layer)),
                     "alpha": .number($0.winningCell.alpha),
                 ])
-            })
+            }, judged: selection == nil ? nil : judged?.raw)
         // Held, not thrown here: a retry of a promotion that already minted
         // its agent returns that agent unchanged (the reuse check below).
         var heldBack: ExperimentError?
@@ -460,6 +516,12 @@ public enum AgentPromotion {
             vectorArtifactHash: artifactHash,
             promotionKey: key,
             poleProvenance: poleProvenance)
+        // A deferred sweep's certificate names the run that judged it too.
+        promotion.judgmentRun = judged?.judgmentRun
+            ?? (recommended == nil ? nil : selection.flatMap {
+                Self.claimedJudgmentRun(
+                    experiment: experimentName, concept: concept, sweepRun: $0.sweepRun)
+            })
         // A sweep continued under settings other than its study's says so on
         // the agent's certificate, in the sweep's own words, with the level
         // the agent took. Server twin: `promote._stamp_promotion_drift`.
@@ -828,7 +890,7 @@ public enum AgentPromotion {
 
     static func answerRulesDecision(
         sweepRun: String?, concept: String, experimentName: String? = nil,
-        heldCell: JSONValue? = nil
+        heldCell: JSONValue? = nil, judged: JSONValue? = nil
     ) -> AnswerRulesDecision {
         guard let sweepRun, !sweepRun.isEmpty, !sweepRun.contains("/"),
             sweepRun != ".", sweepRun != ".."
@@ -845,7 +907,8 @@ public enum AgentPromotion {
             // A deferred sweep's run says "awaiting judgment": its selection
             // was computed in a judgment run, and the same rule reads that
             // block, with the snapshot and engine still the sweep run's own.
-            block = judgedSelection(
+            // `judged` is the block promotion has already verified.
+            block = judged ?? judgedSelection(
                 sweepRun: sweepRun, concept: concept, experimentName: experimentName,
                 heldCell: heldCell)
         }
@@ -1214,7 +1277,7 @@ public enum AgentPromotion {
         // changed — the cross-engine refusal strings are unaffected.
         experimentName: String = "<name>",
         log: (String) -> Void
-    ) throws -> ExperimentManifest.SelectionProvenance {
+    ) throws -> (provenance: ExperimentManifest.SelectionProvenance, judged: JudgedEntry?) {
         guard let stamped = selection, !stamped.sweepRun.isEmpty else {
             throw ExperimentError.refusing(
                 .promotionEvidence,
@@ -1259,7 +1322,35 @@ public enum AgentPromotion {
                     + "without evidence; re-run the sweep",
                 repair: Self.sweepThenPromoteRepair(experimentName, concept))
         }
-        guard case .selected(let provenance)? = recommendations[concept]
+        // A deferred sweep's entry says "awaiting judgment": the evidence is
+        // the judgment run that completed it.
+        var entry = recommendations[concept]
+        var judged: JudgedEntry?
+        if let own = entry, Self.isAwaitingJudgment(own) {
+            if case .none = Self.completedJudgment(
+                experiment: experimentName, concept: concept, sweepRun: sweepRun),
+                let claimed = Self.claimedJudgmentRun(
+                    experiment: experimentName, concept: concept, sweepRun: sweepRun)
+            {
+                // Completed elsewhere: its own projection changed the draft
+                // since the sweep, so completing here again would be refused.
+                throw ExperimentError.refusing(
+                    .promotionEvidence,
+                    "promote: condition '\(concept)-recommended' comes from judgment run "
+                        + "'\(claimed)', which completed sweep run '\(sweepRun)' and is not "
+                        + "in this workspace's runs/ folder, so its recommendation cannot "
+                        + "be checked",
+                    repair: "copy the folder runs/\(claimed) from the workspace where the "
+                        + "sweep was judged into this workspace's runs/ folder, and promote "
+                        + "again; or sweep again, then promote from the new run")
+            }
+            let settled = try Self.settledEntry(
+                experiment: experimentName, concept: concept, sweepRun: sweepRun,
+                entry: own, byHand: false, pinned: false)
+            entry = settled.entry
+            judged = settled.judged
+        }
+        guard case .selected(let provenance)? = entry
         else {
             throw ExperimentError.refusing(
                 .promotionEvidence,
@@ -1293,7 +1384,13 @@ public enum AgentPromotion {
                 + "differs from sweep run '\(sweepRun)' — the run's "
                 + "recommendation is the certificate source")
         }
-        return provenance
+        return (provenance, judged)
+    }
+
+    /// Whether `sweepRun` is a plain folder name (`requirePlainRunName`,
+    /// asked where a refusal would be the wrong answer).
+    static func isPlainRunName(_ sweepRun: String) -> Bool {
+        (try? requirePlainRunName(sweepRun, source: "")) != nil
     }
 
     /// EVERY path that appends a caller- or manifest-provided sweep-run
