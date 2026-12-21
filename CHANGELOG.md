@@ -928,7 +928,9 @@ migration that rewrites frozen bytes.
   study that used the condition directly froze and ran the held cell.
   - A sweep no longer writes a held winner into the draft. The
     recommendation, its scores, and its marks stay in the run for inspection,
-    and the log names the ways forward.
+    and the log names the ways forward. A promotion by hand that it prints
+    names the held run, so the agent's record cites that sweep and carries its
+    mark, and it is printed only where it would be accepted.
   - A held sweep removes nothing. Where an earlier sweep had written that
     condition, it stays, and the log, the sweep's result, and the freeze
     review name it and its run, so it is plain that the earlier choice is
@@ -1052,17 +1054,19 @@ migration that rewrites frozen bytes.
     and never passed over.
   - A cell promoted by hand is still accepted, and its record says the
     judgment was unfinished or could not be used.
-  - The freeze check and the agent's record read only a verified completion.
-    The Mac's by-hand promotion still reads the newest judgment run unverified
-    when it decides whether to mark the record.
+  - The freeze check and the check that a study is unchanged since its sweep
+    read only a verified completion. A promotion by hand with no verified
+    completion still reads the judgment run unverified when it decides whether
+    to mark the record, on both engines.
 - **Notes about what a study will run** (same review, N2, N3).
   - Where a sweep ends with no winner, or with a held one, and an earlier
     sweep's condition stays in the draft, the sweep and the freeze review say
     so and name the earlier run.
   - Promotion with no run named says when the run it used is not the
-    concept's newest sweep, and why the newer one was not used. A damaged
-    newer run folder is passed over and never stops the promotion. The app
-    does not show this note.
+    concept's newest sweep, and why the newer one was not used. It prints the
+    command for the newer one only where that would be accepted. Where the
+    draft holds a recommended condition, a damaged newer run folder is passed
+    over and does not stop the promotion. The app does not show this note.
   - The freeze review says when a draft has nothing to run, so a condition
     can be added first. The draft still freezes.
 - **A norms job uses one copy of a stored table** (same review, N1). The
