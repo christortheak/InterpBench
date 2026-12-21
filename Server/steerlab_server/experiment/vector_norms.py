@@ -384,10 +384,13 @@ def preflight(config, root):
             table['numericsNote'] = note
     if hit:
         selected = table['selectedTable']
+        on = selected['measuredOn']
+        numerics = ', '.join(f'{what} {on[key]}' if on.get(key) else f'an unrecorded {what}'
+                             for key, what in (('dtype', 'precision'), ('device', 'device'),
+                                               ('attnImplementation', 'attention implementation')))
         summary = (f'A residual-norm table of this identity is stored on this engine ({selected["fileName"]}, '
-                   f'{selected["layerCount"]} layers, measured on {selected["measuredOn"]["dtype"]} '
-                   f'{selected["measuredOn"]["device"]}): the job stamps the new artifact from it and loads no '
-                   'model. ' + (note + ' ' if note else '') + NO_GPU_JOB_NEEDED)
+                   f'{selected["layerCount"]} layers, measured at {numerics}): the job stamps the new artifact '
+                   'from it and loads no model. ' + (note + ' ' if note else '') + NO_GPU_JOB_NEEDED)
     elif state == 'tooShort':
         summary = message + ' The job loads the model once and measures the residual norms on the neutral corpus.'
     else:

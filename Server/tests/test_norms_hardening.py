@@ -399,6 +399,8 @@ def test_a_plan_names_the_table_it_will_use_and_a_numerics_difference(root, monk
                         "layerCount": 2,
                         "measuredOn": {"dtype": "float32", "device": None, "attnImplementation": "sdpa"}}
     assert "numericsNote" not in review["tableLookup"]
+    assert (f"({stored.name}, 2 layers, measured at precision float32, an unrecorded device, attention "
+            "implementation sdpa)") in review["summary"]
     asked = vector_norms.preflight(_config(root, dtype="bfloat16", device="cuda"), root)
     note = asked["tableLookup"]["numericsNote"]
     assert note == ("The request names precision bfloat16 and device cuda, but the norms will come from a stored "
@@ -564,3 +566,23 @@ def test_a_forced_remeasure_names_only_its_own_numbers_as_normTable(root, monkey
 def test_the_run_file_names_are_the_ones_the_writers_use():
     assert vector_norms.CONFIG == run_config.RUN_CONFIG_FILENAME
     assert norm_backfill.DIRECT_RUN_FILES == (run_config.RUN_CONFIG_FILENAME,)
+
+
+def test_a_short_table_on_the_route_and_the_cli_is_measured_not_a_failed_stamp(root, monkeypatch, route, capsys):
+    _kept_table(root, monkeypatch, norms=(5.0, 6.0))
+    deep = "runs/deep/deep"
+    _vector(root, deep, per_layer=((1.0, 0.0), (0.0, 2.0), (1.0, 1.0)))
+    monkeypatch.setattr(extractor, "activations", _fake_activations([5.0, 6.0, 7.0]))
+    job = _wait(_post({"vectorID": deep}).json()["jobId"])
+    assert job["status"] == "succeeded", job
+    assert job["result"]["normsOrigin"] == "measured" and job["result"]["tableLookup"]["state"] == "tooShort"
+    assert route == [(MODEL, REV)]
+
+    from steerlab_server import cli
+    from steerlab_server.steering import model_loader
+    monkeypatch.setattr(model_loader, "load", lambda *a, **k: FAKE)
+    monkeypatch.setattr(model_loader, "resolve_device", lambda d=None: d or "cpu")
+    capsys.readouterr()
+    assert cli.main(["vectors", "backfill-norms", deep, "--corpus", CORPUS]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["normsOrigin"] == "measured" and out["tableLookup"]["state"] == "tooShort"

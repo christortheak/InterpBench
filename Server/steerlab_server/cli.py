@@ -3809,9 +3809,9 @@ def _vectors_backfill_norms(args: list[str]) -> int:
             return 2
         print(lookup.message, file=sys.stderr, flush=True)
         note = {"state": lookup.state, "message": lookup.message}
-        too_short = lookup.state == "hit" and len(
-            lookup.candidate.table["residualNormPerLayer"]) < int(
-                sidecar.get("layerCount") or 0)
+        layers = sidecar.get("layerCount")
+        too_short = lookup.state == "hit" and isinstance(layers, int) and len(
+            lookup.candidate.table["residualNormPerLayer"]) < layers
         if too_short:
             note = {"state": "tooShort",
                     "message": f"the stored residual-norm table "

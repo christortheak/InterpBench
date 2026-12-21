@@ -2371,9 +2371,10 @@ def build_router(state: ServiceState) -> APIRouter:
         def usable(found):
             # A table shorter than the vector cannot give it its norms: the
             # request measures instead, as the managed job's plan says.
+            layers = sidecar.get("layerCount")
             return (found is not None and found.state == "hit"
-                    and len(found.candidate.table["residualNormPerLayer"])
-                    >= int(sidecar.get("layerCount") or 0))
+                    and (not isinstance(layers, int)
+                         or len(found.candidate.table["residualNormPerLayer"]) >= layers))
 
         lookup = find_table(bf_revision)
         hit = usable(lookup)
