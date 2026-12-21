@@ -921,6 +921,68 @@ migration that rewrites frozen bytes.
   it reported a study frozen by the Python engine with that agent as changed
   after freeze.
 
+- **A sweep winner that is held back is not written as a condition**
+  (pre-push review of 21 December, B1). The hold on a grid scored before the
+  answer rules stopped promotion to an agent, but the sweep still wrote the
+  winner into the draft as a runnable `<concept>-recommended` condition, so a
+  study that used the condition directly froze and ran the held cell.
+  - A sweep no longer writes a held winner into the draft. The
+    recommendation, its scores, and its marks stay in the run for inspection,
+    and the log names the ways forward.
+  - Where an earlier sweep had written that condition and a later sweep's
+    result is held, the earlier condition is removed, and the log says so. A
+    condition of that name that a person declared is left alone.
+  - Freeze refuses a draft that runs a held recommendation (gate
+    `selectionEvidence`, both clients). The repair names three choices:
+    declare the cell as your own condition, promote it by hand with a reason,
+    or sweep again on this engine. `--force` skips the gate and records it.
+    `verify` reports the same fact as an advisory.
+  - Where the sweep's run is not in the workspace and its recommendation
+    carries no mark, freeze proceeds with an advisory that the grid's scoring
+    could not be checked.
+  - A study already frozen is not changed, and a run is never refused.
+  - Not covered: a sweep finished on an unreleased build between 19 and 21
+    December.
+- **The norms job and the norm tables are stricter** (same review, B2, H1,
+  H3).
+  - An output name that would collide with one of the run's own files
+    (`config`, `norms-report`, or `residual-norm-table`, in any letter case)
+    is refused before any model load or submission, with a safe name
+    suggested. Before a job reports success, it reopens the new vector and
+    reads back each run document.
+  - One strict reader decides whether a stored table is usable. A table with
+    the wrong depth, a norm that is zero or negative, or malformed fields is
+    never used. A table written by a newer engine is left alone. A file
+    another job is still writing is reported as in progress, with no advice to
+    remove it.
+  - A plan that will reuse a table names it, with its hash, depth, precision,
+    and device. Where the request names another precision or device, the plan
+    says so and names `remeasure`. A table shorter than the vector plans a
+    measurement.
+  - A queued job always completes. Its report records what the plan
+    expected, what happened, and whether they differ.
+  - A table hit on the backfill route needs no loaded model. After a forced
+    remeasure, the result names a disagreeing stored table apart from the
+    source of the published norms (`retainedTable`).
+  - Full commits compare without regard to letter case. A record measured for
+    itself names the commit it was measured on
+    (`normBackfill.measurementRevision`). The Mac's own backfill does not
+    record one.
+- **Advisories say only what is known** (same review, H2, H4).
+  - The lens advisory at freeze says a qualification can be cited only where
+    a passing one is tied to the pinned lens file for the study's model and
+    revision. A passing one that is not tied to the file is reported as such.
+    The advisory reads the workspace it was asked about, and it adds that a
+    lens qualification does not validate reading a token direction as a
+    behavior.
+  - Lens provenance is read alike on both engines. A token id that is not a
+    whole number, and a record that states one fact twice with different
+    values, are refused.
+  - Where a vector's residual norms were measured on a different commit than
+    the study or agent pins, attach, freeze, and the agent preview say so and
+    name the way to measure on the study's own. Nothing is refused. The Mac
+    says it at freeze and at the agent preview.
+
 ## [0.9.26] — 2026-12-10
 
 - **`optvec-interpret` can sample several generations per prompt**
