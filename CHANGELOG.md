@@ -929,9 +929,10 @@ migration that rewrites frozen bytes.
   - A sweep no longer writes a held winner into the draft. The
     recommendation, its scores, and its marks stay in the run for inspection,
     and the log names the ways forward.
-  - Where an earlier sweep had written that condition and a later sweep's
-    result is held, the earlier condition is removed, and the log says so. A
-    condition of that name that a person declared is left alone.
+  - A held sweep removes nothing. Where an earlier sweep had written that
+    condition, it stays, and the log, the sweep's result, and the freeze
+    review name it and its run, so it is plain that the earlier choice is
+    still the one a freeze would use.
   - Freeze refuses a draft that runs a held recommendation (gate
     `selectionEvidence`, both clients). The repair names three choices:
     declare the cell as your own condition, promote it by hand with a reason,
@@ -941,16 +942,12 @@ migration that rewrites frozen bytes.
     carries no mark, freeze proceeds with an advisory that the grid's scoring
     could not be checked.
   - The Mac app does not adopt a held winner from a server sweep into the
-    local draft, and its panel says how many were held back and why.
-  - A held sweep records the earlier condition it removed
-    (`withdrawn-conditions.json` in its run), so promoting from that run by
-    name is not refused as a changed study.
+    local draft, and its panel says how many were held back, why, and which
+    earlier condition stays.
   - A study already frozen is not changed, and a run is never refused. A
     draft that does not reason is never asked about its sweep's scoring.
   - Not covered: a sweep finished on an unreleased build between 19 and 21
-    December. For a held sweep from the 0.9.26 engine, the Mac's removal of
-    an earlier condition is not recorded in that finished run, so promoting
-    from it by name is refused; the other two choices still work.
+    December.
 - **The norms job and the norm tables are stricter** (same review, B2, H1,
   H3).
   - An output name that would collide with one of the run's own files
@@ -998,10 +995,81 @@ migration that rewrites frozen bytes.
   app's Create Agent does) was then refused as "changed since the source
   run", because the run's starting snapshot still held the first sweep's
   condition. A sweep now records the earlier condition it replaced
-  (`withdrawn-conditions.json` in its run, list `replaced`), and the check
-  sets aside exactly that condition, on both engines. A person's edit after
+  (`replaced-conditions.json` in its run, with a hash of that condition), and
+  the check sets aside exactly that condition, on both engines. The exception
+  applies to sweep runs only. For a sweep judged afterwards, the record is in
+  the judgment run, counts only when that judgment verifies, and is sealed by
+  its completion marker. A malformed record is ignored. A person's edit after
   the sweep is still refused. A second sweep finished on an earlier engine
   has no such record and is still refused when promoted by name.
+- **The Mac keeps the whole record of a sweep's choice** (pre-push review of
+  `82b4b14d`, B1). The Python engine writes more into a recommended
+  condition's `selection` than the Mac modelled: the answer counts, the judge,
+  the judgment run, and the mark for a grid scored before the answer rules.
+  The Mac dropped those keys whenever it read the draft.
+  - A reasoning study frozen by the Python engine no longer reads as drifted
+    on the Mac.
+  - An unrelated Mac edit, such as `set-sampling`, no longer erases the mark
+    that holds a recommendation back, or the judgment run that makes a judged
+    winner valid. Before, a held cell could then freeze and run.
+  - The keys are carried through reading, saving, adoption, and comparison
+    with the engine's own number spelling, and a run's snapshot is written the
+    same way. A selection the Mac replaces inherits none of them.
+  - The hash that ties a Mac run to its study is unchanged. A Mac freeze also
+    covers the carried keys, so a changed count or judgment run fails
+    verification. A study with none of these keys hashes as before.
+  - Limits: a study this build freezes on the Mac with these keys reads as
+    changed on the 0.9.26 app. A draft an earlier Mac save already stripped is
+    not repaired. The Mac still does not adopt a winner from a server sweep
+    that was judged afterwards. The Python engine still refuses a Mac run
+    made from a draft that the Python engine wrote and the Mac has never
+    saved, as before.
+- **A sweep changes only what it wrote** (same review, B2, H1).
+  - Completing a judgment a second time changes nothing. It writes to the
+    draft only where the draft still holds exactly what the judgment found the
+    first time, which finishes an interrupted completion. A newer or edited
+    condition is left alone, with a line in the log. A completed judgment
+    folder is never written to.
+  - Completing a judged sweep over an earlier sweep's condition no longer
+    fails after the judgment is sealed. What it may replace is settled first.
+  - A condition a person declared under the sweep's name is never
+    overwritten, by the Python engine or by the Mac's own sweep. The sweep
+    reports its winner and how to take it: declare the cell, or promote it.
+    Promotion is offered only where it would be accepted.
+  - The Mac's sweep writes its winners to the draft as it stands when the
+    sweep ends, so an edit saved during the sweep is kept.
+  - Limits: a repeated completion writes back a recommended condition that a
+    person removed by hand. Where two sweeps are emitted for judging before
+    either is judged, completing one makes the other's completion refuse.
+- **A sweep judged afterwards can be promoted** (review of 20 December, R5).
+  Promotion found only the sweep run's own entry, which says the concept is
+  awaiting judgment. With no run named, and with `--sweep-run`, promotion now
+  finds the judgment run that completed the sweep, verifies it as the draft's
+  projection does, and promotes from its recommendation, on both engines. The
+  agent's record names both runs.
+  - A sweep not yet judged is refused before anything is written, with the
+    command that completes it. A completion that does not verify is refused
+    and never passed over.
+  - A cell promoted by hand is still accepted, and its record says the
+    judgment was unfinished or could not be used.
+  - The freeze check and the agent's record read only a verified completion.
+    The Mac's by-hand promotion still reads the newest judgment run unverified
+    when it decides whether to mark the record.
+- **Notes about what a study will run** (same review, N2, N3).
+  - Where a sweep ends with no winner, or with a held one, and an earlier
+    sweep's condition stays in the draft, the sweep and the freeze review say
+    so and name the earlier run.
+  - Promotion with no run named says when the run it used is not the
+    concept's newest sweep, and why the newer one was not used. A damaged
+    newer run folder is passed over and never stops the promotion. The app
+    does not show this note.
+  - The freeze review says when a draft has nothing to run, so a condition
+    can be added first. The draft still freezes.
+- **A norms job uses one copy of a stored table** (same review, N1). The
+  vector's norms, the table exported into the run, and every reported hash
+  come from the bytes that were inspected. Where the stored file changes
+  while a job is using it, the job completes and its report says so. A number
+  too large to be a norm is read as damage and no longer stops the plan.
 
 ## [0.9.26] — 2026-12-10
 
