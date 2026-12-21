@@ -5,7 +5,7 @@
   "observedAt" : "1970-01-01T00:16:40Z",
   "result" : {
     "experiment" : "demo",
-    "experimentHash" : "9b554044f4162ca4f0541f4280c5de95520133d3601b97292357b29adc392816",
+    "experimentHash" : "24eef3700cafe2ee827a08fb10741c743b5d41902fefd27ec5cd8a04e5745ec3",
     "status" : "draft",
     "verified" : true,
     "violations" : [

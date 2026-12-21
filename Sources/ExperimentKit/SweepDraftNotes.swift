@@ -167,7 +167,7 @@ enum SweepDraftNotes {
         }
     }
 
-    /// What `verify` and the freeze review say of a study its run would
+    /// What the freeze review says of a study its run would
     /// refuse for declaring no arm (`noMeasuredConditionsProblem`, the same
     /// explanation, which names the command), or nil. Freezing it stays
     /// allowed. Server twin: `study_admission.nothing_to_run_advisory`.

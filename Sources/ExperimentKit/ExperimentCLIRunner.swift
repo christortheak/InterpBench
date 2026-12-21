@@ -4550,13 +4550,6 @@ public struct ExperimentCLIRunner: Sendable {
                     sink.err("ADVISORY: \(note)\n")
                     capabilityAdvisories.append(.init(code, note))
                 }
-                // A study with nothing to run verifies and freezes; its run
-                // is refused, and the reader learns here. Server twin: the
-                // client's `verify`.
-                if let note = SweepDraftNotes.nothingToRunAdvisory(manifest) {
-                    sink.err("ADVISORY: \(note)\n")
-                    capabilityAdvisories.append(.init(CLIAdvisory.refusedWhenRun, note))
-                }
                 // A study that measures the baseline agent alone verifies,
                 // and says what it is. Server twin: the client's `verify`.
                 if ExperimentStore.isBaselineOnlyStudy(manifest) {

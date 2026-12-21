@@ -547,12 +547,6 @@ import Testing
                 recorder: setup)
             await invoke("experiment", ["attach", "drifted", "french"], recorder: setup)
 
-            // An arm, so the run has something to measure and verify nothing to add.
-            await invoke(
-                "experiment", [
-                    "declare-condition", "drifted", "steered", "--slots", "french:12:0.2",
-                    "--alpha-units", "norm",
-                ], recorder: setup)
             // Clean: the OK line is a success and stays on stdout.
             let ok = ExperimentCLIRecorder()
             let clean = await invoke("experiment", ["verify", "drifted"], recorder: ok)

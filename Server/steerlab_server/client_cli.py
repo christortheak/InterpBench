@@ -2387,13 +2387,6 @@ def _experiment(invocation: Invocation) -> CLIResult:
                     manifest.name, manifest.raw, _paths.project_root()):
                 sys.stderr.write(f"ADVISORY: {note}\n")
                 advisories.append(_advisory(code, note))
-            # A study with nothing to run verifies and freezes; its run is
-            # refused, and the reader learns here (the Mac's `verify` twin).
-            from .experiment import study_admission as _admission
-            nothing_note = _admission.nothing_to_run_advisory(manifest.raw)
-            if nothing_note:
-                sys.stderr.write(f"ADVISORY: {nothing_note}\n")
-                advisories.append(_advisory("refusedWhenRun", nothing_note))
             return CLIResult(
                 message="OK — all pinned inputs verified",
                 state="okWithAdvisories" if advisories else "ready",

@@ -157,7 +157,7 @@ def declare_an_arm_repair(name: str) -> str:
 
 
 def nothing_to_run_advisory(d: dict) -> str | None:
-    """What ``verify`` and the freeze review say of a study its run would
+    """What the freeze review says of a study its run would
     refuse for declaring no arm (``manifest.no_measured_conditions_problem``,
     the same explanation), or None. Freezing it stays allowed. Swift twin:
     ``SweepDraftNotes.nothingToRunAdvisory``."""

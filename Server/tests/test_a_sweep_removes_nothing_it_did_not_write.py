@@ -10,8 +10,8 @@ review: B2, H1, H2, N2, and N3).
   content, and only from a completed judgment that verifies; a record of any
   other shape counts for nothing.
 - Where an earlier winner still stands, the sweep and the freeze say so.
-- A draft with nothing to run freezes, and ``verify`` and the freeze explain
-  that its run is refused.
+- A draft with nothing to run freezes, and the freeze explains that its run is
+  refused; ``verify`` says nothing of it.
 
 Every model output is scripted. The earlier engine is the released package run
 in its own process, as in ``test_a_sweep_from_before_the_answer_rules``.
@@ -522,21 +522,21 @@ def test_a_draft_with_nothing_to_run_freezes_and_is_explained(
     monkeypatch.setenv(client_cli.WORKSPACE_ENV, root)
     capsys.readouterr()
     assert client_cli.main(["experiment", "verify", "em", "--json"]) == 0
-    client = json.loads(capsys.readouterr().out)["advisories"]
+    client = json.loads(capsys.readouterr().out)
     monkeypatch.setenv("STEERLAB_ROOT", root)
     assert cli.main(["experiment", "verify", "em", "--json"]) == 0
-    engine = json.loads(capsys.readouterr().out)["advisories"]
+    engine = json.loads(capsys.readouterr().out)
+    # Every draft is here before its sweep, so `verify` stays quiet.
+    for document in (client, engine):
+        assert "its run is refused" not in json.dumps(document)
     # The run's own explanation, word for word.
     with pytest.raises(lifecycle_gates.LifecycleError) as refused:
         tasks.run("em", os.path.join(root, TASK_PROMPTS), root, log=lambda *_: None)
-    for advisories in (client, engine):
-        [note] = [a for a in advisories if a["code"] == "refusedWhenRun"]
-        assert str(refused.value) in note["detail"]
-        assert "this draft can be frozen, but its run is refused" in note["detail"]
-        assert "experiment declare-condition em <arm>" in note["detail"]
     notes = _freeze_notes(root, "em", capsys)
     assert es.load_raw("em", root)["status"] == "frozen"
-    assert [line for line in notes if str(refused.value) in line]
+    [note] = [line for line in notes if str(refused.value) in line]
+    assert "this draft can be frozen, but its run is refused" in note
+    assert "experiment declare-condition em <arm>" in note
 
 
 def test_a_draft_with_a_condition_has_nothing_to_explain(tmp_path):
