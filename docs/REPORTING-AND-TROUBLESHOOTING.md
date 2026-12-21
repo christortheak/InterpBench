@@ -181,6 +181,7 @@ check. `error.gates` lists every check that failed, not just the first.
 | `measurementPins` | A setting that decides what is measured is not usable, such as a precision the model cannot load | Point that setting at a usable value |
 | `variantValidity` | An attached agent's adapter lacks a fingerprint of its weights or a record of its training data | Save the agent again so its weights are fingerprinted, and attach it again |
 | `gitClean` | An input the study pins is not committed in the workspace's history | Commit the named files |
+| `selectionEvidence` | A condition the study runs is a sweep's recommendation whose grid was scored, in whole or in part, before the answer rules | Declare the cell as your own condition under the same name, promote it to an agent by hand with your reason, or sweep again; the refusal names the commands |
 
 Do not freeze "with force" to get past a check. It is recorded permanently,
 and every results page and export of the study names the checks it skipped.

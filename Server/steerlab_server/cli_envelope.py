@@ -244,6 +244,20 @@ ADVISORY_CODES: tuple[str, ...] = (
     # is ``agent_identity.raw_completion_level_note`` (Swift twin
     # ``ModelVariantArtifact.rawCompletionLevelNote``), byte for byte.
     "agentLevelRunsAsOn",
+    # A draft condition the study runs is a sweep's recommendation whose grid
+    # was scored, in whole or in part, before the answer rules: freeze
+    # refuses it (gate ``selectionEvidence``), and the detail names the three
+    # ways forward. Said at `verify`, never a refusal there. The detail is
+    # ``held_sweep_conditions.verify_advisory`` (Swift twin
+    # ``HeldSweepConditions.verifyAdvisory``).
+    "sweepRecommendationHeld",
+    # A draft condition the study runs is a sweep's recommendation whose run
+    # is not in this workspace's runs/ folder, and whose block says nothing of
+    # how its grid was scored: the selection gate could not check it, and
+    # does not refuse it. Said at `verify` and at freeze. The detail is
+    # ``held_sweep_conditions.unchecked_advisory`` (Swift twin
+    # ``HeldSweepConditions.uncheckedAdvisory``).
+    "sweepScoringUnchecked",
 )
 
 

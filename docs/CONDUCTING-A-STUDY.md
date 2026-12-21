@@ -807,7 +807,7 @@ travels in run bundles — so editing it after the freeze is drift the
 instrument reports, not a silent rewrite of the record. Experiments frozen
 before the stamp existed carry none, and their absence is not a violation.
 There is no unfreeze. **Pin verification** always runs and is
-**never skippable** — `--force` does not reach it — while the **seven evidence
+**never skippable** — `--force` does not reach it — while the **eight evidence
 gates**, each with a stable cross-engine id, are force-skippable:
 
 | Gate id | What it demands |
@@ -819,6 +819,7 @@ gates**, each with a stable cross-engine id, are force-skippable:
 | `batteryEvidence` | baseline and each agent condition have scope-matched capability-battery evidence; a condition whose agent uses an intervention policy is exempt, and the frozen study records the exemption in `capabilityBatteryNotApplied` without being marked forced |
 | `judgeValidity` | a rubric **file** and at least one judge (a panel of two or more must be genuinely distinct) |
 | `gitClean` | every pinned input is committed in the workspace git repo |
+| `selectionEvidence` | no condition the study runs is a sweep's recommendation whose grid was scored, in whole or in part, before the answer rules; such a result is never used automatically, and the refusal names the ways to use it on purpose |
 
 A refusal is typed and names its repair: under `--json`, `error.code` is
 `freezeGateFailed`, `error.gate` and `error.gates[]` name **every** failing

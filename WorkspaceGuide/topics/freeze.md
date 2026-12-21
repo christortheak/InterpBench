@@ -58,9 +58,9 @@ Two classes of check, and the difference matters:
 - **`verify()` pin integrity** — always runs, **never skippable**, owns no gate
   id. Drift in any pinned file's bytes is a violation here. `--force` does not
   reach it.
-- **The seven gates below** — force-skippable, each with a stable id.
+- **The eight gates below** — force-skippable, each with a stable id.
 
-### The seven freeze gates
+### The eight freeze gates
 
 <!-- client: mac -->
 
@@ -73,6 +73,7 @@ Two classes of check, and the difference matters:
 | `batteryEvidence` | baseline and each agent condition the battery can run have scope-matched capability-battery evidence. Asked only of a study with agents, so a study of the baseline alone owes none. A condition whose agent uses an intervention policy is recorded as not applicable, because the battery cannot run a policy; the frozen study records it in `capabilityBatteryNotApplied` and is not forced. When that agent also carries vectors or adapters, the evidence must include the reading of that steering alone, labelled `<agent> without its policy` | re-run `experiment validate <name>` (each condition the battery can run is scored, and a policy agent's vectors and adapters are scored without the policy) |
 | `judgeValidity` | a rubric **file** and at least one judge the pipeline can actually run (a panel of two or more must be distinct) | `experiment pin-rubric <name> prompts/rubrics/default-paired-v1.md --judges a:local[,b:claude]` |
 | `gitClean` | every pinned input is committed in the workspace git repo | commit the pinned inputs (freeze auto-commits in most workspaces; this gate speaks when it could not) |
+| `selectionEvidence` | no condition the study runs is a sweep's recommendation whose grid was scored, in whole or in part, before the answer rules (the server engine no longer writes one into a draft; an older one, or a client, may have) | the refusal names three ways: declare the cell as your own condition under the same name (`experiment declare-condition <name> <concept>-recommended --slots <concept>:<layer>:<alpha> --alpha-units norm`), promote the cell to an agent by hand with your reason (`experiment promote <name> <concept> --cell <layer>:<alpha> --reason "…"`), or sweep again on the engine. Where the sweep's run is not in `runs/`, a block that says nothing of its scoring is not refused, and freeze says it could not be checked |
 
 <!-- client: python -->
 
@@ -85,6 +86,7 @@ Two classes of check, and the difference matters:
 | `batteryEvidence` | baseline and each agent condition the battery can run have scope-matched capability-battery evidence. Asked only of a study with agents, so a study of the baseline alone owes none. A condition whose agent uses an intervention policy is recorded as not applicable, because the battery cannot run a policy; the frozen study records it in `capabilityBatteryNotApplied` and is not forced. When that agent also carries vectors or adapters, the evidence must include the reading of that steering alone, labelled `<agent> without its policy` | `steerlab run <name> --runner <url> --verb validate` again (each condition the battery can run is scored, and a policy agent's vectors and adapters are scored without the policy) |
 | `judgeValidity` | a rubric **file** and at least one judge the pipeline can actually run (a panel of two or more must be distinct) | declare the rubric file and judges (`workspace guide evaluation`) |
 | `gitClean` | every pinned input is committed in the workspace git repo | commit the pinned inputs |
+| `selectionEvidence` | no condition the study runs is a sweep's recommendation whose grid was scored, in whole or in part, before the answer rules (the engine no longer writes one into a draft; an older one may have) | the refusal names three ways: declare the cell as your own condition under the same name (`steerlab experiment declare-condition <name> <concept>-recommended --slots <concept>:<layer>:<alpha> --alpha-units norm`), promote the cell to an agent by hand with your reason, on the engine that holds the sweep's run, or sweep again there. Where the sweep's run is not in `runs/`, a block that says nothing of its scoring is not refused, and freeze says it could not be checked |
 
 Every refusal this client shows names this client's commands, and the
 freeze repairs above are the ones its `error.repairAction` carries. The route
@@ -110,7 +112,7 @@ the gate and re-validating spends GPU time for nothing. Change something the
 scope covers (re-attach a concept, re-pin the revision, point at a different
 battery) and the inheritance correctly stops; then validate.
 
-**`--force` skips the seven gates and stamps the manifest** `freezeForced: true`
+**`--force` skips the eight gates and stamps the manifest** `freezeForced: true`
 plus `forcedGatesSkipped: [<gate ids>]`, and emits one `freezeGateSkipped`
 advisory per gate. The stamps are permanent and checkable, and every results
 page and export of the study names the skipped gates; the generated settings

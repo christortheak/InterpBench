@@ -4543,6 +4543,13 @@ public struct ExperimentCLIRunner: Sendable {
                     sink.err("ADVISORY: \(note)\n")
                     capabilityAdvisories.append(.init(CLIAdvisory.agentLevelRunsAsOn, note))
                 }
+                // A draft condition that rests on a sweep recommendation the
+                // answer rules hold back (freeze refuses it), or whose sweep
+                // could not be checked. Server twin: the client's `verify`.
+                for (code, note) in HeldSweepConditions.verifyAdvisories(manifest) {
+                    sink.err("ADVISORY: \(note)\n")
+                    capabilityAdvisories.append(.init(code, note))
+                }
                 // A study that measures the baseline agent alone verifies,
                 // and says what it is. Server twin: the client's `verify`.
                 if ExperimentStore.isBaselineOnlyStudy(manifest) {

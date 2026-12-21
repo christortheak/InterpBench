@@ -363,6 +363,22 @@ public enum CLIAdvisory: String, CaseIterable, Sendable, Codable {
     /// `agent_identity.raw_completion_level_note`), byte for byte.
     case agentLevelRunsAsOn
 
+    /// A draft condition the study runs is a sweep's recommendation whose
+    /// grid was scored, in whole or in part, before the answer rules: freeze
+    /// refuses it (gate `selectionEvidence`), and the detail names the three
+    /// ways forward. Said at `verify`, never a refusal there. The detail is
+    /// `HeldSweepConditions.verifyAdvisory` (server twin
+    /// `held_sweep_conditions.verify_advisory`).
+    case sweepRecommendationHeld
+
+    /// A draft condition the study runs is a sweep's recommendation whose run
+    /// is not in this workspace's runs/ folder, and whose block says nothing
+    /// of how its grid was scored: the selection gate could not check it, and
+    /// does not refuse it. Said at `verify` and at freeze. The detail is
+    /// `HeldSweepConditions.uncheckedAdvisory` (server twin
+    /// `held_sweep_conditions.unchecked_advisory`).
+    case sweepScoringUnchecked
+
     public static let vocabulary: [String] = allCases.map(\.rawValue)
 }
 

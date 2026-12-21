@@ -625,7 +625,7 @@ of a promise: the settings that produced a result were chosen *before* the
 behavior was measured, and anyone can check that afterwards without trusting
 you.
 
-Pin verification always runs and is never skippable. Then seven evidence gates
+Pin verification always runs and is never skippable. Then eight evidence gates
 apply:
 
 | Gate | What it demands |
@@ -637,6 +637,7 @@ apply:
 | `batteryEvidence` | baseline and each agent condition have scope-matched capability-battery evidence; a condition whose agent uses an intervention policy is recorded as not applicable (`capabilityBatteryNotApplied`), and if that agent also carries vectors or adapters, validate (0.9.16 or later) must record a reading of them without the policy, labelled "`<agent>` without its policy" |
 | `judgeValidity` | a rubric *file* and at least one judge (a panel of two or more must be genuinely distinct) |
 | `gitClean` | every pinned input is committed in the workspace repository |
+| `selectionEvidence` | no condition the study runs is a sweep's recommendation whose grid was scored, in whole or in part, before the answer rules |
 
 A refusal is typed and names its repair — in `--json` mode, `error.code` is
 `freezeGateFailed`, `error.gate` and `error.gates[]` name every gate that
@@ -649,7 +650,7 @@ experiment validate demo' first, or freeze --force to record an unvalidated
 experiment
 ```
 
-`--force` skips the seven gates. It does not skip pin verification, and it is
+`--force` skips the eight gates. It does not skip pin verification, and it is
 **loud and permanent**: every skipped-and-failing gate prints a warning and is
 stamped into the frozen manifest as `freezeForced` plus the gate ids in
 `forcedGatesSkipped`. A forced freeze stays checkable by stamp, years later,

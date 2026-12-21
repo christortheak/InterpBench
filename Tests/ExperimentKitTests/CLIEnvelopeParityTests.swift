@@ -131,6 +131,7 @@ import Testing
             "unfinishedSourceAnalyzed", "seedSettingNotUsed", "clientUpdateAvailable",
             "baselineOnlyStudy", "refusedWhenRun", "seatTemperatureChangesNothing",
             "agentRevisionNotChecked", "agentLevelRunsAsOn",
+            "sweepRecommendationHeld", "sweepScoringUnchecked",
         ]
         #expect(CLIAdvisory.vocabulary == serverLiteral)
     }

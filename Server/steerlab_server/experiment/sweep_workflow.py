@@ -1082,23 +1082,51 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
     # (journal-recovered blocks) project here too, and add_condition
     # replaces by name, so re-projection is idempotent.
     if manifest.status == "draft":
+        from . import held_sweep_conditions as held_mod
+        winners = [
+            (rec_concept, block) for rec_concept, block in recommendations.items()
+            if isinstance(block, dict)
+            and isinstance(block.get("winningCell"), dict)
+        ]  # failure/awaiting strings project nothing
+        # A recommendation the answer rules hold back (its grid was scored,
+        # in whole or in part, before them) is not used automatically: it is
+        # not written as a runnable condition, and a projection an earlier
+        # sweep left under its name is taken out. The decision is the one
+        # promotion makes (`held_sweep_conditions.projection_held`).
+        held = [(c, b) for c, b in winners
+                if held_mod.projection_held(b, run_directory)]
+        held_concepts = {c for c, _ in held}
         projected = [
             {"name": f"{rec_concept}-recommended",
              "slots": [{"concept": rec_concept,
                         "layer": block["winningCell"]["layer"],
                         "alpha": block["winningCell"]["alpha"]}],
              "bandWidth": 1, "alphaInNormUnits": True, "selection": block}
-            for rec_concept, block in recommendations.items()
-            if isinstance(block, dict)
-            and isinstance(block.get("winningCell"), dict)
-        ]  # failure/awaiting strings project nothing
-        if projected:
+            for rec_concept, block in winners if rec_concept not in held_concepts
+        ]
+        if held:
+            # One load, one save, as below.
+            withdrawn = experiment_store.project_sweep_conditions(
+                name, projected,
+                [f"{rec_concept}-recommended" for rec_concept, _ in held], root)
+            standing = {c.get("name") for c in experiment_store.load_raw(
+                name, root).get("conditions") or [] if isinstance(c, dict)}
+            for rec_concept, block in held:
+                cell = block["winningCell"]
+                _log(held_mod.not_projected_line(
+                    name, rec_concept, cell.get("layer"), cell.get("alpha")))
+                condition = f"{rec_concept}-recommended"
+                if condition in withdrawn:
+                    _log(held_mod.removed_line(condition, rec_concept))
+                elif condition in standing:
+                    _log(held_mod.kept_line(condition))
+        elif projected:
             # One load, one save — a partial projection cannot exist
             # (review 2026-08-03 round 3, P2).
             experiment_store.add_conditions(name, projected, root)
-            for entry in projected:
-                _log(f"recommended condition '{entry['name']}' written "
-                     "into draft manifest")
+        for entry in projected:
+            _log(f"recommended condition '{entry['name']}' written "
+                 "into draft manifest")
     elif any(isinstance(b, dict) for b in recommendations.values()):
         _log(f"manifest is {manifest.status} — recommendations reported only")
     # recommendations.json is the sweep's COMPLETION MARKER

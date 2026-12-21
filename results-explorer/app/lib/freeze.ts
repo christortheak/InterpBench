@@ -90,6 +90,7 @@ const GATE_MEANING: Record<string, string> = {
   variantValidity: "each agent's saved files are complete",
   gitClean: "the pinned inputs are committed",
   measurementPins: "the measurement settings can be loaded",
+  selectionEvidence: "no condition rests on a sweep result scored before the answer rules",
 };
 
 export const gateLabel = (gate: string) => GATE_MEANING[gate] ? `${GATE_MEANING[gate]} (${gate})` : gate;

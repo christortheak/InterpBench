@@ -61,7 +61,7 @@ def test_gate_id_vocabulary_is_closed():
     # stamped in, and the order a refusal reports its `gates` in.
     assert es.FORCED_GATE_IDS == (
         "revision", "validateEvidence", "batteryEvidence", "judgeValidity",
-        "variantValidity", "gitClean", "measurementPins")
+        "variantValidity", "gitClean", "measurementPins", "selectionEvidence")
 
 
 def test_force_freeze_stamps_skipped_gates_and_warns(tmp_path, capsys):

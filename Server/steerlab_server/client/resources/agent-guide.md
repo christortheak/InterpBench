@@ -284,7 +284,7 @@ installed client, so they always describe the client you are using.
 - `settings` — Generation settings, exclusions, the system prompt, parsers, and other declarations on a draft.
 - `evaluation` — Rubrics and judges, evaluation, subsamples, effect sizes, and re-measuring a run.
 - `sweep` — Sweeps, choosing a layer and strength, promotion, and the missing-data rule.
-- `freeze` — What freezing checks, the seven gates and their repairs, and what stays immutable.
+- `freeze` — What freezing checks, the eight gates and their repairs, and what stays immutable.
 - `assembly` — Study packs, agents, vector artifacts, and prompt imports, each written from reviewed bytes.
 - `templates` — Reusable study settings: listing, saving, instantiating, and batch casting.
 - `panels` — Multi-agent studies: panels, seats, casting, and pipelines.

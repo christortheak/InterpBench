@@ -21,7 +21,7 @@ import Testing
     @Test func matchesServerLiteral() {
         let contractIDs = [
             "revision", "validateEvidence", "batteryEvidence", "judgeValidity",
-            "variantValidity", "gitClean", "measurementPins",
+            "variantValidity", "gitClean", "measurementPins", "selectionEvidence",
         ]
         #expect(FreezeGate.vocabulary == contractIDs)
         #expect(FreezeGate.allCases.map(\.rawValue) == contractIDs)

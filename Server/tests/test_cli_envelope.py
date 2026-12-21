@@ -107,7 +107,7 @@ def test_freeze_gate_vocabulary_matches_the_swift_literal():
     ``forcedGatesSkipped`` is stamped in on both engines."""
     contract = ["revision", "validateEvidence", "batteryEvidence",
                 "judgeValidity", "variantValidity", "gitClean",
-                "measurementPins"]
+                "measurementPins", "selectionEvidence"]
     assert list(experiment_store.FORCED_GATE_IDS) == contract
 
 
@@ -145,6 +145,7 @@ def test_advisory_codes_match_the_swift_literal():
         "seedSettingNotUsed", "clientUpdateAvailable", "baselineOnlyStudy",
         "refusedWhenRun", "seatTemperatureChangesNothing",
         "agentRevisionNotChecked", "agentLevelRunsAsOn",
+        "sweepRecommendationHeld", "sweepScoringUnchecked",
     ]
     assert list(cli_envelope.ADVISORY_CODES) == contract
 

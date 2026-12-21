@@ -29,6 +29,11 @@ public enum FreezeGate: String, CaseIterable, Sendable, Codable {
     case variantValidity
     case gitClean
     case measurementPins
+    /// A condition the study runs rests on a sweep recommendation the
+    /// answer rules hold back (`HeldSweepConditions`): its grid was scored,
+    /// in whole or in part, before them, so its winner is not used
+    /// automatically.
+    case selectionEvidence
 
     /// The vocabulary as wire strings, in the fixed cross-engine order —
     /// the order `forcedGatesSkipped` is stamped in and `FreezeRefusal.gates`

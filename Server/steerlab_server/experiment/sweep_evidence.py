@@ -126,9 +126,32 @@ def _project_judgment_conditions(name, manifest, run_dir, root, _log) -> None:
         return
     existing = {str(c.get("name")): c
                 for c in (manifest.raw.get("conditions") or [])}
+    from . import held_sweep_conditions as held_mod
     for condition in conditions:
         cname = str(condition.get("name"))
         current = existing.get(cname)
+        block = condition.get("selection") or {}
+        sweep_run = block.get("sweepRun")
+        if isinstance(sweep_run, str) and sweep_run \
+                and os.path.basename(sweep_run) == sweep_run \
+                and sweep_run not in (".", "..") \
+                and held_mod.projection_held(
+                    block, os.path.join(paths.runs_directory(root), sweep_run)):
+            # Held back by the answer rules, as a sweep that judged inline
+            # holds it: not written, and an earlier projection of the same
+            # name is taken out (a person's own condition stays).
+            slot = (condition.get("slots") or [{}])[0]
+            concept = slot.get("concept")
+            cell = block.get("winningCell") or {}
+            _log(held_mod.not_projected_line(
+                name, concept, cell.get("layer"), cell.get("alpha")))
+            withdrawn = experiment_store.project_sweep_conditions(
+                name, [], [cname], root)
+            if withdrawn:
+                _log(held_mod.removed_line(cname, concept))
+            elif current is not None:
+                _log(held_mod.kept_line(cname))
+            continue
         if current is not None:
             mine = (condition.get("selection") or {}).get("judgmentRun")
             theirs = (current.get("selection") or {}).get("judgmentRun")
