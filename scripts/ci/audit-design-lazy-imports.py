@@ -128,6 +128,55 @@ def structured_turn_problem(model, *, prompt_mode: str, token_ids) -> str | None
     tree.body = [n for n in tree.body if n not in found and n is not imports[0]]
 
 
+#: The top-level name the panel turn-reading change adds to multi_agent
+#: (seventh review of 2026-12-20, finding R3, which carries the earlier F1
+#: and F2; approved by the maintainer 2026-12-20). A thinking turn whose sampled
+#: ids the study's reader can read (answer_reading.LiveReader, chosen and
+#: called inside run_scenario, which this audit does not compare) is turned
+#: into its TurnText from that reading, so a literal </think> in the
+#: reasoning neither routes the rest of the reasoning nor withholds a real
+#: answer, and a message-channel turn routes its visible messages alone.
+#: turn_text is unchanged and still reads a turn with no ids. Behaviour in
+#: Server/tests/test_panel_answer_reading.py and the panelTurns cases of
+#: Tests/Fixtures/cross-engine/answer-reading.json.
+PANEL_TURN_READING_NAMES = {'turn_of_reading'}
+
+
+def admit_panel_turn_reading(tree):
+    """Remove exactly the reviewed panel turn-reading change from the current
+    multi_agent tree, asserting the added function's form, so every other
+    body is still compared."""
+    wanted = ast.parse('''def turn_of_reading(reading, *, output: str, finish: str | None) -> TurnText:
+    if reading.reached_answer is not True:
+        if reading.problem is not None:
+            return TurnText(answer="", withheld_text=output,
+                            status=(REASONING_CUT_OFF
+                                    if finish in truncation_gate.CUT_OFF_REASONS
+                                    else REASONING_UNCLEAR))
+        return TurnText(answer="", reasoning=reading.reasoning or "",
+                        status=(REASONING_CUT_OFF
+                                if finish in truncation_gate.CUT_OFF_REASONS
+                                else REASONING_UNFINISHED))
+    answer = reading.answer or ""
+    if reading.reasoning is not None:
+        answer = reasoning_split.leading_whitespace_removed(answer)
+    if reasoning_split.has_tag(answer):
+        return TurnText(answer="", withheld_text=output, status=REASONING_UNCLEAR)
+    if reading.reasoning is None:
+        return TurnText(answer=answer, status=REASONING_NOT_FOUND)
+    return TurnText(answer=answer, reasoning=reading.reasoning,
+                    status=REASONING_COMPLETE)
+''').body
+    found = [n for n in tree.body if getattr(n, 'name', None) in PANEL_TURN_READING_NAMES]
+    assert len(found) == 1 and isinstance(found[0], ast.FunctionDef)
+    function = found[0]
+    assert isinstance(function.body[0], ast.Expr) and isinstance(
+        function.body[0].value, ast.Constant), 'turn_of_reading lost its docstring'
+    function.body = function.body[1:]
+    assert ast.dump(function) == ast.dump(wanted[0])
+    tree.body = [n for n in tree.body if n is not function]
+
+
 def _take(body, source):
     """Remove from ``body`` exactly the statements ``source`` parses to,
     asserting they stand there, contiguous and in order; return where."""
@@ -319,6 +368,7 @@ for module in ('model_variant', 'multi_agent'):
         if module == 'multi_agent':
             admit_panel_identity(current_tree)
             admit_panel_channel_problem(current_tree)
+            admit_panel_turn_reading(current_tree)
             admit_panel_answer_routing(current_tree)
         for tree in (old_tree, current_tree):
             tree.body = [n for n in tree.body if not (isinstance(n, ast.FunctionDef) and n.name == 'run_scenario') and not (module == 'model_variant' and isinstance(n, ast.ClassDef) and n.name == 'ModelVariant')]
