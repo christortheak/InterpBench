@@ -393,10 +393,13 @@ def test_a_controller_with_no_session_names_the_scheduler_job(tmp_path, monkeypa
 def test_the_repair_names_derive_then_the_managed_job_then_the_machine_commands():
     phrase = residual_norm_convention.MEASURE_NORMS_REPAIR
     order = [phrase.index(text) for text in (
-        "jlens derive --corpus", "steerlab science interview vector-norms --root <workspace> --json",
+        "jlens derive", "--corpus", "steerlab science interview vector-norms --root <workspace> --json",
         "steerlab-cli science interview vector-norms --workspace <workspace> --json",
-        "steerlab-cli vectors backfill-norms", "steerlab-server vectors backfill-norms")]
+        "vectors backfill-norms <runDir/name>", "science guide extraction",
+        "Each writes a new vector artifact; use that one.")]
     assert order == sorted(order)
+    # Short: three routes, one pointer, one instruction.
+    assert phrase.count(". ") <= 5 and len(phrase) < 700
     # Byte-identical to the Swift twin, ResidualNormConvention.measureNormsRepair.
     swift = (Path(__file__).resolve().parents[2]
              / "Sources/SteeringKit/Extraction/ResidualNormConvention.swift").read_text()

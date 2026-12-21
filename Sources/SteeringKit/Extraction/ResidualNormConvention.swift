@@ -108,20 +108,17 @@ public enum ResidualNormConvention {
     /// Server twin: `residual_norm_convention.MEASURE_NORMS_REPAIR`
     /// (byte-identical, pinned by `test_vector_norms.py`).
     public static let measureNormsRepair =
-        "To measure the residual norms: for a J-lens direction, first derive "
-        + "it again with the neutral corpus (jlens derive --corpus <path>, or "
-        + "neutralCorpusPath on the route), which stamps the norms from a "
-        + "stored table without loading the model when the engine holds one. "
-        + "Otherwise run the managed operation vector-norms as a scheduler job: "
-        + "steerlab science interview vector-norms --root <workspace> --json on "
-        + "the Python client, or steerlab-cli science interview vector-norms "
-        + "--workspace <workspace> --json on the Mac, then draft, publish, "
-        + "package, science-stage, science-plan, science-submit, and "
-        + "science-fetch (runner science-* --runner <url>, or remote science-* "
-        + "--site <id>). Where the model is installed, steerlab-cli vectors "
-        + "backfill-norms on the Mac or steerlab-server vectors backfill-norms "
-        + "measures them on that machine. Each writes a new vector artifact; "
-        + "use that one."
+        "For a J-lens direction, derive it again with the neutral corpus: "
+        + "steerlab-server jlens derive <lens-id> <model-id> --token-id N "
+        + "--corpus <path>. On a cluster, run the vector-norms scheduler job, "
+        + "which starts with steerlab science interview vector-norms --root "
+        + "<workspace> --json on the Python client or steerlab-cli science "
+        + "interview vector-norms --workspace <workspace> --json on the Mac. "
+        + "Where the model is installed, run vectors backfill-norms "
+        + "<runDir/name> on that machine. The full sequence is in the "
+        + "extraction method guide (science guide extraction), under \"Residual "
+        + "norms for a vector that has none\". Each writes a new vector "
+        + "artifact; use that one."
 
     /// The convention label to display for a sidecar's stamp, `nil` meaning
     /// "no norms recorded at all" (there is no denominator to describe).
