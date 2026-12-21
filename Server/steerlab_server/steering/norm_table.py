@@ -221,8 +221,32 @@ def _measurement_key(measured_on: dict) -> str:
 
 
 def _positive_number(value) -> bool:
-    return (isinstance(value, (int, float)) and not isinstance(value, bool)
-            and math.isfinite(value) and value > 0)
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value) and value > 0
+    except OverflowError:       # an integer too large to be a float
+        return False
+
+
+class _NotANumber(Exception):
+    """A complete numeric token that no table can hold."""
+
+
+def _whole_number(text: str) -> int:
+    try:
+        return int(text)
+    except ValueError:          # more digits than Python converts
+        raise _NotANumber from None
+
+
+def _not_finite(text: str):
+    raise _NotANumber
+
+
+def _finite(text: str) -> float:
+    value = float(text)
+    return value if math.isfinite(value) else _not_finite(text)
 
 
 def _examine(data: bytes) -> tuple[dict | None, str | None]:
@@ -230,7 +254,10 @@ def _examine(data: bytes) -> tuple[dict | None, str | None]:
     ``unparseable`` (not JSON at all), :data:`NEWER_SCHEMA`, or
     :data:`DAMAGED`."""
     try:
-        table = json.loads(data)
+        table = json.loads(data, parse_int=_whole_number, parse_float=_finite,
+                           parse_constant=_not_finite)
+    except _NotANumber:
+        return None, DAMAGED
     except (ValueError, UnicodeError):
         return None, "unparseable"
     if not isinstance(table, dict) or table.get("kind") != KIND:
@@ -272,10 +299,12 @@ def _parse(data: bytes) -> dict | None:
 class Inspection:
     """What a file under a table's name is: ``table`` and ``file_sha256``
     when it is a usable table, else ``reason`` (:data:`NEWER_SCHEMA`,
-    :data:`IN_PROGRESS`, :data:`DAMAGED`, or ``missing``)."""
+    :data:`IN_PROGRESS`, :data:`DAMAGED`, or ``missing``). ``data`` is the
+    bytes a usable table was read from, the ones ``file_sha256`` hashes."""
     table: dict | None = None
     file_sha256: str | None = None
     reason: str | None = None
+    data: bytes | None = field(default=None, repr=False)
 
 
 def inspect(path: str, *, now_seconds: float | None = None) -> Inspection:
@@ -290,19 +319,11 @@ def inspect(path: str, *, now_seconds: float | None = None) -> Inspection:
         return Inspection(reason=DAMAGED)
     table, reason = _examine(data)
     if table is not None:
-        return Inspection(table, hashlib.sha256(data).hexdigest())
+        return Inspection(table, hashlib.sha256(data).hexdigest(), data=data)
     if reason == "unparseable":
         age = (time.time() if now_seconds is None else now_seconds) - modified
         reason = IN_PROGRESS if age < IN_PROGRESS_SECONDS else DAMAGED
     return Inspection(reason=reason)
-
-
-def _read(path: str) -> tuple[dict, str] | None:
-    """A table and its file hash, or None for anything unreadable."""
-    found = inspect(path)
-    if found.table is None:
-        return None
-    return found.table, found.file_sha256
 
 
 def file_name(table: dict) -> str:
@@ -320,12 +341,43 @@ class Candidate:
     #: The store it was found in, when the lookup was told (``library``,
     #: ``runRoot``); otherwise :func:`store_of` works it out from the path.
     store: str | None = None
+    #: The exact bytes ``table`` was read from and ``file_sha256`` hashes.
+    #: Whoever copies this table writes these, and never reads ``path``
+    #: again: the file there may have been replaced since.
+    data: bytes | None = field(default=None, repr=False)
 
     def describe(self) -> dict:
         return {"path": self.path, "fileSHA256": self.file_sha256,
                 "measuredOn": self.table.get("measuredOn"),
                 "measuredInRun": run_name((self.table.get("provenance") or {})
                                           .get("runDirectory"))}
+
+
+def changed_in_store(candidate: Candidate) -> dict | None:
+    """What became of the stored file a run took its norms from, or None when
+    it still holds the bytes the run used. A run uses one snapshot, so its
+    own outputs agree whatever happens to the file; this is how it says that
+    the file under that name is no longer the table it used."""
+    name = os.path.basename(candidate.path)
+    try:
+        with open(candidate.path, "rb") as handle:
+            data = handle.read()
+    except OSError:
+        data = None
+    digest = hashlib.sha256(data).hexdigest() if data is not None else None
+    if digest == candidate.file_sha256:
+        return None
+    now_there = parse(data) if data is not None else None
+    return {**reference(candidate), "fileSHA256": digest,
+            "differs": (now_there is None or now_there["residualNormPerLayer"]
+                        != candidate.table["residualNormPerLayer"]),
+            "changedDuringRun": True,
+            "message": (f"the stored residual-norm table file {name} "
+                        + ("changed" if data is not None else "could no longer be read")
+                        + " while this run was using it. The norms are the ones "
+                        "read before that, from the bytes whose SHA-256 is "
+                        f"{candidate.file_sha256}; the file there now is not "
+                        "their source")}
 
 
 @dataclass
@@ -405,7 +457,8 @@ def lookup(ident: dict, dirs: list) -> Lookup:
             if read.file_sha256 in seen:
                 continue
             seen.add(read.file_sha256)
-            found.append(Candidate(path, read.file_sha256, read.table, store))
+            found.append(Candidate(path, read.file_sha256, read.table, store,
+                                   data=read.data))
     if not found:
         state = ("inProgress" if any(r == IN_PROGRESS for _n, r in unusable)
                  else "absent")
@@ -441,7 +494,7 @@ def store(ident: dict, norms: list[float], *, measured_on: dict,
                 f"measured in {(table.get('provenance') or {}).get('runDirectory')} "
                 f"on {table.get('measuredOn')}; this one: measured in "
                 f"{provenance.get('runDirectory')} on {measured_on}")
-        return Candidate(path, present.file_sha256, table)
+        return Candidate(path, present.file_sha256, table, data=present.data)
     if present.reason != "missing":
         say(unusable_message(present.reason, path))
         return None
@@ -461,15 +514,15 @@ def store(ident: dict, norms: list[float], *, measured_on: dict,
         say(f"residual-norm table not stored in {os.path.basename(directory)}: "
             f"{plain_error(exc)}")
         return None
-    read = _read(path)
-    if read is None:
+    read = inspect(path)
+    if read.table is None:
         return None
-    if read[0]["residualNormPerLayer"] != table["residualNormPerLayer"]:
+    if read.table["residualNormPerLayer"] != table["residualNormPerLayer"]:
         # Another writer won the race with different numbers: report it.
         say(f"RESIDUAL-NORM TABLE DISAGREEMENT: {path} was written by another "
             "measurement first and is kept unchanged")
     say(f"stored residual-norm table {path}")
-    return Candidate(path, read[1], read[0])
+    return Candidate(path, read.file_sha256, read.table, data=read.data)
 
 
 def damaged_message(path: str) -> str:
@@ -640,9 +693,10 @@ def keep(data: bytes, directory: str) -> tuple[str, Candidate | None]:
     present = inspect(path)
     if present.table is None:
         return (present.reason if present.reason != "missing" else "unwritable"), None
-    if state is None:
-        state = ("alreadyKept"
-                 if present.file_sha256 == hashlib.sha256(data).hexdigest() else "differs")
+    if present.file_sha256 != hashlib.sha256(data).hexdigest():
+        state = "differs"       # another writer's, or replaced since it was written
+    elif state is None:
+        state = "alreadyKept"
     return state, Candidate(path, present.file_sha256, present.table)
 
 
