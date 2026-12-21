@@ -922,7 +922,7 @@ public enum AgentPromotion {
     /// rests on, for a sweep run whose own entry is the "awaiting judgment"
     /// string: the newest completed judgment run's block for the same sweep
     /// and the same cell, else the manifest's own projection of it, read as
-    /// raw JSON (the typed selection keeps no answer counts). Nil when
+    /// raw JSON, as the decision takes it. Nil when
     /// neither is found. Server twin: `promote._judged_selection`, which
     /// reads the selection promote holds.
     static func judgedSelection(

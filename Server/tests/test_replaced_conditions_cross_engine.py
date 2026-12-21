@@ -9,6 +9,7 @@ import os
 import pytest
 
 from steerlab_server.experiment import command_vocabulary as vocabulary
+from steerlab_server.experiment import experiment_store
 from steerlab_server.experiment import held_sweep_conditions as held
 from steerlab_server.experiment import run_epoch
 
@@ -41,9 +42,47 @@ def test_the_sentences_are_the_same_on_both_engines():
     winner, run = FIXTURE["winner"], FIXTURE["sweepRun"]
     earlier = FIXTURE["conditions"][0]["condition"]
     with vocabulary.speaking_as(vocabulary.MAC):
-        assert held.own_condition_kept("s", "fear", winner["layer"], winner["alpha"], run,
-                                       FIXTURE["ownCondition"]) \
-            == FIXTURE["notes"]["ownConditionKept"]
+        for promotable, key in ((True, "ownConditionKept"),
+                                (False, "ownConditionKeptNotPromotable")):
+            assert held.own_condition_kept(
+                "s", "fear", winner["layer"], winner["alpha"], run,
+                FIXTURE["ownCondition"], promotable) == FIXTURE["notes"][key]
     for held_back, key in ((False, "earlierChoiceStands"), (True, "earlierChoiceStandsHeld")):
         assert held.earlier_choice_stands("fear", earlier, run, held_back) \
             == FIXTURE["notes"][key]
+
+
+DEFERRED = "20261201T000000000-exp-d-sweep"
+
+
+def _plant(files, root):
+    for relative, text in files.items():
+        path = os.path.join(root, "runs", *relative.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="") as handle:
+            handle.write(text)
+
+
+@pytest.mark.parametrize("case", FIXTURE["judgedSelections"], ids=lambda c: c["label"])
+def test_a_deferred_sweeps_block_is_the_verified_completions(tmp_path, case):
+    _plant(case["files"], str(tmp_path))
+    outcome = held.condition_outcome(case["selection"], "fear", str(tmp_path))
+    assert outcome == (held.HELD if case["held"] else None)
+
+
+@pytest.mark.parametrize("case", FIXTURE["judgmentRecords"], ids=lambda c: c["label"])
+def test_a_judgments_record_counts_only_where_it_completed_the_sweep(tmp_path, case):
+    _plant(case["files"], str(tmp_path))
+    found = run_epoch.replaced_conditions(
+        os.path.join(str(tmp_path), "runs", DEFERRED), DEFERRED, "d")
+    assert bool(found) == case["counts"]
+
+
+@pytest.mark.parametrize("case", FIXTURE["freezeReview"], ids=lambda c: c["label"])
+def test_the_freeze_review_says_the_same_two_things(tmp_path, case):
+    _plant(case["files"], str(tmp_path))
+    notes = experiment_store.freeze_advisories(case["draft"], str(tmp_path))
+    assert [n for n in notes if "a freeze would use" in n] \
+        == ([case["earlierChoice"]] if case["earlierChoice"] else [])
+    assert sum(n.startswith(FIXTURE["nothingToRunStart"]) for n in notes) \
+        == sum("its run is refused" in n for n in notes) == int(case["nothingToRun"])

@@ -85,8 +85,8 @@ were skipped.
 
 **A study with nothing to run.** A draft that has concepts but no condition and
 no agent can be frozen, as a preregistration may be, but its run is refused.
-`verify` says so with a `refusedWhenRun` note, and so does the freeze. A frozen
-study takes no new condition, so if a run comes next, add one first.
+The freeze says so, and why. A frozen study takes no new condition, so if a run
+comes next, add one first.
 
 **A study whose agent uses an intervention policy.** The capability battery
 cannot run a policy, so there is no capability control for that agent as it

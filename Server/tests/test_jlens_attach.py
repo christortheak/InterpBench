@@ -718,8 +718,7 @@ def test_a_lens_only_study_freezes_without_force_runs_and_analyzes(tmp_path):
     concepts = facts["concepts"]
     agents = {facts["sweptAgent"], "contested-by-hand"}
     assert facts["normStates"] == ["hit", "hit"]
-    # Verified before its sweep, so with no arm yet: accepted, and explained.
-    assert facts["draftVerify"] == "okWithAdvisories"
+    assert facts["draftVerify"] == "ready"
     # Validate skips each lens concept with its reason, both times.
     for log in (facts["firstValidateLog"], facts["finalValidateLog"]):
         for concept in concepts:

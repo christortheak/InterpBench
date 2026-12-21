@@ -8362,17 +8362,17 @@ public enum ExperimentTasks {
             withJSONObject: recommendations, options: [.prettyPrinted, .sortedKeys])
         // The draft as it is now, not as the sweep found it: a condition a
         // person declared while the grid ran is theirs too.
-        manifest = (try? ExperimentStore.load(name: manifest.name)) ?? manifest
-        let recommendationsOnly = manifest.status != .draft
-        if !recommendationsOnly {
-            for winner in winners {
-                try SweepDraftNotes.project(winner, into: &manifest, runDirectory: runDirectory)
-            }
+        let written = Result {
+            try SweepDraftNotes.write(
+                winners, experiment: manifest.name, runDirectory: runDirectory)
         }
         // Written after the record of what it replaced, so a sweep that has its
-        // recommendations has that record too.
+        // recommendations has that record too, and before a draft that could
+        // not be saved is reported, so the grid's result is never lost to it.
         try recommendationData.write(
             to: runDirectory.appending(component: "recommendations.json"))
+        manifest = try written.get()
+        let recommendationsOnly = manifest.status != .draft
         // What the sweep left standing in the draft in place of its own
         // result (server twin: `held_sweep_conditions.draft_notes`).
         let draftNotes = SweepDraftNotes.notes(
@@ -8384,7 +8384,6 @@ public enum ExperimentTasks {
             let written = manifest.conditions.filter {
                 $0.selection?.sweepRun == runDirectory.lastPathComponent
             }
-            if !written.isEmpty { try ExperimentStore.save(manifest) }
             await emit(
                 written.isEmpty
                     ? "no recommended condition was written into the draft manifest"

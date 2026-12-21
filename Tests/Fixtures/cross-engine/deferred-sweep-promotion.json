@@ -98,7 +98,7 @@
   },
   {
    "expect": {
-    "message": "promote: the judgment that completed sweep run '20261201T000000000-exp-d-sweep' cannot be used for 'fear': completion record in '20261202T000000000-exp-d-sweep-judgment' failed verification (experiment 'e', expected 'd') — an unverified judgment run is never canonical; inspect it by hand (a genuine one re-heals by re-running completion)",
+    "message": "promote: the judgment that completed sweep run '20261201T000000000-exp-d-sweep' cannot be used for 'fear': completion record in '20261202T000000000-exp-d-sweep-judgment' failed verification (experiment 'e', expected 'd') — an unverified judgment run is never canonical; inspect it by hand (completing again does not repair it: restore the run folder from an intact copy if you have one)",
     "outcome": "refused"
    },
    "files": {
@@ -115,7 +115,7 @@
   },
   {
    "expect": {
-    "message": "promote: the judgment that completed sweep run '20261201T000000000-exp-d-sweep' cannot be used for 'fear': completion record in '20261202T000000000-exp-d-sweep-judgment' failed verification (schema 2, expected 1) — an unverified judgment run is never canonical; inspect it by hand (a genuine one re-heals by re-running completion)",
+    "message": "promote: the judgment that completed sweep run '20261201T000000000-exp-d-sweep' cannot be used for 'fear': completion record in '20261202T000000000-exp-d-sweep-judgment' failed verification (schema 2, expected 1) — an unverified judgment run is never canonical; inspect it by hand (completing again does not repair it: restore the run folder from an intact copy if you have one)",
     "outcome": "refused"
    },
    "files": {
@@ -132,7 +132,7 @@
   },
   {
    "expect": {
-    "message": "promote: the judgment that completed sweep run '20261201T000000000-exp-d-sweep' cannot be used for 'fear': completion record in '20261202T000000000-exp-d-sweep-judgment' failed verification (packet pin does not match the sweep's judging manifest) — an unverified judgment run is never canonical; inspect it by hand (a genuine one re-heals by re-running completion)",
+    "message": "promote: the judgment that completed sweep run '20261201T000000000-exp-d-sweep' cannot be used for 'fear': completion record in '20261202T000000000-exp-d-sweep-judgment' failed verification (packet pin does not match the sweep's judging manifest) — an unverified judgment run is never canonical; inspect it by hand (completing again does not repair it: restore the run folder from an intact copy if you have one)",
     "outcome": "refused"
    },
    "files": {
@@ -149,7 +149,7 @@
   },
   {
    "expect": {
-    "message": "promote: the judgment that completed sweep run '20261201T000000000-exp-d-sweep' cannot be used for 'fear': completion record in '20261202T000000000-exp-d-sweep-judgment' failed verification (judgment epoch does not match the sweep's experiment hash) — an unverified judgment run is never canonical; inspect it by hand (a genuine one re-heals by re-running completion)",
+    "message": "promote: the judgment that completed sweep run '20261201T000000000-exp-d-sweep' cannot be used for 'fear': completion record in '20261202T000000000-exp-d-sweep-judgment' failed verification (judgment epoch does not match the sweep's experiment hash) — an unverified judgment run is never canonical; inspect it by hand (completing again does not repair it: restore the run folder from an intact copy if you have one)",
     "outcome": "refused"
    },
    "files": {
@@ -166,7 +166,7 @@
   },
   {
    "expect": {
-    "message": "promote: the judgment that completed sweep run '20261201T000000000-exp-d-sweep' cannot be used for 'fear': completion record in '20261202T000000000-exp-d-sweep-judgment' failed verification (the sweep run's judging manifest cannot be read — no packet pin to verify against) — an unverified judgment run is never canonical; inspect it by hand (a genuine one re-heals by re-running completion)",
+    "message": "promote: the judgment that completed sweep run '20261201T000000000-exp-d-sweep' cannot be used for 'fear': completion record in '20261202T000000000-exp-d-sweep-judgment' failed verification (the sweep run's judging manifest cannot be read — no packet pin to verify against) — an unverified judgment run is never canonical; inspect it by hand (completing again does not repair it: restore the run folder from an intact copy if you have one)",
     "outcome": "refused"
    },
    "files": {
@@ -182,7 +182,7 @@
   },
   {
    "expect": {
-    "message": "promote: the judgment that completed sweep run '20261201T000000000-exp-d-sweep' cannot be used for 'fear': completion record in '20261202T000000000-exp-d-sweep-judgment' failed verification (judgments.jsonl does not hash to its stamp) — an unverified judgment run is never canonical; inspect it by hand (a genuine one re-heals by re-running completion)",
+    "message": "promote: the judgment that completed sweep run '20261201T000000000-exp-d-sweep' cannot be used for 'fear': completion record in '20261202T000000000-exp-d-sweep-judgment' failed verification (judgments.jsonl does not hash to its stamp) — an unverified judgment run is never canonical; inspect it by hand (completing again does not repair it: restore the run folder from an intact copy if you have one)",
     "outcome": "refused"
    },
    "files": {
@@ -199,7 +199,7 @@
   },
   {
    "expect": {
-    "message": "promote: the judgment that completed sweep run '20261201T000000000-exp-d-sweep' cannot be used for 'fear': completion record in '20261202T000000000-exp-d-sweep-judgment' failed verification (recommendations.json does not hash to its stamp) — an unverified judgment run is never canonical; inspect it by hand (a genuine one re-heals by re-running completion)",
+    "message": "promote: the judgment that completed sweep run '20261201T000000000-exp-d-sweep' cannot be used for 'fear': completion record in '20261202T000000000-exp-d-sweep-judgment' failed verification (recommendations.json does not hash to its stamp) — an unverified judgment run is never canonical; inspect it by hand (completing again does not repair it: restore the run folder from an intact copy if you have one)",
     "outcome": "refused"
    },
    "files": {
@@ -216,7 +216,7 @@
   },
   {
    "expect": {
-    "message": "promote: the judgment that completed sweep run '20261201T000000000-exp-d-sweep' cannot be used for 'fear': completion record in '20261202T000000000-exp-d-sweep-judgment' failed verification (judgments.jsonl is missing) — an unverified judgment run is never canonical; inspect it by hand (a genuine one re-heals by re-running completion)",
+    "message": "promote: the judgment that completed sweep run '20261201T000000000-exp-d-sweep' cannot be used for 'fear': completion record in '20261202T000000000-exp-d-sweep-judgment' failed verification (judgments.jsonl is missing) — an unverified judgment run is never canonical; inspect it by hand (completing again does not repair it: restore the run folder from an intact copy if you have one)",
     "outcome": "refused"
    },
    "files": {
@@ -232,7 +232,7 @@
   },
   {
    "expect": {
-    "message": "promote: the judgment that completed sweep run '20261201T000000000-exp-d-sweep' cannot be used for 'fear': completion record in '20261202T000000000-exp-d-sweep-judgment' failed verification (no judgmentsSha256 stamp) — an unverified judgment run is never canonical; inspect it by hand (a genuine one re-heals by re-running completion)",
+    "message": "promote: the judgment that completed sweep run '20261201T000000000-exp-d-sweep' cannot be used for 'fear': completion record in '20261202T000000000-exp-d-sweep-judgment' failed verification (no judgmentsSha256 stamp) — an unverified judgment run is never canonical; inspect it by hand (completing again does not repair it: restore the run folder from an intact copy if you have one)",
     "outcome": "refused"
    },
    "files": {
@@ -325,7 +325,7 @@
   },
   {
    "expect": {
-    "message": "promote: the judgment that completed sweep run '20261201T000000000-exp-d-sweep' cannot be used for 'fear': completion record in '20261202T000000000-exp-d-sweep-judgment' failed verification (judgments.jsonl does not hash to its stamp) — an unverified judgment run is never canonical; inspect it by hand (a genuine one re-heals by re-running completion)",
+    "message": "promote: the judgment that completed sweep run '20261201T000000000-exp-d-sweep' cannot be used for 'fear': completion record in '20261202T000000000-exp-d-sweep-judgment' failed verification (judgments.jsonl does not hash to its stamp) — an unverified judgment run is never canonical; inspect it by hand (completing again does not repair it: restore the run folder from an intact copy if you have one)",
     "outcome": "refused"
    },
    "files": {

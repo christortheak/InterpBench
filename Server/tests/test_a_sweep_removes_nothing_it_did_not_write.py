@@ -10,8 +10,8 @@ review: B2, H1, H2, N2, and N3).
   content, and only from a completed judgment that verifies; a record of any
   other shape counts for nothing.
 - Where an earlier winner still stands, the sweep and the freeze say so.
-- A draft with nothing to run freezes, and ``verify`` and the freeze explain
-  that its run is refused.
+- A draft with nothing to run freezes, and the freeze explains that its run is
+  refused; ``verify`` says nothing of it.
 
 Every model output is scripted. The earlier engine is the released package run
 in its own process, as in ``test_a_sweep_from_before_the_answer_rules``.
@@ -255,6 +255,79 @@ def test_a_draft_that_cannot_be_written_never_fails_a_sealed_judgment(
         "ns", judged, os.path.basename(b), root) == []
 
 
+@pytest.mark.parametrize("route", ["no run named", "named"])
+@pytest.mark.parametrize("earlier", ["deferred", "inline"])
+def test_promotion_from_a_judged_sweep_that_replaced_an_earlier_one(
+        tmp_path, monkeypatch, earlier, route):
+    """Deferred sweep B completes over sweep A's projection, and is promoted;
+    A's completion is repeated, and B is promoted again: the same agent."""
+    root = str(tmp_path)
+    _deferred_study(root, "pj", monkeypatch)
+    if earlier == "deferred":
+        a = _emit(root, "pj", monkeypatch)
+        _complete(root, "pj", a)
+    else:
+        judged = es.load_raw("pj", root)["sweep"]["selection"]
+        d = es.load_raw("pj", root)
+        d["sweep"]["selection"] = {"constraints": {"coherenceFloor": 0.0}}
+        es.save_raw(d, root)
+        a = _emit(root, "pj", monkeypatch)
+        d = es.load_raw("pj", root)
+        d["sweep"]["selection"] = judged
+        es.save_raw(d, root)
+    assert _conditions(root, "pj")["fear-recommended"]["selection"]["sweepRun"] \
+        == os.path.basename(a)
+    b = _emit(root, "pj", monkeypatch)
+    judged_b = _complete(root, "pj", b)
+    assert [e["sweepRun"] for e in _json(judged_b, RECORD)["replaced"]] \
+        == [os.path.basename(a)]
+
+    def promote():
+        if route == "named":
+            return _promote(root, "pj", b)
+        return promote_mod.promote("pj", "fear", root=root, log=lambda *_: None)
+
+    first = promote()
+    certificate = first["variant"]["promotion"]
+    assert certificate["promotedBy"] == "criterion"
+    assert certificate["sweepRun"] == os.path.basename(b)
+    assert certificate["judgmentRun"] == os.path.basename(judged_b)
+    assert not first.get("notes")
+    if earlier == "deferred":
+        draft = _draft_bytes(root, "pj")
+        _complete(root, "pj", a)
+        assert _draft_bytes(root, "pj") == draft
+    again = promote()
+    assert again["variant"]["promotion"] == certificate
+    assert again["variant"]["name"] == first["variant"]["name"]
+
+
+def test_promotion_from_a_judged_sweep_that_kept_a_persons_condition(tmp_path, monkeypatch):
+    root = str(tmp_path)
+    _deferred_study(root, "pk", monkeypatch)
+    _declare_own(root, "pk", 2, 0.6)
+    run_dir = _emit(root, "pk", monkeypatch)
+    judged = _complete(root, "pk", run_dir)
+    certificate = _promote(root, "pk", run_dir)["variant"]["promotion"]
+    assert certificate["promotedBy"] == "criterion"
+    assert certificate["judgmentRun"] == os.path.basename(judged)
+    assert _conditions(root, "pk")["fear-recommended"].get("selection") is None
+
+
+def test_a_record_edited_after_its_judgment_was_sealed_counts_for_nothing(
+        tmp_path, monkeypatch):
+    root = str(tmp_path)
+    a, judged_a, b, judged_b = _two_judged(root, "se", monkeypatch)
+    assert _guard(root, "se", b) is None
+    path = os.path.join(judged_b, RECORD)
+    with open(path, "a", encoding="utf-8") as handle:
+        handle.write("\n")
+    assert "has changed since source run" in _guard(root, "se", b)
+    # The judgment itself still verifies, in an engine that knows no stamp too.
+    from steerlab_server.experiment import judgment_evidence
+    assert judgment_evidence.find_judgment_run("se", os.path.basename(b), root)[0] == judged_b
+
+
 # --- H1: a condition a person declared -------------------------------------------
 
 
@@ -342,6 +415,88 @@ def test_a_deferred_completion_keeps_a_condition_a_person_declared(tmp_path, mon
     assert "fear-recommended" not in _conditions(root, "dd")
 
 
+def _runs(root, tmp_path, monkeypatch, capsys, note):
+    """Every command ``note`` prints, run as printed on this package's own two
+    command lines, each on its own copy of the workspace: the verbs that ran.
+    A sweep needs a model, so its command is only parsed."""
+    from steerlab_server import cli, client_cli
+    verbs = []
+    for index, (program, words) in enumerate(_printed_commands(note)):
+        _check_runs_as_printed(program, words)
+        if words[1] == "sweep":
+            continue
+        copy = str(tmp_path / f"copy-{index}")
+        shutil.copytree(root, copy)
+        monkeypatch.delenv("STEERLAB_ROOT", raising=False)
+        monkeypatch.setenv(client_cli.WORKSPACE_ENV, copy)
+        main = client_cli.main
+        if program == "steerlab-server":
+            monkeypatch.setenv("STEERLAB_ROOT", copy)
+            main = cli.main
+        capsys.readouterr()
+        code = main([*words, "--json"])
+        assert code in (0, None), (program, words, capsys.readouterr().out[-900:])
+        verbs.append(words[1])
+    return verbs
+
+
+@pytest.mark.parametrize("case, offered", [
+    ("declared before the sweep", ["declare-condition", "promote"]),
+    ("declared while the sweep ran", ["declare-condition"]),
+    ("an older completion repeated", ["declare-condition"]),
+    ("the predecessor removed before the draft was written",
+     ["declare-condition", "promote"]),
+    ("a held completion repeated", ["promote", "declare-condition"]),
+])
+def test_every_printed_command_works_where_it_is_printed(
+        tmp_path, monkeypatch, capsys, released_engine, case, offered):
+    root = str(tmp_path / "w")
+    os.makedirs(root)
+    logs: list[str] = []
+    key = "is left as it is"
+    if case.startswith("declared"):
+        key = "the draft kept your own condition"
+        _study(root, "pc")
+        if case == "declared before the sweep":
+            _declare_own(root, "pc", 2, 0.6)
+        else:
+            from steerlab_server.experiment import sweep_selection
+            real, declared = sweep_selection.select_cell, []
+
+            def select(*args, **kwargs):
+                if not declared:
+                    declared.append(True)
+                    _declare_own(root, "pc", 2, 0.6)
+                return real(*args, **kwargs)
+
+            monkeypatch.setattr(sweep_selection, "select_cell", select)
+        _continue(root, "pc", None, monkeypatch, steered=ANSWERED, logs=logs)
+    elif case == "an older completion repeated":
+        a, *_ = _two_judged(root, "pc", monkeypatch)
+        _complete(root, "pc", a, logs)
+    elif case == "a held completion repeated":
+        key = "was not written into the draft as condition"
+        _deferred_study(root, "pc", monkeypatch)
+        a = _earlier_sweep(released_engine, root, "pc", steered=[ANSWERED])
+        _complete(root, "pc", a)
+        _complete(root, "pc", _emit(root, "pc", monkeypatch))
+        _complete(root, "pc", a, logs)
+    else:
+        _deferred_study(root, "pc", monkeypatch)
+        _complete(root, "pc", _emit(root, "pc", monkeypatch))
+        b = _emit(root, "pc", monkeypatch)
+        with monkeypatch.context() as patched:
+            def full(*args, **kwargs):
+                raise OSError("disk full")
+            patched.setattr(es, "save_raw", full)
+            _complete(root, "pc", b)
+        es.remove_condition("pc", "fear-recommended", root)
+        _complete(root, "pc", b, logs)
+    [note] = [line for line in logs if key in line]
+    # The declaration is printed for both command lines.
+    assert set(_runs(root, tmp_path, monkeypatch, capsys, note)) == set(offered)
+
+
 @pytest.mark.parametrize("surface", ["engine", "client", "mac"])
 def test_every_printed_command_parses(surface):
     standing = {"name": "fear-recommended",
@@ -350,9 +505,9 @@ def test_every_printed_command_parses(surface):
     run = "20261001T000000000-exp-cg-sweep"
     with vocabulary.speaking_as(surface):
         texts = [
-            held.own_condition_kept("cg", "fear", 2, 0.1234567, run, standing),
-            held.changed_since_judged("cg", "fear", 2, 0.1234567, run, standing),
-            held.changed_since_judged("cg", "fear", 2, 0.1234567, run, None),
+            held.own_condition_kept("cg", "fear", 2, 0.1234567, run, standing, True),
+            held.changed_since_judged("cg", "fear", 2, 0.1234567, run, standing, True),
+            held.changed_since_judged("cg", "fear", 2, 0.1234567, run, None, True),
         ]
         plain = [study_admission.nothing_to_run_advisory(draft),
                  study_admission.nothing_to_run_advisory({**draft, "status": "frozen"})]
@@ -522,21 +677,21 @@ def test_a_draft_with_nothing_to_run_freezes_and_is_explained(
     monkeypatch.setenv(client_cli.WORKSPACE_ENV, root)
     capsys.readouterr()
     assert client_cli.main(["experiment", "verify", "em", "--json"]) == 0
-    client = json.loads(capsys.readouterr().out)["advisories"]
+    client = json.loads(capsys.readouterr().out)
     monkeypatch.setenv("STEERLAB_ROOT", root)
     assert cli.main(["experiment", "verify", "em", "--json"]) == 0
-    engine = json.loads(capsys.readouterr().out)["advisories"]
+    engine = json.loads(capsys.readouterr().out)
+    # Every draft is here before its sweep, so `verify` stays quiet.
+    for document in (client, engine):
+        assert "its run is refused" not in json.dumps(document)
     # The run's own explanation, word for word.
     with pytest.raises(lifecycle_gates.LifecycleError) as refused:
         tasks.run("em", os.path.join(root, TASK_PROMPTS), root, log=lambda *_: None)
-    for advisories in (client, engine):
-        [note] = [a for a in advisories if a["code"] == "refusedWhenRun"]
-        assert str(refused.value) in note["detail"]
-        assert "this draft can be frozen, but its run is refused" in note["detail"]
-        assert "experiment declare-condition em <arm>" in note["detail"]
     notes = _freeze_notes(root, "em", capsys)
     assert es.load_raw("em", root)["status"] == "frozen"
-    assert [line for line in notes if str(refused.value) in line]
+    [note] = [line for line in notes if str(refused.value) in line]
+    assert "this draft can be frozen, but its run is refused" in note
+    assert "experiment declare-condition em <arm>" in note
 
 
 def test_a_draft_with_a_condition_has_nothing_to_explain(tmp_path):

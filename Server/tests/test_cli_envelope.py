@@ -450,10 +450,6 @@ def test_experiment_verify_envelope(tmp_path, monkeypatch, capsys):
     experiment_store.create("demo", model_id="google/gemma-3-27b-it",
                             root=str(tmp_path))
     experiment_store.attach("demo", ["french"], root=str(tmp_path))
-    # An arm, so the run has something to measure and nothing else is noted.
-    experiment_store.add_condition("demo", {"name": "steered", "bandWidth": 1, "alphaInNormUnits": True,
-                               "slots": [{"concept": "french", "layer": 3, "alpha": 0.2}]},
-                     str(tmp_path))
     assert _run(monkeypatch, tmp_path,
                 ["experiment", "verify", "demo", "--json"]) == 0
     document = _check(capsys, "experiment-verify", tmp_path,

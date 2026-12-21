@@ -325,12 +325,6 @@ import Testing
             try Data("{\"text\": \"unfair\"}\n".utf8).write(to: concept.appending(component: "negative.jsonl"))
             let attached = await invoke(["attach", "demo", "fair"])
             #expect(attached.envelope.exitCode == 0, "\(attached.envelope)")
-            // An arm, so the run has something to measure and verify nothing to add.
-            await invoke(
-                [
-                    "declare-condition", "demo", "steered", "--slots", "fair:12:0.2",
-                    "--alpha-units", "norm",
-                ])
             let verified = await invoke(["verify", "demo"])
             #expect(verified.envelope.exitCode == 0, "\(verified.envelope)")
             #expect(

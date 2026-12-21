@@ -6685,6 +6685,12 @@ public enum ExperimentStore {
         where finding.outcome == .unchecked {
             advisories.append(HeldSweepConditions.uncheckedAdvisory(manifest.name, finding))
         }
+        // An earlier sweep's choice a later sweep left standing, and a study
+        // with nothing to run. Server twin: `freeze_advisories`.
+        advisories += SweepDraftNotes.earlierChoiceAdvisories(for: manifest)
+        if let nothing = SweepDraftNotes.nothingToRunAdvisory(manifest) {
+            advisories.append(nothing)
+        }
         // OptVec-pinned concepts: name the evidence run that stands in for
         // validate (plan §6 — eval.json on the test split is the
         // validate-equivalent, advisory-first), or say that none is

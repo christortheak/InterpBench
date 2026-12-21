@@ -638,10 +638,6 @@ def _verifiable_draft(workspace):
     assert client_cli.main(["experiment", "declare-condition", "demo",
                             "baseline", "--baseline", "--alpha-units",
                             "norm"]) == 0
-    # An arm, so the run has something to measure and nothing else is noted.
-    assert client_cli.main(["experiment", "declare-condition", "demo",
-                            "steered", "--slots", "french:3:0.2",
-                            "--alpha-units", "norm"]) == 0
 
 
 def test_set_protocol_and_verify_say_when_a_seed_setting_is_not_used(

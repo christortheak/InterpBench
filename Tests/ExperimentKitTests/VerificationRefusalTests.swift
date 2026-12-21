@@ -359,12 +359,6 @@ import Testing
             let before = await invoke("experiment", ["verify", "demo"])
             #expect(before.envelope.error?.code == "emptyStudy")
             await invoke("experiment", ["attach", "demo", "french"])
-            // An arm, so the run has something to measure and verify nothing to add.
-            await invoke(
-                "experiment", [
-                    "declare-condition", "demo", "steered", "--slots", "french:12:0.2",
-                    "--alpha-units", "norm",
-                ])
             let after = await invoke("experiment", ["verify", "demo"])
             #expect(after.envelope.state == .ready, "\(after.envelope.message)")
         }

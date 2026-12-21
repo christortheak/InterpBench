@@ -27,6 +27,27 @@ enum SweepDraftNotes {
         manifest.conditions.append(condition)
     }
 
+    /// A finished sweep's change to its draft: each winner `project` takes,
+    /// written in the one draft edit every setter goes through
+    /// (`ExperimentStore.updateDraft`), so nothing a person saved while the
+    /// grid ran is lost. Returns the study as it then stands. A draft that
+    /// takes no winner, and a study that is no longer a draft, is not written.
+    static func write(
+        _ winners: [ExperimentManifest.Condition], experiment: String, runDirectory: URL
+    ) throws -> ExperimentManifest {
+        let current = try ExperimentStore.load(name: experiment)
+        let taken = winners.contains { winner in
+            current.conditions.filter { $0.name == winner.name }
+                .allSatisfy { $0.selection != nil }
+        }
+        guard current.status == .draft, taken else { return current }
+        return try ExperimentStore.updateDraft(name: experiment) { draft in
+            for winner in winners {
+                try project(winner, into: &draft, runDirectory: runDirectory)
+            }
+        }
+    }
+
     /// One sentence for each concept whose result is not in the draft.
     static func notes(
         for manifest: ExperimentManifest,
@@ -34,6 +55,14 @@ enum SweepDraftNotes {
     ) -> [String] {
         guard manifest.status == .draft else { return [] }
         let executed = Set(ExperimentTasks.effectiveConditionNames(for: manifest))
+        // Promoting is offered only where the epoch guard would let it pass
+        // with the draft as it is now.
+        let promotable =
+            RunEpoch.refusal(
+                verb: "promote", experiment: manifest.name,
+                liveHash: ExperimentStore.manifestHash(manifest),
+                runDirectory: ExperimentStore.runsDirectory.appending(component: sweepRun),
+                liveManifest: manifest) == nil
         return recommendations.sorted { $0.key < $1.key }.compactMap { concept, result in
             guard
                 let standing = manifest.conditions.first(where: {
@@ -45,7 +74,8 @@ enum SweepDraftNotes {
                 guard standing.selection == nil else { return nil }
                 return ownConditionKept(
                     manifest.name, concept: concept, layer: provenance.winningCell.layer,
-                    alpha: provenance.winningCell.alpha, standing: standing)
+                    alpha: provenance.winningCell.alpha, standing: standing,
+                    promotable: promotable)
             case .failure(let message):
                 guard !message.hasPrefix(awaiting), let run = standing.selection?.sweepRun,
                     run != sweepRun, executed.contains(standing.name)
@@ -71,7 +101,7 @@ enum SweepDraftNotes {
     /// under its name.
     static func ownConditionKept(
         _ name: String, concept: String, layer: Int, alpha: Double,
-        standing: ExperimentManifest.Condition
+        standing: ExperimentManifest.Condition, promotable: Bool
     ) -> String {
         let cell = HeldSweepConditions.commandCell(layer, alpha)
         return "⚠︎ the draft kept your own condition '\(concept)-recommended' "
@@ -80,8 +110,10 @@ enum SweepDraftNotes {
             + "it is recorded in recommendations.json and was not written into the draft. "
             + "To take the winner instead, declare its cell under the same name "
             + "(steerlab-cli experiment declare-condition \(name) \(concept)-recommended "
-            + "--slots \(concept):\(cell) --alpha-units norm) or promote it to an agent "
-            + "(steerlab-cli experiment promote \(name) \(concept))"
+            + "--slots \(concept):\(cell) --alpha-units norm)"
+            + (promotable
+                ? " or promote it to an agent (steerlab-cli experiment promote "
+                    + "\(name) \(concept))" : "")
     }
 
     /// A sweep gave the draft nothing for `concept`, and another sweep's
@@ -130,10 +162,11 @@ enum SweepDraftNotes {
             else { continue }
             var entry = object(directory.appending(component: "recommendations.json"))?[concept]
             if case .string(let message)? = entry, message.hasPrefix(awaiting) {
-                entry = names.lazy.map { runs.appending(component: $0) }.first {
-                    object($0.appending(component: "judgment-source.json"))?["sweepRun"]
-                        == .string(run)
-                }.flatMap { object($0.appending(component: "recommendations.json"))?[concept] }
+                guard
+                    case .completed(let judged) = AgentPromotion.completedJudgment(
+                        experiment: experiment, concept: concept, sweepRun: run)
+                else { continue }
+                entry = judged.raw
             }
             switch entry {
             case .string?: return (run, false)
@@ -167,7 +200,7 @@ enum SweepDraftNotes {
         }
     }
 
-    /// What `verify` and the freeze review say of a study its run would
+    /// What the freeze review says of a study its run would
     /// refuse for declaring no arm (`noMeasuredConditionsProblem`, the same
     /// explanation, which names the command), or nil. Freezing it stays
     /// allowed. Server twin: `study_admission.nothing_to_run_advisory`.
