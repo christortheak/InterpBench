@@ -197,7 +197,11 @@ def test_a_measurement_is_stored_and_a_second_direction_is_stamped_without_a_mod
     assert new["residualNormSource"] == "neutral-corpus"
     assert new["residualNormConvention"] == "perTextMean-v1"
     assert new["neutralCorpusHash"] == table["identity"]["neutralCorpusSHA256"]
-    assert set(new["normBackfill"]) == {"sourceArtifact", "sourceVectorsHash", "date"}
+    # The measurement revision is the table's, named where a record measured
+    # for itself names it too; the record's own revision is left as it was.
+    assert set(new["normBackfill"]) == {"sourceArtifact", "sourceVectorsHash", "date",
+                                        "measurementRevision"}
+    assert new["normBackfill"]["measurementRevision"] == REV
     block = new["normTable"]
     assert block["table"] == {"store": "other",
                               "fileName": os.path.basename(measured.table_path)}

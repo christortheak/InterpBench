@@ -82,7 +82,7 @@
         "label": "New artifact name",
         "kind": "text",
         "required": false,
-        "help": "A plain name for the new artifact. Leave blank to keep the source's name."
+        "help": "A plain name for the new artifact. Leave blank to keep the source's name. The name, typed or kept, may not be config, norms-report, or residual-norm-table in any case: those are the run's own files."
       },
       {
         "id": "redenominate",

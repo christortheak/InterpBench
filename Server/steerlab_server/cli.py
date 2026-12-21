@@ -3759,6 +3759,14 @@ def _vectors_backfill_norms(args: list[str]) -> int:
             f"vectors backfill-norms: --output-name {output_name!r} must be "
             "a plain file-name component\n")
         return 64
+    from .steering import model_loader, norm_backfill, norm_table
+    # The new vector's <name>.json must never be the run folder's own
+    # config.json, in any case: refused before any model load.
+    clash = norm_backfill.output_name_refusal(
+        output_name, inherited=not _flag(args, "--output-name"))
+    if clash:
+        sys.stderr.write(f"vectors backfill-norms: {clash}, with --output-name\n")
+        return 2
 
     corpus_flag = _flag(args, "--corpus")
     corpus_path = paths.resolve(corpus_flag) if corpus_flag \
@@ -3779,7 +3787,7 @@ def _vectors_backfill_norms(args: list[str]) -> int:
     revision = _flag(args, "--revision")
     record_revision = str(sidecar.get("revision") or "").strip() or None
     if revision is not None and record_revision is not None \
-            and revision != record_revision:
+            and not norm_table.same_revision(revision, record_revision):
         sys.stderr.write(
             f"vectors backfill-norms: --revision {revision!r} is not the "
             f"revision the vector record was made on ({record_revision!r}); "
@@ -3788,7 +3796,6 @@ def _vectors_backfill_norms(args: list[str]) -> int:
     if revision is None:
         revision = record_revision
 
-    from .steering import model_loader, norm_backfill, norm_table
     # A residual-norm table already measured for this identity stamps the new
     # artifact with no model load; --remeasure measures afresh regardless.
     table_dirs = norm_table.directories()
@@ -3802,7 +3809,19 @@ def _vectors_backfill_norms(args: list[str]) -> int:
             return 2
         print(lookup.message, file=sys.stderr, flush=True)
         note = {"state": lookup.state, "message": lookup.message}
-        if lookup.state == "hit" and lookup.identity["modelID"] == model_id:
+        too_short = lookup.state == "hit" and len(
+            lookup.candidate.table["residualNormPerLayer"]) < int(
+                sidecar.get("layerCount") or 0)
+        if too_short:
+            note = {"state": "tooShort",
+                    "message": f"the stored residual-norm table "
+                               f"{os.path.basename(lookup.candidate.path)} has "
+                               f"{len(lookup.candidate.table['residualNormPerLayer'])} "
+                               f"layers but the vector has {sidecar.get('layerCount')}, "
+                               "so it is not used and the norms are measured"}
+            print(note["message"], file=sys.stderr, flush=True)
+        if lookup.state == "hit" and not too_short \
+                and lookup.identity["modelID"] == model_id:
             run_dir = paths.make_unique_run_directory(
                 f"backfill-norms-{output_name}")
             run_config.write_run_config(
@@ -3814,6 +3833,7 @@ def _vectors_backfill_norms(args: list[str]) -> int:
                 result = norm_backfill.stamp_from_table(
                     vector_dir, name, corpus_path, run_dir, lookup.candidate,
                     output_name=output_name, redenominate=redenominate)
+                norm_backfill.check_direct_run(run_dir, output_name)
             except (OSError, ValueError) as exc:
                 sys.stderr.write(f"vectors backfill-norms: {exc}\n")
                 return 2
@@ -3842,7 +3862,9 @@ def _vectors_backfill_norms(args: list[str]) -> int:
             model, vector_dir, name, corpus_path, run_dir,
             output_name=output_name, redenominate=redenominate,
             table_directory=table_dirs[0], table_directories=table_dirs,
-            log=lambda m: print(m, file=sys.stderr, flush=True))
+            log=lambda m: print(m, file=sys.stderr, flush=True),
+            measurement_revision=revision)
+        norm_backfill.check_direct_run(run_dir, output_name)
     except (OSError, ValueError) as exc:
         sys.stderr.write(f"vectors backfill-norms: {exc}\n")
         return 2
@@ -3852,14 +3874,19 @@ def _vectors_backfill_norms(args: list[str]) -> int:
 
 
 def _backfill_result(result, note: dict) -> dict:
-    """Key-identical to the route's result."""
-    return {"runDirectory": result.run_directory,
-            "artifact": result.artifact_id,
-            "residualNormSource": result.residual_norm_source,
-            "layerCount": result.layer_count,
-            "normsOrigin": result.norms_origin,
-            "normTable": result.table_path,
-            "tableLookup": note}
+    """Key-identical to the route's result: ``normTable`` names a table only
+    when the published norms came from it; a stored table this measurement
+    disagrees with is ``retainedTable`` (present only then)."""
+    out = {"runDirectory": result.run_directory,
+           "artifact": result.artifact_id,
+           "residualNormSource": result.residual_norm_source,
+           "layerCount": result.layer_count,
+           "normsOrigin": result.norms_origin,
+           "normTable": result.table_path,
+           "tableLookup": note}
+    if result.retained_table:
+        out["retainedTable"] = result.retained_table
+    return out
 
 
 #: Envelope state and machine code per mirroring refusal. Non-gate codes on

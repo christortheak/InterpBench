@@ -51,6 +51,13 @@ OPERATION = 'vector-norms'
 RUN_TYPE = 'vector-norms'
 REPORT = 'norms-report.json'
 TABLE = 'residual-norm-table.json'
+CONFIG = 'config.json'          # run_config.RUN_CONFIG_FILENAME; a test pins them equal
+COMPLETED = 'COMPLETED'
+#: Every file this job writes into its run folder besides the new vector. An
+#: output name (explicit, or inherited from the source vector) whose
+#: ``<name>.json`` or ``<name>.safetensors`` is one of these, in any case, is
+#: refused before any model loads: one file would replace the other.
+RUN_FILES = (CONFIG, REPORT, TABLE, COMPLETED)
 SCHEMA_VERSION = 1
 DTYPES = ('bfloat16', 'float16', 'float32', 'auto')
 _COMMIT = re.compile(r'[0-9a-fA-F]{40}')
@@ -135,6 +142,8 @@ class VectorNormsConfig:
         name = value.get('outputName')
         if name is not None and (not isinstance(name, str) or not _NAME.fullmatch(name)):
             raise _refuse('outputName must be a plain name: letters, digits, ".", "_", or "-", with no path.')
+        _require_free_name(name if name is not None else Path(value['vectorArtifact']).name,
+                           inherited=name is None)
         for key in ('redenominate', 'remeasure'):
             if not isinstance(value.get(key, False), bool):
                 raise _refuse(f'{key} must be true or false.')
@@ -149,6 +158,23 @@ class VectorNormsConfig:
         return asdict(self)
 
 
+def output_name(config):
+    """The name the new vector is written under: ``outputName``, else the
+    source vector's own name."""
+    return config.outputName or Path(config.vectorArtifact).name
+
+
+def _require_free_name(name, *, inherited):
+    """Refuse a resolved output name that one of the run's own files has."""
+    from ..steering import norm_table
+    clash = norm_table.output_name_clash(name, RUN_FILES)
+    if clash:
+        how = ('The source vector\'s name is used when outputName is omitted, and ' if inherited else '')
+        raise _refuse(how + clash[0].upper() + clash[1:] + '.',
+                      f'Set outputName to {norm_table.safe_output_name(name, RUN_FILES)!r}, or to another name '
+                      'that is not one of the run\'s own files, then review a fresh plan.')
+
+
 def _relative(value, key):
     try:
         archives.parts(value)
@@ -159,6 +185,10 @@ def _relative(value, key):
 # --- where tables are read and kept ---------------------------------------------
 
 _ENGINE_TABLES = contextvars.ContextVar('vector_norms_engine_tables', default=None)
+#: The operation review inside the plan a queued job was submitted under
+#: (``_NOT_SUBMITTED`` when the job was not started from one).
+_NOT_SUBMITTED = object()
+_SUBMITTED_REVIEW = contextvars.ContextVar('vector_norms_submitted_review', default=_NOT_SUBMITTED)
 
 
 @contextlib.contextmanager
@@ -172,6 +202,21 @@ def engine_tables(labelled):
         yield
     finally:
         _ENGINE_TABLES.reset(token)
+
+
+@contextlib.contextmanager
+def submitted(labelled, review):
+    """Run a queued job under the serving engine's table stores
+    (:func:`engine_tables`) and the operation review its plan carries, so
+    the job's report can say whether the norms were obtained the way the
+    reviewed plan expected. The job is never stopped for a difference: it
+    completes, and its report marks what changed."""
+    token = _SUBMITTED_REVIEW.set(review if isinstance(review, dict) else {})
+    try:
+        with engine_tables(labelled):
+            yield
+    finally:
+        _SUBMITTED_REVIEW.reset(token)
 
 
 def table_directories(root):
@@ -247,13 +292,14 @@ def _check(config, root):
     record, its hashes, the corpus, and the table lookup."""
     from ..steering import norm_table
     root = Path(root).resolve()
+    _require_free_name(output_name(config), inherited=config.outputName is None)
     sidecar, sidecar_sha, vectors_sha = _read_sidecar(root, config.vectorArtifact)
     if sidecar.get('modelID') != config.modelID:
         raise _refuse(f'The vector was made on {sidecar.get("modelID")!r}, not {config.modelID!r}: residual norms '
                       'are a measurement of the vector\'s own model.',
                       f'Set modelID to {sidecar.get("modelID")!r}, the model the record names.')
     recorded = str(sidecar.get('revision') or '').strip() or None
-    if recorded is not None and recorded.lower() != config.revision.lower():
+    if recorded is not None and not norm_table.same_revision(recorded, config.revision):
         raise _refuse(f'The request names revision {config.revision}, but the vector record was made on '
                       f'revision {recorded}. The norms must be measured on the weights the vector was read from.',
                       f'Set revision to {recorded}, the revision the record names, and prepare that revision '
@@ -269,20 +315,83 @@ def _check(config, root):
     ident = _identity(config, sidecar, corpus.hash)
     lookup = None if config.remeasure else norm_table.lookup(ident, table_directories(root))
     return {'sidecar': sidecar, 'sidecarSHA256': sidecar_sha, 'vectorsSHA256': vectors_sha,
-            'corpusPath': path, 'corpus': corpus, 'identity': ident, 'lookup': lookup}
+            'corpusPath': path, 'corpus': corpus, 'identity': ident, 'lookup': lookup,
+            'selection': _selection(lookup, sidecar)}
+
+
+def _selection(lookup, sidecar):
+    """How the norms will be obtained: ``(state, table, message)``. A hit
+    whose table is shorter than the vector is ``tooShort``: it cannot give
+    the vector its norms, so the job measures, and the plan says so."""
+    if lookup is None:
+        return 'remeasure', None, 'A fresh measurement was requested (remeasure), so no stored table is read.'
+    if lookup.state != 'hit':
+        return lookup.state, None, lookup.message
+    candidate = lookup.candidate
+    depth = len(candidate.table['residualNormPerLayer'])
+    layers = sidecar.get('layerCount')
+    if isinstance(layers, int) and depth < layers:
+        return 'tooShort', candidate, (f'The stored residual-norm table {Path(candidate.path).name} has {depth} '
+                                       f'layers but the vector has {layers}, so it cannot give the vector its norms '
+                                       'and the job measures them.')
+    return 'hit', candidate, lookup.message
+
+
+def _describe_table(candidate):
+    """A stored table as a plan names it: by file name, never by path."""
+    measured_on = candidate.table.get('measuredOn') or {}
+    return {'fileName': Path(candidate.path).name, 'fileSHA256': candidate.file_sha256,
+            'layerCount': len(candidate.table['residualNormPerLayer']),
+            'measuredOn': {key: measured_on.get(key) for key in ('dtype', 'device', 'attnImplementation')}}
+
+
+def _numerics_note(config, measured_on):
+    """One sentence when the request names a precision or device other than
+    the one the selected table was measured at, else None."""
+    differ = []
+    if config.dtype not in (None, 'auto') and measured_on.get('dtype') != config.dtype:
+        differ.append(('precision', config.dtype, measured_on.get('dtype')))
+    if config.device is not None:
+        theirs = measured_on.get('device')
+        if str(theirs or '').split(':')[0] != config.device.strip().split(':')[0]:
+            differ.append(('device', config.device, theirs))
+    if not differ:
+        return None
+    asked = ' and '.join(f'{what} {mine}' for what, mine, _theirs in differ)
+    used = ' and '.join(f'{what} {theirs}' if theirs else f'an unrecorded {what}'
+                        for what, _mine, theirs in differ)
+    kinds = ' and '.join(what for what, _m, _t in differ)
+    return (f'The request names {asked}, but the norms will come from a stored table measured at {used}; set '
+            f'remeasure to true to measure them at the requested {kinds}.')
 
 
 def preflight(config, root):
     """The plan's review: what the job will read and whether it loads a model.
-    Reads the record and the corpus; loads no model."""
+    Reads the record and the corpus; loads no model. On a hit it names the
+    table the job will use: its file name, file SHA-256, depth, and the
+    numerics it was measured under."""
     from ..steering import norm_table
     facts = _check(config, root)
-    lookup = facts['lookup']
-    if lookup is None:
-        table = {'state': 'remeasure', 'identitySHA256': norm_table.identity_sha256(facts['identity'])}
+    state, candidate, message = facts['selection']
+    table = {'state': state, 'identitySHA256': norm_table.identity_sha256(facts['identity']),
+             'message': message}
+    hit = state == 'hit'
+    note = None
+    if hit:
+        table['selectedTable'] = _describe_table(candidate)
+        note = _numerics_note(config, table['selectedTable']['measuredOn'])
+        if note:
+            table['numericsNote'] = note
+    if hit:
+        selected = table['selectedTable']
+        summary = (f'A residual-norm table of this identity is stored on this engine ({selected["fileName"]}, '
+                   f'{selected["layerCount"]} layers, measured on {selected["measuredOn"]["dtype"]} '
+                   f'{selected["measuredOn"]["device"]}): the job stamps the new artifact from it and loads no '
+                   'model. ' + (note + ' ' if note else '') + NO_GPU_JOB_NEEDED)
+    elif state == 'tooShort':
+        summary = message + ' The job loads the model once and measures the residual norms on the neutral corpus.'
     else:
-        table = {'state': lookup.state, 'identitySHA256': lookup.identity_sha256}
-    hit = lookup is not None and lookup.state == 'hit'
+        summary = 'The job loads the model once and measures the residual norms on the neutral corpus.'
     return {
         'vector': {'reference': config.vectorArtifact, 'modelID': facts['sidecar'].get('modelID'),
                    'recordRevision': facts['sidecar'].get('revision'),
@@ -290,11 +399,10 @@ def preflight(config, root):
                    'readingPosition': facts['identity']['readingPosition'],
                    'sidecarSHA256': facts['sidecarSHA256'], 'vectorsSHA256': facts['vectorsSHA256']},
         'neutralCorpus': {**config.neutralCorpus, 'texts': len(facts['corpus'].texts)},
+        'outputName': output_name(config),
         'tableLookup': table,
         'modelLoad': 'notNeeded' if hit else 'required',
-        'summary': ('A residual-norm table of this identity is stored on this engine: the job stamps the new '
-                    'artifact from it and loads no model. ' + NO_GPU_JOB_NEEDED if hit else
-                    'The job loads the model once and measures the residual norms on the neutral corpus.'),
+        'summary': summary,
         'modelLoaded': False,
     }
 
@@ -311,55 +419,103 @@ def load(config, log):
     return model_loader.load(config.modelID, config.revision, dtype=config.dtype, device=config.device)
 
 
+#: What a report says when a run was not started from a reviewed plan.
+NOT_COMPARED = 'This run was not started from a reviewed plan, so there was nothing to compare with.'
+NO_REVIEW = ('The plan this job was submitted under carries no review of how the norms would be obtained, so '
+             'there was nothing to compare with.')
+PLANNED_TABLE_MEASURED = ('The reviewed plan expected the norms from a stored table with no model load, but no '
+                          'usable table was there when the job ran, so the job loaded the model and measured them; '
+                          'the published norms are this job\'s own measurement.')
+PLANNED_MEASUREMENT_TABLE = ('The reviewed plan expected a measurement, but a matching stored table was there when '
+                             'the job ran, so the job took the norms from it and loaded no model.')
+OTHER_TABLE = 'The job took the norms from another stored table than the one the reviewed plan named.'
+
+
+def _plan_comparison(review, origin, used_table):
+    """What the reviewed plan expected against what happened. A job whose
+    execution differs is never stopped: it completes, and this block marks
+    the difference."""
+    if review is _NOT_SUBMITTED:
+        return {'compared': False, 'reason': NOT_COMPARED}
+    if not isinstance(review, dict) or review.get('modelLoad') not in ('notNeeded', 'required'):
+        return {'compared': False, 'reason': NO_REVIEW}
+    lookup = review.get('tableLookup') if isinstance(review.get('tableLookup'), dict) else {}
+    planned = 'stored-table' if review['modelLoad'] == 'notNeeded' else 'measured'
+    planned_table = lookup.get('selectedTable') if isinstance(lookup.get('selectedTable'), dict) else None
+    block = {'compared': True, 'plannedOrigin': planned, 'plannedTableLookup': lookup.get('state'),
+             'actualOrigin': origin, 'changedSincePlan': False}
+    if planned_table:
+        block['plannedTable'] = {k: planned_table.get(k) for k in ('fileName', 'fileSHA256')}
+    if used_table:
+        block['actualTable'] = used_table
+    if planned != origin:
+        block['changedSincePlan'] = True
+        block['message'] = PLANNED_TABLE_MEASURED if planned == 'stored-table' else PLANNED_MEASUREMENT_TABLE
+    elif (origin == 'stored-table' and planned_table and used_table
+          and planned_table.get('fileSHA256') != used_table.get('fileSHA256')):
+        block['changedSincePlan'] = True
+        block['message'] = OTHER_TABLE
+    return block
+
+
 def measure(config, *, root, log=print, model=None):
     """Write one run folder: the new artifact, the table its norms came from,
     a report, and config.json. ``model`` is a loaded model (tests pass a
     fake); otherwise the pinned model is loaded, and only when no stored table
-    of this identity exists (or ``remeasure`` asks for a measurement)."""
+    of this identity can give the vector its norms (or ``remeasure`` asks for
+    a measurement). Before the run is published, the new vector is opened
+    with the normal loader and each run document is read back; a failure
+    there fails the job with its reason, and nothing is published."""
     from ..steering import norm_backfill, norm_table
     from .run_config import write_run_config
     started = time.monotonic()
     root = Path(root).resolve()
     facts = _check(config, root)
-    lookup = facts['lookup']
+    state, candidate, message = facts['selection']
     reference = config.vectorArtifact
     vector_dir = str((root / reference).parent)
     name = Path(reference).name
-    output_name = config.outputName or name
+    out_name = output_name(config)
     runs = archives.ordinary(root, 'runs', missing=True)
     runs.mkdir(exist_ok=True)
-    target = runs / f'{RUN_TYPE}-{output_name}-{uuid.uuid4().hex[:12]}'
+    target = runs / f'{RUN_TYPE}-{out_name}-{uuid.uuid4().hex[:12]}'
     with tempfile.TemporaryDirectory(dir=runs, prefix='.vector-norms-') as staging:
         output = Path(staging) / target.name
         output.mkdir()
         scratch = Path(staging) / 'tables'
         loaded_model = False
-        if lookup is not None and lookup.state == 'hit':
-            log(f'[vector-norms] {lookup.message}; no model is loaded')
+        used_table = None
+        if state == 'hit':
+            log(f'[vector-norms] {message}; no model is loaded')
             result = norm_backfill.stamp_from_table(
-                vector_dir, name, str(facts['corpusPath']), str(output), lookup.candidate,
-                output_name=output_name, redenominate=config.redenominate, source_reference=reference)
-            table_bytes = Path(lookup.candidate.path).read_bytes()
-            measured_on = lookup.candidate.table.get('measuredOn')
+                vector_dir, name, str(facts['corpusPath']), str(output), candidate,
+                output_name=out_name, redenominate=config.redenominate, source_reference=reference,
+                run_files=RUN_FILES)
+            table_bytes = Path(candidate.path).read_bytes()
+            measured_on = candidate.table.get('measuredOn')
+            used_table = {'fileName': Path(candidate.path).name, 'fileSHA256': candidate.file_sha256}
         else:
-            if lookup is not None:
-                log(f'[vector-norms] {lookup.message}')
+            log(f'[vector-norms] {message}')
             if model is None:
                 model = load(config, log)
             loaded_model = True
             result = norm_backfill.backfill_norms(
                 model, vector_dir, name, str(facts['corpusPath']), str(output),
-                output_name=output_name, redenominate=config.redenominate,
+                output_name=out_name, redenominate=config.redenominate,
                 table_directory=str(scratch),
                 table_directories=[d for _s, d in table_directories(root)],
-                log=log, source_reference=reference)
+                log=log, source_reference=reference, measurement_revision=config.revision,
+                run_files=RUN_FILES)
             # Non-finite or short norms were refused above, with their reason.
             # Finite, complete norms are published even when the table could not
             # be written: the artifact is then measured for itself (no normTable
             # block), and the report says why no table came with it.
             table_bytes = Path(result.table_path).read_bytes() if result.table_path else None
             measured_on = norm_table.measured_on(model)
-        table = json.loads(table_bytes) if table_bytes is not None else None
+        table = norm_table.parse(table_bytes) if table_bytes is not None else None
+        if table_bytes is not None and table is None:
+            raise _refuse(f'The residual-norm table this job used ({TABLE}) does not read as a usable table, so '
+                          'nothing was published.', _VERIFY_REPAIR)
         if table is not None:
             (output / TABLE).write_bytes(table_bytes)
         write_run_config(str(output), RUN_TYPE, model_id=config.modelID, revision=config.revision,
@@ -368,12 +524,15 @@ def measure(config, *, root, log=print, model=None):
                                 'normsOrigin': result.norms_origin,
                                 'normTable': {'fileName': TABLE,
                                               'identitySHA256': table['identitySHA256']} if table else None})
+        comparison = _plan_comparison(_SUBMITTED_REVIEW.get(), result.norms_origin, used_table)
+        if comparison.get('changedSincePlan'):
+            log('[vector-norms] ' + comparison['message'])
         report = {
             'schemaVersion': SCHEMA_VERSION, 'operation': OPERATION, 'runType': RUN_TYPE, 'status': 'completed',
             'config': config.to_dict(),
             'source': {'reference': reference, 'sidecarSHA256': facts['sidecarSHA256'],
                        'vectorsSHA256': facts['vectorsSHA256']},
-            'artifact': {'name': output_name, 'reference': f'runs/{target.name}/{output_name}',
+            'artifact': {'name': out_name, 'reference': f'runs/{target.name}/{out_name}',
                          'layerCount': result.layer_count,
                          'residualNormPerLayer': result.residual_norm_per_layer,
                          'residualNormSource': result.residual_norm_source,
@@ -381,33 +540,95 @@ def measure(config, *, root, log=print, model=None):
                          'neutralCorpusHash': result.neutral_corpus_hash},
             'normsOrigin': result.norms_origin,
             'modelLoaded': loaded_model,
+            'plan': comparison,
             'table': {'fileName': TABLE, 'fileSHA256': hashlib.sha256(table_bytes).hexdigest(),
                       'identity': table['identity'], 'identitySHA256': table['identitySHA256'],
-                      'layerCount': table.get('layerCount'), 'measuredOn': table.get('measuredOn'),
+                      'layerCount': len(table['residualNormPerLayer']), 'measuredOn': table.get('measuredOn'),
                       'measuredInRun': norm_table.run_name((table.get('provenance') or {}).get('runDirectory'))}
                      if table else {'kept': False, 'reason': TABLE_NOT_WRITTEN, 'repairAction': TABLE_REPAIR},
             'timings': {'totalSeconds': round(time.monotonic() - started, 3)},
         }
+        if result.retained_table:
+            # A stored table of this identity that this measurement disagrees
+            # with: kept unchanged, and never the source of these norms.
+            report['retainedTable'] = result.retained_table
         (output / REPORT).write_text(json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + '\n',
                                      encoding='utf-8')
-        (output / 'COMPLETED').write_text(OPERATION + '\n')
+        _verify_run(output, out_name, table is not None)
+        (output / COMPLETED).write_text(OPERATION + '\n')
         archives.publish_directory(output, target)
     log(f'[vector-norms] {result.layer_count}-layer residual norms ({result.norms_origin}) → runs/{target.name}')
     return {'runDirectory': str(target), 'reportPath': str(target / REPORT),
-            'artifact': f'runs/{target.name}/{output_name}', 'normsOrigin': result.norms_origin,
-            'modelLoaded': loaded_model, 'tableIdentitySHA256': table['identitySHA256'] if table else None}
+            'artifact': f'runs/{target.name}/{out_name}', 'normsOrigin': result.norms_origin,
+            'modelLoaded': loaded_model, 'tableIdentitySHA256': table['identitySHA256'] if table else None,
+            'planComparison': comparison,
+            **({'retainedTable': result.retained_table} if result.retained_table else {})}
+
+
+_VERIFY_REPAIR = ('Nothing was published. Review a fresh plan and submit it again; if it fails the same way, keep '
+                  'the job\'s log and report it.')
+
+
+def _verify_run(output, out_name, with_table):
+    """Before success is published: the new vector opens with the normal
+    loader, and each run document reads back as what it is."""
+    from ..steering import norm_backfill, norm_table
+    try:
+        norm_backfill.check_run_folder(str(output), out_name, (CONFIG, REPORT))
+    except ValueError as exc:
+        raise _refuse(str(exc)[0].upper() + str(exc)[1:] + '.', _VERIFY_REPAIR) from None
+    config = json.loads((output / CONFIG).read_text(encoding='utf-8'))
+    report = json.loads((output / REPORT).read_text(encoding='utf-8'))
+    if config.get('runType') != RUN_TYPE or report.get('operation') != OPERATION:
+        raise _refuse(f'The run documents {CONFIG} and {REPORT} do not read back as this job\'s, so nothing was '
+                      'published.', _VERIFY_REPAIR)
+    if with_table and norm_table.parse((output / TABLE).read_bytes()) is None:
+        raise _refuse(f'The run document {TABLE} does not read back as a usable table, so nothing was published.',
+                      _VERIFY_REPAIR)
 
 
 # --- keeping the table ---------------------------------------------------------------
 
+def _artifact_disagreements(config, report, sidecar, table):
+    """Which facts of the new artifact disagree with the job's config, its
+    report, and its table's identity, by name. The table may be longer than
+    the artifact (a full-model table), never shorter."""
+    from ..steering import norm_table
+    ident = table['identity']
+    out = []
+    if sidecar.get('modelID') != config.modelID or ident.get('modelID') != config.modelID:
+        out.append('modelID')
+    recorded = sidecar.get('revision')
+    measured = (sidecar.get('normBackfill') or {}).get('measurementRevision') \
+        if isinstance(sidecar.get('normBackfill'), dict) else None
+    if (recorded and not norm_table.same_revision(recorded, config.revision)) \
+            or (measured is not None and not norm_table.same_revision(measured, config.revision)) \
+            or not norm_table.same_revision(ident.get('revision'), config.revision):
+        out.append('revision')
+    layers = sidecar.get('layerCount')
+    stamped = sidecar.get('residualNormPerLayer')
+    if (type(layers) is not int or layers != (report.get('artifact') or {}).get('layerCount')
+            or not isinstance(stamped, list) or len(stamped) != layers
+            or len(table['residualNormPerLayer']) < layers):
+        out.append('layerCount')
+    if sidecar.get('residualNormConvention') != ident.get('residualNormConvention'):
+        out.append('residualNormConvention')
+    if sidecar.get('residualNormSource') != ident.get('residualNormSource'):
+        out.append('residualNormSource')
+    return out
+
+
 def keep_table(run_directory, directory, store=None):
     """Keep the table a finished ``vector-norms`` run used in ``directory``,
     once, after checking that it belongs to this job: its bytes must be the
-    ones the report names, its identity hash must recompute, its identity must
-    be the one the job's config and the new artifact give, and the new
-    artifact must carry its norms (a prefix of them), however they were
-    obtained. Never raises: a table that cannot be kept loses no result, and
-    the outcome says why, naming files by name only. ``store`` names the store
+    ones the report names and read as a usable table (the strict reader
+    :func:`norm_table.parse`), its identity must be the one the job's config
+    and the new artifact give, the new artifact's model, revision, layer
+    count, convention, and norm source must agree with the config and the
+    table, and the new artifact must carry its norms (a prefix of them, as
+    long as the artifact's own layer count), however they were obtained.
+    Never raises: a table that cannot be kept loses no result, and the
+    outcome says why, naming files by name only. ``store`` names the store
     ``directory`` is (``library``, ``runRoot``)."""
     from ..steering import norm_table
     try:
@@ -418,10 +639,14 @@ def keep_table(run_directory, directory, store=None):
         data = (run / TABLE).read_bytes()
         if hashlib.sha256(data).hexdigest() != report['table']['fileSHA256']:
             return {'kept': False, 'reason': 'The table in the run folder is not the one its report names.'}
-        table = json.loads(data)
-        if table.get('identitySHA256') != report['table']['identitySHA256'] or \
-                norm_table.identity_sha256(table.get('identity') or {}) != table.get('identitySHA256'):
+        raw = json.loads(data)
+        if raw.get('identitySHA256') != report['table']['identitySHA256'] or \
+                norm_table.identity_sha256(raw.get('identity') or {}) != raw.get('identitySHA256'):
             return {'kept': False, 'reason': 'The table\'s identity hash does not match its identity.'}
+        table = norm_table.parse(data)
+        if table is None:
+            return {'kept': False, 'reason': 'The table in the run folder is not a usable residual-norm table '
+                                             '(its schema, depth, norms, or metadata do not read).'}
         config = VectorNormsConfig.from_dict(report['config'])
         artifact = report['artifact']['name']
         sidecar = json.loads((run / (artifact + '.json')).read_text(encoding='utf-8'))
@@ -432,14 +657,19 @@ def keep_table(run_directory, directory, store=None):
             return {'kept': False, 'reason': 'The table describes another measurement than this job made '
                                              '(' + ', '.join(different) + ' differ from the job\'s config and '
                                              'its new artifact).'}
-        norms = table.get('residualNormPerLayer') or []
+        different = _artifact_disagreements(config, report, sidecar, table)
+        if different:
+            return {'kept': False, 'reason': 'The new artifact does not agree with the job\'s config and its table ('
+                                             + ', '.join(different) + ' differ).'}
+        norms = table['residualNormPerLayer']
         stamped = sidecar.get('residualNormPerLayer') or []
         if not stamped or stamped != norms[:len(stamped)]:
             return {'kept': False, 'reason': 'The new artifact does not carry the table\'s norms.'}
         if sidecar.get('neutralCorpusHash') != expected['neutralCorpusSHA256']:
             return {'kept': False, 'reason': 'The new artifact names another neutral corpus than the table.'}
         block = sidecar.get(norm_table.STAMP_KEY)
-        if block is not None and (block.get('identitySHA256') != table['identitySHA256']
+        if block is not None and (not isinstance(block, dict)
+                                  or block.get('identitySHA256') != table['identitySHA256']
                                   or block.get('identity') != expected
                                   or block.get('tableFileSHA256') != hashlib.sha256(data).hexdigest()):
             return {'kept': False, 'reason': 'The new artifact names another table than the one in its run folder.'}
@@ -450,11 +680,18 @@ def keep_table(run_directory, directory, store=None):
         return {'kept': False, 'reason': 'The run folder could not be read as a vector-norms run: '
                                          + norm_table.plain_error(exc) + '.'}
     if candidate is None:
+        name = norm_table.file_name(table)
         reasons = {
             'unwritable': 'The table could not be written to the engine\'s store.',
-            'damaged': 'The' + norm_table.damaged_message(norm_table.file_name(table))[3:] + '.',
+            'damaged': _sentence(norm_table.damaged_message(name)),
+            'inProgress': _sentence(norm_table.in_progress_message(name)),
+            'newerSchema': _sentence(norm_table.newer_schema_message(name)),
         }
         return {'kept': False, 'state': state,
                 'reason': reasons.get(state, 'The run folder\'s table is not a table of a pinned revision.')}
     return {'kept': state in ('kept', 'alreadyKept'), 'state': state,
             **norm_table.reference(candidate), 'identitySHA256': table['identitySHA256']}
+
+
+def _sentence(text):
+    return text[0].upper() + text[1:] + '.'
