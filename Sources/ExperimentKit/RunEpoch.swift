@@ -391,8 +391,10 @@ public enum RunEpoch {
     }
 
     /// A sweep's record of the earlier projections it took out of the draft
-    /// (server twin: `run_epoch.WITHDRAWN_FILE`).
+    /// (`withdrawn`) or replaced with its own (`replaced`) (server twin:
+    /// `run_epoch.WITHDRAWN_FILE`, `RECORDED_KINDS`).
     static let withdrawnFile = "withdrawn-conditions.json"
+    static let recordedKinds = ["withdrawn", "replaced"]
 
     /// A withdrawn condition: its name and its selection's sweep run.
     struct Withdrawn: Hashable {
@@ -400,8 +402,8 @@ public enum RunEpoch {
         let sweepRun: String?
     }
 
-    /// The earlier projections this run took out of the draft as it
-    /// finished: read from the run's own record, and from that of the
+    /// The earlier projections this run took out of the draft, or replaced
+    /// with its own, as it finished: read from the run's own record, and from that of the
     /// judgment run that completed it (a deferred sweep withdraws when its
     /// judgment lands). Only a record naming this run counts. Server twin:
     /// `run_epoch.withdrawn_conditions`.
@@ -428,9 +430,9 @@ public enum RunEpoch {
         var found = Set<Withdrawn>()
         for place in places {
             guard let record = object(place.appending(component: withdrawnFile)),
-                record["sweepRun"] as? String == runName,
-                let entries = record["withdrawn"] as? [Any]
+                record["sweepRun"] as? String == runName
             else { continue }
+            let entries = recordedKinds.flatMap { record[$0] as? [Any] ?? [] }
             for case let entry as [String: Any] in entries {
                 guard let condition = entry["condition"] as? String else { continue }
                 found.insert(
@@ -438,6 +440,50 @@ public enum RunEpoch {
             }
         }
         return found
+    }
+
+    /// Write, into the run folder `runDirectory` while the run is still
+    /// being written, the earlier projections `conditions` it is about to
+    /// replace with its own (`kind` "replaced") or take out ("withdrawn"),
+    /// merged with what the folder records. Only a condition that carries
+    /// another sweep's selection is recorded. Server twin:
+    /// `held_sweep_conditions.record_withdrawal`.
+    static func recordReplaced(
+        _ conditions: [ExperimentManifest.Condition], in runDirectory: URL,
+        kind: String = "replaced"
+    ) throws {
+        let runName = runDirectory.lastPathComponent
+        let entries: [[String: Any]] = conditions.compactMap { condition in
+            guard let selection = condition.selection, selection.sweepRun != runName
+            else { return nil }
+            return ["condition": condition.name, "sweepRun": selection.sweepRun]
+        }
+        guard !entries.isEmpty else { return }
+        let url = runDirectory.appending(component: withdrawnFile)
+        let record =
+            (try? Data(contentsOf: url)).flatMap {
+                try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
+            } ?? [:]
+        var document: [String: Any] = [
+            "about": "Earlier sweeps' recommended conditions this sweep took out of the "
+                + "draft (withdrawn: its own recommendation for the concept was held back "
+                + "by the answer rules, so the earlier winner would otherwise have stayed "
+                + "selected without anyone choosing it) or replaced with its own "
+                + "recommendation (replaced).",
+            "sweepRun": runName,
+        ]
+        for listed in recordedKinds {
+            var known = (record[listed] as? [[String: Any]]) ?? []
+            if listed == kind {
+                for entry in entries
+                where !known.contains(where: { NSDictionary(dictionary: $0).isEqual(to: entry) }) {
+                    known.append(entry)
+                }
+            }
+            if !known.isEmpty { document[listed] = known }
+        }
+        try JSONSerialization.data(withJSONObject: document, options: [.prettyPrinted, .sortedKeys])
+            .write(to: url, options: .atomic)
     }
 
     /// Whether `condition` is one of the earlier projections `withdrawn`

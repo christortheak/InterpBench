@@ -1104,6 +1104,15 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
              "bandWidth": 1, "alphaInNormUnits": True, "selection": block}
             for rec_concept, block in winners if rec_concept not in held_concepts
         ]
+        # An earlier sweep's projection this one replaces by name is recorded
+        # in this run's folder first, as a withdrawal is: the epoch guard
+        # reads it, so promoting from this run is not refused for the
+        # replacement the run itself makes here.
+        held_mod.record_withdrawal(
+            run_directory, os.path.basename(run_directory),
+            held_mod.replaceable(name, projected, os.path.basename(run_directory),
+                                 root),
+            kind="replaced")
         if held:
             withdraw = [f"{rec_concept}-recommended" for rec_concept, _ in held]
             # Recorded in this run's own folder first (it is still being

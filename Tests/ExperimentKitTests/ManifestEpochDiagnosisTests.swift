@@ -217,6 +217,71 @@ struct ManifestEpochDiagnosisTests {
         }
     }
 
+    /// A second sweep of a concept replaces the first's projection with its
+    /// own; the run records the one it replaced, and the guard sets exactly
+    /// that aside. Refused before (the guard set aside only the run's own
+    /// projection). Server twin:
+    /// `test_a_pinned_promotion_from_a_second_sweep_is_not_refused_for_its_replacement`.
+    @Test func aProjectionTheRunReplacedIsTheRunsOwnEpoch() throws {
+        func projection(_ run: String, alpha: Double = 0.2) throws -> ExperimentManifest.Condition {
+            .init(
+                name: "fear-recommended",
+                slots: [.init(concept: "fear", layer: 31, alpha: alpha)],
+                bandWidth: 1, alphaInNormUnits: true,
+                selection: .init(
+                    sweepRun: run,
+                    criterion: try SweepSelectionRule.resolve(nil).asCriterion,
+                    devPromptsHash: String(repeating: "d", count: 64),
+                    winningCell: .init(layer: 31, alpha: alpha),
+                    metrics: [:]))
+        }
+        let first = "20260101T000000000-exp-s-sweep"
+        var snapshot = manifest()
+        snapshot.conditions.append(try projection(first))
+        try withRun(substrate: nil, snapshot: snapshot) { directory in
+            func refusal(_ live: ExperimentManifest) -> String? {
+                RunEpoch.refusal(
+                    verb: "promote", experiment: "s",
+                    liveHash: ExperimentStore.manifestHash(live),
+                    runDirectory: directory, liveManifest: live)
+            }
+            var replaced = manifest()
+            replaced.conditions.append(
+                try projection(directory.lastPathComponent, alpha: 0.4))
+            // Without the run's record, its own replacement reads as a change.
+            #expect(refusal(replaced) != nil)
+            // The Mac's local draft, where adoption kept the first projection,
+            // is the snapshot's own state.
+            #expect(refusal(snapshot) == nil)
+            try RunEpoch.recordReplaced(snapshot.conditions, in: directory)
+            #expect(refusal(replaced) == nil)
+            #expect(refusal(snapshot) == nil)
+            // A condition a person declared in its place: a change.
+            var declared = manifest()
+            declared.conditions.append(
+                .init(
+                    name: "fear-recommended",
+                    slots: [.init(concept: "fear", layer: 31, alpha: 0.4)],
+                    bandWidth: 1, alphaInNormUnits: true))
+            #expect(refusal(declared) != nil)
+            // A condition added after the run: a change.
+            var added = replaced
+            added.conditions.append(
+                .init(
+                    name: "mine", slots: [.init(concept: "fear", layer: 2, alpha: 0.6)],
+                    bandWidth: 1, alphaInNormUnits: true))
+            #expect(refusal(added) != nil)
+            // A record naming another run counts for nothing.
+            let url = directory.appending(component: RunEpoch.withdrawnFile)
+            var record = try #require(
+                try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+            #expect((record["replaced"] as? [Any])?.count == 1)
+            record["sweepRun"] = first
+            try JSONSerialization.data(withJSONObject: record).write(to: url)
+            #expect(refusal(replaced) != nil)
+        }
+    }
+
     @Test func aNativeRunWithAStaleStampStillRefuses() throws {
         let live = manifest(revision: String(repeating: "b", count: 40))
         withRun(substrate: nil, snapshot: manifest()) { directory in

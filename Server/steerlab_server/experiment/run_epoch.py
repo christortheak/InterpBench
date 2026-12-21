@@ -65,13 +65,18 @@ def snapshot(run_directory: str):
 #: A sweep's record, in its own run folder (or, for a deferred sweep, in the
 #: folder of the judgment that completed it), of the earlier sweeps'
 #: projections it took out of the draft because its own recommendation was
-#: held back by the answer rules (``held_sweep_conditions.record_withdrawal``).
+#: held back by the answer rules (``withdrawn``), or replaced with its own
+#: projection of the same concept (``replaced``)
+#: (``held_sweep_conditions.record_withdrawal``).
 WITHDRAWN_FILE = "withdrawn-conditions.json"
+#: The record's lists, one per kind of change.
+RECORDED_KINDS = ("withdrawn", "replaced")
 
 
 def withdrawn_conditions(run_directory: str, run_name: str) -> set:
     """``{(condition name, its selection's sweepRun)}`` this run took out of
-    the draft as it finished: read from the run's own
+    the draft, or replaced with its own projection, as it finished: read from
+    the run's own
     :data:`WITHDRAWN_FILE`, and from that of the judgment run that completed
     it (a deferred sweep withdraws when its judgment lands). Only a record
     naming this run as the sweep it speaks for counts. Swift twin:
@@ -103,7 +108,7 @@ def withdrawn_conditions(run_directory: str, run_name: str) -> set:
             continue
         if not isinstance(record, dict) or record.get("sweepRun") != run_name:
             continue
-        for entry in record.get("withdrawn") or []:
+        for entry in [e for kind in RECORDED_KINDS for e in record.get(kind) or []]:
             if isinstance(entry, dict) and isinstance(entry.get("condition"), str):
                 earlier = entry.get("sweepRun")
                 found.add((entry["condition"],

@@ -113,17 +113,24 @@ def withdrawable(name: str, conditions: list, root) -> list[dict]:
             and isinstance(c.get("selection"), dict)]
 
 
-def record_withdrawal(run_directory: str, sweep_run: str, conditions: list) -> None:
+def record_withdrawal(run_directory: str, sweep_run: str, conditions: list,
+                      kind: str = "withdrawn") -> None:
     """Record, in ``run_directory`` while that run is still being written, the
     earlier projections ``conditions`` that the sweep ``sweep_run`` is about to
-    take out of the draft. Written BEFORE the draft changes, so a crash between
-    the two leaves an unfinished run naming a withdrawal that did not happen
-    (never a finished one that hides it). Merged with what the folder already
-    records, so a sweep of several concepts, or a judgment completed again
-    after a crash, adds to the record and never loses an entry. The epoch
-    guard reads it (``run_epoch.withdrawn_conditions``), so promoting from
-    this run is not refused for a change the run itself made."""
+    take out of the draft (``kind`` ``"withdrawn"``: its own recommendation
+    for the concept is held back) or replace with its own (``kind``
+    ``"replaced"``: a sweep of a concept an earlier sweep already projected).
+    Each kind is its own list in the same file. Written BEFORE the draft
+    changes, so a crash between the two leaves an unfinished run naming a
+    change that did not happen (never a finished one that hides it). Merged
+    with what the folder already records, so a sweep of several concepts, or
+    a judgment completed again after a crash, adds to the record and never
+    loses an entry. The epoch guard reads it
+    (``run_epoch.withdrawn_conditions``), so promoting from this run is not
+    refused for a change the run itself made."""
     from . import run_epoch
+    if kind not in run_epoch.RECORDED_KINDS:
+        raise ValueError(f"unknown kind {kind!r}")
     entries = []
     for condition in conditions:
         selection = condition.get("selection") or {}
@@ -134,22 +141,42 @@ def record_withdrawal(run_directory: str, sweep_run: str, conditions: list) -> N
         return
     path = os.path.join(run_directory, run_epoch.WITHDRAWN_FILE)
     record = _read_object(path) or {}
-    known = [e for e in record.get("withdrawn") or [] if isinstance(e, dict)]
-    for entry in entries:
-        if entry not in known:
-            known.append(entry)
     document = {
         "about": ("Earlier sweeps' recommended conditions this sweep took out of "
-                  "the draft: its own recommendation for the concept was held back "
-                  "by the answer rules, so the earlier winner would otherwise have "
-                  "stayed selected without anyone choosing it."),
-        "sweepRun": sweep_run, "withdrawn": known}
+                  "the draft (withdrawn: its own recommendation for the concept was "
+                  "held back by the answer rules, so the earlier winner would "
+                  "otherwise have stayed selected without anyone choosing it) or "
+                  "replaced with its own recommendation (replaced)."),
+        "sweepRun": sweep_run}
+    for listed in run_epoch.RECORDED_KINDS:
+        known = [e for e in record.get(listed) or [] if isinstance(e, dict)]
+        if listed == kind:
+            for entry in entries:
+                if entry not in known:
+                    known.append(entry)
+        if known:
+            document[listed] = known
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as handle:
         json.dump(document, handle, indent=2, sort_keys=True)
         handle.flush()
         os.fsync(handle.fileno())
     os.replace(tmp, path)
+
+
+def replaceable(name: str, conditions: list, sweep_run: str, root) -> list[dict]:
+    """The conditions of draft ``name`` that a projection of ``conditions``
+    replaces by name and that carry another sweep's selection block: an
+    earlier sweep's projection of the same concept."""
+    from . import experiment_store
+    wanted = {c.get("name") for c in conditions}
+    out = []
+    for c in experiment_store.load_raw(name, root).get("conditions") or []:
+        if isinstance(c, dict) and c.get("name") in wanted \
+                and isinstance(c.get("selection"), dict) \
+                and c["selection"].get("sweepRun") != sweep_run:
+            out.append(c)
+    return out
 
 
 def _draft_reasons(d) -> bool:
