@@ -500,7 +500,7 @@ def _why_not_used(name: str, concept: str, newer: str, runs_root: str,
     if run_epoch.stamped_experiment_hash(run_dir) is None:
         return still + (", and the newer run does not record which version of the "
                         "study it swept")
-    if not held_sweep_conditions._promotable(name, run_dir, root):
+    if not held_sweep_conditions.promotable(name, run_dir, root):
         return still + ", and the study has changed since the newer sweep"
     return (still + ". To promote the newer one, name it: " + " ".join(
                 shlex.quote(word) for word in (

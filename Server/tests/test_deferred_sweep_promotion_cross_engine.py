@@ -85,7 +85,7 @@ def test_the_note_is_the_contracts(case, tmp_path, monkeypatch):
     # the epoch guard would accept it (its real answer is tested in
     # test_a_judged_deferred_sweep_is_promoted.py).
     monkeypatch.setattr(run_epoch, "stamped_experiment_hash", lambda _run: "stamped")
-    monkeypatch.setattr(held_sweep_conditions, "_promotable", lambda *_: True)
+    monkeypatch.setattr(held_sweep_conditions, "promotable", lambda *_: True)
     note = promote.newer_sweep_note(NAME, CONCEPT, RUN, root)
     assert note.startswith(case["note"] + ". To promote the newer one, name it: ")
     argv = _parses(note.split("name it: ")[1])
