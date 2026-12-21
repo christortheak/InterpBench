@@ -1123,7 +1123,8 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
             if rec_concept in held:
                 cell = block["winningCell"]
                 _log(held_mod.not_projected_line(
-                    name, rec_concept, cell.get("layer"), cell.get("alpha")))
+                    name, rec_concept, cell.get("layer"), cell.get("alpha"),
+                    sweep_name, held_mod.promotable(name, run_directory, root)))
             elif outcomes.get(condition) != experiment_store.LEFT:
                 _log(f"recommended condition '{condition}' written "
                      "into draft manifest")

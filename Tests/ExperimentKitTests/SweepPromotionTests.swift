@@ -1011,6 +1011,44 @@ extension ExperimentStoreTests {
         }
     }
 
+    /// The by-hand promotion `verify` and the freeze refusal print names no
+    /// run and needs none: the held condition names its own sweep, and the
+    /// certificate cites that one, marked, also after a later sweep that
+    /// selected no cell. Server twin:
+    /// `test_the_freeze_and_verify_promotions_record_the_condition_s_own_sweep`.
+    @Test func thePrintedPromotionOfAHeldConditionCitesItsOwnSweep() throws {
+        try withTempWorkspace { root in
+            let provenance = try promotableExperiment(name: "fv")
+            let runs = ExperimentStore.runsDirectory
+            try Self.plantLevelSnapshot(
+                in: runs.appending(component: provenance.sweepRun), effort: "low")
+            _ = try plantVectorArtifact(in: root)
+            let later = runs.appending(component: "20990101T000000000-exp-fv-sweep")
+            try FileManager.default.createDirectory(at: later, withIntermediateDirectories: true)
+            try JSONSerialization.data(withJSONObject: ["name": "fv", "reasoningEffort": "off"])
+                .write(to: later.appending(component: "experiment.json"))
+            try JSONSerialization.data(withJSONObject: ["fear": "no cell beats the baseline"])
+                .write(to: later.appending(component: "recommendations.json"))
+            let finding = try #require(
+                HeldSweepConditions.draftFindings(for: try ExperimentStore.load(name: "fv")).first)
+            #expect(finding.outcome == .held)
+            let printed = HeldSweepConditions.promoteByHand("fv", finding)
+            #expect(HeldSweepConditions.verifyAdvisory("fv", finding).contains(printed))
+            #expect(HeldSweepConditions.repair("fv", [finding]).contains(printed))
+            #expect(printed.hasPrefix("steerlab-cli experiment promote fv fear --cell 3:0.4 --reason "))
+            let minted = try AgentPromotion.promote(
+                experimentName: "fv", concept: "fear", cell: (layer: 3, alpha: 0.4),
+                overrideReason: "read the grid by hand", log: { _ in })
+            let promotion = try #require(minted.artifact.promotion)
+            #expect(promotion.sweepRun == provenance.sweepRun)
+            #expect(promotion.scoredBeforeAnswerRules == true)
+            #expect(
+                promotion.scoredBeforeAnswerRulesNote
+                    == AgentPromotion.scoredBeforeRulesCertificateNote)
+            #expect(minted.artifact.reasoningEffort == "low")
+        }
+    }
+
     /// A deferred (client-judged) sweep's own run says "awaiting judgment";
     /// its selection lives in the judgment run. A judgment of a grid scored
     /// before the answer rules (no `devAnswers`) is held back, and a cell

@@ -155,10 +155,6 @@ def _project_judgment_conditions(name, manifest, run_dir, sweep_run, root, _log)
         _log(f"manifest is {manifest.status} — recommendations reported "
              "only (no conditions projected)")
         return
-    for condition in held:
-        slot = condition["slots"][0]
-        _log(held_mod.not_projected_line(
-            name, slot["concept"], slot["layer"], slot["alpha"]))
     # The judgment is sealed: a draft that cannot be written now is said, and
     # repeating completion writes it. It never fails the finished judgment.
     try:
@@ -171,6 +167,14 @@ def _project_judgment_conditions(name, manifest, run_dir, sweep_run, root, _log)
     for cname, outcome in outcomes.items():
         if outcome == experiment_store.PROJECTED:
             _log(f"recommended condition '{cname}' written into draft manifest")
+    # Said of the draft as it now stands: a promotion is offered only where it
+    # would be accepted.
+    sweep_directory = os.path.join(paths.runs_directory(root), sweep_run)
+    for condition in held:
+        slot = condition["slots"][0]
+        _log(held_mod.not_projected_line(
+            name, slot["concept"], slot["layer"], slot["alpha"], sweep_run,
+            held_mod.promotable(name, sweep_directory, root)))
     for note in judgment_draft_notes(name, run_dir, sweep_run, root):
         _log(note)
 
@@ -192,7 +196,7 @@ def judgment_draft_notes(name, run_dir, sweep_run, root) -> list[str]:
     from . import held_sweep_conditions as held_mod
     found = read_recommendations(run_dir)
     return held_mod.draft_notes(
-        name, found, sweep_run, root,
+        name, found, sweep_run, root, judged_in=run_dir,
         unwritten=held_mod.recorded_predecessors(
             run_dir, sweep_run, [f"{concept}-recommended" for concept in found]))
 

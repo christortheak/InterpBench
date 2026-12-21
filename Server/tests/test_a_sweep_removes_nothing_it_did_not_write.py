@@ -21,6 +21,8 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
+import sys
 
 import pytest
 
@@ -29,6 +31,7 @@ from steerlab_server.experiment import experiment_store as es
 from steerlab_server.experiment import lifecycle_gates
 from steerlab_server.experiment import promote as promote_mod
 from steerlab_server.experiment import run_epoch, study_admission, sweep_evidence, tasks
+from steerlab_server.experiment import sweep_selection as sel
 from steerlab_server.experiment import held_sweep_conditions as held
 from steerlab_server.experiment.manifest import Manifest
 
@@ -446,7 +449,7 @@ def _runs(root, tmp_path, monkeypatch, capsys, note):
     ("an older completion repeated", ["declare-condition"]),
     ("the predecessor removed before the draft was written",
      ["declare-condition", "promote"]),
-    ("a held completion repeated", ["promote", "declare-condition"]),
+    ("a held completion repeated", ["declare-condition"]),
 ])
 def test_every_printed_command_works_where_it_is_printed(
         tmp_path, monkeypatch, capsys, released_engine, case, offered):
@@ -497,6 +500,232 @@ def test_every_printed_command_works_where_it_is_printed(
     assert set(_runs(root, tmp_path, monkeypatch, capsys, note)) == set(offered)
 
 
+# --- what a printed by-hand promotion produces ---------------------------------------
+
+
+def _by_hand_words(text):
+    """The one by-hand promotion ``text`` prints, as the engine's words."""
+    [words] = [w for p, w in _printed_commands(text)
+               if p == "steerlab-server" and w[1] == "promote" and "--cell" in w]
+    return words
+
+
+def _minted(root, words, monkeypatch, capsys):
+    """The agent a printed promotion mints, run as printed on the engine's
+    command line."""
+    from steerlab_server import cli
+    monkeypatch.setenv("STEERLAB_ROOT", root)
+    capsys.readouterr()
+    code = cli.main([*words, "--json"])
+    out = capsys.readouterr().out
+    assert code in (0, None), out[-900:]
+    path = json.loads(out)["result"]["artifact"]
+    with open(os.path.join(root, path), encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def _is_of_the_held_sweep(root, agent, held_run, judged=None):
+    """The agent's record is the held sweep's: its run, its judgment, its
+    metrics, the mark and its note, the drift its cells ran under, and the
+    level they thought at (the earlier engine's switch, not the study's)."""
+    record = agent["promotion"]
+    assert record["sweepRun"] == os.path.basename(held_run)
+    assert record.get("judgmentRun") == (os.path.basename(judged) if judged else None)
+    block = _json(judged or held_run, "recommendations.json")["fear"]
+    assert record["metrics"] == block["metrics"]
+    assert record["promotedBy"] == "manualOverride"
+    assert record[sel.SCORED_BEFORE_RULES_KEY] is True
+    assert record[sel.SCORED_BEFORE_RULES_NOTE_KEY] \
+        == sel.SCORED_BEFORE_RULES_CERTIFICATE_NOTE
+    assert record["generationDriftAtContinuation"]
+    assert es.load_raw(record["experiment"], root)["reasoningEffort"] == "low"
+    assert agent["reasoningEffort"] == "xhigh"
+
+
+@pytest.mark.parametrize("case", [
+    "an inline sweep", "an inline sweep over an earlier winner",
+    "a completion", "a completion over an earlier winner",
+    "a completion repeated", "a completion over an earlier winner repeated"])
+def test_a_printed_promotion_by_hand_records_the_held_sweep(
+        tmp_path, monkeypatch, capsys, released_engine, case):
+    """The command a held sweep prints cites that sweep, whatever condition
+    stands in the draft."""
+    root = str(tmp_path)
+    logs: list[str] = []
+    judged = None
+    if "inline" in case:
+        if "earlier" in case:
+            run_dir, logs = _held_after_an_earlier_winner(
+                root, monkeypatch, released_engine, name="bh")
+        else:
+            _judged(root, "bh")
+            run_dir = _earlier_sweep(released_engine, root, "bh", steered=[PRIZE],
+                                     park_after=4, prize_judge=True)
+            _continue(root, "bh", run_dir, monkeypatch, steered=PRIZE, prize_judge=True,
+                      logs=logs)
+    else:
+        _deferred_study(root, "bh", monkeypatch)
+        if "earlier" in case:
+            _complete(root, "bh", _emit(root, "bh", monkeypatch))
+        run_dir = _earlier_sweep(released_engine, root, "bh", steered=[ANSWERED])
+        judged = _complete(root, "bh", run_dir, logs)
+        if "repeated" in case:
+            logs.clear()
+            assert _complete(root, "bh", run_dir, logs) == judged
+    standing = _conditions(root, "bh").get("fear-recommended")
+    assert (standing is not None) is ("earlier" in case)
+    [note] = [line for line in logs if "was not written into the draft as condition" in line]
+    words = _by_hand_words(note)
+    agent = _minted(root, words, monkeypatch, capsys)
+    _is_of_the_held_sweep(root, agent, run_dir, judged)
+    assert words[words.index("--sweep-run") + 1] == os.path.basename(run_dir)
+
+
+@pytest.mark.parametrize("case", ["a later sweep's condition stands",
+                                  "a condition declared while the sweep ran"])
+def test_a_held_sweep_that_cannot_be_promoted_says_why(
+        tmp_path, monkeypatch, released_engine, case):
+    root = str(tmp_path)
+    logs: list[str] = []
+    if case.startswith("a later"):
+        _deferred_study(root, "np", monkeypatch)
+        run_dir = _earlier_sweep(released_engine, root, "np", steered=[ANSWERED])
+        _complete(root, "np", run_dir)
+        _complete(root, "np", _emit(root, "np", monkeypatch))
+        _complete(root, "np", run_dir, logs)
+    else:
+        _judged(root, "np")
+        run_dir = _earlier_sweep(released_engine, root, "np", steered=[PRIZE],
+                                 park_after=4, prize_judge=True)
+        real, declared = sel.select_cell, []
+
+        def select(*args, **kwargs):
+            if not declared:
+                declared.append(True)
+                _declare_own(root, "np", 2, 0.6)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(sel, "select_cell", select)
+        _continue(root, "np", run_dir, monkeypatch, steered=PRIZE, prize_judge=True,
+                  logs=logs)
+    [note] = [line for line in logs if "was not written into the draft as condition" in line]
+    assert (f"Promoting it from sweep run '{os.path.basename(run_dir)}' would be refused: "
+            "the draft as it is now does not match the study that sweep ran on") in note
+    assert {w[1] for _, w in _printed_commands(note)} == {"declare-condition", "sweep"}
+    # And it would be.
+    with pytest.raises(promote_mod.PromoteError, match="has changed since source run"):
+        _promote(root, "np", run_dir, cell=(2, 0.2), override_reason="read by hand")
+
+
+#: Complete a deferred sweep with an earlier engine, in its own process.
+COMPLETE_THERE = r"""
+import json, sys
+package, root, name, run, rows = sys.argv[1:6]
+sys.path.insert(0, package)
+import steerlab_server
+assert steerlab_server.__file__.startswith(package), steerlab_server.__file__
+from steerlab_server.experiment import tasks
+with open(rows, encoding="utf-8") as handle:
+    judgments = json.load(handle)
+try:
+    tasks.complete_sweep_judgment(name, run, judgments, root, log=lambda *_: None)
+    print("completed")
+except Exception as error:
+    print("raised", error)
+"""
+
+
+def _complete_there(engine, root, name, run_dir):
+    rows = os.path.join(root, "rows.json")
+    with open(rows, "w", encoding="utf-8") as handle:
+        json.dump(_judgments_from_map(run_dir), handle)
+    done = subprocess.run([sys.executable, "-I", "-c", COMPLETE_THERE, engine[0], root,
+                           name, os.path.basename(run_dir), rows],
+                          capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr[-2000:]
+    return done.stdout.split()[0]
+
+
+@pytest.mark.parametrize("deferred", [False, True], ids=["inline", "deferred"])
+def test_the_freeze_and_verify_promotions_record_the_condition_s_own_sweep(
+        tmp_path, monkeypatch, capsys, released_engine, deferred):
+    """The by-hand command of the freeze refusal and of both ``verify``
+    advisories names no run and needs none: the held condition it is printed
+    for names its sweep, and promotion reads that condition, also after a
+    later sweep that selected no cell."""
+    from steerlab_server import cli, client_cli
+    root = str(tmp_path / "w")
+    os.makedirs(root)
+    judged = None
+    if deferred:
+        _deferred_study(root, "fv", monkeypatch)
+        run_dir = _earlier_sweep(released_engine, root, "fv", steered=[ANSWERED])
+        assert _complete_there(released_engine, root, "fv", run_dir) == "completed"
+        _complete(root, "fv", _emit(root, "fv", monkeypatch), cell_winner="baseline")
+        judged = os.path.join(root, "runs", _conditions(root, "fv")["fear-recommended"][
+            "selection"]["judgmentRun"])
+    else:
+        _judged(root, "fv")
+        run_dir = _earlier_sweep(released_engine, root, "fv", steered=[PRIZE],
+                                 prize_judge=True)
+        _continue(root, "fv", None, monkeypatch, steered=PLAIN, prize_judge=True)
+    assert _conditions(root, "fv")["fear-recommended"]["selection"]["sweepRun"] \
+        == os.path.basename(run_dir)
+    texts = []
+    for main, variable in ((client_cli.main, client_cli.WORKSPACE_ENV),
+                           (cli.main, "STEERLAB_ROOT")):
+        monkeypatch.delenv("STEERLAB_ROOT", raising=False)
+        monkeypatch.setenv(variable, root)
+        capsys.readouterr()
+        assert main(["experiment", "verify", "fv", "--json"]) == 0
+        texts += [a["detail"] for a in json.loads(capsys.readouterr().out)["advisories"]
+                  if a["code"] == "sweepRecommendationHeld"]
+    _validated(root, "fv")
+    with pytest.raises(es.ExperimentStoreError) as refused:
+        es.freeze("fv", root=root)
+    texts.append(refused.value.repair_action)
+    assert len(texts) == 3
+    for index, text in enumerate(texts):
+        copy = str(tmp_path / f"copy-{index}")
+        shutil.copytree(root, copy)
+        agent = _minted(copy, _by_hand_words(text), monkeypatch, capsys)
+        _is_of_the_held_sweep(copy, agent, run_dir, judged)
+
+
+def test_a_judgment_an_older_engine_sealed_without_a_record_is_explained(
+        tmp_path, monkeypatch, released_engine):
+    """Deferred sweeps A and B completed on the released engine, which sealed
+    B's judgment and left A's condition in the draft. Completing B again here
+    changes nothing, and gives the true reason."""
+    root = str(tmp_path)
+    _deferred_study(root, "ol", monkeypatch)
+    d = es.load_raw("ol", root)
+    d["reasoningEffort"] = "off"
+    d.pop("reasoningMaxTokens", None)
+    es.save_raw(d, root)
+    a = _emit(root, "ol", monkeypatch)
+    assert _complete_there(released_engine, root, "ol", a) == "completed"
+    b = _emit(root, "ol", monkeypatch)
+    assert _complete_there(released_engine, root, "ol", b) == "raised"
+    draft = _draft_bytes(root, "ol")
+    logs: list[str] = []
+    _complete(root, "ol", b, logs)
+    assert _draft_bytes(root, "ol") == draft
+    [note] = [line for line in logs if "is left as it is" in line]
+    assert note.startswith(
+        "⚠︎ condition 'fear-recommended' is left as it is: the draft still holds L2 α0.2 "
+        f"from sweep run '{os.path.basename(a)}', as it did when this sweep was judged, "
+        "but that judgment has no usable record that it was to replace it (a judgment "
+        "completed by an older engine has none). This sweep's winner for 'fear' is L2 α0.2")
+    # Edited since, the draft is not what the judgment found, and that is said.
+    d = es.load_raw("ol", root)
+    d["conditions"][0]["slots"][0]["alpha"] = 0.6
+    es.save_raw(d, root)
+    logs.clear()
+    _complete(root, "ol", b, logs)
+    assert [line for line in logs if "which is not what this sweep's judgment found" in line]
+
+
 @pytest.mark.parametrize("surface", ["engine", "client", "mac"])
 def test_every_printed_command_parses(surface):
     standing = {"name": "fear-recommended",
@@ -508,14 +737,16 @@ def test_every_printed_command_parses(surface):
             held.own_condition_kept("cg", "fear", 2, 0.1234567, run, standing, True),
             held.changed_since_judged("cg", "fear", 2, 0.1234567, run, standing, True),
             held.changed_since_judged("cg", "fear", 2, 0.1234567, run, None, True),
+            held.no_replacement_record("cg", "fear", 2, 0.1234567, run, standing, True),
+            held.not_projected_line("cg", "fear", 2, 0.1234567, run, True),
         ]
         plain = [study_admission.nothing_to_run_advisory(draft),
                  study_admission.nothing_to_run_advisory({**draft, "status": "frozen"})]
     commands = [c for text in texts for c in _printed_commands(text)]
-    assert {words[1] for _, words in commands} == {"declare-condition", "promote"}
+    assert {words[1] for _, words in commands} == {"declare-condition", "promote", "sweep"}
     for program, words in commands:
         _check_runs_as_printed(program, words)
-        assert "0.1234567" in " ".join(words) or words[1] == "promote"
+        assert "0.1234567" in " ".join(words) or words[1] in ("promote", "sweep")
     verbs = set()
     for text in plain:
         # Placeholders a person fills in; the verb and its flags are real.
