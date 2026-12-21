@@ -876,12 +876,17 @@ migration that rewrites frozen bytes.
   - **A scheduler job for the measurement** (managed operation
     `vector-norms`, both clients). It runs through the site's scheduler with
     no interactive session, pins the model revision to the vector record's
-    own, and returns a bundle that is verified on import. The controller
-    keeps the job's table once it has checked it against the job's report.
-  - **The existing route is catalogued** (`science-call vector-norms --action
-    post-vectors-backfill-norms`). With a stored table it stamps as a quick
+    own, and returns a bundle that is verified on import. When the job
+    finishes, it keeps its table in the engine's store, after checking that
+    the table describes the measurement the job made. A job that measured
+    always publishes its vector: where the table could not be kept, the
+    report says so and gives the repair.
+  - **The existing route is catalogued** (`remote science-call vector-norms
+    --action post-vectors-backfill-norms` on the Mac, `runner science-call`
+    on the Python client). With a stored table it stamps as a quick
     controller job. Without one, on a controller with no GPU session, it
-    names the scheduler job as the repair.
+    names the scheduler job as the repair, and both clients show that
+    refusal as a sentence.
   - **The revision is pinned.** A request that names no revision measures on
     the vector record's own, and the job's `config.json` records it. A
     request that contradicts the record is refused.
