@@ -49,9 +49,13 @@ enum HeldSweepConditions {
     /// on the block itself, or on the sweep run's own entry, holds it
     /// wherever the run is; otherwise the run's own entry, snapshot, and
     /// engine decide; where the run's snapshot cannot be read here, a block
-    /// that counted its answers needs none and any other is unchecked.
-    /// Server twin: `held_sweep_conditions.condition_outcome`.
-    static func conditionOutcome(selection: JSONValue, concept: String) -> Outcome? {
+    /// that counted its answers needs none and any other is unchecked,
+    /// unless `draftReasons` is false: a study that does not reason was never
+    /// scored on answers, so there is nothing to check. Server twin:
+    /// `held_sweep_conditions.condition_outcome`.
+    static func conditionOutcome(
+        selection: JSONValue, concept: String, draftReasons: Bool? = nil
+    ) -> Outcome? {
         guard case .object(let fields) = selection else { return nil }
         var runBlock: JSONValue?
         var snapshot: JSONValue?
@@ -84,7 +88,7 @@ enum HeldSweepConditions {
         if marked { return .held }
         guard snapshot != nil else {
             let counted = fields["devAnswers"] != nil || runFields?["devAnswers"] != nil
-            return counted ? nil : .unchecked
+            return counted || draftReasons == false ? nil : .unchecked
         }
         // A deferred sweep's run says "awaiting judgment": the judgment's
         // block is read in its place, else the condition's own block, with
@@ -112,7 +116,18 @@ enum HeldSweepConditions {
         guard manifest.status == .draft else { return [] }
         let executed = Set(ExperimentTasks.effectiveConditionNames(for: manifest))
         var raw: [String: JSONValue] = [:]
-        if case .object(let document)? = decode(ExperimentStore.manifestURL(manifest.name)),
+        let stored = decode(ExperimentStore.manifestURL(manifest.name))
+        // Whether the draft declares reasoning, by the reading the decision
+        // gives a run's snapshot (`AgentPromotion.snapshotReasons`).
+        var draftReasons = false
+        if case .object(let document)? = stored {
+            draftReasons = AgentPromotion.snapshotReasons(document)
+        } else if case .object(let document)? = (try? JSONEncoder().encode(manifest))
+            .flatMap({ try? JSONDecoder().decode(JSONValue.self, from: $0) })
+        {
+            draftReasons = AgentPromotion.snapshotReasons(document)
+        }
+        if case .object(let document)? = stored,
             case .array(let conditions)? = document["conditions"]
         {
             for case .object(let condition) in conditions {
@@ -138,7 +153,10 @@ enum HeldSweepConditions {
                     condition.name.hasSuffix("-recommended")
                     ? String(condition.name.dropLast("-recommended".count)) : condition.name
             }
-            guard let outcome = conditionOutcome(selection: selection, concept: concept) else {
+            guard
+                let outcome = conditionOutcome(
+                    selection: selection, concept: concept, draftReasons: draftReasons)
+            else {
                 continue
             }
             var layer = slot?.layer
@@ -169,20 +187,30 @@ enum HeldSweepConditions {
         alpha.map { String(format: "%g", $0) } ?? "?"
     }
 
+    /// Alpha as a command carries it: the shortest text that reads back as
+    /// the same number (Swift's `description`, as Python's `repr`), so a
+    /// re-declared or promoted cell is the sweep's cell.
+    static func commandAlpha(_ alpha: Double?) -> String {
+        alpha.map { "\($0)" } ?? "<alpha>"
+    }
+
+    static func commandCell(_ layer: Int?, _ alpha: Double?) -> String {
+        "\(layer.map(String.init) ?? "<layer>"):\(commandAlpha(alpha))"
+    }
+
     static func cellText(_ layer: Int?, _ alpha: Double?) -> String {
         "L\(layer.map(String.init) ?? "?") α\(alphaText(alpha))"
     }
 
     static func declareOwn(_ name: String, _ finding: Finding) -> String {
         "steerlab-cli experiment declare-condition \(name) \(finding.concept)-recommended "
-            + "--slots \(finding.concept):\(finding.layer.map(String.init) ?? "<layer>"):"
-            + "\(finding.alpha.map { alphaText($0) } ?? "<alpha>") --alpha-units norm"
+            + "--slots \(finding.concept):\(commandCell(finding.layer, finding.alpha)) "
+            + "--alpha-units norm"
     }
 
     static func promoteByHand(_ name: String, _ finding: Finding) -> String {
         "steerlab-cli experiment promote \(name) \(finding.concept) --cell "
-            + "\(finding.layer.map(String.init) ?? "<layer>"):"
-            + "\(finding.alpha.map { alphaText($0) } ?? "<alpha>") --reason \"\(reasonPlaceholder)\""
+            + "\(commandCell(finding.layer, finding.alpha)) --reason \"\(reasonPlaceholder)\""
     }
 
     static func heldSentence(_ finding: Finding) -> String {
@@ -200,9 +228,13 @@ enum HeldSweepConditions {
             + "own condition under the same name, which replaces the sweep's condition and "
             + "its selection: \(declareOwn(name, finding)); (b) promote the cell to an "
             + "agent by hand, with your reason, and run the agent: "
-            + "\(promoteByHand(name, finding)); or (c) sweep again on this engine, so the "
-            + "recommendation is scored wholly on answers: steerlab-cli experiment sweep "
-            + name
+            + "\(promoteByHand(name, finding)); or (c) sweep again, so the recommendation "
+            + "is scored wholly on answers: \(sweepAgain(name))"
+    }
+
+    /// Sweeping the draft again on the Mac.
+    static func sweepAgain(_ name: String) -> String {
+        "steerlab-cli experiment sweep \(name)"
     }
 
     static func refusal(_ name: String, _ held: [Finding]) -> String {

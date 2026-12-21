@@ -122,5 +122,15 @@ def test_freeze_decides_as_the_contract_says_when_the_run_is_elsewhere(case, tmp
     from steerlab_server.experiment import held_sweep_conditions as held
     root = str(tmp_path)
     os.makedirs(os.path.join(root, "runs"))
-    assert FREEZE[held.condition_outcome(case["selection"], "fear", root)] == \
+    draft = {"reasoningEffort": "low" if case["draftReasons"] else "off"}
+    assert FREEZE[held.condition_outcome(case["selection"], "fear", root, draft)] == \
         case["expect"]["freeze"]
+
+
+@pytest.mark.parametrize("case", CONTRACT["commandAlphas"], ids=lambda c: c["text"])
+def test_a_repair_command_carries_the_cell_itself(case):
+    """The alpha a repair command prints reads back as the sweep's own number,
+    never one rounded to six digits."""
+    from steerlab_server.experiment import held_sweep_conditions as held
+    assert held.command_alpha(case["alpha"]) == case["text"]
+    assert float(case["text"]) == case["alpha"]

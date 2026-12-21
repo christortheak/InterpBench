@@ -1105,10 +1105,16 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
             for rec_concept, block in winners if rec_concept not in held_concepts
         ]
         if held:
+            withdraw = [f"{rec_concept}-recommended" for rec_concept, _ in held]
+            # Recorded in this run's own folder first (it is still being
+            # written): the epoch guard reads it, so promoting from this run
+            # is not refused for the change the run itself makes here.
+            held_mod.record_withdrawal(
+                run_directory, os.path.basename(run_directory),
+                held_mod.withdrawable(name, withdraw, root))
             # One load, one save, as below.
             withdrawn = experiment_store.project_sweep_conditions(
-                name, projected,
-                [f"{rec_concept}-recommended" for rec_concept, _ in held], root)
+                name, projected, withdraw, root)
             standing = {c.get("name") for c in experiment_store.load_raw(
                 name, root).get("conditions") or [] if isinstance(c, dict)}
             for rec_concept, block in held:

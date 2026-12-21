@@ -300,11 +300,32 @@ public enum RunEpoch {
         // the Mac adopts the same projection into the local draft — the
         // guard was refusing the exact state the run itself produced (field
         // incident 2026-08-04). Server twin: `_without_self_projected`.
-        let strippedLive = liveManifest.map {
-            withoutSelfProjectedConditions($0, runName: runName)
+        //
+        // An earlier sweep's projection this run withdrew, because its own
+        // recommendation was held back by the answer rules, is the run's
+        // completion too. Exactly those are set aside: from the snapshot,
+        // the ones the run's record names; from the live draft, only a
+        // condition identical to one of them (a draft the withdrawal never
+        // reached). Anything a person changed is still a change. Server
+        // twin: `run_epoch.withdrawn_conditions`.
+        let rawSnapshot = snapshot(runDirectory)
+        let withdrawn = withdrawnConditions(runDirectory, runName: runName)
+        let takenOut =
+            withdrawn.isEmpty
+            ? [] : (rawSnapshot?.conditions ?? []).filter {
+                isWithdrawn($0, withdrawn)
+            }
+        let strippedLive = liveManifest.map { live -> ExperimentManifest in
+            var stripped = withoutSelfProjectedConditions(live, runName: runName)
+            stripped.conditions.removeAll { takenOut.contains($0) }
+            return stripped
         }
-        let strippedSnapshot = snapshot(runDirectory).map {
-            withoutSelfProjectedConditions($0, runName: runName)
+        let strippedSnapshot = rawSnapshot.map { snap -> ExperimentManifest in
+            var stripped = withoutSelfProjectedConditions(snap, runName: runName)
+            if !takenOut.isEmpty {
+                stripped.conditions.removeAll { isWithdrawn($0, withdrawn) }
+            }
+            return stripped
         }
         let liveComparableHash =
             strippedLive.map(ExperimentStore.manifestHash) ?? liveHash
@@ -367,6 +388,66 @@ public enum RunEpoch {
                 + "belongs to a different manifest epoch. Re-run under the "
                 + "current manifest, or pass allowUnverifiedEpoch for legacy "
                 + "unstamped runs")
+    }
+
+    /// A sweep's record of the earlier projections it took out of the draft
+    /// (server twin: `run_epoch.WITHDRAWN_FILE`).
+    static let withdrawnFile = "withdrawn-conditions.json"
+
+    /// A withdrawn condition: its name and its selection's sweep run.
+    struct Withdrawn: Hashable {
+        let condition: String
+        let sweepRun: String?
+    }
+
+    /// The earlier projections this run took out of the draft as it
+    /// finished: read from the run's own record, and from that of the
+    /// judgment run that completed it (a deferred sweep withdraws when its
+    /// judgment lands). Only a record naming this run counts. Server twin:
+    /// `run_epoch.withdrawn_conditions`.
+    static func withdrawnConditions(_ runDirectory: URL, runName: String) -> Set<Withdrawn> {
+        func object(_ url: URL) -> [String: Any]? {
+            (try? Data(contentsOf: url)).flatMap {
+                try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
+            }
+        }
+        var places = [runDirectory]
+        let parent = runDirectory.deletingLastPathComponent()
+        let entries =
+            (try? FileManager.default.contentsOfDirectory(atPath: parent.path)) ?? []
+        for entry in entries.sorted() {
+            let place = parent.appending(component: entry)
+            guard
+                FileManager.default.fileExists(
+                    atPath: place.appending(component: withdrawnFile).path),
+                let source = object(place.appending(component: "judgment-source.json")),
+                source["sweepRun"] as? String == runName
+            else { continue }
+            places.append(place)
+        }
+        var found = Set<Withdrawn>()
+        for place in places {
+            guard let record = object(place.appending(component: withdrawnFile)),
+                record["sweepRun"] as? String == runName,
+                let entries = record["withdrawn"] as? [Any]
+            else { continue }
+            for case let entry as [String: Any] in entries {
+                guard let condition = entry["condition"] as? String else { continue }
+                found.insert(
+                    Withdrawn(condition: condition, sweepRun: entry["sweepRun"] as? String))
+            }
+        }
+        return found
+    }
+
+    /// Whether `condition` is one of the earlier projections `withdrawn`
+    /// names: same name, carrying a selection from the same sweep run.
+    static func isWithdrawn(
+        _ condition: ExperimentManifest.Condition, _ withdrawn: Set<Withdrawn>
+    ) -> Bool {
+        guard let selection = condition.selection else { return false }
+        return withdrawn.contains(
+            Withdrawn(condition: condition.name, sweepRun: selection.sweepRun))
     }
 
     /// Server twin: `run_epoch._without_self_projected`.

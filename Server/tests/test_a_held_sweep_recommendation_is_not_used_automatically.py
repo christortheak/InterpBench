@@ -43,8 +43,8 @@ from steerlab_server.experiment.manifest import Manifest
 from steerlab_server.experiment.manifest_errors import ExperimentStoreError
 
 from test_a_sweep_from_before_the_answer_rules import (
-    ANSWERED, PRIZE, RELEASED_ENGINE, THINKING_MODEL, _continue, _earlier_sweep,
-    _engine_at, _json, _study)
+    ANSWERED, PRIZE, RELEASED_ENGINE, THINKING_MODEL, _concept_fixture, _continue,
+    _earlier_sweep, _engine_at, _json, _study)
 from test_a_sweep_from_before_the_answer_rules import _judged as _judged_study
 
 #: The engine this change was made on: a sweep whose result is not held
@@ -250,8 +250,8 @@ def test_freeze_refuses_a_held_condition_already_in_a_draft(tmp_path, released_e
         "fear-recommended --slots fear:2:0.2 --alpha-units norm  (cross-platform "
         "client); (b) promote the cell to an agent by hand, with your reason, and run "
         "the agent: steerlab-server experiment promote cg fear --cell 2:0.2 --reason "
-        "\"<why accept this cell, given how it was scored>\"; or (c) sweep again on "
-        "this engine, so the recommendation is scored wholly on answers: "
+        "\"<why accept this cell, given how it was scored>\"; or (c) sweep again, "
+        "so the recommendation is scored wholly on answers: "
         "steerlab-server experiment sweep cg. Then on your authoring client: "
         "steerlab-cli experiment freeze cg  (Mac command line), or steerlab "
         "experiment freeze cg  (cross-platform client). Freezing with --force instead "
@@ -448,3 +448,226 @@ def test_a_condition_a_study_with_agents_does_not_run_is_not_asked(tmp_path):
                                             "injections": [], "adapters": []}}]
     assert held.draft_findings(d, root) == []
     assert held.draft_findings({**d, "variantConditions": []}, root) != []
+
+
+def test_a_draft_that_does_not_reason_has_nothing_to_check(tmp_path, capsys):
+    """A sweep of a study that does not reason never writes ``devAnswers``, and
+    was never scored on answers: with its run elsewhere there is nothing to
+    check, so nothing is said. A marked block is refused all the same."""
+    from steerlab_server.experiment import held_sweep_conditions as held
+    root = str(tmp_path)
+    _draft_with_selection(root, {"sweepRun": MISSING_RUN,
+                                 "winningCell": {"layer": 2, "alpha": 0.4}})
+    d = es.load_raw("rm", root)
+    d["reasoningEffort"] = "off"
+    d.pop("reasoningMaxTokens", None)
+    es.save_raw(d, root)
+    assert held.verify_advisories("rm", es.load_raw("rm", root), root) == []
+    marked = json.loads(json.dumps(d))
+    marked["conditions"][0]["selection"][sel.SCORED_BEFORE_RULES_KEY] = {"rows": 2}
+    assert [f.outcome for f in held.draft_findings(marked, root)] == [held.HELD]
+    frozen = es.freeze("rm", root=root)
+    assert frozen["status"] == "frozen" and "freezeForced" not in frozen
+    assert "could not be checked" not in capsys.readouterr().err
+
+
+# --- promoting from a held run that withdrew an earlier projection -----------------
+
+
+def _withdrawn_by_a_held_sweep(root, monkeypatch, released_engine, name="st"):
+    """This engine's sweep projects ``fear-recommended``; a later sweep, begun
+    on the released engine and continued here, is held and withdraws it. The
+    held run's directory."""
+    _judged(root, name)
+    _continue(root, name, None, monkeypatch, steered="<think>x</think>PRIZE 2",
+              prize_judge=True)
+    assert isinstance(_conditions(root, name)["fear-recommended"]["selection"], dict)
+    run_dir = _earlier_sweep(released_engine, root, name, steered=[PRIZE],
+                             park_after=4, prize_judge=True)
+    _continue(root, name, run_dir, monkeypatch, steered=PRIZE, prize_judge=True,
+              logs=[])
+    assert "fear-recommended" not in _conditions(root, name)
+    return run_dir
+
+
+def _pinned_by_hand(root, name, run_dir, concept="fear"):
+    cell = _json(run_dir, "recommendations.json")[concept]["winningCell"]
+    pins = promote_mod.PromotionPins(sweep_run=os.path.basename(run_dir),
+                                     experiment_hash=None)
+    return promote_mod.promote(name, concept, cell=(cell["layer"], cell["alpha"]),
+                               root=root, pins=pins, override_reason="read by hand",
+                               log=lambda *_: None)
+
+
+def test_a_pinned_promotion_from_the_held_run_is_not_refused_for_its_withdrawal(
+        tmp_path, monkeypatch, released_engine):
+    """Choice (b) of the refusal, as the Mac's Create Agent and a pinned caller
+    make it (the reviewer's probe): the run's own withdrawal of an earlier
+    projection is the run's completion, not a change since the run."""
+    root = str(tmp_path)
+    run_dir = _withdrawn_by_a_held_sweep(root, monkeypatch, released_engine)
+    out = _pinned_by_hand(root, "st", run_dir)
+    assert out["variant"]["promotion"]["sweepRun"] == os.path.basename(run_dir)
+    record = _json(run_dir, "withdrawn-conditions.json")
+    earlier = [n for n in os.listdir(os.path.join(root, "runs"))
+               if n.endswith("-sweep") and os.path.join(root, "runs", n) != run_dir]
+    assert record["sweepRun"] == os.path.basename(run_dir)
+    assert record["withdrawn"] == [{"condition": "fear-recommended",
+                                    "sweepRun": earlier[0]}]
+
+
+def test_a_change_a_person_makes_after_the_held_sweep_is_still_refused(
+        tmp_path, monkeypatch, released_engine):
+    root = str(tmp_path)
+    run_dir = _withdrawn_by_a_held_sweep(root, monkeypatch, released_engine)
+    # The person declares the cell as their own condition: a real change.
+    _declare_own(root, "st", 2, 0.6)
+    with pytest.raises(promote_mod.PromoteError, match="has changed since source run"):
+        _pinned_by_hand(root, "st", run_dir)
+
+
+def test_a_two_concept_sweep_withdraws_one_and_promotes_the_other(
+        tmp_path, monkeypatch):
+    """A sweep whose recommendation for one concept is held (and withdraws an
+    earlier projection) while the other's is not: the other is promoted by
+    the criterion under pins, and the held one by hand. Which concept the
+    answer rules hold is set here (``projection_held`` answers True for the
+    first concept projected); an engine run marks every recommendation of a
+    continued sweep at once, so a real mixed run is a run whose blocks differ."""
+    from steerlab_server.experiment import held_sweep_conditions as held
+    from test_sweep_promote import _write
+    root = str(tmp_path)
+    _study(root, "tw")
+    _thinking(root, "tw")
+    d = es.load_raw("tw", root)
+    d["sweep"]["selection"] = {"objective": {"metric": "judgeScore"},
+                               "constraints": {"coherenceFloor": 0.0}}
+    d["judgeRubricFile"] = "prompts/rubrics/r.md"
+    d["judgeRubricHash"] = _write(os.path.join(root, "prompts", "rubrics", "r.md"),
+                                  "Which response is better?\n")
+    d["judges"] = [{"name": "j1", "kind": "local", "model": "org/judge",
+                    "revision": "1" * 40, "dtype": "bfloat16"}]
+    es.save_raw(d, root)
+    _pin_task_prompts(root, "tw")
+    _continue(root, "tw", None, monkeypatch, steered="<think>x</think>PRIZE 2",
+              prize_judge=True)
+    assert isinstance(_conditions(root, "tw")["fear-recommended"]["selection"], dict)
+    # A second concept, first swept by the next sweep. (A sweep that replaces
+    # an earlier projection of a concept it does not hold leaves a draft the
+    # guard reads as changed since the run, as it did before this change.)
+    _concept_fixture(root, "calm")
+    es.attach("tw", ["calm"], root=root)
+    calls: list = []
+    real = held.projection_held
+
+    def held_first(block, run_directory):
+        calls.append(block)
+        return len(calls) == 1 or real(block, run_directory)
+
+    monkeypatch.setattr(held, "projection_held", held_first)
+    _continue(root, "tw", None, monkeypatch, steered="<think>x</think>PRIZE 2",
+              prize_judge=True)
+    monkeypatch.setattr(held, "projection_held", real)
+    after = _conditions(root, "tw")
+    runs = sorted(n for n in os.listdir(os.path.join(root, "runs")) if n.endswith("-sweep"))
+    run_dir = os.path.join(root, "runs", runs[-1])
+    held_concept, other = "fear", "calm"
+    assert "fear-recommended" not in after
+    assert after[f"{other}-recommended"]["selection"]["sweepRun"] == runs[-1]
+    pins = promote_mod.PromotionPins(sweep_run=runs[-1], experiment_hash=None)
+    by_criterion = promote_mod.promote("tw", other, root=root, pins=pins,
+                                       log=lambda *_: None)
+    assert by_criterion["variant"]["promotion"]["sweepRun"] == runs[-1]
+    assert _pinned_by_hand(root, "tw", run_dir, held_concept)["variant"]
+    assert _json(run_dir, "withdrawn-conditions.json")["withdrawn"] == [
+        {"condition": f"{held_concept}-recommended", "sweepRun": runs[0]}]
+
+
+def test_a_withdrawal_a_judgment_recorded_counts_for_its_sweep(tmp_path):
+    """A deferred sweep withdraws when its judgment lands: the record is in the
+    judgment run's folder, and counts for the sweep that run judged, and for
+    no other."""
+    from steerlab_server.experiment import held_sweep_conditions as held, run_epoch
+    runs = tmp_path / "runs"
+    sweep, other, judgment = (runs / n for n in ("s1-sweep", "s2-sweep", "j1-sweep-judgment"))
+    for place in (sweep, other, judgment):
+        place.mkdir(parents=True)
+    (judgment / "judgment-source.json").write_text(json.dumps({"sweepRun": "s1-sweep"}))
+    held.record_withdrawal(str(judgment), "s1-sweep", [
+        {"name": "fear-recommended", "selection": {"sweepRun": "s0-sweep"}}])
+    assert run_epoch.withdrawn_conditions(str(sweep), "s1-sweep") == {
+        ("fear-recommended", "s0-sweep")}
+    assert run_epoch.withdrawn_conditions(str(other), "s2-sweep") == set()
+
+
+# --- every command the texts print runs as printed --------------------------------
+
+
+def _printed_commands(text):
+    import re
+    found = []
+    for match in re.finditer(
+            r'(steerlab(?:-cli|-server)?) (experiment [a-z-]+'
+            r'(?: (?:"[^"]*"|[^\s;()".]+(?:\.[^\s;()".]+)*))*)', text):
+        # A word ends a command where a sentence ends ("… sweep cg. Then").
+        found.append((match.group(1), shlex_split(match.group(2))))
+    return found
+
+
+def shlex_split(text):
+    import shlex
+    return shlex.split(text)
+
+
+def _check_runs_as_printed(program, words):
+    from steerlab_server import cli_envelope, client_cli
+    if program == "steerlab-server":
+        cli_envelope.parse("experiment", words[1:])
+    elif program == "steerlab":
+        client_cli.parse("experiment", words[1:])
+    else:
+        reference = open(os.path.join(os.path.dirname(__file__), "..", "..", "docs",
+                                      "CLI-REFERENCE.md"), encoding="utf-8").read()
+        synopsis = next(line for line in reference.splitlines()
+                        if line.startswith(f"steerlab-cli experiment {words[1]} "))
+        for flag in (w for w in words if w.startswith("--")):
+            assert f"[{flag}" in synopsis, (flag, synopsis)
+    if "--cell" in words:
+        layer, alpha = words[words.index("--cell") + 1].split(":")
+        int(layer), float(alpha)
+    if "--slots" in words:
+        if program == "steerlab":
+            client_cli._parse_slots(words[words.index("--slots") + 1])
+        _, layer, alpha = words[words.index("--slots") + 1].split(":")
+        int(layer), float(alpha)
+
+
+@pytest.mark.parametrize("surface", ["engine", "client", "mac"])
+def test_every_printed_command_parses(surface):
+    """Every command in the refusal, the repair, the sweep's log line, and the
+    two advisories parses with the real parser of the product it names (a Mac
+    command: appears with those flags in the generated CLI reference), and
+    carries the cell itself."""
+    from steerlab_server.experiment import command_vocabulary as vocabulary
+    from steerlab_server.experiment import held_sweep_conditions as held
+    finding = held.DraftFinding(condition="fear-recommended", concept="fear", layer=2,
+                                alpha=0.1234567, sweep_run="20261001T000000000-exp-cg-sweep",
+                                outcome=held.HELD)
+    with vocabulary.speaking_as(surface):
+        texts = [held.repair("cg", [finding]), held.refusal("cg", [finding]),
+                 held.not_projected_line("cg", "fear", 2, 0.1234567),
+                 held.verify_advisory("cg", finding),
+                 held.unchecked_advisory("cg", finding)]
+    commands = [c for text in texts for c in _printed_commands(text)]
+    verbs = {(program, words[1]) for program, words in commands}
+    assert {"declare-condition", "promote", "sweep", "freeze"} <= {v for _, v in verbs}
+    if surface == "client":
+        # The client sends a runner only a draft's extract and validate: the
+        # sweep is the engine's.
+        assert ("steerlab-server", "sweep") in verbs
+        assert not [w for p, w in commands if p == "steerlab" and w[1] == "sweep"]
+        assert "--verb sweep" not in " ".join(texts)
+    for program, words in commands:
+        _check_runs_as_printed(program, words)
+    assert all("0.1234567" in " ".join(w) for _, w in commands
+               if "--cell" in w or "--slots" in w)
