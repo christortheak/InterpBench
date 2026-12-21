@@ -553,8 +553,8 @@ def test_a_two_concept_sweep_withdraws_one_and_promotes_the_other(
               prize_judge=True)
     assert isinstance(_conditions(root, "tw")["fear-recommended"]["selection"], dict)
     # A second concept, first swept by the next sweep. (A sweep that replaces
-    # an earlier projection of a concept it does not hold leaves a draft the
-    # guard reads as changed since the run, as it did before this change.)
+    # an earlier projection of a concept it does not hold records that too:
+    # test_a_pinned_promotion_from_a_second_sweep_is_not_refused_for_its_replacement.)
     _concept_fixture(root, "calm")
     es.attach("tw", ["calm"], root=root)
     calls: list = []
@@ -671,3 +671,77 @@ def test_every_printed_command_parses(surface):
         _check_runs_as_printed(program, words)
     assert all("0.1234567" in " ".join(w) for _, w in commands
                if "--cell" in w or "--slots" in w)
+
+
+# --- a second sweep of a concept replaces the first's projection ---------------------
+
+
+def _swept_twice(root, monkeypatch, name="rs"):
+    """An ordinary study that does not reason, swept twice: the second sweep
+    starts with the first's ``fear-recommended`` in the draft and replaces it
+    with its own. The two run directories."""
+    _study(root, name)
+    d = es.load_raw(name, root)
+    d["reasoningEffort"] = "off"
+    d.pop("reasoningMaxTokens", None)
+    es.save_raw(d, root)
+    _continue(root, name, None, monkeypatch, steered=ANSWERED)
+    first = _conditions(root, name)["fear-recommended"]["selection"]["sweepRun"]
+    _continue(root, name, None, monkeypatch, steered=ANSWERED)
+    second = _conditions(root, name)["fear-recommended"]["selection"]["sweepRun"]
+    assert first != second
+    runs = os.path.join(root, "runs")
+    return os.path.join(runs, first), os.path.join(runs, second)
+
+
+def test_a_pinned_promotion_from_a_second_sweep_is_not_refused_for_its_replacement(
+        tmp_path, monkeypatch):
+    """Sweep, sweep again with the earlier winner in the draft, then promote
+    under pins by the criterion, as the Mac's Create Agent does. The second
+    sweep's replacement of the first's projection is its own completion, not a
+    change since the run (refused on every engine before this change: the
+    guard set aside only the run's own projection, not the one it replaced)."""
+    root = str(tmp_path)
+    first, second = _swept_twice(root, monkeypatch)
+    snapshot = _json(second, "experiment.json")
+    assert [(c["name"], c["selection"]["sweepRun"]) for c in snapshot["conditions"]] == [
+        ("fear-recommended", os.path.basename(first))]
+    pins = promote_mod.PromotionPins(sweep_run=os.path.basename(second),
+                                     experiment_hash=None)
+    out = promote_mod.promote("rs", "fear", root=root, pins=pins, log=lambda *_: None)
+    assert out["variant"]["promotion"]["sweepRun"] == os.path.basename(second)
+    record = _json(second, "withdrawn-conditions.json")
+    assert record["sweepRun"] == os.path.basename(second)
+    assert record["replaced"] == [{"condition": "fear-recommended",
+                                   "sweepRun": os.path.basename(first)}]
+    assert "withdrawn" not in record
+    # The first sweep replaced nothing and records nothing.
+    assert not os.path.exists(os.path.join(first, "withdrawn-conditions.json"))
+
+
+@pytest.mark.parametrize("change", ["edited", "declared", "added", "foreign record"])
+def test_a_change_after_the_second_sweep_is_still_refused(tmp_path, monkeypatch, change):
+    root = str(tmp_path)
+    first, second = _swept_twice(root, monkeypatch)
+    d = es.load_raw("rs", root)
+    if change == "edited":
+        # A setting the sweep ran under. (An edit to the run's OWN projection
+        # is set aside with it, as it always was: that is the guard's
+        # self-projection rule, unchanged here.)
+        d["sweep"]["selection"]["constraints"]["coherenceFloor"] = 0.5
+    elif change == "declared":
+        d["conditions"][0].pop("selection")
+    elif change == "added":
+        d["conditions"].append({"name": "mine", "bandWidth": 1, "alphaInNormUnits": True,
+                                "slots": [{"concept": "fear", "layer": 2, "alpha": 0.6}]})
+    else:
+        path = os.path.join(second, "withdrawn-conditions.json")
+        record = _json(second, "withdrawn-conditions.json")
+        record["sweepRun"] = os.path.basename(first)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(record, handle)
+    es.save_raw(d, root)
+    pins = promote_mod.PromotionPins(sweep_run=os.path.basename(second),
+                                     experiment_hash=None)
+    with pytest.raises(promote_mod.PromoteError, match="has changed since source run"):
+        promote_mod.promote("rs", "fear", root=root, pins=pins, log=lambda *_: None)

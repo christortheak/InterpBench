@@ -8338,6 +8338,12 @@ public enum ExperimentTasks {
             recommendations[ref.name] = try jsonObject(of: provenance)
             if manifest.status == .draft {
                 let name = "\(ref.name)-recommended"
+                // An earlier sweep's projection this one replaces is
+                // recorded in this run's folder first (it is still being
+                // written): the epoch guard reads it, so promoting from this
+                // run is not refused for the replacement it makes here.
+                try RunEpoch.recordReplaced(
+                    manifest.conditions.filter { $0.name == name }, in: runDirectory)
                 manifest.conditions.removeAll { $0.name == name }
                 manifest.conditions.append(
                     .init(
