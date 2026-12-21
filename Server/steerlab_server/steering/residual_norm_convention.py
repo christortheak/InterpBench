@@ -92,6 +92,28 @@ GRANDFATHERED_PER_TEXT_STAMP = WHOLE_CORPUS_MEAN
 #: corpus was downsampled).
 LEGACY_LABEL = "legacy (pre-stamp)"
 
+#: How to give a vector residual norms, in the order to try: a J-lens
+#: direction derived again with the neutral corpus (stamped without a model
+#: when the engine holds a table), the managed ``vector-norms`` scheduler job
+#: with each client's command, then the on-machine commands. Every refusal
+#: that tells a researcher to measure norms says this, in these words. Swift
+#: twin: ``ResidualNormConvention.measureNormsRepair`` (byte-identical,
+#: pinned by ``test_vector_norms.py`` and ``MeasureNormsRepairTests``).
+MEASURE_NORMS_REPAIR = (
+    "To measure the residual norms: for a J-lens direction, first derive it "
+    "again with the neutral corpus (jlens derive --corpus <path>, or "
+    "neutralCorpusPath on the route), which stamps the norms from a stored "
+    "table without loading the model when the engine holds one. Otherwise run "
+    "the managed operation vector-norms as a scheduler job: steerlab science "
+    "interview vector-norms --root <workspace> --json on the Python client, "
+    "or steerlab-cli science interview vector-norms --workspace <workspace> "
+    "--json on the Mac, then draft, publish, package, science-stage, "
+    "science-plan, science-submit, and science-fetch (runner science-* "
+    "--runner <url>, or remote science-* --site <id>). Where the model is "
+    "installed, steerlab-cli vectors backfill-norms on the Mac or "
+    "steerlab-server vectors backfill-norms measures them on that machine. "
+    "Each writes a new vector artifact; use that one.")
+
 
 def display_label(residual_norm_per_layer, stamp: str | None) -> str | None:
     """The convention label to display for a sidecar's stamp.

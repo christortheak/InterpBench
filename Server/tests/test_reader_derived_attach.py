@@ -28,6 +28,7 @@ import pytest
 from steerlab_server.experiment import experiment_store as es
 from steerlab_server.experiment.manifest import Manifest
 from steerlab_server.steering import repe_reader, vector_store
+from steerlab_server.steering.residual_norm_convention import MEASURE_NORMS_REPAIR
 from steerlab_server.steering.vector_math import ScalarProbe
 
 MODEL = "org/m"
@@ -122,9 +123,10 @@ def test_unbackfilled_reader_vector_names_the_backfill(workspace):
         f"vector artifact '{artifact}' is a RepE-reader-derived direction with "
         "no residualNormSource — a reader measures a task template's LAT "
         "token, not a neutral corpus, so its reading direction is BORN without "
-        "a denominator. Run the residual-norm backfill against the pinned "
-        "neutral corpus first and attach the BACKFILLED artifact: α in norm "
-        "units is meaningless until the denominator is measured")
+        "a denominator. Measure its residual norms on the pinned neutral "
+        "corpus first and attach the NEW artifact: α in norm units is "
+        "meaningless until the denominator is measured. "
+        + MEASURE_NORMS_REPAIR)
 
 
 def test_attached_vector_carries_the_held_out_sign_and_the_disagreement(workspace):

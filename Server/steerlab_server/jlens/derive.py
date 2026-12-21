@@ -441,8 +441,16 @@ def derive_direction(lens_id: str, token_id: int, *, model_id: str,
 
 #: The one command that measures a missing table today (it stores the table
 #: it measures, so the next derivation on the same identity is stamped).
+#: The on-machine measurement, where the model is installed.
 MEASURE_COMMAND = ("steerlab-server vectors backfill-norms {artifact} "
                    "--corpus {corpus}")
+#: The managed scheduler job that measures the same thing on a cluster, with
+#: no interactive GPU session, and each client's first command for it.
+MEASURE_OPERATION = "vector-norms"
+MANAGED_COMMANDS = {
+    "python": "steerlab science interview vector-norms --root <workspace> --json",
+    "mac": "steerlab-cli science interview vector-norms --workspace <workspace> --json",
+}
 
 
 def _norms_note(lookup, corpus, corpus_path: str, artifact: str) -> dict:
@@ -467,18 +475,25 @@ def _norms_note(lookup, corpus, corpus_path: str, artifact: str) -> dict:
     command = MEASURE_COMMAND.format(artifact=artifact, corpus=corpus_path)
     note["candidates"] = [c.describe() for c in lookup.candidates]
     note["measureCommand"] = command
+    note["measureOperation"] = MEASURE_OPERATION
+    note["measureOperationCommands"] = dict(MANAGED_COMMANDS)
+    how = (f"On a cluster, measure them with the managed operation "
+           f"{MEASURE_OPERATION}, an ordinary scheduler job "
+           f"(`{MANAGED_COMMANDS['python']}` on the Python client, "
+           f"`{MANAGED_COMMANDS['mac']}` on the Mac, then draft, publish, "
+           "package, science-stage, science-plan, science-submit, and "
+           f"science-fetch); where the model is installed, `{command}` (the "
+           "route is POST /api/vectors/backfill-norms)")
     if lookup.state in ("ambiguous", "unpinned"):
         note["message"] = (
             f"{lookup.message}. The direction is written without residual "
-            f"norms; `{command}` measures this direction's own (the route is "
-            "POST /api/vectors/backfill-norms)")
+            f"norms. {how} measures this direction's own")
         return note
     note["message"] = (
         f"{lookup.message}, so the direction is written without residual "
-        f"norms. Measure them once with `{command}` (the route is POST "
-        "/api/vectors/backfill-norms): it stores the table, and later "
-        "derivations on this model, revision, and corpus are stamped at "
-        "derive time without a model load")
+        f"norms. {how}. Either writes a new artifact with norms and stores "
+        "the table, so later derivations on this model, revision, and corpus "
+        "are stamped at derive time without a model load")
     return note
 
 

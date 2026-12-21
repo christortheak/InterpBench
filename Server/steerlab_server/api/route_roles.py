@@ -399,8 +399,10 @@ CENSUS: tuple[RouteRole, ...] = (
     _r("GET", "/api/vectors", W,
        "Vector artifact catalog. Catalog browsing."),
     _r("POST", "/api/vectors/backfill-norms", W,
-       "Repairs an existing vector artifact in place by measuring its "
-       "residual norms. An artifact write over the live workspace."),
+       "Measures an existing vector artifact's residual norms, or stamps them "
+       "from a stored table, into a NEW artifact. An artifact write over the "
+       "live workspace; on a controller with no GPU session it refuses and "
+       "names the vector-norms scheduler job."),
     _r("GET", "/api/readers", W,
        "RepE reader catalog. Catalog browsing."),
     _r("POST", "/api/reader/score", W,

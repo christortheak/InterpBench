@@ -114,6 +114,7 @@ measurements; the generator only checks references, not scientific truth.
 | `instrumentation-cost` — Measure what probes and policies cost | [python-model](#python-model) | implemented; comparison unqualified | implemented; comparison unqualified | no native implementation |
 | `jlens-probe-batch` — Probe a prompt set through a J-lens | [python-model](#python-model) | implemented; comparison unqualified | implemented; comparison unqualified | no native implementation |
 | `nla-describe` — Describe directions in words with an imported instrument | [python-model](#python-model) | implemented; comparison unqualified | implemented; comparison unqualified | no native implementation |
+| `vector-norms` — Measure a vector's residual norms as a scheduler job | [python-model](#python-model) | implemented; comparison unqualified | implemented; comparison unqualified | no native implementation |
 
 The following profiles explain production and artifact use.
 

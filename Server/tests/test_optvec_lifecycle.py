@@ -329,6 +329,9 @@ def test_attach_refuses_before_the_norm_backfill(tmp_path, monkeypatch):
     assert "residualNormSource" in message
     assert "backfill" in message
     assert "neutral corpus" in message
+    from steerlab_server.steering.residual_norm_convention import MEASURE_NORMS_REPAIR
+    assert message.endswith(MEASURE_NORMS_REPAIR)
+    assert err.value.repair_action == MEASURE_NORMS_REPAIR
 
 
 def test_attach_refuses_a_stripped_optvec_block(tmp_path, monkeypatch):

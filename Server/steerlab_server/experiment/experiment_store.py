@@ -53,6 +53,7 @@ from .draft_protocol_policy import KNOWN_SEED_POLICIES
 #: ``rawCompletion``, so an unrecognised value silently behaves as
 #: ``chatAssistant`` — same loss class.
 from .draft_protocol_policy import KNOWN_PROMPT_MODES
+from ..steering import residual_norm_convention
 from ..steering.stimulus_set import StimulusSet, load_texts
 from ..steering.vector_math import ExtractionMethod
 from ..steering.vector_store import SUBSTRATE as _THIS_SUBSTRATE
@@ -555,9 +556,10 @@ def reader_derived_norm_backfill_refusal(rel: str) -> str:
     return (f"vector artifact '{rel}' is a RepE-reader-derived direction with "
             "no residualNormSource — a reader measures a task template's LAT "
             "token, not a neutral corpus, so its reading direction is BORN "
-            "without a denominator. Run the residual-norm backfill against the "
-            "pinned neutral corpus first and attach the BACKFILLED artifact: "
-            "α in norm units is meaningless until the denominator is measured")
+            "without a denominator. Measure its residual norms on the pinned "
+            "neutral corpus first and attach the NEW artifact: α in norm units "
+            "is meaningless until the denominator is measured. "
+            + residual_norm_convention.MEASURE_NORMS_REPAIR)
 
 
 def mirrored_pole_stimulus_mismatch(artifact: str, where: str,
@@ -717,18 +719,21 @@ def attach_artifact(name: str, concept: str, artifact_path: str, *,
             raise ExperimentStoreError(
                 f"vector artifact '{rel}' is an OptVec vector with no "
                 "residualNormSource — an optvec vector is BORN without one. "
-                "Run the residual-norm backfill against the pinned neutral "
-                "corpus first (POST /api/vectors/backfill-norms, or "
-                "steering.norm_backfill.backfill_norms) and attach the "
-                "BACKFILLED artifact: α in norm units is meaningless until "
-                "the denominator is measured")
+                "Measure its residual norms on the pinned neutral corpus "
+                "first and attach the NEW artifact: α in norm units is "
+                "meaningless until the denominator is measured. "
+                + residual_norm_convention.MEASURE_NORMS_REPAIR,
+                repair=residual_norm_convention.MEASURE_NORMS_REPAIR)
         if source_method == ExtractionMethod.REPE_READER_LAT.value:
             raise ExperimentStoreError(
-                reader_derived_norm_backfill_refusal(rel))
+                reader_derived_norm_backfill_refusal(rel),
+                repair=residual_norm_convention.MEASURE_NORMS_REPAIR)
         raise ExperimentStoreError(
             f"vector artifact '{rel}' records no residualNormSource — its "
             "norm denominator (and so its recipe identity, which promotion "
-            "matches on) cannot be proved")
+            "matches on) cannot be proved. "
+            + residual_norm_convention.MEASURE_NORMS_REPAIR,
+            repair=residual_norm_convention.MEASURE_NORMS_REPAIR)
 
     try:
         method = ExtractionMethod(source_method)

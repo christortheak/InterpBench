@@ -334,9 +334,11 @@ Rule values,
 bounds, and provider strengths are all in these units. Review writes
 `"strengthUnits": "residualNorm"` and records R, its convention, and ‖v‖ on the
 action, so the policy's hash covers them. A vector with no stamped norm at that
-layer is refused (`policyResidualNormMissing`): measure its norms with
-`vectors backfill-norms`, which writes a new vector artifact, or add
-`"strengthUnits": "rawMultiplier"` to the action. A raw multiplier multiplies the
+layer is refused (`policyResidualNormMissing`): measure its norms, which
+writes a new vector artifact (for a J-lens direction, derive it with the
+neutral corpus; on a cluster, the `vector-norms` scheduler job; where the model
+is installed, `vectors backfill-norms`; `science guide extraction` has the
+sequence), or add `"strengthUnits": "rawMultiplier"` to the action. A raw multiplier multiplies the
 stored direction directly; its strength is not comparable with a static agent's
 α. An explicit numeric `vector` is expert input, carries no extraction provenance
 or stamped norm, and therefore needs `rawMultiplier`. Published version-1

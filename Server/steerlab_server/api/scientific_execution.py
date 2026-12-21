@@ -115,7 +115,7 @@ def input_plan(request, root, *, verify_library=False, library_lenses=None):
         if request['operation'] == 'jlens-fit':
             from ..experiment.jlens_fit_review import review
             result['fittingReview'] = review(validated['effectiveConfig'], root)
-        if request['operation'] in ('jlens-fit-benchmark','jlens-fit-round','jlens-fit-merge','jlens-fit-assess','jlens-probe-batch','nla-describe'):
+        if request['operation'] in ('jlens-fit-benchmark','jlens-fit-round','jlens-fit-merge','jlens-fit-assess','jlens-probe-batch','nla-describe','vector-norms'):
             from ..experiment.jlens_fit_review import operation_review
             result['operationReview'] = operation_review(request['operation'], validated['effectiveConfig'], root)
         if request['operation'] == 'nla-describe':
@@ -383,6 +383,13 @@ def execute_packet(packet, job_id, record, expected_plan_sha256=None):
     # execution copy. An engine with no library stays without one (set and
     # empty says so).
     library_root = ServerProfile.from_env().lens_library_root
+    # The same holds for residual-norm tables: a vector-norms job keeps the
+    # table it used in this engine's store, not in an execution copy's runs/
+    # that nothing reads again, so the store is named before the retarget.
+    engine_tables = None
+    if reviewed['request']['operation'] == 'vector-norms':
+        from ..steering import norm_table
+        engine_tables = norm_table.labelled_directories()
     os.environ['STEERLAB_ROOT'] = root
     os.environ['STEERLAB_RUN_ROOT'] = str(Path(root) / 'runs')
     os.environ['STEERLAB_LENS_LIBRARY_ROOT'] = library_root or ''
@@ -453,6 +460,9 @@ def execute_packet(packet, job_id, record, expected_plan_sha256=None):
             if current['request']['operation'] == 'nla-describe':
                 from ..experiment import nla_describe
                 submitted = nla_describe.submitted_under(reviewed.get('operationReview'))
+            elif current['request']['operation'] == 'vector-norms':
+                from ..experiment import vector_norms
+                submitted = vector_norms.engine_tables(engine_tables)
             else:
                 submitted = contextlib.nullcontext()
             with submitted:
@@ -480,7 +490,8 @@ def execute_packet(packet, job_id, record, expected_plan_sha256=None):
         from ..jlens.lens_library import LensLibraryRefusal
         from ..experiment.nla_describe import DescribeError
         from ..experiment.nla_instrument import InstrumentRefusal
-        if isinstance(exc, (LensLibraryRefusal, InstrumentRefusal, DescribeError)):
+        from ..experiment.vector_norms import VectorNormsRefusal
+        if isinstance(exc, (LensLibraryRefusal, InstrumentRefusal, DescribeError, VectorNormsRefusal)):
             # The job record keeps one sentence; a lens the library lost while
             # the job waited needs its repair there too. So does an instrument
             # file whose bytes can only be checked on the job.
@@ -513,6 +524,20 @@ def execute_packet(packet, job_id, record, expected_plan_sha256=None):
                                                "Only the round's merged lens is offered to the lens library."}
         else:
             result['lensLibrary'] = lens_library.keep_fitted(result['runDirectory'])
+        try:
+            write_json(Path(record), document)
+        except OSError:
+            pass
+    if status == 'succeeded' and reviewed['request']['operation'] == 'vector-norms' and result.get('runDirectory'):
+        # The table the job used outlives it: kept, byte for byte and once, in
+        # the store this engine reads first, where a later `jlens derive` or
+        # backfill with the same corpus finds it without a model. Checked
+        # against the run's report and new artifact first; like the lens kept
+        # after a fit, it runs after the job's record is written and cannot
+        # fail the job.
+        from ..experiment import vector_norms
+        result['normTableKept'] = vector_norms.keep_table(result['runDirectory'], engine_tables[0][1],
+                                                           store=engine_tables[0][0])
         try:
             write_json(Path(record), document)
         except OSError:

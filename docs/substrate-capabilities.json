@@ -192,7 +192,8 @@
     "probe-train": "python-cpu",
     "probe-evaluate": "python-cpu",
     "instrumentation-cost": "python-model",
-    "nla-describe": "python-model"
+    "nla-describe": "python-model",
+    "vector-norms": "python-model"
   },
   "core": {
     "steering": {

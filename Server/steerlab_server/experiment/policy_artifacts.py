@@ -15,8 +15,8 @@ class PolicyError(probes.ProbeError):
 class NormUnitsUnavailable(PolicyError):
     """A residual-norm addition whose direction has no stamped norm at the policy layer."""
     code = 'policyResidualNormMissing'
-    repair_action = ('Measure the vector’s residual norms with vectors backfill-norms, which writes a new vector artifact, and name '
-                     'that artifact; or add "strengthUnits": "rawMultiplier" to this action to multiply the stored direction directly.')
+    repair_action = (residual_norm_convention.MEASURE_NORMS_REPAIR + ' Name that artifact in the policy; or add "strengthUnits": "rawMultiplier" to '
+                     'this action to multiply the stored direction directly.')
 
 
 MAX_BYTES = 16 * 1024 * 1024

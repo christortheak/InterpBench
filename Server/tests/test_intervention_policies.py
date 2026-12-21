@@ -310,6 +310,8 @@ def test_residual_norm_units_without_a_stamped_norm_refuse_with_a_repair(tmp_pat
     with pytest.raises(artifacts.NormUnitsUnavailable) as raised:owner.review(doc,tmp_path)
     assert raised.value.code=='policyResidualNormMissing'
     assert 'backfill-norms' in raised.value.repair_action and '"strengthUnits": "rawMultiplier"' in raised.value.repair_action
+    from steerlab_server.steering.residual_norm_convention import MEASURE_NORMS_REPAIR
+    assert raised.value.repair_action.startswith(MEASURE_NORMS_REPAIR)
     file=tmp_path/'settings.json';file.write_text(json.dumps(doc))
     capsys.readouterr();assert main(['science','policy-review',str(file),'--root',str(tmp_path),'--json'])==65
     error=json.loads(capsys.readouterr().out)['error']

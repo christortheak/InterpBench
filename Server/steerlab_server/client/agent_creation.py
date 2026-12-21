@@ -257,10 +257,8 @@ def _vector(root: Path, spec: dict, model: str, revision: str, band_width: int,
                 _refuse(f"The vector {reference} records no residual norm at layer "
                         f"{band_layer}, so a strength in residual-norm units has "
                         "nothing to be measured against there.",
-                        "Measure the vector's residual norms first (steerlab-cli "
-                        "vectors backfill-norms on the Mac, or steerlab-server vectors "
-                        "backfill-norms where the model is installed), then preview "
-                        "again.")
+                        residual_norm_convention.MEASURE_NORMS_REPAIR
+                        + " Then preview again with that artifact.")
     elif spec["centering"] == "neutralMean":
         if not sidecar.get("neutralMeanSource"):
             _refuse(f"The vector {reference} stores no neutral mean, so "

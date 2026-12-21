@@ -7025,9 +7025,19 @@ contradicts it is refused. A measurement is also stored once as a
 residual-norm table for its model, revision, corpus, reading position, and
 convention (`<lens library>/norm-tables`, else `runs/norm-tables`). When such a
 table exists, the verb stamps the new artifact from it with no model load, and
-the sidecar's `normTable` block names the table and the run that measured it.
+the sidecar's `normTable` block names the table by store and file name, and
+the run that measured it by folder name.
 `--remeasure` measures afresh; a fresh measurement that disagrees with the
 stored table leaves the table unchanged and says so on stderr.
+
+On a cluster, where the controller holds no model, the same measurement runs
+as the managed operation `vector-norms`, an ordinary scheduler job with no GPU
+session (`science interview vector-norms` on either client; the extraction
+method guide has the full sequence). `POST /api/vectors/backfill-norms` is
+also a catalogued action of that operation (`post-vectors-backfill-norms`,
+through `runner science-call` or `remote science-call`); on a controller with
+no GPU session it refuses with code `vectorNormsNeedsGPUProcess` and names the
+operation.
 
 **`compare`** — cross-engine parity harness; JSON key-identical to the Swift
 twin, and since 2026-08-18 exit-code-identical too (§3.7's table):

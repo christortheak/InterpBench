@@ -166,7 +166,8 @@ def table_fields(candidate, layer_count: int) -> dict:
 def _write_artifact(vector_dir: str, name: str, run_directory: str, *,
                     fields: dict, replaced_norm_source: str | None,
                     output_name: str | None, layer_count: int,
-                    norms_origin: str, table_path: str | None
+                    norms_origin: str, table_path: str | None,
+                    source_reference: str | None = None
                     ) -> BackfillResult:
     # Copy the artifact as raw bytes/raw JSON, not through the dataclass, so
     # sidecar fields this engine does not model survive untouched.
@@ -185,10 +186,14 @@ def _write_artifact(vector_dir: str, name: str, run_directory: str, *,
     # applied. Legacy artifacts are never stamped in place — running backfill
     # is how a researcher chooses to move one onto the stamped convention.
     sidecar_dict.update(fields)
+    if norm_table.STAMP_KEY not in fields:
+        # Norms measured for this record replace any taken from a table, so
+        # a ``normTable`` block the source carried no longer describes them.
+        sidecar_dict.pop(norm_table.STAMP_KEY, None)
     # Pinned provenance contract (Swift decodes this exact shape;
     # replacedNormSource is optional and present only on redenomination).
     sidecar_dict["normBackfill"] = {
-        "sourceArtifact": os.path.join(vector_dir, name),
+        "sourceArtifact": source_reference or os.path.join(vector_dir, name),
         "sourceVectorsHash": hashlib.sha256(vector_bytes).hexdigest(),
         "date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         **({"replacedNormSource": replaced_norm_source}
@@ -221,7 +226,8 @@ def backfill_norms(model, vector_dir: str, name: str, corpus_path: str,
                    redenominate: bool = False,
                    table_directory: str | None = None,
                    table_directories: list[str] | None = None,
-                   log=None) -> BackfillResult:
+                   log=None, source_reference: str | None = None
+                   ) -> BackfillResult:
     """Measure per-layer residual norms for an existing vector artifact on a
     pinned neutral corpus and write a NEW artifact into ``run_directory``.
 
@@ -246,6 +252,11 @@ def backfill_norms(model, vector_dir: str, name: str, corpus_path: str,
     read first: a stored table this measurement disagrees with is kept
     unchanged, and the disagreement is logged with both provenances. Without
     either, nothing is stored or compared (the historical behavior).
+
+    ``source_reference``: how ``normBackfill.sourceArtifact`` names the
+    source. By default its path on this machine (the pinned historical
+    value); a managed job passes the workspace-relative reference, so a
+    record that travels in a bundle names no machine's path.
     """
     say = log or (lambda _m: None)
     vectors, sidecar = vector_store.load(vector_dir, name)
@@ -278,9 +289,11 @@ def backfill_norms(model, vector_dir: str, name: str, corpus_path: str,
                     "kept unchanged; this artifact carries its own measurement")
         stored = norm_table.store(
             ident, full, measured_on=on, corpus_text_count=len(corpus.texts),
-            provenance={"runDirectory": run_directory, "date": norm_table.now(),
+            provenance={"runDirectory": norm_table.run_name(run_directory),
+                        "date": norm_table.now(),
                         "engineVersion": _engine_version(),
-                        "sourceArtifact": os.path.join(vector_dir, name)},
+                        "sourceArtifact": norm_table.portable_artifact(
+                            os.path.join(vector_dir, name))},
             directory=table_directory, log=say)
         table_path = stored.path if stored is not None else None
 
@@ -292,7 +305,8 @@ def backfill_norms(model, vector_dir: str, name: str, corpus_path: str,
                            replaced_norm_source=replaced_norm_source,
                            output_name=output_name,
                            layer_count=vectors.layer_count,
-                           norms_origin="measured", table_path=table_path)
+                           norms_origin="measured", table_path=table_path,
+                           source_reference=source_reference)
 
 
 def lookup_table(vector_dir: str, name: str, corpus_path: str,
@@ -310,7 +324,8 @@ def lookup_table(vector_dir: str, name: str, corpus_path: str,
 def stamp_from_table(vector_dir: str, name: str, corpus_path: str,
                      run_directory: str, candidate, *,
                      output_name: str | None = None,
-                     redenominate: bool = False) -> BackfillResult:
+                     redenominate: bool = False,
+                     source_reference: str | None = None) -> BackfillResult:
     """:func:`backfill_norms` with NO model: the norms come from a stored
     table (:mod:`norm_table`) of the artifact's own measurement identity.
 
@@ -342,7 +357,8 @@ def stamp_from_table(vector_dir: str, name: str, corpus_path: str,
                            output_name=output_name,
                            layer_count=vectors.layer_count,
                            norms_origin="stored-table",
-                           table_path=candidate.path)
+                           table_path=candidate.path,
+                           source_reference=source_reference)
 
 
 def _engine_version() -> str | None:

@@ -50,7 +50,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Callable
 
-from ..steering import vector_store
+from ..steering import residual_norm_convention, vector_store
 
 
 # Gemma Scope 2 residual SAE availability per size/tuning (parallel to Swift
@@ -1127,8 +1127,9 @@ def import_feature_by_id(
     if not residual_norms or sae_layer >= len(residual_norms):
         raise ValueError(
             f"residualNormArtifact {reference!r} has no residualNormPerLayer at "
-            f"layer {sae_layer} — measure the residual norms on the pinned "
-            "neutral corpus first (vectors backfill-norms)")
+            f"layer {sae_layer} — measure the donor's residual norms on the "
+            "pinned neutral corpus first. "
+            + residual_norm_convention.MEASURE_NORMS_REPAIR)
     target_norm = float(residual_norms[sae_layer])
 
     scaled, raw_norm = _convention_rescale(row, target_norm)

@@ -67,6 +67,8 @@ def test_norm_units_refusal_names_both_remedies(tmp_path):
     message = str(excinfo.value)
     assert "backfill-norms" in message      # POST /api/vectors/backfill-norms
     assert "raw alpha" in message
+    from steerlab_server.steering.residual_norm_convention import MEASURE_NORMS_REPAIR
+    assert message.endswith(MEASURE_NORMS_REPAIR)
 
 
 def test_variant_ablation_without_norms_composes(tmp_path):

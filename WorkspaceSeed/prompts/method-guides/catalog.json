@@ -2078,6 +2078,66 @@
           }
         }
       }
+    },
+    {
+      "id": "vector-norms",
+      "method": "extraction",
+      "title": "Measure a vector's residual norms as a scheduler job",
+      "engineCLI": null,
+      "mac": "Research methods: Author request, review inputs, then open execution and evidence. Both CLIs use science interview/draft/publish and the same managed engine. Where the model is installed, steerlab-cli vectors backfill-norms (the app's Measure norms button) or steerlab-server vectors backfill-norms measures on the machine itself.",
+      "http": "POST /api/science/plan; POST /api/science/submit; POST /api/vectors/backfill-norms",
+      "compute": "gpu",
+      "outputs": [
+        "One run directory: a NEW vector artifact (the same tensor bytes, with residualNormPerLayer, residualNormSource, residualNormConvention, and neutralCorpusHash, plus normBackfill provenance, and a normTable block when the norms were taken from a stored table), residual-norm-table.json (the table the norms came from, kept on the engine that ran the job), norms-report.json, and config.json with the pinned model revision."
+      ],
+      "restriction": "Measures the per-layer residual norms of the vector's own model, at the vector's own reading position and pinned revision, on a pinned neutral corpus; the vector's values play no part. When the engine already holds a residual-norm table for that model, revision, corpus, and reading position, the job stamps the new artifact from it without loading the model. The original artifact is never changed. A strength in residual-norm units is comparable only between vectors measured on the same corpus and convention.",
+      "actions": [
+        {
+          "id": "post-science-plan",
+          "method": "POST",
+          "path": "/api/science/plan",
+          "serviceRole": "both",
+          "authorityReason": "Inspect staged scientific inputs and execution resources without execution or authorship."
+        },
+        {
+          "id": "post-science-submit",
+          "method": "POST",
+          "path": "/api/science/submit",
+          "serviceRole": "both",
+          "authorityReason": "Execute a reviewed scientific operation and retain its scientific output type."
+        },
+        {
+          "id": "post-vectors-backfill-norms",
+          "method": "POST",
+          "path": "/api/vectors/backfill-norms",
+          "serviceRole": "workbench",
+          "authorityReason": "Measures an existing vector artifact's residual norms, or stamps them from a stored table, into a NEW artifact. An artifact write over the live workspace; on a controller with no GPU session it refuses and names the vector-norms scheduler job."
+        }
+      ],
+      "access": {
+        "status": "http",
+        "client": "runner science-call <operation> --action <action-id> --request <request.json> --runner <url> --json",
+        "macCLI": "remote science-call <operation> --action <action-id> --request <request.json> --site <id> --json",
+        "restriction": "Calls the existing route with its existing service role and scientific gates. Request path parameters, query and body remain explicit; this adapter does not change execution topology or retry mutations."
+      },
+      "executionProfile": {
+        "profile": "python-model",
+        "runs": "Python engine only",
+        "backends": {
+          "cuda": {
+            "status": "implementedUnqualified",
+            "label": "implemented; comparison unqualified"
+          },
+          "mps": {
+            "status": "implementedUnqualified",
+            "label": "implemented; comparison unqualified"
+          },
+          "mlx": {
+            "status": "unsupported",
+            "label": "no native implementation"
+          }
+        }
+      }
     }
   ],
   "whereItRuns": {

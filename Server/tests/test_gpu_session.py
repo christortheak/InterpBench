@@ -1216,7 +1216,11 @@ def test_backfill_norms_without_session_names_the_flow(
     client = TestClient(app)
     resp = client.post("/api/vectors/backfill-norms", json=body)
     assert resp.status_code == 409
-    assert "no GPU session running" in resp.json()["detail"]
+    detail = resp.json()["detail"]
+    assert "no GPU session running" in detail["reason"]
+    # The repair names the scheduler job that measures it with no session.
+    assert detail["operation"] == "vector-norms"
+    assert "POST /api/session/start" in detail["repairAction"]
 
 
 def test_call_worker_sync_names_the_missing_session():

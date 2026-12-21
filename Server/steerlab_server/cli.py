@@ -3808,7 +3808,8 @@ def _vectors_backfill_norms(args: list[str]) -> int:
             run_config.write_run_config(
                 run_dir, "norm-backfill", model_id=model_id,
                 revision=lookup.identity["revision"],
-                notes={"normsFrom": lookup.candidate.path})
+                notes={"normsFrom": norm_table.reference(
+                                     lookup.candidate)})
             try:
                 result = norm_backfill.stamp_from_table(
                     vector_dir, name, corpus_path, run_dir, lookup.candidate,

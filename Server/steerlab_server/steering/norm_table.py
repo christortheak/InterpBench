@@ -42,6 +42,17 @@ damaged or unreadable file is treated as absent, never raised.
 model-level instruments that outlive one workspace. Otherwise the engine's
 run root (``runs/norm-tables``, a mutable library subtree like
 ``runs/jlens-lenses``). Lookups read both, library first.
+
+**No paths in what travels.** A table's provenance names the run that
+measured it by its folder name and the vector it was measured for relative to
+the workspace, and a record stamped from a table names the table by its store
+and file name (:func:`reference`): records and tables travel in bundles to
+other machines, where a path would name nothing, or name someone.
+
+**A copy kept elsewhere.** :func:`keep` writes the exact bytes of a table
+that travelled (in a managed job's run folder, say) into a store, after
+checking its identity hash: the stored table is then the one the stamped
+record names, byte for byte, and its ``tableFileSHA256`` still holds.
 """
 
 from __future__ import annotations
@@ -99,20 +110,65 @@ def identity_sha256(ident: dict) -> str:
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
-def directories(root: str | None = None) -> list[str]:
-    """Where tables live, the one written to first: the lens library's
-    ``norm-tables`` when this engine has a library, then the run root's."""
+def labelled_directories(root: str | None = None) -> list[tuple[str, str]]:
+    """Where tables live, each with the name of its store, the one written to
+    first: ``("library", <lens library>/norm-tables)`` when this engine has a
+    library, then ``("runRoot", <run root>/norm-tables)``."""
     from ..experiment import paths
-    out: list[str] = []
+    out: list[tuple[str, str]] = []
     try:
         from ..jlens import lens_library
         library = lens_library.root()
     except Exception:  # noqa: BLE001 - no library is a normal state
         library = None
     if library:
-        out.append(os.path.join(str(library), DIRECTORY))
-    out.append(os.path.join(paths.runs_directory(root), DIRECTORY))
+        out.append(("library", os.path.join(str(library), DIRECTORY)))
+    out.append(("runRoot", os.path.join(paths.runs_directory(root), DIRECTORY)))
     return out
+
+
+def directories(root: str | None = None) -> list[str]:
+    """Where tables live, the one written to first: the lens library's
+    ``norm-tables`` when this engine has a library, then the run root's."""
+    return [directory for _store, directory in labelled_directories(root)]
+
+
+def store_of(path: str, root: str | None = None) -> str:
+    """Which store a table file is in: ``library``, ``runRoot``, or
+    ``other`` (a folder this engine does not name, such as a run folder that
+    carries a copy)."""
+    here = os.path.realpath(os.path.dirname(path))
+    for store, directory in labelled_directories(root):
+        if os.path.realpath(directory) == here:
+            return store
+    return "other"
+
+
+def reference(candidate: "Candidate") -> dict:
+    """A table named so that a record or bundle carries no machine's path:
+    the store it is in and its file name. The file name begins with the
+    identity hash, so the same table is found in any store that holds it."""
+    return {"store": candidate.store or store_of(candidate.path),
+            "fileName": os.path.basename(candidate.path)}
+
+
+def run_name(run_directory) -> str | None:
+    """A run folder named by its folder name only, never its path."""
+    if not run_directory:
+        return None
+    return os.path.basename(os.path.normpath(str(run_directory)))
+
+
+def portable_artifact(path: str, root: str | None = None) -> str:
+    """An artifact named without a machine's path: relative to the workspace
+    when it is inside it (``runs/<run>/<name>``), else its run folder and
+    name."""
+    from ..experiment import paths
+    base = os.path.realpath(root or paths.project_root())
+    full = os.path.realpath(path)
+    if full == base or full.startswith(base + os.sep):
+        return os.path.relpath(full, base).replace(os.sep, "/")
+    return "/".join(os.path.normpath(path).split(os.sep)[-2:])
 
 
 def _measurement_key(measured_on: dict) -> str:
@@ -121,13 +177,11 @@ def _measurement_key(measured_on: dict) -> str:
     return _SAFE.sub("-", "_".join(parts))[:80] or "unknown"
 
 
-def _read(path: str) -> tuple[dict, str] | None:
-    """A table and its file hash, or None for anything unreadable."""
+def _parse(data: bytes) -> dict | None:
+    """A table from its bytes, or None for anything that is not one."""
     try:
-        with open(path, "rb") as handle:
-            data = handle.read()
         table = json.loads(data)
-    except (OSError, ValueError, UnicodeError):
+    except (ValueError, UnicodeError):
         return None
     if not isinstance(table, dict) or table.get("kind") != KIND:
         return None
@@ -140,7 +194,27 @@ def _read(path: str) -> tuple[dict, str] | None:
     if not isinstance(ident, dict) or \
             identity_sha256(ident) != table.get("identitySHA256"):
         return None
+    return table
+
+
+def _read(path: str) -> tuple[dict, str] | None:
+    """A table and its file hash, or None for anything unreadable."""
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read()
+    except OSError:
+        return None
+    table = _parse(data)
+    if table is None:
+        return None
     return table, hashlib.sha256(data).hexdigest()
+
+
+def file_name(table: dict) -> str:
+    """The name a table is stored under: its identity hash, then the
+    numerics it was measured under."""
+    return (f"{table['identitySHA256']}."
+            f"{_measurement_key(table.get('measuredOn') or {})}.json")
 
 
 @dataclass
@@ -148,12 +222,15 @@ class Candidate:
     path: str
     file_sha256: str
     table: dict
+    #: The store it was found in, when the lookup was told (``library``,
+    #: ``runRoot``); otherwise :func:`store_of` works it out from the path.
+    store: str | None = None
 
     def describe(self) -> dict:
         return {"path": self.path, "fileSHA256": self.file_sha256,
                 "measuredOn": self.table.get("measuredOn"),
-                "measuredInRun": (self.table.get("provenance") or {}).get(
-                    "runDirectory")}
+                "measuredInRun": run_name((self.table.get("provenance") or {})
+                                          .get("runDirectory"))}
 
 
 @dataclass
@@ -191,14 +268,18 @@ class Lookup:
         return f"no stored residual-norm table exists for {what}"
 
 
-def lookup(ident: dict, dirs: list[str]) -> Lookup:
-    """The one stored table for ``ident``, or why there is none."""
+def lookup(ident: dict, dirs: list) -> Lookup:
+    """The one stored table for ``ident``, or why there is none. Each of
+    ``dirs`` is a folder, or a ``(store, folder)`` pair that names the store
+    a table found there is in."""
     digest = identity_sha256(ident)
     if not is_pinned_revision(ident.get("revision")):
         return Lookup("unpinned", ident, digest)
     found: list[Candidate] = []
     seen: set[str] = set()
-    for directory in dirs:
+    for entry_dir in dirs:
+        store, directory = (entry_dir if isinstance(entry_dir, tuple)
+                            else (None, entry_dir))
         try:
             names = sorted(os.listdir(directory))
         except OSError:
@@ -213,7 +294,7 @@ def lookup(ident: dict, dirs: list[str]) -> Lookup:
             if read[1] in seen:
                 continue
             seen.add(read[1])
-            found.append(Candidate(path, read[1], read[0]))
+            found.append(Candidate(path, read[1], read[0], store))
     if not found:
         return Lookup("absent", ident, digest)
     first = found[0].table["residualNormPerLayer"]
@@ -287,18 +368,70 @@ def store(ident: dict, norms: list[float], *, measured_on: dict,
     return Candidate(path, read[1], read[0])
 
 
+def keep(data: bytes, directory: str) -> tuple[str, Candidate | None]:
+    """Keep the exact bytes of a table that travelled into ``directory``,
+    once. Returns the outcome and the stored table:
+
+    - ``kept``: written now;
+    - ``alreadyKept``: the same bytes were there already;
+    - ``differs``: a table of this identity and numerics is there with other
+      bytes. It is kept unchanged (a table is never rewritten), and the
+      returned table is the stored one;
+    - ``notATable``: the bytes are not a table, or its identity hash does not
+      match its identity. Nothing is written.
+    - ``unwritable``: the folder could not be written."""
+    table = _parse(data)
+    if table is None or not is_pinned_revision(
+            (table.get("identity") or {}).get("revision")):
+        return "notATable", None
+    path = os.path.join(directory, file_name(table))
+    existing = _read(path) if os.path.exists(path) else None
+    if existing is not None:
+        state = ("alreadyKept"
+                 if existing[1] == hashlib.sha256(data).hexdigest() else "differs")
+        return state, Candidate(path, existing[1], existing[0])
+    try:
+        os.makedirs(directory, exist_ok=True)
+        handle, tmp = tempfile.mkstemp(dir=directory, prefix=".incoming-",
+                                       suffix=".json")
+        try:
+            with os.fdopen(handle, "wb") as out:
+                out.write(data)
+            try:
+                os.link(tmp, path)        # first write wins, atomically
+                state = "kept"
+            except FileExistsError:
+                state = None
+        finally:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    except OSError:
+        return "unwritable", None
+    read = _read(path)
+    if read is None:
+        return "unwritable", None
+    if state is None:
+        state = ("alreadyKept"
+                 if read[1] == hashlib.sha256(data).hexdigest() else "differs")
+    return state, Candidate(path, read[1], read[0])
+
+
 def stamp(candidate: Candidate) -> dict:
     """The ``normTable`` block on a record whose norms were TAKEN from a
-    stored table rather than measured for it."""
+    stored table rather than measured for it. It names the table by store and
+    file name, and the measuring run by its folder name: a record travels in
+    bundles to other machines, so it carries no path."""
     table = candidate.table
     provenance = table.get("provenance") or {}
     return {
-        "tablePath": candidate.path,
+        "table": reference(candidate),
         "tableFileSHA256": candidate.file_sha256,
         "identity": dict(table["identity"]),
         "identitySHA256": table["identitySHA256"],
         "tableLayerCount": table.get("layerCount"),
-        "measuredInRun": provenance.get("runDirectory"),
+        "measuredInRun": run_name(provenance.get("runDirectory")),
         "measuredAt": provenance.get("date"),
         "measuredBy": provenance.get("engineVersion"),
         "measuredOn": table.get("measuredOn"),

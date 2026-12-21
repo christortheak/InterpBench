@@ -11,13 +11,16 @@ OPERATIONS = (
     'optvec-campaign', 'jlens-fit',
     'probe-capture', 'probe-train', 'probe-evaluate',
     'jlens-fit-benchmark', 'jlens-fit-round', 'jlens-fit-merge', 'jlens-fit-assess',
-    'instrumentation-cost', 'jlens-probe-batch', 'nla-describe',
+    'instrumentation-cost', 'jlens-probe-batch', 'nla-describe', 'vector-norms',
 )
 
 
 def interview_answers(operation, root):
     if operation == 'instrumentation-cost':
         from test_instrumentation_cost import answers
+        return answers(root)
+    if operation == 'vector-norms':
+        from test_vector_norms import answers
         return answers(root)
     if operation.startswith('probe-'):
         from test_probe_managed_workflow import interview_fields

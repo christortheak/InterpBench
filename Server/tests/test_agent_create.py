@@ -202,7 +202,8 @@ def test_each_check_refuses_plainly_with_a_repair(tmp_path, capsys, case):
         bare, bare_sha = make_vector(tmp_path, norms=False, name="bare")
         args = base_args() + ["--vector", bare, "--vector-sha256", bare_sha,
                               "--layer", "2", "--strength", "0.1"]
-        expect = {"reason": "no residual norm at layer 2", "repair": "backfill-norms"}
+        from steerlab_server.steering.residual_norm_convention import MEASURE_NORMS_REPAIR
+        expect = {"reason": "no residual norm at layer 2", "repair": MEASURE_NORMS_REPAIR}
     elif case == "adapterHash":
         args = base_args() + ["--adapter", adapter, "--adapter-sha256", "1" * 64]
         expect = {"reason": "not the ones you reviewed", "repair": "shasum -a 256"}

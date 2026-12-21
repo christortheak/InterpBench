@@ -625,6 +625,30 @@ plan, submit, and worker read. No general fitting-run or checkpoint cleanup has
 been added. Keep original remote evidence until verified local custody, and
 follow the site's storage policy through an explicitly reviewed cleanup.
 
+## Give a derived direction residual norms
+
+A derived direction is born without residual norms, and `agent create` takes
+strength in residual-norm units only. Name the neutral corpus when you derive
+(`jlens derive ... --corpus prompts/neutral/corpus.jsonl`, or
+`neutralCorpusPath` on `POST /api/jlens/directions/derive`). When the engine
+holds a residual-norm table for that model, revision, and corpus, the
+direction is written with its norms and a `normTable` block naming the table,
+and no model is loaded. The table depends on the model, revision, corpus, and
+reading position, not on the token, so one measurement serves every direction
+derived from the lens at that reading position.
+
+When there is no table yet, measure one direction once with the managed
+operation `vector-norms`, an ordinary scheduler job (`steerlab science
+interview vector-norms --root <workspace> --json` on the Python client, or
+`steerlab-cli science interview vector-norms --workspace <workspace> --json`
+on the Mac, then the same staging, `science-plan`, `science-submit`, and
+`science-fetch` path as every managed operation). The engine keeps the table
+afterwards, so later derivations with the same corpus are stamped at derive
+time. The extraction method guide (`science guide extraction`) has the full
+command sequence and what the imported run folder holds. Attach the result to
+a study through `agent create`: `experiment attach-artifact` refuses a J-lens
+direction by its method.
+
 ## Probe a prompt set on a cluster GPU
 
 The interactive probe (`steerlab-server jlens probe`, `POST /api/jlens/probe`)

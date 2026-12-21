@@ -2332,6 +2332,11 @@ def build_router(state: ServiceState) -> APIRouter:
                 # 2026-08-06: the unconditional snapshot 409'd the whole
                 # route on a controller even with an idle session serving).
                 pass
+            elif _controller_blocks_resident_models():
+                # A controller holds no model to snapshot: a stored table can
+                # still stamp the record below, and a miss is refused there
+                # with the scheduler job that measures it.
+                pass
             else:
                 active = state.require_model()
                 bf_model_id = active.model_id
@@ -2387,7 +2392,8 @@ def build_router(state: ServiceState) -> APIRouter:
                     f"api-backfill-norms-{output_name}")
                 write_run_config(run_dir, "norm-backfill", model_id=table_model,
                                  revision=table_revision,
-                                 notes={"normsFrom": lookup.candidate.path})
+                                 notes={"normsFrom": norm_table.reference(
+                                     lookup.candidate)})
                 job.log(lookup.message)
                 result = norm_backfill.stamp_from_table(
                     vector_dir, name, corpus_file, run_dir, lookup.candidate,
@@ -2429,6 +2435,23 @@ def build_router(state: ServiceState) -> APIRouter:
             job.log(f"measured {result.layer_count}-layer residual norms "
                     f"({result.residual_norm_source}) → {run_dir}")
             return result_body(run_dir, result, note)
+
+        if _controller_blocks_resident_models() and _registered_session_state() is None:
+            # No GPU session, and no stored table: name the scheduler job that
+            # measures it, not only a session to start.
+            from ..steering.residual_norm_convention import MEASURE_NORMS_REPAIR
+            raise HTTPException(status_code=409, detail={
+                "code": "vectorNormsNeedsGPUProcess",
+                "reason": "Measuring residual norms loads the model in the "
+                          "server's own process, and this server is a cluster "
+                          "controller (role: controller) with no GPU session "
+                          "running. No stored residual-norm table matches: "
+                          + (lookup.message if lookup is not None
+                             else "a fresh measurement was requested") + ".",
+                "repairAction": MEASURE_NORMS_REPAIR + " A GPU session (POST "
+                                "/api/session/start) also serves this route.",
+                "operation": "vector-norms",
+            })
 
         # The _run_or_submit seam (2026-08-06 field failure): the plain
         # jobs.submit here sat in NEITHER cluster dispatch class — not

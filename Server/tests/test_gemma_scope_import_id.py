@@ -207,8 +207,10 @@ def test_parse_sae_id_and_release_repository():
 
 def test_refuses_donor_without_residual_norms_at_the_layer(tmp_path):
     donor = _donor(tmp_path, residualNormPerLayer=None)
-    with pytest.raises(ValueError, match="no residualNormPerLayer at layer 2"):
+    with pytest.raises(ValueError, match="no residualNormPerLayer at layer 2") as refused:
         _import(tmp_path, residual_norm_artifact=donor)
+    from steerlab_server.steering.residual_norm_convention import MEASURE_NORMS_REPAIR
+    assert str(refused.value).endswith(MEASURE_NORMS_REPAIR)
 
     # A TRUNCATED table no longer reaches the layer check: since the
     # 2026-08-28 denominator-table gate (audit F7/F13) the loader refuses a

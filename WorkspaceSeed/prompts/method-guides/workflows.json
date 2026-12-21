@@ -1901,6 +1901,85 @@
         "Was the instrument trained on this model, this revision, and this layer, and what does its source report about its accuracy?",
         "What separate intervention study would test any target the descriptions suggest?"
       ]
+    },
+    {
+      "id": "vector-norms",
+      "title": "Measure a vector's residual norms as a scheduler job",
+      "method": "extraction",
+      "purpose": "Give a vector artifact that has no residual norms (a J-lens direction, a reader-derived vector, an imported SAE feature, or a legacy vector) the per-layer residual norms that a strength in residual-norm units is measured against, as an ordinary scheduler job, with no interactive GPU session.",
+      "fields": [
+        {
+          "id": "modelID",
+          "label": "Base model",
+          "kind": "text",
+          "required": true,
+          "help": "The model the vector was made on, as its record names it. It must be prepared where the job runs; nothing is downloaded."
+        },
+        {
+          "id": "revision",
+          "label": "Exact model version",
+          "kind": "text",
+          "required": true,
+          "help": "The 40-character commit. When the vector's record names a revision, this must be that revision: the norms are a measurement of the weights the vector was read from."
+        },
+        {
+          "id": "vectorArtifact",
+          "label": "Vector artifact",
+          "kind": "artifact",
+          "required": true,
+          "help": "Workspace-relative runs/<run>/<name>, with <name>.json and <name>.safetensors beside each other. It is copied into a new artifact; it is never changed."
+        },
+        {
+          "id": "neutralCorpus",
+          "label": "Neutral corpus",
+          "kind": "fileRef",
+          "required": true,
+          "help": "The pinned neutral corpus, for example prompts/neutral/corpus.jsonl, with at least four texts. Its SHA-256 is recorded, and a stored table is reused only for these exact bytes."
+        },
+        {
+          "id": "outputName",
+          "label": "New artifact name",
+          "kind": "text",
+          "required": false,
+          "help": "A plain name for the new artifact. Leave blank to keep the source's name."
+        },
+        {
+          "id": "redenominate",
+          "label": "Replace norms measured on another distribution",
+          "kind": "boolean",
+          "required": false,
+          "help": "true writes a new artifact denominated on the neutral corpus when the source carries norms measured on its extraction stimuli. Refused when the source is already neutral-corpus denominated.",
+          "default": "false"
+        },
+        {
+          "id": "remeasure",
+          "label": "Measure even when a stored table exists",
+          "kind": "boolean",
+          "required": false,
+          "help": "true loads the model and measures. A stored table is never rewritten; a measurement that differs from it is reported, and the new artifact carries its own numbers.",
+          "default": "false"
+        },
+        {
+          "id": "dtype",
+          "label": "Model precision",
+          "kind": "text",
+          "required": false,
+          "help": "bfloat16, float16, float32, or auto. Leave blank for the engine's default, the precision the backfill route measures under. A table records the precision it was measured under."
+        },
+        {
+          "id": "device",
+          "label": "Execution device",
+          "kind": "text",
+          "required": false,
+          "help": "cuda, mps, or cpu. Leave blank for the engine's choice."
+        }
+      ],
+      "claimBoundary": "The typical residual-stream norm of the model at each layer, averaged over the neutral corpus at the vector's reading position. It is a property of the model, revision, corpus, and reading position, not of the vector. It makes strengths comparable across vectors measured the same way; it says nothing about what a vector does.",
+      "questions": [
+        "Is this the neutral corpus the study's other vectors were measured on, so that their strengths are comparable?",
+        "Does the vector's record name the revision it was made on, and is that the revision prepared where the job runs?",
+        "If a stored table is used, was it measured under the precision and device the study's other measurements used?"
+      ]
     }
   ]
 }

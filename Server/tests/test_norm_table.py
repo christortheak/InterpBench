@@ -170,7 +170,9 @@ def test_a_measurement_is_stored_and_a_second_direction_is_stamped_without_a_mod
     assert table["residualNormPerLayer"] == [7.5, 8.25, 9.0]
     assert table["measuredOn"] == {"dtype": "bfloat16", "device": None,
                                    "attnImplementation": "sdpa"}
-    assert table["provenance"]["runDirectory"] == str(tmp_path / "run-1")
+    # Provenance names the run by folder name, never by path.
+    assert table["provenance"]["runDirectory"] == "run-1"
+    assert table["provenance"]["sourceArtifact"] == "first/unlike"
     assert table["identity"]["revision"] == REV
     assert "normTable" not in _sidecar(measured.run_directory, "unlike")
 
@@ -189,10 +191,11 @@ def test_a_measurement_is_stored_and_a_second_direction_is_stamped_without_a_mod
     assert new["neutralCorpusHash"] == table["identity"]["neutralCorpusSHA256"]
     assert set(new["normBackfill"]) == {"sourceArtifact", "sourceVectorsHash", "date"}
     block = new["normTable"]
-    assert block["tablePath"] == measured.table_path
+    assert block["table"] == {"store": "other",
+                              "fileName": os.path.basename(measured.table_path)}
     assert block["tableFileSHA256"] == hashlib.sha256(
         open(measured.table_path, "rb").read()).hexdigest()
-    assert block["measuredInRun"] == str(tmp_path / "run-1")
+    assert block["measuredInRun"] == "run-1"
     assert block["identity"] == table["identity"]
     # It loads and reads as any backfilled artifact does.
     _v, sidecar = vector_store.load(stamped.run_directory, "victim")
@@ -251,8 +254,7 @@ def test_a_forced_remeasurement_that_disagrees_keeps_the_stored_table(
     assert open(first.table_path, "rb").read() == before
     assert _sidecar(second.run_directory, "b")["residualNormPerLayer"] == [1.0, 2.5]
     loud = [m for m in logged if "DISAGREEMENT" in m]
-    assert loud and str(tmp_path / "run-a") in loud[0] \
-        and str(tmp_path / "run-b") in loud[0]
+    assert loud and "in run-a on" in loud[0] and str(tmp_path / "run-b") in loud[0]
 
 
 # --- the route: pinned revision, and a table hit as a plain controller job ------
@@ -350,15 +352,18 @@ def test_a_stored_table_stamps_on_a_controller_with_no_session(tmp_path, monkeyp
     assert acquired == [("org/m", REV)]            # only the first measurement
     sidecar = _sidecar(result["runDirectory"], "victim")
     assert sidecar["residualNormPerLayer"] == [7.5, 8.25]
-    assert sidecar["normTable"]["tablePath"] == result["normTable"]
+    reference = {"store": "runRoot",
+                 "fileName": os.path.basename(result["normTable"])}
+    assert sidecar["normTable"]["table"] == reference
     config = json.load(open(os.path.join(result["runDirectory"], "config.json")))
     assert config["revision"] == REV
-    assert config["notes"]["normsFrom"] == result["normTable"]
+    assert config["notes"]["normsFrom"] == reference
 
     # remeasure skips the table, and a controller then refuses the load.
     resp = controller_client.post("/api/vectors/backfill-norms",
                                   json={**body, "remeasure": True})
     assert resp.status_code == 409
+    assert resp.json()["detail"]["operation"] == "vector-norms"
 
 
 # --- the engine CLI -----------------------------------------------------------------
@@ -440,7 +445,7 @@ def test_derive_with_a_stored_table_is_born_with_norms(lens_env):
     assert out["residualNormsPresent"] is True
     assert out["residualNorms"]["state"] == "hit"
     assert out["residualNorms"]["table"] == stored.path
-    assert out["residualNorms"]["measuredInRun"] == "runs/the-measurement"
+    assert out["residualNorms"]["measuredInRun"] == "the-measurement"
     sidecar = _sidecar(out["runDirectory"], out["name"])
     assert sidecar["residualNormPerLayer"] == [5.0, 6.0, 7.0, 8.0]
     assert sidecar["residualNormSource"] == "neutral-corpus"

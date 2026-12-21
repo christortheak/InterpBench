@@ -238,9 +238,9 @@ def variant_injections(variant: ModelVariant, *,
                 if not norms:
                     raise ValueError(
                         f"variant '{variant.name}' uses residual-norm alpha but vector "
-                        f"{inj.get('concept')} has no residual norms — backfill norms "
-                        f"(POST /api/vectors/backfill-norms) or switch the variant to "
-                        f"raw alpha")
+                        f"{inj.get('concept')} has no residual norms — measure them "
+                        f"or switch the variant to raw alpha. "
+                        + residual_norm_convention.MEASURE_NORMS_REPAIR)
                 # Same rule as the condition and sweep paths (2026-08-28 audit,
                 # F7/F13): a layer the denominator table does not reach
                 # refuses, where this site used to clamp to the last entry.
