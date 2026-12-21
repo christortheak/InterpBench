@@ -168,9 +168,9 @@ public enum ExperimentTasks {
             under: ExperimentStore.runsDirectory)
 
         // Stamp provenance: the full manifest snapshot + its content hash.
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(experiment).write(
+        // Written as the draft is: the Python engine compares the two files as
+        // JSON text, where `1` is not `1.0`.
+        try ManifestFileDocument.data(experiment).write(
             to: url.appending(component: "experiment.json"))
         try ExperimentStore.manifestHash(experiment).write(
             to: url.appending(component: "experiment-hash.txt"),

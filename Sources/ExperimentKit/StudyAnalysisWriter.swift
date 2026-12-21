@@ -16,9 +16,9 @@ struct StudyAnalysisWriter {
         let directory = try VectorCatalog.makeUniqueRunDirectory(
             slug: "exp-\(manifest.name)-\(task.rawValue)",
             under: workspaceRoot.appending(component: "runs"))
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(manifest).write(to: directory.appending(component: "experiment.json"))
+        // Written as the draft is, like every run's copy (`makeRunDirectory`).
+        try ManifestFileDocument.data(manifest).write(
+            to: directory.appending(component: "experiment.json"))
         try ExperimentStore.manifestHash(manifest).write(
             to: directory.appending(component: "experiment-hash.txt"),
             atomically: true, encoding: .utf8)

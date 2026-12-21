@@ -26,6 +26,10 @@ import Testing
         var gate: String?
     }
     struct Selections: Decodable { let selections: [String: String] }
+    struct Epoch: Decodable {
+        let refusal: String?
+        let unverified: Bool
+    }
 
     static let checkout = CodeResources.compiledCheckoutPath
     static let condition = "fear-recommended"
@@ -239,7 +243,108 @@ import Testing
         }
     }
 
+    // MARK: - A run's copy of the study
+
+    /// The file with its selection objects cut out as text, in order. Both
+    /// files are key-sorted and indented alike, so equal text is equal bytes.
+    private func selectionTexts(_ url: URL) throws -> [String] {
+        let lines = try String(contentsOf: url, encoding: .utf8).components(separatedBy: "\n")
+        var blocks: [String] = []
+        var open: (indent: Substring, lines: [String])?
+        for line in lines {
+            let indent = line.prefix { $0 == " " }
+            if open == nil, line.dropFirst(indent.count).hasPrefix("\"selection\" : {") {
+                open = (indent, [line])
+            } else if open != nil {
+                open?.lines.append(line)
+                if indent == open?.indent {
+                    blocks.append(open!.lines.joined(separator: "\n"))
+                    open = nil
+                }
+            }
+        }
+        // The sweep's own settings hold a `selection` too, which is no winner.
+        return blocks.filter { $0.contains("\"sweepRun\"") }
+    }
+
+    /// A Mac run made from a draft that holds a Python sweep's winner carries
+    /// the study exactly as the draft does, so the Python engine, which
+    /// compares the two as JSON text, takes the run as this study's. The
+    /// draft here also holds explicit nulls and a top-level key only a newer
+    /// engine knows. A later change to the draft is still a change.
+    @Test(arguments: ["inline", "markers", "deferred", "marked", "control"])
+    func aMacRunsCopyIsTheDraftAsPythonReadsIt(_ kind: String) async throws {
+        try await withWorkspace(kind) { root, _ in
+            // `control` is a key this build models; `laterEvidence` is not.
+            let nulls = (try selections(root)[Self.condition]?.contains(#""control":"#) == true)
+                ? "" : #""control": null, "#
+            try edit(#""sweepRun":"#, nulls + #""laterEvidence": null, "sweepRun":"#)
+            try edit(#""name": "study""#, #""name": "study", "laterSetting": {"one": 1, "none": null}"#)
+            let written = try selections(root)
+            #expect(written[Self.condition]?.contains("1.0") == true, "\(kind): nothing to respell")
+            let edited = await mac(["set-sampling", "study", "--max-tokens", "256"])
+            #expect(edited.exit == 0, "\(edited.text)")
+            #expect(try selections(root) == written)
+
+            let url = ExperimentStore.manifestURL("study")
+            let draft = try ExperimentStore.load(name: "study")
+            var runs = try ["sweep", "validate", "extract", "run"].map {
+                try ExperimentTasks.makeRunDirectory(experiment: draft, task: $0)
+            }
+            runs.append(
+                try StudyAnalysisWriter(workspaceRoot: root)
+                    .write(StudyAnalysisArtifacts(), manifest: draft, task: .analyze))
+            for run in runs {
+                let copy = run.appending(component: "experiment.json")
+                let texts = try selectionTexts(copy)
+                #expect(texts.count == draft.conditions.filter { $0.selection != nil }.count)
+                #expect(try texts == selectionTexts(url), "\(kind), \(run.lastPathComponent)")
+                #expect(try Data(contentsOf: copy) == Data(contentsOf: url))
+                let answer = try python(
+                    ["epoch", root.path, run.lastPathComponent], as: Epoch.self)
+                #expect(
+                    answer.refusal == nil,
+                    "\(kind), \(run.lastPathComponent): \(answer.refusal ?? "")")
+                #expect(!answer.unverified)
+            }
+
+            try edit(#""maxTokens" : 256"#, #""maxTokens" : 257"#)
+            let changed = try python(
+                ["epoch", root.path, runs[0].lastPathComponent], as: Epoch.self)
+            #expect(changed.refusal?.contains("maxTokens") == true, "\(changed)")
+        }
+    }
+
     // MARK: - Bytes that do not change
+
+    /// A guard, true before the copy was written this way too: a study with
+    /// no number the Python engine spells its own way gives a run the bytes
+    /// the plain encoder gave it. The digest was taken on `eac259c3`.
+    @Test func aRunsCopyOfAStudyWithNothingToCarryKeepsItsBytes() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(component: "selection-copy-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        ExperimentRootOverrideLock.acquire()
+        ExperimentStore.rootOverride = root
+        defer {
+            ExperimentStore.rootOverride = nil
+            ExperimentRootOverrideLock.release()
+        }
+        let manifest = try ManifestFileDocument.manifest(from: Data(Self.modelled(one: "1").utf8))
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let plain = try encoder.encode(manifest)
+        for run in [
+            try ExperimentTasks.makeRunDirectory(experiment: manifest, task: "sweep"),
+            try StudyAnalysisWriter(workspaceRoot: root)
+                .write(StudyAnalysisArtifacts(), manifest: manifest, task: .analyze),
+        ] {
+            let copy = try Data(contentsOf: run.appending(component: "experiment.json"))
+            let digest = SHA256.hash(data: copy).map { String(format: "%02x", $0) }.joined()
+            #expect(copy == plain)
+            #expect(digest == "a707bc1fcad89ef40d597cc062ce513702f41e5d7830f3dd927c3088b033c794", "\(digest)")
+        }
+    }
 
     /// 6: a selection this build models completely, here a non-reasoning
     /// sweep's as a Mac save writes it, encodes to the bytes it did before the
