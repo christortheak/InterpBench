@@ -633,7 +633,8 @@ def test_every_printed_command_parses(surface):
                                 outcome=held.HELD)
     with vocabulary.speaking_as(surface):
         texts = [held.repair("cg", [finding]), held.refusal("cg", [finding]),
-                 held.not_projected_line("cg", "fear", 2, 0.1234567),
+                 held.not_projected_line("cg", "fear", 2, 0.1234567, finding.sweep_run, True),
+                 held.not_projected_line("cg", "fear", 2, 0.1234567, finding.sweep_run, False),
                  held.verify_advisory("cg", finding),
                  held.unchecked_advisory("cg", finding)]
     commands = [c for text in texts for c in _printed_commands(text)]
