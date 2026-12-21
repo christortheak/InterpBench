@@ -681,6 +681,18 @@ rule, and they keep their meaning.
   sweep run records, and it reads no text. A sweep the Mac ran itself is not
   affected, because the Mac does not read answers in its sweeps.
 
+**What a sweep changes in a draft.** A sweep writes its winner as the condition
+`<concept>-recommended`. It replaces an earlier sweep's condition of that name,
+records in its own run folder which one it replaced
+(`replaced-conditions.json`), and removes nothing else. A condition of that name
+that you declared yourself stays: the sweep reports its winner, and gives the
+commands that take it instead. An earlier sweep's condition also stays when the
+new sweep selects no cell, or when its result is held back by the rules above.
+The sweep's log and its result (`draftNotes`) then name the earlier run, and so
+does the freeze, because the earlier choice is the one it would use. Completing
+a deferred sweep's judgment a second time changes nothing that is newer than
+the first completion.
+
 On a deferred (Mac-judged) sweep, a concept none of whose pairs needs a judge
 is finished by the engine. The no-answer rules settle it, and it is not left
 waiting for a judgment.

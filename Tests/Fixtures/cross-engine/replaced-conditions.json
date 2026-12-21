@@ -1,0 +1,295 @@
+{
+  "about": "A sweep's record of the earlier sweeps' conditions it replaced in a draft: the content hash of a condition, what each engine reads from a record of any shape, and the sentences each says of what a sweep left standing (the Mac command line's wording). Python: run_epoch, held_sweep_conditions. Swift: RunEpoch, SweepDraftNotes.",
+  "conditions": [
+    {
+      "name": "an earlier sweep's condition",
+      "condition": {
+        "name": "fear-recommended",
+        "slots": [
+          {
+            "concept": "fear",
+            "layer": 2,
+            "alpha": 0.2
+          }
+        ],
+        "bandWidth": 1,
+        "alphaInNormUnits": true,
+        "selection": {
+          "sweepRun": "20260101T000000000-exp-s-sweep",
+          "winningCell": {
+            "layer": 2,
+            "alpha": 0.2
+          },
+          "metrics": {
+            "markerDensity": 0.1234567,
+            "words": 12
+          },
+          "devPromptsHash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        }
+      },
+      "sha256": "88f97a4311d24859553b887186b6c5a6cae2f54342270ce549f39e904d966c5c"
+    },
+    {
+      "name": "the same numbers written as decimals, and a null member",
+      "condition": {
+        "name": "fear-recommended",
+        "slots": [
+          {
+            "concept": "fear",
+            "layer": 2.0,
+            "alpha": 0.2
+          }
+        ],
+        "bandWidth": 1.0,
+        "alphaInNormUnits": true,
+        "selection": {
+          "sweepRun": "20260101T000000000-exp-s-sweep",
+          "winningCell": {
+            "layer": 2,
+            "alpha": 0.2
+          },
+          "metrics": {
+            "markerDensity": 0.1234567,
+            "words": 12
+          },
+          "devPromptsHash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        },
+        "baseline": null
+      },
+      "sha256": "88f97a4311d24859553b887186b6c5a6cae2f54342270ce549f39e904d966c5c"
+    },
+    {
+      "name": "another strength",
+      "condition": {
+        "name": "fear-recommended",
+        "slots": [
+          {
+            "concept": "fear",
+            "layer": 2,
+            "alpha": 0.4
+          }
+        ],
+        "bandWidth": 1,
+        "alphaInNormUnits": true,
+        "selection": {
+          "sweepRun": "20260101T000000000-exp-s-sweep",
+          "winningCell": {
+            "layer": 2,
+            "alpha": 0.2
+          },
+          "metrics": {
+            "markerDensity": 0.1234567,
+            "words": 12
+          },
+          "devPromptsHash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        }
+      },
+      "sha256": "5fd16fe75c7f59bb68518c397266fc5778a4f3aa5bfae14529c1efd56b73cbee"
+    },
+    {
+      "name": "fields this engine does not know, quotes, accents, and control characters",
+      "condition": {
+        "name": "fear-recommended",
+        "slots": [
+          {
+            "concept": "fear",
+            "layer": 2,
+            "alpha": 0.2
+          }
+        ],
+        "bandWidth": 1,
+        "alphaInNormUnits": true,
+        "selection": {
+          "sweepRun": "20260101T000000000-exp-s-sweep",
+          "winningCell": {
+            "layer": 2,
+            "alpha": 0.2
+          },
+          "metrics": {
+            "markerDensity": 0.1234567,
+            "words": 12
+          },
+          "devPromptsHash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "scoredBeforeAnswerRules": {
+            "rows": 2
+          },
+          "note": "a \"quoted\" café\n\u0001 line",
+          "é": [],
+          "z": [
+            null,
+            false,
+            -0.5,
+            1e-07,
+            1e+22
+          ]
+        }
+      },
+      "sha256": "be2eb95fb14a278d9b0e8d0cbc562232f7ecf2e1fed434bba0eda4de05a5f74e"
+    }
+  ],
+  "entry": {
+    "condition": "fear-recommended",
+    "sweepRun": "20260101T000000000-exp-s-sweep",
+    "conditionSha256": "88f97a4311d24859553b887186b6c5a6cae2f54342270ce549f39e904d966c5c"
+  },
+  "sweepRun": "20260201T000000000-exp-s-sweep",
+  "records": [
+    {
+      "name": "one replacement",
+      "record": {
+        "sweepRun": "20260201T000000000-exp-s-sweep",
+        "replaced": [
+          {
+            "condition": "fear-recommended",
+            "sweepRun": "20260101T000000000-exp-s-sweep",
+            "conditionSha256": "88f97a4311d24859553b887186b6c5a6cae2f54342270ce549f39e904d966c5c"
+          }
+        ]
+      },
+      "read": true
+    },
+    {
+      "name": "another run's record",
+      "record": {
+        "sweepRun": "20260101T000000000-exp-s-sweep",
+        "replaced": [
+          {
+            "condition": "fear-recommended",
+            "sweepRun": "20260101T000000000-exp-s-sweep",
+            "conditionSha256": "88f97a4311d24859553b887186b6c5a6cae2f54342270ce549f39e904d966c5c"
+          }
+        ]
+      },
+      "read": false
+    },
+    {
+      "name": "a number for a list",
+      "record": {
+        "sweepRun": "20260201T000000000-exp-s-sweep",
+        "replaced": 42
+      },
+      "read": false
+    },
+    {
+      "name": "a withdrawal, which no sweep makes",
+      "record": {
+        "sweepRun": "20260201T000000000-exp-s-sweep",
+        "withdrawn": [
+          {
+            "condition": "fear-recommended",
+            "sweepRun": "20260101T000000000-exp-s-sweep",
+            "conditionSha256": "88f97a4311d24859553b887186b6c5a6cae2f54342270ce549f39e904d966c5c"
+          }
+        ]
+      },
+      "read": false
+    },
+    {
+      "name": "an object for a list",
+      "record": {
+        "sweepRun": "20260201T000000000-exp-s-sweep",
+        "replaced": {
+          "condition": "fear-recommended",
+          "sweepRun": "20260101T000000000-exp-s-sweep",
+          "conditionSha256": "88f97a4311d24859553b887186b6c5a6cae2f54342270ce549f39e904d966c5c"
+        }
+      },
+      "read": false
+    },
+    {
+      "name": "text for a list",
+      "record": {
+        "sweepRun": "20260201T000000000-exp-s-sweep",
+        "replaced": "fear-recommended"
+      },
+      "read": false
+    },
+    {
+      "name": "entries that are not objects",
+      "record": {
+        "sweepRun": "20260201T000000000-exp-s-sweep",
+        "replaced": [
+          1,
+          null,
+          "x",
+          []
+        ]
+      },
+      "read": false
+    },
+    {
+      "name": "an entry with no content hash",
+      "record": {
+        "sweepRun": "20260201T000000000-exp-s-sweep",
+        "replaced": [
+          {
+            "condition": "fear-recommended",
+            "sweepRun": "20260101T000000000-exp-s-sweep"
+          }
+        ]
+      },
+      "read": false
+    },
+    {
+      "name": "an entry of the wrong types",
+      "record": {
+        "sweepRun": "20260201T000000000-exp-s-sweep",
+        "replaced": [
+          {
+            "condition": 1,
+            "sweepRun": [],
+            "conditionSha256": {}
+          }
+        ]
+      },
+      "read": false
+    },
+    {
+      "name": "a good entry beside a bad one",
+      "record": {
+        "sweepRun": "20260201T000000000-exp-s-sweep",
+        "replaced": [
+          7,
+          {
+            "condition": "fear-recommended",
+            "sweepRun": "20260101T000000000-exp-s-sweep",
+            "conditionSha256": "88f97a4311d24859553b887186b6c5a6cae2f54342270ce549f39e904d966c5c"
+          }
+        ]
+      },
+      "read": true
+    },
+    {
+      "name": "a list for a record",
+      "record": [
+        {
+          "condition": "fear-recommended",
+          "sweepRun": "20260101T000000000-exp-s-sweep",
+          "conditionSha256": "88f97a4311d24859553b887186b6c5a6cae2f54342270ce549f39e904d966c5c"
+        }
+      ],
+      "read": false
+    }
+  ],
+  "ownCondition": {
+    "name": "fear-recommended",
+    "slots": [
+      {
+        "concept": "fear",
+        "layer": 2,
+        "alpha": 0.6
+      }
+    ],
+    "bandWidth": 1,
+    "alphaInNormUnits": true
+  },
+  "winner": {
+    "layer": 2,
+    "alpha": 0.2
+  },
+  "notes": {
+    "ownConditionKept": "⚠︎ the draft kept your own condition 'fear-recommended' (L2 α0.6), which a person declared. This sweep's winner for 'fear' is L2 α0.2; it is recorded in recommendations.json and was not written into the draft. To take the winner instead, declare its cell under the same name (steerlab-cli experiment declare-condition s fear-recommended --slots fear:2:0.2 --alpha-units norm) or promote it to an agent (steerlab-cli experiment promote s fear)",
+    "earlierChoiceStands": "⚠︎ sweep run '20260201T000000000-exp-s-sweep' gave the draft nothing for 'fear' (it selected no cell), so condition 'fear-recommended' (L2 α0.2) from an earlier sweep, run '20260101T000000000-exp-s-sweep', is still in the draft, and is still the choice a freeze would use",
+    "earlierChoiceStandsHeld": "⚠︎ sweep run '20260201T000000000-exp-s-sweep' gave the draft nothing for 'fear' (its recommendation is held back by the answer rules), so condition 'fear-recommended' (L2 α0.2) from an earlier sweep, run '20260101T000000000-exp-s-sweep', is still in the draft, and is still the choice a freeze would use"
+  }
+}

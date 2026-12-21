@@ -975,15 +975,19 @@ def test_completion_is_idempotent_and_projection_recovers(
     cond = next(c for c in d["conditions"] if c["name"] == "fear-recommended")
     assert cond["selection"]["judgmentRun"] == os.path.basename(first)
 
-    # A same-name condition from a DIFFERENT source is a real conflict.
+    # A same-name condition from a DIFFERENT source is newer than this
+    # judgment: it is left as it is, and one log line says so.
     d = es.load_raw("jsidem", root)
     for c in d["conditions"]:
         if c["name"] == "fear-recommended":
             c["selection"]["judgmentRun"] = "somebody-else"
     es.save_raw(d, root)
-    with pytest.raises(ValueError, match="different source"):
-        tasks.complete_sweep_judgment("jsidem", run, good, root,
-                                      log=lambda *_: None)
+    before = es.load_raw("jsidem", root)
+    logs = []
+    assert tasks.complete_sweep_judgment("jsidem", run, good, root,
+                                         log=logs.append) == first
+    assert es.load_raw("jsidem", root) == before
+    assert len([line for line in logs if "is left as it is" in line]) == 1
 
 
 def test_forged_completion_marker_never_suppresses_or_projects(

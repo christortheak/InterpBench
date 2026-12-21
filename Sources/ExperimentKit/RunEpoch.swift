@@ -301,20 +301,17 @@ public enum RunEpoch {
         // guard was refusing the exact state the run itself produced (field
         // incident 2026-08-04). Server twin: `_without_self_projected`.
         //
-        // An earlier sweep's projection this run withdrew, because its own
-        // recommendation was held back by the answer rules, is the run's
-        // completion too. Exactly those are set aside: from the snapshot,
-        // the ones the run's record names; from the live draft, only a
-        // condition identical to one of them (a draft the withdrawal never
-        // reached). Anything a person changed is still a change. Server
-        // twin: `run_epoch.withdrawn_conditions`.
+        // An earlier sweep's projection this SWEEP replaced with its own is
+        // its completion too. Exactly those are set aside: from the
+        // snapshot, the ones the run's record names, by content; from the
+        // live draft, only a condition identical to one of them (a draft the
+        // replacement never reached). Anything a person changed is still a
+        // change. Server twin: `run_epoch.replaced_conditions`.
         let rawSnapshot = snapshot(runDirectory)
-        let withdrawn = withdrawnConditions(runDirectory, runName: runName)
+        let replaced = replacedInSnapshot(runDirectory, runName: runName)
         let takenOut =
-            withdrawn.isEmpty
-            ? [] : (rawSnapshot?.conditions ?? []).filter {
-                isWithdrawn($0, withdrawn)
-            }
+            replaced.isEmpty
+            ? [] : (rawSnapshot?.conditions ?? []).filter { isReplaced($0, replaced) }
         let strippedLive = liveManifest.map { live -> ExperimentManifest in
             var stripped = withoutSelfProjectedConditions(live, runName: runName)
             stripped.conditions.removeAll { takenOut.contains($0) }
@@ -322,9 +319,7 @@ public enum RunEpoch {
         }
         let strippedSnapshot = rawSnapshot.map { snap -> ExperimentManifest in
             var stripped = withoutSelfProjectedConditions(snap, runName: runName)
-            if !takenOut.isEmpty {
-                stripped.conditions.removeAll { isWithdrawn($0, withdrawn) }
-            }
+            stripped.conditions.removeAll { isReplaced($0, replaced) }
             return stripped
         }
         let liveComparableHash =
@@ -390,110 +385,181 @@ public enum RunEpoch {
                 + "unstamped runs")
     }
 
-    /// A sweep's record of the earlier projections it took out of the draft
-    /// (`withdrawn`) or replaced with its own (`replaced`) (server twin:
-    /// `run_epoch.WITHDRAWN_FILE`, `RECORDED_KINDS`).
-    static let withdrawnFile = "withdrawn-conditions.json"
-    static let recordedKinds = ["withdrawn", "replaced"]
+    /// A sweep's record of the earlier sweeps' projections it replaced in
+    /// the draft with its own (server twin: `run_epoch.REPLACED_FILE`).
+    static let replacedFile = "replaced-conditions.json"
 
-    /// A withdrawn condition: its name and its selection's sweep run.
-    struct Withdrawn: Hashable {
+    /// A replaced condition: its name, its selection's sweep run, and its
+    /// content hash.
+    struct Replaced: Hashable {
         let condition: String
-        let sweepRun: String?
+        let sweepRun: String
+        let sha256: String
     }
 
-    /// The earlier projections this run took out of the draft, or replaced
-    /// with its own, as it finished: read from the run's own record, and from that of the
-    /// judgment run that completed it (a deferred sweep withdraws when its
-    /// judgment lands). Only a record naming this run counts. Server twin:
-    /// `run_epoch.withdrawn_conditions`.
-    static func withdrawnConditions(_ runDirectory: URL, runName: String) -> Set<Withdrawn> {
-        func object(_ url: URL) -> [String: Any]? {
-            (try? Data(contentsOf: url)).flatMap {
-                try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
+    private static func readJSON(_ url: URL) -> JSONValue? {
+        (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(JSONValue.self, from: $0) }
+    }
+
+    /// A content hash of one condition as JSON, the same on both engines
+    /// (server twin: `run_epoch.condition_sha256`; pinned by
+    /// `cross-engine/replaced-conditions.json`). Object keys are sorted, a
+    /// null member counts as absent, and a number is its 64-bit float, so no
+    /// engine's decimal text matters. Nil for what is not an object.
+    static func conditionSHA256(_ condition: JSONValue) -> String? {
+        func text(_ value: JSONValue) -> String {
+            switch value {
+            case .null: return "null"
+            case .bool(let flag): return flag ? "true" : "false"
+            case .number(let number):
+                let bits = String(number.bitPattern, radix: 16)
+                return String(repeating: "0", count: 16 - bits.count) + bits
+            case .string(let string): return RecipeIdentity.jsonString(string)
+            case .array(let items): return "[" + items.map(text).joined(separator: ",") + "]"
+            case .object(let fields):
+                let members = fields.filter { $0.value != .null }.sorted {
+                    $0.key.unicodeScalars.lexicographicallyPrecedes($1.key.unicodeScalars)
+                }
+                return "{"
+                    + members.map { "\(RecipeIdentity.jsonString($0.key)):\(text($0.value))" }
+                    .joined(separator: ",") + "}"
             }
         }
-        var places = [runDirectory]
-        let parent = runDirectory.deletingLastPathComponent()
-        let entries =
-            (try? FileManager.default.contentsOfDirectory(atPath: parent.path)) ?? []
-        for entry in entries.sorted() {
-            let place = parent.appending(component: entry)
-            guard
-                FileManager.default.fileExists(
-                    atPath: place.appending(component: withdrawnFile).path),
-                let source = object(place.appending(component: "judgment-source.json")),
-                source["sweepRun"] as? String == runName
+        guard case .object = condition else { return nil }
+        return ExperimentStore.sha256Hex(Data(text(condition).utf8))
+    }
+
+    /// Whether the run's own `config.json` says it is a sweep.
+    static func isSweepRun(_ runDirectory: URL) -> Bool {
+        guard
+            case .object(let config)? = readJSON(runDirectory.appending(component: "config.json"))
+        else { return false }
+        return config["runType"] == .string("sweep")
+    }
+
+    /// `directory`'s record, when it speaks for `sweepRun`. A record of any
+    /// other shape counts for nothing, entry by entry. Server twin:
+    /// `run_epoch.read_replaced`.
+    static func readReplaced(_ directory: URL, sweepRun: String) -> Set<Replaced> {
+        guard
+            case .object(let record)? = readJSON(directory.appending(component: replacedFile)),
+            record["sweepRun"] == .string(sweepRun),
+            case .array(let listed)? = record["replaced"]
+        else { return [] }
+        var found = Set<Replaced>()
+        for case .object(let entry) in listed {
+            guard case .string(let condition)? = entry["condition"],
+                case .string(let earlier)? = entry["sweepRun"],
+                case .string(let sha256)? = entry["conditionSha256"]
             else { continue }
-            places.append(place)
-        }
-        var found = Set<Withdrawn>()
-        for place in places {
-            guard let record = object(place.appending(component: withdrawnFile)),
-                record["sweepRun"] as? String == runName
-            else { continue }
-            let entries = recordedKinds.flatMap { record[$0] as? [Any] ?? [] }
-            for case let entry as [String: Any] in entries {
-                guard let condition = entry["condition"] as? String else { continue }
-                found.insert(
-                    Withdrawn(condition: condition, sweepRun: entry["sweepRun"] as? String))
-            }
+            found.insert(Replaced(condition: condition, sweepRun: earlier, sha256: sha256))
         }
         return found
     }
 
-    /// Write, into the run folder `runDirectory` while the run is still
-    /// being written, the earlier projections `conditions` it is about to
-    /// replace with its own (`kind` "replaced") or take out ("withdrawn"),
-    /// merged with what the folder records. Only a condition that carries
-    /// another sweep's selection is recorded. Server twin:
-    /// `held_sweep_conditions.record_withdrawal`.
-    static func recordReplaced(
-        _ conditions: [ExperimentManifest.Condition], in runDirectory: URL,
-        kind: String = "replaced"
-    ) throws {
-        let runName = runDirectory.lastPathComponent
-        let entries: [[String: Any]] = conditions.compactMap { condition in
-            guard let selection = condition.selection, selection.sweepRun != runName
-            else { return nil }
-            return ["condition": condition.name, "sweepRun": selection.sweepRun]
+    /// The earlier projections the SWEEP `runName` replaced with its own as
+    /// it finished: from its own record, and from that of the judgment run
+    /// that completed it. Empty for a run that is not a sweep: no other run
+    /// changes a draft's conditions. Server twin:
+    /// `run_epoch.replaced_conditions`, which also verifies the judgment's
+    /// completion record; this engine has no such verifier.
+    static func replacedConditions(_ runDirectory: URL, runName: String) -> Set<Replaced> {
+        guard isSweepRun(runDirectory) else { return [] }
+        var found = readReplaced(runDirectory, sweepRun: runName)
+        let parent = runDirectory.deletingLastPathComponent()
+        let entries =
+            (try? FileManager.default.contentsOfDirectory(atPath: parent.path)) ?? []
+        for entry in entries {
+            let place = parent.appending(component: entry)
+            guard
+                FileManager.default.fileExists(
+                    atPath: place.appending(component: replacedFile).path),
+                case .object(let source)? = readJSON(
+                    place.appending(component: "judgment-source.json")),
+                source["sweepRun"] == .string(runName)
+            else { continue }
+            found.formUnion(readReplaced(place, sweepRun: runName))
         }
-        guard !entries.isEmpty else { return }
-        let url = runDirectory.appending(component: withdrawnFile)
-        let record =
-            (try? Data(contentsOf: url)).flatMap {
-                try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
-            } ?? [:]
-        var document: [String: Any] = [
-            "about": "Earlier sweeps' recommended conditions this sweep took out of the "
-                + "draft (withdrawn: its own recommendation for the concept was held back "
-                + "by the answer rules, so the earlier winner would otherwise have stayed "
-                + "selected without anyone choosing it) or replaced with its own "
-                + "recommendation (replaced).",
-            "sweepRun": runName,
-        ]
-        for listed in recordedKinds {
-            var known = (record[listed] as? [[String: Any]]) ?? []
-            if listed == kind {
-                for entry in entries
-                where !known.contains(where: { NSDictionary(dictionary: $0).isEqual(to: entry) }) {
-                    known.append(entry)
-                }
-            }
-            if !known.isEmpty { document[listed] = known }
-        }
-        try JSONSerialization.data(withJSONObject: document, options: [.prettyPrinted, .sortedKeys])
-            .write(to: url, options: .atomic)
+        return found
     }
 
-    /// Whether `condition` is one of the earlier projections `withdrawn`
-    /// names: same name, carrying a selection from the same sweep run.
-    static func isWithdrawn(
-        _ condition: ExperimentManifest.Condition, _ withdrawn: Set<Withdrawn>
+    /// The conditions of a run's own snapshot, as its file holds them.
+    private static func rawSnapshotConditions(_ runDirectory: URL) -> [JSONValue] {
+        guard
+            case .object(let manifest)? = readJSON(
+                runDirectory.appending(component: "experiment.json")),
+            case .array(let conditions)? = manifest["conditions"]
+        else { return [] }
+        return conditions
+    }
+
+    /// One condition's identity: its name, its sweep run, and its content,
+    /// or nil when no sweep wrote it.
+    private static func identity(_ condition: JSONValue) -> Replaced? {
+        guard case .object(let fields) = condition, case .string(let name)? = fields["name"],
+            case .object(let selection)? = fields["selection"],
+            case .string(let run)? = selection["sweepRun"],
+            let sha256 = conditionSHA256(condition)
+        else { return nil }
+        return Replaced(condition: name, sweepRun: run, sha256: sha256)
+    }
+
+    /// The conditions of the run's snapshot that its record names, content
+    /// included. The hash is of the snapshot's own JSON: the typed manifest
+    /// does not carry every field another engine writes.
+    static func replacedInSnapshot(_ runDirectory: URL, runName: String) -> Set<Replaced> {
+        let recorded = replacedConditions(runDirectory, runName: runName)
+        guard !recorded.isEmpty else { return [] }
+        return Set(rawSnapshotConditions(runDirectory).compactMap(identity)).intersection(recorded)
+    }
+
+    /// Write, into the run folder `runDirectory` while the run is still
+    /// being written, the earlier sweeps' projections `conditions` it is
+    /// about to replace with its own, merged with what the folder records.
+    /// Only a condition that carries another sweep's selection is recorded.
+    /// Server twin: `held_sweep_conditions.record_replaced`.
+    static func recordReplaced(
+        _ conditions: [ExperimentManifest.Condition], in runDirectory: URL
+    ) throws {
+        let runName = runDirectory.lastPathComponent
+        let standing = rawSnapshotConditions(runDirectory).compactMap(identity)
+        let entries: [Replaced] = conditions.compactMap { condition in
+            guard let selection = condition.selection, selection.sweepRun != runName
+            else { return nil }
+            // As the run's own snapshot holds it.
+            return standing.first {
+                $0.condition == condition.name && $0.sweepRun == selection.sweepRun
+            }
+                ?? (try? JSONEncoder().encode(condition))
+                .flatMap { try? JSONDecoder().decode(JSONValue.self, from: $0) }
+                .flatMap(identity)
+        }
+        guard !entries.isEmpty else { return }
+        let known = readReplaced(runDirectory, sweepRun: runName).union(entries)
+        let document: [String: Any] = [
+            "about": "Earlier sweeps' recommended conditions that this sweep replaced in the "
+                + "draft with its own recommendation for the same concept.",
+            "sweepRun": runName,
+            "replaced": known.sorted { ($0.condition, $0.sweepRun) < ($1.condition, $1.sweepRun) }
+                .map {
+                    ["condition": $0.condition, "sweepRun": $0.sweepRun,
+                     "conditionSha256": $0.sha256]
+                },
+        ]
+        try JSONSerialization.data(withJSONObject: document, options: [.prettyPrinted, .sortedKeys])
+            .write(to: runDirectory.appending(component: replacedFile), options: .atomic)
+    }
+
+    /// Whether `condition` is one of the earlier projections `replaced`
+    /// names: same name, carrying a selection from the same sweep run
+    /// (`replacedInSnapshot` has already matched the content).
+    static func isReplaced(
+        _ condition: ExperimentManifest.Condition, _ replaced: Set<Replaced>
     ) -> Bool {
         guard let selection = condition.selection else { return false }
-        return withdrawn.contains(
-            Withdrawn(condition: condition.name, sweepRun: selection.sweepRun))
+        return replaced.contains {
+            $0.condition == condition.name && $0.sweepRun == selection.sweepRun
+        }
     }
 
     /// Server twin: `run_epoch._without_self_projected`.

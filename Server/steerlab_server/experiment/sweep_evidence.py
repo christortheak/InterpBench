@@ -106,67 +106,94 @@ def _conditions_from_recommendations(run_dir: str) -> list[dict]:
     return out
 
 
-def _project_judgment_conditions(name, manifest, run_dir, root, _log) -> None:
+def _projectable_conditions(run_dir: str, sweep_run: str, root) -> tuple[list, list]:
+    """``(to write, held back)``: a judgment's recommended conditions, less
+    those the answer rules hold back, which are never written and change
+    nothing in the draft."""
+    from . import held_sweep_conditions as held_mod
+    sweep_directory = os.path.join(paths.runs_directory(root), sweep_run)
+    usable: list = []
+    held: list = []
+    for condition in _conditions_from_recommendations(run_dir):
+        (held if held_mod.projection_held(condition["selection"], sweep_directory)
+         else usable).append(condition)
+    return usable, held
+
+
+def _record_judgment_replacements(manifest, run_dir, sweep_run, root) -> None:
+    """Settle, before the judgment is sealed, which earlier sweeps'
+    projections its own may replace: each one's name, source run, and content
+    hash, from the draft the judgment's folder snapshots."""
+    from . import held_sweep_conditions as held_mod
+    if manifest.status != "draft":
+        return
+    usable, _ = _projectable_conditions(run_dir, sweep_run, root)
+    standing = [held_mod.standing_condition(manifest.raw, c["name"]) for c in usable]
+    held_mod.record_replaced(run_dir, sweep_run, [c for c in standing if c is not None])
+
+
+def _project_judgment_conditions(name, manifest, run_dir, sweep_run, root, _log) -> None:
     """Apply a completed judgment run's recommended conditions to the DRAFT
-    manifest, IDEMPOTENTLY (engineer review 2026-07-18, second pass:
-    marker-last ordering alone left a crash window where the manifest had
-    changed while the run still read "awaiting" — and a partial multi-
-    concept append had no recovery). Rules: a same-name condition from THIS
-    judgment run is already projected (skip); a missing one appends; a
-    same-name condition from any OTHER source is a real conflict (refuse,
-    by hand). Safe to re-run any number of times; the payload comes from
-    the verified recommendations, never from the marker."""
+    manifest. The first completion, its recovery after a crash, and any later
+    repeat are this one step, and it changes the draft only where the draft
+    still holds what the judgment found when it was sealed
+    (``held_sweep_conditions.recorded_predecessors``): nothing under the name,
+    or exactly the earlier projection it recorded. A draft that already holds
+    the result is left alone, and so is one that holds anything newer or
+    edited, which is said. The completed judgment's folder is only read; the
+    payload comes from its verified recommendations, never from the marker."""
     from . import experiment_store
-    conditions = _conditions_from_recommendations(run_dir)
-    if not conditions:
+    from . import held_sweep_conditions as held_mod
+    usable, held = _projectable_conditions(run_dir, sweep_run, root)
+    if not usable and not held:
+        # Nothing to write; what an earlier sweep left standing is still said.
+        for note in judgment_draft_notes(name, run_dir, sweep_run, root):
+            _log(note)
         return
     if manifest.status != "draft":
         _log(f"manifest is {manifest.status} — recommendations reported "
              "only (no conditions projected)")
         return
-    existing = {str(c.get("name")): c
-                for c in (manifest.raw.get("conditions") or [])}
+    for condition in held:
+        slot = condition["slots"][0]
+        _log(held_mod.not_projected_line(
+            name, slot["concept"], slot["layer"], slot["alpha"]))
+    # The judgment is sealed: a draft that cannot be written now is said, and
+    # repeating completion writes it. It never fails the finished judgment.
+    try:
+        outcomes = experiment_store.project_sweep_conditions(
+            name, usable, held_mod.recorded_predecessors(
+                run_dir, sweep_run, [c["name"] for c in usable]), root)
+    except Exception as exc:  # noqa: BLE001
+        outcomes = {}
+        _log(f"⚠︎ the draft could not be written: {exc}")
+    for cname, outcome in outcomes.items():
+        if outcome == experiment_store.PROJECTED:
+            _log(f"recommended condition '{cname}' written into draft manifest")
+    for note in judgment_draft_notes(name, run_dir, sweep_run, root):
+        _log(note)
+
+
+def read_recommendations(run_dir: str) -> dict:
+    """A finished sweep's (or judgment's) ``recommendations.json``; empty where
+    it is missing, as after a cancelled sweep, or cannot be read."""
+    try:
+        with open(os.path.join(run_dir, "recommendations.json"),
+                  encoding="utf-8") as handle:
+            found = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def judgment_draft_notes(name, run_dir, sweep_run, root) -> list[str]:
+    """``held_sweep_conditions.draft_notes`` for a completed judgment."""
     from . import held_sweep_conditions as held_mod
-    for condition in conditions:
-        cname = str(condition.get("name"))
-        current = existing.get(cname)
-        block = condition.get("selection") or {}
-        sweep_run = block.get("sweepRun")
-        if isinstance(sweep_run, str) and sweep_run \
-                and os.path.basename(sweep_run) == sweep_run \
-                and sweep_run not in (".", "..") \
-                and held_mod.projection_held(
-                    block, os.path.join(paths.runs_directory(root), sweep_run)):
-            # Held back by the answer rules, as a sweep that judged inline
-            # holds it: not written, and an earlier projection of the same
-            # name is taken out (a person's own condition stays).
-            slot = (condition.get("slots") or [{}])[0]
-            concept = slot.get("concept")
-            cell = block.get("winningCell") or {}
-            _log(held_mod.not_projected_line(
-                name, concept, cell.get("layer"), cell.get("alpha")))
-            # Recorded in the judgment run's folder (the run that completes
-            # this sweep, written now) before the draft changes, so promoting
-            # from the sweep is not refused for this change.
-            held_mod.record_withdrawal(
-                run_dir, sweep_run, held_mod.withdrawable(name, [cname], root))
-            withdrawn = experiment_store.project_sweep_conditions(
-                name, [], [cname], root)
-            if withdrawn:
-                _log(held_mod.removed_line(cname, concept))
-            elif current is not None:
-                _log(held_mod.kept_line(cname))
-            continue
-        if current is not None:
-            mine = (condition.get("selection") or {}).get("judgmentRun")
-            theirs = (current.get("selection") or {}).get("judgmentRun")
-            if mine == theirs:
-                continue  # already projected — idempotent
-            raise ValueError(
-                f"manifest already carries condition '{cname}' from a "
-                "different source — resolve by hand before re-projecting")
-        experiment_store.add_condition(name, condition, root)
-        _log(f"recommended condition '{cname}' written into draft manifest")
+    found = read_recommendations(run_dir)
+    return held_mod.draft_notes(
+        name, found, sweep_run, root,
+        unwritten=held_mod.recorded_predecessors(
+            run_dir, sweep_run, [f"{concept}-recommended" for concept in found]))
 
 
 def _context_counts(info: dict) -> dict:
@@ -209,8 +236,8 @@ def complete_sweep_judgment(name: str, sweep_run: str, judgments: list,
     existing = judgment_evidence.find_judgment_run(name, sweep_run, root)
     if existing is not None:
         run_directory, _marker = existing
-        _project_judgment_conditions(name, manifest, run_directory, root,
-                                     _log)
+        _project_judgment_conditions(name, manifest, run_directory,
+                                     sweep_run, root, _log)
         _log(f"sweep judgment already completed → {run_directory} "
              "(projection verified)")
         return run_directory
@@ -542,10 +569,12 @@ def complete_sweep_judgment(name: str, sweep_run: str, judgments: list,
     with open(os.path.join(run_directory, "recommendations.json"), "w",
               encoding="utf-8") as handle:
         json.dump(recommendations, handle, indent=2, sort_keys=True)
-    # The marker lands BEFORE the manifest appends and CARRIES the full
-    # projection payload: the judgment run is canonical, and the manifest
-    # conditions are a recoverable projection of it — a crash mid-append
-    # heals by re-POSTing completion (idempotent path above).
+    # What this judgment may replace in the draft is settled here, before the
+    # marker seals the folder; nothing is written into it afterwards.
+    _record_judgment_replacements(manifest, run_directory, sweep_run, root)
+    # The marker lands BEFORE the draft changes: the judgment run is
+    # canonical, and the draft's conditions are a recoverable projection of
+    # it — a crash in between heals by repeating completion (above).
     def _artifact_sha(filename: str) -> str:
         with open(os.path.join(run_directory, filename), "rb") as handle:
             return hashlib.sha256(handle.read()).hexdigest()
@@ -561,7 +590,8 @@ def complete_sweep_judgment(name: str, sweep_run: str, judgments: list,
     with open(tmp_marker, "w", encoding="utf-8") as handle:
         json.dump(marker, handle, indent=2, sort_keys=True)
     os.replace(tmp_marker, marker_path)  # atomic: canonical or absent
-    _project_judgment_conditions(name, manifest, run_directory, root, _log)
+    _project_judgment_conditions(name, manifest, run_directory, sweep_run,
+                                 root, _log)
     _log(f"sweep judgment completed → {run_directory}")
     return run_directory
 

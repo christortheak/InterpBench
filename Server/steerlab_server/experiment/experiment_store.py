@@ -2526,6 +2526,11 @@ def _condition_entry(condition: dict) -> dict:
     return entry
 
 
+def condition_entry(condition: dict) -> dict:
+    """``condition`` in the shape the store writes it."""
+    return _condition_entry(condition)
+
+
 def add_condition(name: str, condition: dict, root: str | None = None) -> dict:
     return add_conditions(name, [condition], root)
 
@@ -2561,28 +2566,41 @@ def add_conditions(name: str, conditions: list[dict],
     return _write_conditions(d, [_condition_entry(c) for c in conditions], root)
 
 
-def project_sweep_conditions(name: str, conditions: list[dict],
-                             withdraw: list[str], root: str | None = None) -> list[str]:
-    """A sweep's projection into its draft, in one load and one save: put
-    ``conditions`` (one of the same name replaces it, as
-    :func:`add_conditions` does) and take out each condition named in
-    ``withdraw`` that carries a sweep ``selection`` block (an earlier sweep's
-    projection, which a held recommendation must not leave selected). A
-    condition of that name with no selection block was declared by a person
-    and stays. Returns the names taken out."""
+#: What :func:`project_sweep_conditions` did with one condition.
+PROJECTED, ALREADY_THERE, LEFT = "projected", "alreadyThere", "left"
+
+
+def project_sweep_conditions(name: str, conditions: list[dict], predecessors: dict,
+                             root: str | None = None) -> dict:
+    """A sweep's projection of its winners into its draft: one load, one check,
+    and at most one save. ``predecessors`` says, for each condition's name,
+    what this projection may write over: None (nothing stands under the name)
+    or the content hash of the earlier sweep's condition it replaces
+    (``run_epoch.condition_sha256``). A name it does not hold is never
+    written. A condition with no ``selection`` was declared by a person and is
+    never written over. A draft that already holds the result is not saved.
+    Returns ``{name: PROJECTED | ALREADY_THERE | LEFT}``."""
+    from . import run_epoch
+    from .held_sweep_conditions import standing_condition
     d = load_raw(name, root)
-    gone = set(withdraw)
-    removed = [c.get("name") for c in d.get("conditions") or []
-               if isinstance(c, dict) and c.get("name") in gone
-               and isinstance(c.get("selection"), dict)]
-    if not conditions and not removed:
-        return []
-    if removed:
-        d["conditions"] = [c for c in d.get("conditions") or []
-                           if not (isinstance(c, dict) and c.get("name") in removed
-                                   and isinstance(c.get("selection"), dict))]
-    _write_conditions(d, [_condition_entry(c) for c in conditions], root)
-    return removed
+    outcomes: dict = {}
+    entries = []
+    for condition in conditions:
+        entry = _condition_entry(condition)
+        cname = entry["name"]
+        standing = standing_condition(d, cname)
+        digest = run_epoch.condition_sha256(standing)
+        if standing is not None and digest == run_epoch.condition_sha256(entry):
+            outcomes[cname] = ALREADY_THERE
+        elif cname in predecessors and predecessors[cname] == digest and (
+                standing is None or isinstance(standing.get("selection"), dict)):
+            outcomes[cname] = PROJECTED
+            entries.append(entry)
+        else:
+            outcomes[cname] = LEFT
+    if entries:
+        _write_conditions(d, entries, root)
+    return outcomes
 
 
 def _write_conditions(d: dict, entries: list[dict], root: str | None) -> dict:
@@ -3295,6 +3313,18 @@ def freeze_advisories(d: dict, root: str | None = None) -> list[str]:
     for finding in unchecked:
         advisories.append(held_sweep_conditions.unchecked_advisory(
             str(d.get("name") or "?"), finding))
+    # A later sweep that gave the draft nothing leaves an earlier sweep's
+    # recommendation as the choice this freeze uses: said, never a gate.
+    try:
+        advisories += held_sweep_conditions.earlier_choice_advisories(d, root)
+    except Exception:  # advisories must never block or sink a freeze
+        pass
+    # A study with nothing to run freezes (a preregistration may), and its run
+    # is refused: said before the freeze, which is the time to add an arm.
+    from . import study_admission
+    nothing = study_admission.nothing_to_run_advisory(d)
+    if nothing:
+        advisories.append(nothing)
     if d.get("concepts") or d.get("conditions") or d.get("variantConditions"):
         try:
             scope = Manifest.from_dict(d).validation_scope_hash()

@@ -292,11 +292,11 @@ def test_no_completion_marker_when_projection_fails(tmp_path, monkeypatch):
     monkeypatch.setattr(_owner_choice_scoring, '_score_choice', _fake_score)
     monkeypatch.setattr(_owner_generate, 'generate', _counting_generate([]))
 
-    def exploding_add_conditions(name, conditions, root=None):
+    def exploding_projection(name, conditions, predecessors, root=None):
         raise OSError("disk full")
     # tasks.py imports experiment_store function-locally — patch the module.
     # Projection is the ATOMIC batch verb (round 3, P2): one load, one save.
-    monkeypatch.setattr(es, "add_conditions", exploding_add_conditions)
+    monkeypatch.setattr(es, "project_sweep_conditions", exploding_projection)
     captured: list = []
     with pytest.raises(OSError, match="disk full"):
         tasks.sweep("pf", root, model_provider=_fake_model,

@@ -14,7 +14,7 @@ def refusal(exc, *, repair):
 
 
 def complete_judgment(name, rest, *, root, sweep, load_judgments):
-    from . import tasks, judgment_evidence, experiment_store
+    from . import tasks, judgment_evidence, experiment_store, sweep_evidence
     flags = ('--awaiting-run', '--judgments')
     verb = 'complete-sweep-judgment' if sweep else 'complete-judgment'
     repair = f'steerlab-server experiment {verb} {name} --awaiting-run <issued-run> --judgments <reviewed-file> --json'
@@ -48,9 +48,12 @@ def complete_judgment(name, rest, *, root, sweep, load_judgments):
     except (ValueError, RuntimeError, OSError) as exc:
         return refusal(exc, repair='Inspect the original awaiting packets, study epoch and full declared judge coverage; repair the named refusal before explicit completion. ' + repair)
     print(output)
+    notes = (sweep_evidence.judgment_draft_notes(name, output, awaiting, root)
+             if sweep else [])
     return CLIResult(message='Deferred judgment completion verified.', changed=existing is None or before != after,
         payload={'runDirectory': output, 'awaitingRun': awaiting, 'reused': existing is not None,
-                 'kind': 'sweep' if sweep else 'evaluate'})
+                 'kind': 'sweep' if sweep else 'evaluate',
+                 **({'draftNotes': notes} if notes else {})})
 
 
 def rescore_style(name, *, root, source, allow_unverified_epoch):

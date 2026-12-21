@@ -243,6 +243,12 @@ import Testing
             // And the repair, run, actually repairs it — the property the
             // shipped one did not have.
             await invoke("experiment", ["attach", "appeared", "french"])
+            // An arm, so the run has something to measure and verify nothing to add.
+            await invoke(
+                "experiment", [
+                    "declare-condition", "appeared", "steered", "--slots", "french:12:0.2",
+                    "--alpha-units", "norm",
+                ])
             let after = await invoke("experiment", ["verify", "appeared"])
             #expect(after.envelope.state == .ready, "\(after.envelope.message)")
         }

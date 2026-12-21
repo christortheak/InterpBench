@@ -1447,7 +1447,10 @@ def build_router(state: ServiceState) -> APIRouter:
             raise HTTPException(status_code=404, detail=str(exc))
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(status_code=400, detail=str(exc))
-        return {"ok": True, "runDirectory": run_dir}
+        from ..experiment import sweep_evidence
+        notes = sweep_evidence.judgment_draft_notes(name, run_dir, sweep_run, None)
+        return {"ok": True, "runDirectory": run_dir,
+                **({"draftNotes": notes} if notes else {})}
 
     @router.get("/api/experiment/{name}/pipelines")
     def pipeline_runs(name: str):

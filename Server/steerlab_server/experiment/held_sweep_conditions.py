@@ -10,8 +10,8 @@ one scores the answer after the reasoning). Every consumer asks it:
 - promotion by the criterion (``promote._require_established_answers``);
 - the sweep's projection of its winner into a draft as
   ``<concept>-recommended`` (``sweep_workflow``, and a deferred sweep's
-  judgment in ``sweep_evidence``): a held result is not written, and a
-  projection an earlier sweep left under that name is removed;
+  judgment in ``sweep_evidence``): a held result is not written, and nothing
+  else in the draft changes;
 - freeze's ``selectionEvidence`` gate, and ``verify``'s advisory, for a draft
   that already holds such a condition (written by an engine from before this
   rule, or carried in from a draft another client saved).
@@ -19,6 +19,14 @@ one scores the answer after the reasoning). Every consumer asks it:
 Only a condition the study runs is asked about: in a study with agent arms,
 the conditions are carried, not run. Nothing frozen, run, or recorded is
 rewritten. Swift twin: ``HeldSweepConditions``.
+
+The module also says what a finished sweep left in the draft
+(:func:`draft_notes`). A sweep removes nothing it did not write: a condition
+a person declared under ``<concept>-recommended`` stays, and so does an
+earlier sweep's when this one selected no cell or its result is held back.
+Only an earlier sweep's own projection is replaced, by a winner that may be
+used, and the run records which one it replaced (:func:`record_replaced`).
+Swift twin of that part: ``SweepDraftNotes``.
 """
 from __future__ import annotations
 
@@ -101,61 +109,44 @@ def _condition_cell(condition: dict, selection: dict):
     return concept, layer, alpha
 
 
-def withdrawable(name: str, conditions: list, root) -> list[dict]:
-    """The conditions of draft ``name`` named in ``conditions`` that carry a
-    sweep's selection block: what :func:`experiment_store.
-    project_sweep_conditions` takes out (a condition a person declared, with
-    no selection, stays)."""
-    from . import experiment_store
-    wanted = set(conditions)
-    return [c for c in experiment_store.load_raw(name, root).get("conditions") or []
-            if isinstance(c, dict) and c.get("name") in wanted
-            and isinstance(c.get("selection"), dict)]
+def standing_condition(d, condition: str) -> dict | None:
+    """The condition named ``condition`` in the manifest ``d``, or None."""
+    return next((c for c in (d.get("conditions") if isinstance(d, dict) else None) or []
+                 if isinstance(c, dict) and c.get("name") == condition), None)
 
 
-def record_withdrawal(run_directory: str, sweep_run: str, conditions: list,
-                      kind: str = "withdrawn") -> None:
+def record_replaced(run_directory: str, sweep_run: str, conditions: list) -> None:
     """Record, in ``run_directory`` while that run is still being written, the
-    earlier projections ``conditions`` that the sweep ``sweep_run`` is about to
-    take out of the draft (``kind`` ``"withdrawn"``: its own recommendation
-    for the concept is held back) or replace with its own (``kind``
-    ``"replaced"``: a sweep of a concept an earlier sweep already projected).
-    Each kind is its own list in the same file. Written BEFORE the draft
-    changes, so a crash between the two leaves an unfinished run naming a
-    change that did not happen (never a finished one that hides it). Merged
-    with what the folder already records, so a sweep of several concepts, or
-    a judgment completed again after a crash, adds to the record and never
-    loses an entry. The epoch guard reads it
-    (``run_epoch.withdrawn_conditions``), so promoting from this run is not
-    refused for a change the run itself made."""
+    earlier sweeps' projections ``conditions`` that the sweep ``sweep_run`` is
+    about to replace with its own: each one's name, the sweep it came from,
+    and a hash of its content. Written BEFORE the draft changes, so a crash
+    between the two leaves an unfinished run naming a change that did not
+    happen (never a finished one that hides it), and never into a run that is
+    complete. Merged with what the folder already records, so a sweep
+    continued after a crash loses no entry. The epoch guard reads it
+    (``run_epoch.replaced_conditions``), so promoting from this run is not
+    refused for a change the run itself made. A condition with no selection,
+    or one this sweep wrote, is not recorded."""
     from . import run_epoch
-    if kind not in run_epoch.RECORDED_KINDS:
-        raise ValueError(f"unknown kind {kind!r}")
     entries = []
     for condition in conditions:
-        selection = condition.get("selection") or {}
-        earlier = selection.get("sweepRun")
+        earlier = (condition.get("selection") or {}).get("sweepRun")
+        digest = run_epoch.condition_sha256(condition)
+        if not isinstance(earlier, str) or earlier == sweep_run or digest is None:
+            continue
         entries.append({"condition": str(condition.get("name")),
-                        "sweepRun": earlier if isinstance(earlier, str) else None})
+                        "sweepRun": earlier, "conditionSha256": digest})
     if not entries:
         return
-    path = os.path.join(run_directory, run_epoch.WITHDRAWN_FILE)
-    record = _read_object(path) or {}
+    path = os.path.join(run_directory, run_epoch.REPLACED_FILE)
+    listed = (_read_object(path) or {}).get("replaced")
+    known = [e for e in listed if isinstance(e, dict)] if isinstance(listed, list) else []
+    known += [e for e in entries if e not in known]
     document = {
-        "about": ("Earlier sweeps' recommended conditions this sweep took out of "
-                  "the draft (withdrawn: its own recommendation for the concept was "
-                  "held back by the answer rules, so the earlier winner would "
-                  "otherwise have stayed selected without anyone choosing it) or "
-                  "replaced with its own recommendation (replaced)."),
-        "sweepRun": sweep_run}
-    for listed in run_epoch.RECORDED_KINDS:
-        known = [e for e in record.get(listed) or [] if isinstance(e, dict)]
-        if listed == kind:
-            for entry in entries:
-                if entry not in known:
-                    known.append(entry)
-        if known:
-            document[listed] = known
+        "about": ("Earlier sweeps' recommended conditions that this sweep replaced "
+                  "in the draft with its own recommendation for the same concept."),
+        "sweepRun": sweep_run,
+        "replaced": known}
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as handle:
         json.dump(document, handle, indent=2, sort_keys=True)
@@ -164,18 +155,27 @@ def record_withdrawal(run_directory: str, sweep_run: str, conditions: list,
     os.replace(tmp, path)
 
 
-def replaceable(name: str, conditions: list, sweep_run: str, root) -> list[dict]:
-    """The conditions of draft ``name`` that a projection of ``conditions``
-    replaces by name and that carry another sweep's selection block: an
-    earlier sweep's projection of the same concept."""
-    from . import experiment_store
-    wanted = {c.get("name") for c in conditions}
-    out = []
-    for c in experiment_store.load_raw(name, root).get("conditions") or []:
-        if isinstance(c, dict) and c.get("name") in wanted \
-                and isinstance(c.get("selection"), dict) \
-                and c["selection"].get("sweepRun") != sweep_run:
-            out.append(c)
+def recorded_predecessors(run_directory: str, sweep_run: str, names) -> dict:
+    """What a completed judgment of ``sweep_run`` may still change in the
+    draft, for each condition in ``names``: read from the judgment's own
+    folder, where it was settled before the judgment was sealed. The folder's
+    ``experiment.json`` is the draft as the judgment found it. A name nothing
+    stood under maps to None (write it only where still nothing stands); a
+    name an earlier sweep's projection stood under maps to the content hash
+    the run recorded for it (:func:`record_replaced`). Any other name is left
+    out, and is never written."""
+    from . import run_epoch
+    found = _read_object(os.path.join(run_directory, "experiment.json"))
+    if found is None:
+        return {}
+    recorded = run_epoch.read_replaced(run_directory, sweep_run)
+    out: dict = {}
+    for name in names:
+        standing = standing_condition(found, name)
+        if standing is None:
+            out[name] = None
+        elif run_epoch.replaced_match(standing, recorded):
+            out[name] = run_epoch.condition_sha256(standing)
     return out
 
 
@@ -375,19 +375,226 @@ def not_projected_line(name: str, concept: str, layer, alpha) -> str:
             f"or sweep again ({sweep_again(name)})")
 
 
-def removed_line(condition: str, concept: str) -> str:
-    """The sweep's log line for an earlier projection it removed."""
-    return (f"⚠︎ removed condition '{condition}' from the draft: an earlier sweep "
-            f"wrote it, and this sweep's recommendation for '{concept}' is held back "
-            "by the answer rules, so the earlier winner would otherwise stay "
-            "selected without anyone choosing it")
-
-
 def kept_line(condition: str) -> str:
     """The sweep's log line for a condition of the projected name that a
     person declared."""
     return (f"condition '{condition}' in the draft carries no sweep selection (a "
             "person declared it), so it is left as it is")
+
+
+def promote_winner(name: str, concept: str, sweep_run: str) -> str:
+    """Promoting a sweep's winner by the criterion. The engine that holds the
+    sweep's run does this; the Mac's own command line reads its newest sweep."""
+    if vocabulary.surface() == vocabulary.MAC:
+        return f"{vocabulary.MAC_PROGRAM} experiment promote {name} {concept}"
+    command = (f"{vocabulary.ENGINE_PROGRAM} experiment promote {name} {concept} "
+               f"--sweep-run {sweep_run}")
+    if vocabulary.is_client():
+        return f"on the engine that holds the sweep's run: {command}"
+    return command
+
+
+def _take_winner(name: str, concept: str, layer, alpha, sweep_run: str) -> str:
+    return ("To take the winner instead, declare its cell under the same name ("
+            + declare_own(name, concept, layer, alpha)
+            + ") or promote it to an agent ("
+            + promote_winner(name, concept, sweep_run) + ")")
+
+
+def _standing_cell(condition: dict, concept: str) -> str:
+    slot = next((s for s in condition.get("slots") or []
+                 if isinstance(s, dict) and s.get("concept") == concept), {})
+    return _cell(_number(slot.get("layer")), _number(slot.get("alpha")))
+
+
+def own_condition_kept(name: str, concept: str, layer, alpha, sweep_run: str,
+                       standing: dict) -> str:
+    """A winner the draft did not take, because a person declared a condition
+    under its name."""
+    return (f"⚠︎ the draft kept your own condition '{concept}-recommended' "
+            f"({_standing_cell(standing, concept)}), which a person declared. This "
+            f"sweep's winner for '{concept}' is {_cell(layer, alpha)}; it is recorded "
+            "in recommendations.json and was not written into the draft. "
+            + _take_winner(name, concept, layer, alpha, sweep_run))
+
+
+def changed_since_judged(name: str, concept: str, layer, alpha, sweep_run: str,
+                         standing: dict | None) -> str:
+    """A completed judgment's winner that the draft did not take, because the
+    draft changed after the sweep was judged."""
+    if standing is None:
+        now = "no longer holds a condition of that name"
+    else:
+        run = (standing.get("selection") or {}).get("sweepRun")
+        now = (f"now holds {_standing_cell(standing, concept)}"
+               + (f" from sweep run '{run}'" if isinstance(run, str) else ""))
+    return (f"⚠︎ condition '{concept}-recommended' is left as it is: the draft {now}, "
+            f"which is not what this sweep's judgment found. Its winner for "
+            f"'{concept}' is {_cell(layer, alpha)}, recorded in recommendations.json. "
+            + _take_winner(name, concept, layer, alpha, sweep_run))
+
+
+def not_yet_written(name: str, concept: str, layer, alpha, sweep_run: str) -> str:
+    """A completed judgment's winner that the draft could still take, but does
+    not hold: writing the draft failed after the judgment was sealed."""
+    return (f"⚠︎ this sweep's winner for '{concept}', {_cell(layer, alpha)}, is judged "
+            "and recorded in recommendations.json, but is not in the draft yet. To write "
+            "it, complete the same judgment again; nothing is judged twice: "
+            f"steerlab-server experiment complete-sweep-judgment {name} "
+            f"--awaiting-run {sweep_run} --judgments <reviewed-file>")
+
+
+def earlier_choice_stands(concept: str, standing: dict, sweep_run: str,
+                          held: bool) -> str:
+    """This sweep gave the draft nothing for ``concept``, and another sweep's
+    recommendation is still there."""
+    other = (standing.get("selection") or {}).get("sweepRun")
+    which = "an earlier" if str(other) < sweep_run else "a later"
+    why = ("its recommendation is held back by the answer rules" if held
+           else "it selected no cell")
+    return (f"⚠︎ sweep run '{sweep_run}' gave the draft nothing for '{concept}' "
+            f"({why}), so condition '{concept}-recommended' "
+            f"({_standing_cell(standing, concept)}) from {which} sweep, run "
+            f"'{other}', is still in the draft, and is still the choice a freeze "
+            "would use")
+
+
+#: How the string a deferred sweep leaves in place of a recommendation begins:
+#: nothing is decided yet, so nothing is said of the draft.
+AWAITING = "awaiting judgment"
+
+
+def projected_condition(concept: str, block: dict) -> dict:
+    """The condition a sweep's recommendation ``block`` is written as."""
+    cell = block.get("winningCell") or {}
+    return {"name": f"{concept}-recommended",
+            "slots": [{"concept": concept, "layer": cell.get("layer"),
+                       "alpha": cell.get("alpha")}],
+            "bandWidth": 1, "alphaInNormUnits": True, "selection": block}
+
+
+def _holds(standing: dict | None, condition: dict) -> bool:
+    from . import experiment_store, run_epoch
+    return standing is not None and run_epoch.condition_sha256(standing) \
+        == run_epoch.condition_sha256(experiment_store.condition_entry(condition))
+
+
+def _executed_conditions(d: dict) -> set:
+    from .manifest import Manifest, effective_conditions
+    try:
+        return {c.name for c in effective_conditions(Manifest.from_dict(d))}
+    except Exception:  # a draft that does not load is refused by verify
+        return set()
+
+
+def draft_notes(name: str, recommendations, sweep_run: str, root,
+                unwritten: dict | None = None) -> list[str]:
+    """What a finished sweep left standing in the draft in place of its own
+    result, one sentence per concept, read from the draft as it is now. Empty
+    when every winner is in the draft, when there is nothing standing, and for
+    a study that is not a draft. ``unwritten`` is what a completed judgment
+    may still write (:func:`recorded_predecessors`): where the draft still
+    holds that, the winner is waiting to be written. Swift twin:
+    ``SweepDraftNotes.notes``."""
+    from . import experiment_store, paths, run_epoch
+    try:
+        d = experiment_store.load_raw(name, root)
+    except (OSError, ValueError, RuntimeError):  # a note never fails a finished sweep
+        return []
+    if (d.get("status") or "draft") != "draft" or not isinstance(recommendations, dict):
+        return []
+    executed = _executed_conditions(d)
+    run_directory = os.path.join(paths.runs_directory(root), sweep_run)
+    notes: list[str] = []
+    for concept, block in sorted(recommendations.items()):
+        standing = standing_condition(d, f"{concept}-recommended")
+        cell = block.get("winningCell") if isinstance(block, dict) else None
+        won = isinstance(cell, dict)
+        held = won and projection_held(block, run_directory)
+        selection = standing.get("selection") if standing is not None else None
+        if won and not held:
+            layer, alpha = cell.get("layer"), cell.get("alpha")
+            if standing is not None and not isinstance(selection, dict):
+                notes.append(own_condition_kept(
+                    name, concept, layer, alpha, sweep_run, standing))
+            elif _holds(standing, projected_condition(concept, block)):
+                pass
+            elif unwritten and f"{concept}-recommended" in unwritten \
+                    and unwritten[f"{concept}-recommended"] \
+                    == run_epoch.condition_sha256(standing):
+                notes.append(not_yet_written(name, concept, layer, alpha, sweep_run))
+            else:
+                notes.append(changed_since_judged(
+                    name, concept, layer, alpha, sweep_run, standing))
+            continue
+        if isinstance(block, str) and block.startswith(AWAITING):
+            continue
+        if held and standing is not None and not isinstance(selection, dict):
+            notes.append(kept_line(standing["name"]))
+        if isinstance(selection, dict) and selection.get("sweepRun") != sweep_run \
+                and standing["name"] in executed:
+            notes.append(earlier_choice_stands(concept, standing, sweep_run, held))
+    return notes
+
+
+def _later_decision(name: str, concept: str, sweep_run: str, root):
+    """``(run, held)`` for the newest sweep of study ``name`` after
+    ``sweep_run`` that decided ``concept``, when it gave the draft nothing
+    (it selected no cell, or its result is held back); else None."""
+    from . import judgment_evidence, paths, run_epoch
+    runs_root = paths.runs_directory(root)
+    try:
+        entries = sorted(os.listdir(runs_root), reverse=True)
+    except OSError:
+        return None
+    for run in entries:
+        if run <= sweep_run:
+            return None
+        directory = os.path.join(runs_root, run)
+        if "-sweep" not in run or not run_epoch.is_sweep_run(directory):
+            continue
+        snapshot, _ = run_snapshot_and_substrate(directory)
+        if (snapshot or {}).get("name") != name:
+            continue
+        entry = (_read_object(os.path.join(directory, "recommendations.json"))
+                 or {}).get(concept)
+        if isinstance(entry, str) and entry.startswith(AWAITING):
+            try:
+                judged = judgment_evidence.find_judgment_run(name, run, root)
+            except ValueError:  # an unverified judgment decides nothing
+                judged = None
+            entry = (_read_object(os.path.join(judged[0], "recommendations.json"))
+                     or {}).get(concept) if judged else None
+        if isinstance(entry, str):
+            return run, False
+        if isinstance(entry, dict):
+            return (run, True) if projection_held(entry, directory) else None
+    return None
+
+
+def earlier_choice_advisories(d: dict, root) -> list[str]:
+    """What the freeze review says of a draft that still runs an earlier
+    sweep's recommendation after a later sweep of the same concept gave the
+    draft nothing. Never a refusal. Swift twin:
+    ``SweepDraftNotes.earlierChoiceAdvisories``."""
+    if not isinstance(d, dict) or (d.get("status") or "draft") != "draft":
+        return []
+    executed = _executed_conditions(d)
+    out: list[str] = []
+    for condition in d.get("conditions") or []:
+        if not isinstance(condition, dict) or condition.get("name") not in executed:
+            continue
+        selection = condition.get("selection")
+        run = selection.get("sweepRun") if isinstance(selection, dict) else None
+        if not isinstance(run, str) or not run:
+            continue
+        concept, _, _ = _condition_cell(condition, selection)
+        if condition["name"] != f"{concept}-recommended":
+            continue
+        later = _later_decision(str(d.get("name")), concept, run, root)
+        if later is not None:
+            out.append(earlier_choice_stands(concept, condition, *later))
+    return out
 
 
 #: ``verify``'s advisory codes (cross-engine vocabulary ``ADVISORY_CODES`` /

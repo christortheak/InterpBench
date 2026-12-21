@@ -27,6 +27,7 @@ from . import prompt_render
 from ..steering import stimulus_set
 from . import rubric_inputs
 from . import run_artifacts
+from . import run_epoch
 from . import run_status
 from . import scoring
 from . import study_admission
@@ -1079,8 +1080,8 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
     # mid-sweep mutated the manifest between checkpoints, so a multi-concept
     # draft sweep's own recommendations changed content_hash() and the
     # resume epoch guard refused its checkpoint. Resumed concepts
-    # (journal-recovered blocks) project here too, and add_condition
-    # replaces by name, so re-projection is idempotent.
+    # (journal-recovered blocks) project here too, over this run's own
+    # earlier projection where there is one, so re-projection is idempotent.
     if manifest.status == "draft":
         from . import held_sweep_conditions as held_mod
         winners = [
@@ -1088,60 +1089,46 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
             if isinstance(block, dict)
             and isinstance(block.get("winningCell"), dict)
         ]  # failure/awaiting strings project nothing
-        # A recommendation the answer rules hold back (its grid was scored,
-        # in whole or in part, before them) is not used automatically: it is
-        # not written as a runnable condition, and a projection an earlier
-        # sweep left under its name is taken out. The decision is the one
-        # promotion makes (`held_sweep_conditions.projection_held`).
-        held = [(c, b) for c, b in winners
-                if held_mod.projection_held(b, run_directory)]
-        held_concepts = {c for c, _ in held}
-        projected = [
-            {"name": f"{rec_concept}-recommended",
-             "slots": [{"concept": rec_concept,
-                        "layer": block["winningCell"]["layer"],
-                        "alpha": block["winningCell"]["alpha"]}],
-             "bandWidth": 1, "alphaInNormUnits": True, "selection": block}
-            for rec_concept, block in winners if rec_concept not in held_concepts
-        ]
-        # An earlier sweep's projection this one replaces by name is recorded
-        # in this run's folder first, as a withdrawal is: the epoch guard
-        # reads it, so promoting from this run is not refused for the
-        # replacement the run itself makes here.
-        held_mod.record_withdrawal(
-            run_directory, os.path.basename(run_directory),
-            held_mod.replaceable(name, projected, os.path.basename(run_directory),
-                                 root),
-            kind="replaced")
-        if held:
-            withdraw = [f"{rec_concept}-recommended" for rec_concept, _ in held]
-            # Recorded in this run's own folder first (it is still being
-            # written): the epoch guard reads it, so promoting from this run
-            # is not refused for the change the run itself makes here.
-            held_mod.record_withdrawal(
-                run_directory, os.path.basename(run_directory),
-                held_mod.withdrawable(name, withdraw, root))
-            # One load, one save, as below.
-            withdrawn = experiment_store.project_sweep_conditions(
-                name, projected, withdraw, root)
-            standing = {c.get("name") for c in experiment_store.load_raw(
-                name, root).get("conditions") or [] if isinstance(c, dict)}
-            for rec_concept, block in held:
+        # A sweep removes nothing it did not write. A recommendation the
+        # answer rules hold back (its grid was scored, in whole or in part,
+        # before them) is not used automatically and changes nothing in the
+        # draft: the decision is the one promotion makes
+        # (`held_sweep_conditions.projection_held`). A condition a person
+        # declared under the projected name stays; only an earlier sweep's own
+        # projection is replaced.
+        sweep_name = os.path.basename(run_directory)
+        held = {c for c, b in winners if held_mod.projection_held(b, run_directory)}
+        projected = [held_mod.projected_condition(rec_concept, block)
+                     for rec_concept, block in winners if rec_concept not in held]
+        draft = experiment_store.load_raw(name, root) if projected else {}
+        predecessors: dict = {}
+        for entry in projected:
+            standing = held_mod.standing_condition(draft, entry["name"])
+            if standing is None:
+                predecessors[entry["name"]] = None
+            elif isinstance(standing.get("selection"), dict):
+                predecessors[entry["name"]] = run_epoch.condition_sha256(standing)
+        # Recorded in this run's own folder first (it is still being written):
+        # the epoch guard reads it, so promoting from this run is not refused
+        # for the replacement the run itself makes here.
+        held_mod.record_replaced(run_directory, sweep_name, [
+            held_mod.standing_condition(draft, cname)
+            for cname, digest in predecessors.items() if digest is not None])
+        # One load, one save — a partial projection cannot exist
+        # (review 2026-08-03 round 3, P2).
+        outcomes = experiment_store.project_sweep_conditions(
+            name, projected, predecessors, root) if projected else {}
+        for rec_concept, block in winners:
+            condition = f"{rec_concept}-recommended"
+            if rec_concept in held:
                 cell = block["winningCell"]
                 _log(held_mod.not_projected_line(
                     name, rec_concept, cell.get("layer"), cell.get("alpha")))
-                condition = f"{rec_concept}-recommended"
-                if condition in withdrawn:
-                    _log(held_mod.removed_line(condition, rec_concept))
-                elif condition in standing:
-                    _log(held_mod.kept_line(condition))
-        elif projected:
-            # One load, one save — a partial projection cannot exist
-            # (review 2026-08-03 round 3, P2).
-            experiment_store.add_conditions(name, projected, root)
-        for entry in projected:
-            _log(f"recommended condition '{entry['name']}' written "
-                 "into draft manifest")
+            elif outcomes.get(condition) != experiment_store.LEFT:
+                _log(f"recommended condition '{condition}' written "
+                     "into draft manifest")
+        for note in held_mod.draft_notes(name, recommendations, sweep_name, root):
+            _log(note)
     elif any(isinstance(b, dict) for b in recommendations.values()):
         _log(f"manifest is {manifest.status} — recommendations reported only")
     # recommendations.json is the sweep's COMPLETION MARKER

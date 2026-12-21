@@ -8,9 +8,9 @@ criterion. Its winner used to be written into the draft as a runnable
 freeze without force, and run the cell promotion had declined. One decision
 (``promote.answer_rules_decision``) now answers every consumer:
 
-- the sweep does not write a held winner as a condition, and takes out a
-  projection an earlier sweep left under that name (a condition a person
-  declared stays); recommendations.json, the block, and the grid stay;
+- the sweep does not write a held winner as a condition, and changes nothing
+  else in the draft (ninth review, B2: an earlier sweep's condition stays, and
+  the log says so); recommendations.json, the block, and the grid stay;
 - freeze refuses a draft that still runs such a condition (gate
   ``selectionEvidence``, which ``--force`` skips and records), and ``verify``
   says so; where the sweep's run is not in the workspace, a block with a
@@ -37,6 +37,7 @@ import steerlab_server.experiment.generate as _owner_generate
 import steerlab_server.experiment.vector_materialization as _owner_vector_materialization
 from steerlab_server.experiment import experiment_store as es
 from steerlab_server.experiment import promote as promote_mod
+from steerlab_server.experiment import run_epoch
 from steerlab_server.experiment import sweep_selection as sel
 from steerlab_server.experiment import tasks
 from steerlab_server.experiment.manifest import Manifest
@@ -50,6 +51,9 @@ from test_a_sweep_from_before_the_answer_rules import _judged as _judged_study
 #: The engine this change was made on: a sweep whose result is not held
 #: projects exactly as it did there.
 BASE_ENGINE = "5f699b53"
+
+#: A sweep's record of the earlier projections it replaced.
+RECORD = "replaced-conditions.json"
 
 
 @pytest.fixture(scope="module")
@@ -311,28 +315,60 @@ def test_verify_says_it_on_both_command_lines(tmp_path, monkeypatch, capsys,
 # --- a later sweep, and the projection an earlier one left ------------------------
 
 
-def test_a_held_sweep_takes_out_the_earlier_projection(tmp_path, monkeypatch,
-                                                       released_engine):
-    """This engine's sweep projects its winner; a later sweep, begun on the
-    released engine and continued here, is held: the earlier winner does not
-    stay selected without anyone choosing it."""
-    root = str(tmp_path)
-    _judged(root, "st")
+def _held_after_an_earlier_winner(root, monkeypatch, released_engine, name="st"):
+    """This engine's sweep projects ``fear-recommended``; a later sweep, begun
+    on the released engine and continued here, is held. The held run's
+    directory, its log, and the draft's bytes before it finished."""
+    _judged(root, name)
     # Its answers name the prize: this engine's judge of answers prefers them.
-    _continue(root, "st", None, monkeypatch, steered="<think>x</think>PRIZE 2",
+    _continue(root, name, None, monkeypatch, steered="<think>x</think>PRIZE 2",
               prize_judge=True)
-    earlier = _conditions(root, "st")["fear-recommended"]
-    assert isinstance(earlier["selection"], dict)
-    run_dir = _earlier_sweep(released_engine, root, "st", steered=[PRIZE],
+    assert isinstance(_conditions(root, name)["fear-recommended"]["selection"], dict)
+    run_dir = _earlier_sweep(released_engine, root, name, steered=[PRIZE],
                              park_after=4, prize_judge=True)
+    path = os.path.join(root, "experiments", name, "experiment.json")
+    with open(path, "rb") as handle:
+        before = handle.read()
     logs: list[str] = []
-    _continue(root, "st", run_dir, monkeypatch, steered=PRIZE, prize_judge=True,
+    _continue(root, name, run_dir, monkeypatch, steered=PRIZE, prize_judge=True,
               logs=logs)
-    assert "fear-recommended" not in _conditions(root, "st")
-    assert [line for line in logs if line.startswith(
-        "⚠︎ removed condition 'fear-recommended' from the draft: an earlier sweep "
-        "wrote it")]
+    with open(path, "rb") as handle:
+        assert handle.read() == before
+    return run_dir, logs
+
+
+def test_a_held_sweep_leaves_the_earlier_projection(tmp_path, monkeypatch,
+                                                    released_engine):
+    """A held winner writes nothing and removes nothing: the earlier sweep's
+    condition stays with its own run, the log names it, and the run records no
+    change."""
+    root = str(tmp_path)
+    run_dir, logs = _held_after_an_earlier_winner(root, monkeypatch, released_engine)
+    earlier = _conditions(root, "st")["fear-recommended"]["selection"]["sweepRun"]
+    assert earlier != os.path.basename(run_dir)
     assert isinstance(_json(run_dir, "recommendations.json")["fear"], dict)
+    [line] = [line for line in logs if "is still the choice a freeze would use" in line]
+    assert line == (
+        f"⚠︎ sweep run '{os.path.basename(run_dir)}' gave the draft nothing for 'fear' "
+        "(its recommendation is held back by the answer rules), so condition "
+        "'fear-recommended' (L2 α0.2) from an earlier sweep, run "
+        f"'{earlier}', is still in the draft, and is still the choice a freeze "
+        "would use")
+    assert not [name for name in os.listdir(run_dir) if name.endswith("-conditions.json")]
+    # The held run changed nothing, so promoting from it by hand under pins is
+    # not refused for a change since the run.
+    out = _pinned_by_hand(root, "st", run_dir)
+    assert out["variant"]["promotion"]["sweepRun"] == os.path.basename(run_dir)
+
+
+def test_a_change_a_person_makes_after_the_held_sweep_is_still_refused(
+        tmp_path, monkeypatch, released_engine):
+    root = str(tmp_path)
+    run_dir, _ = _held_after_an_earlier_winner(root, monkeypatch, released_engine)
+    # The person declares the cell as their own condition: a real change.
+    _declare_own(root, "st", 2, 0.6)
+    with pytest.raises(promote_mod.PromoteError, match="has changed since source run"):
+        _pinned_by_hand(root, "st", run_dir)
 
 
 def test_a_condition_a_person_declared_is_left_alone(tmp_path, monkeypatch,
@@ -471,23 +507,7 @@ def test_a_draft_that_does_not_reason_has_nothing_to_check(tmp_path, capsys):
     assert "could not be checked" not in capsys.readouterr().err
 
 
-# --- promoting from a held run that withdrew an earlier projection -----------------
-
-
-def _withdrawn_by_a_held_sweep(root, monkeypatch, released_engine, name="st"):
-    """This engine's sweep projects ``fear-recommended``; a later sweep, begun
-    on the released engine and continued here, is held and withdraws it. The
-    held run's directory."""
-    _judged(root, name)
-    _continue(root, name, None, monkeypatch, steered="<think>x</think>PRIZE 2",
-              prize_judge=True)
-    assert isinstance(_conditions(root, name)["fear-recommended"]["selection"], dict)
-    run_dir = _earlier_sweep(released_engine, root, name, steered=[PRIZE],
-                             park_after=4, prize_judge=True)
-    _continue(root, name, run_dir, monkeypatch, steered=PRIZE, prize_judge=True,
-              logs=[])
-    assert "fear-recommended" not in _conditions(root, name)
-    return run_dir
+# --- promoting from a held run ----------------------------------------------------
 
 
 def _pinned_by_hand(root, name, run_dir, concept="fear"):
@@ -499,37 +519,10 @@ def _pinned_by_hand(root, name, run_dir, concept="fear"):
                                log=lambda *_: None)
 
 
-def test_a_pinned_promotion_from_the_held_run_is_not_refused_for_its_withdrawal(
-        tmp_path, monkeypatch, released_engine):
-    """Choice (b) of the refusal, as the Mac's Create Agent and a pinned caller
-    make it (the reviewer's probe): the run's own withdrawal of an earlier
-    projection is the run's completion, not a change since the run."""
-    root = str(tmp_path)
-    run_dir = _withdrawn_by_a_held_sweep(root, monkeypatch, released_engine)
-    out = _pinned_by_hand(root, "st", run_dir)
-    assert out["variant"]["promotion"]["sweepRun"] == os.path.basename(run_dir)
-    record = _json(run_dir, "withdrawn-conditions.json")
-    earlier = [n for n in os.listdir(os.path.join(root, "runs"))
-               if n.endswith("-sweep") and os.path.join(root, "runs", n) != run_dir]
-    assert record["sweepRun"] == os.path.basename(run_dir)
-    assert record["withdrawn"] == [{"condition": "fear-recommended",
-                                    "sweepRun": earlier[0]}]
-
-
-def test_a_change_a_person_makes_after_the_held_sweep_is_still_refused(
-        tmp_path, monkeypatch, released_engine):
-    root = str(tmp_path)
-    run_dir = _withdrawn_by_a_held_sweep(root, monkeypatch, released_engine)
-    # The person declares the cell as their own condition: a real change.
-    _declare_own(root, "st", 2, 0.6)
-    with pytest.raises(promote_mod.PromoteError, match="has changed since source run"):
-        _pinned_by_hand(root, "st", run_dir)
-
-
-def test_a_two_concept_sweep_withdraws_one_and_promotes_the_other(
+def test_a_two_concept_sweep_holds_one_and_promotes_the_other(
         tmp_path, monkeypatch):
-    """A sweep whose recommendation for one concept is held (and withdraws an
-    earlier projection) while the other's is not: the other is promoted by
+    """A sweep whose recommendation for one concept is held (an earlier
+    projection of it stays) while the other's is not: the other is promoted by
     the criterion under pins, and the held one by hand. Which concept the
     answer rules hold is set here (``projection_held`` answers True for the
     first concept projected); an engine run marks every recommendation of a
@@ -557,12 +550,14 @@ def test_a_two_concept_sweep_withdraws_one_and_promotes_the_other(
     # test_a_pinned_promotion_from_a_second_sweep_is_not_refused_for_its_replacement.)
     _concept_fixture(root, "calm")
     es.attach("tw", ["calm"], root=root)
-    calls: list = []
+    before = _conditions(root, "tw")["fear-recommended"]
     real = held.projection_held
+    first: list = []
 
     def held_first(block, run_directory):
-        calls.append(block)
-        return len(calls) == 1 or real(block, run_directory)
+        if not first:
+            first.append(block)
+        return block is first[0] or real(block, run_directory)
 
     monkeypatch.setattr(held, "projection_held", held_first)
     _continue(root, "tw", None, monkeypatch, steered="<think>x</think>PRIZE 2",
@@ -572,32 +567,15 @@ def test_a_two_concept_sweep_withdraws_one_and_promotes_the_other(
     runs = sorted(n for n in os.listdir(os.path.join(root, "runs")) if n.endswith("-sweep"))
     run_dir = os.path.join(root, "runs", runs[-1])
     held_concept, other = "fear", "calm"
-    assert "fear-recommended" not in after
+    assert after["fear-recommended"] == before
+    assert before["selection"]["sweepRun"] == runs[0]
     assert after[f"{other}-recommended"]["selection"]["sweepRun"] == runs[-1]
     pins = promote_mod.PromotionPins(sweep_run=runs[-1], experiment_hash=None)
     by_criterion = promote_mod.promote("tw", other, root=root, pins=pins,
                                        log=lambda *_: None)
     assert by_criterion["variant"]["promotion"]["sweepRun"] == runs[-1]
     assert _pinned_by_hand(root, "tw", run_dir, held_concept)["variant"]
-    assert _json(run_dir, "withdrawn-conditions.json")["withdrawn"] == [
-        {"condition": f"{held_concept}-recommended", "sweepRun": runs[0]}]
-
-
-def test_a_withdrawal_a_judgment_recorded_counts_for_its_sweep(tmp_path):
-    """A deferred sweep withdraws when its judgment lands: the record is in the
-    judgment run's folder, and counts for the sweep that run judged, and for
-    no other."""
-    from steerlab_server.experiment import held_sweep_conditions as held, run_epoch
-    runs = tmp_path / "runs"
-    sweep, other, judgment = (runs / n for n in ("s1-sweep", "s2-sweep", "j1-sweep-judgment"))
-    for place in (sweep, other, judgment):
-        place.mkdir(parents=True)
-    (judgment / "judgment-source.json").write_text(json.dumps({"sweepRun": "s1-sweep"}))
-    held.record_withdrawal(str(judgment), "s1-sweep", [
-        {"name": "fear-recommended", "selection": {"sweepRun": "s0-sweep"}}])
-    assert run_epoch.withdrawn_conditions(str(sweep), "s1-sweep") == {
-        ("fear-recommended", "s0-sweep")}
-    assert run_epoch.withdrawn_conditions(str(other), "s2-sweep") == set()
+    assert not os.path.exists(os.path.join(run_dir, RECORD))
 
 
 # --- every command the texts print runs as printed --------------------------------
@@ -710,13 +688,14 @@ def test_a_pinned_promotion_from_a_second_sweep_is_not_refused_for_its_replaceme
                                      experiment_hash=None)
     out = promote_mod.promote("rs", "fear", root=root, pins=pins, log=lambda *_: None)
     assert out["variant"]["promotion"]["sweepRun"] == os.path.basename(second)
-    record = _json(second, "withdrawn-conditions.json")
+    record = _json(second, RECORD)
     assert record["sweepRun"] == os.path.basename(second)
-    assert record["replaced"] == [{"condition": "fear-recommended",
-                                   "sweepRun": os.path.basename(first)}]
-    assert "withdrawn" not in record
+    assert record["replaced"] == [{
+        "condition": "fear-recommended", "sweepRun": os.path.basename(first),
+        "conditionSha256": run_epoch.condition_sha256(snapshot["conditions"][0])}]
+    assert set(record) == {"about", "sweepRun", "replaced"}
     # The first sweep replaced nothing and records nothing.
-    assert not os.path.exists(os.path.join(first, "withdrawn-conditions.json"))
+    assert not os.path.exists(os.path.join(first, RECORD))
 
 
 @pytest.mark.parametrize("change", ["edited", "declared", "added", "foreign record"])
@@ -735,8 +714,8 @@ def test_a_change_after_the_second_sweep_is_still_refused(tmp_path, monkeypatch,
         d["conditions"].append({"name": "mine", "bandWidth": 1, "alphaInNormUnits": True,
                                 "slots": [{"concept": "fear", "layer": 2, "alpha": 0.6}]})
     else:
-        path = os.path.join(second, "withdrawn-conditions.json")
-        record = _json(second, "withdrawn-conditions.json")
+        path = os.path.join(second, RECORD)
+        record = _json(second, RECORD)
         record["sweepRun"] = os.path.basename(first)
         with open(path, "w", encoding="utf-8") as handle:
             json.dump(record, handle)

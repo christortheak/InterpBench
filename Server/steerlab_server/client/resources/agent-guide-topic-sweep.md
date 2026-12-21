@@ -3,6 +3,15 @@
 A sweep generates at every layer × strength cell, so it costs compute: agree
 the grid with the researcher before it runs.
 
+**What a sweep changes in a draft.** It writes its winner as the condition
+`<concept>-recommended`, in place of an earlier sweep's, and it removes nothing
+else. A condition of that name that a person declared stays, and the sweep
+names its own winner and how to take it instead. When a sweep selects no cell,
+or its result is held back by the answer rules, an earlier sweep's condition
+stays too, and is still the choice a freeze would use. Read `draftNotes` in the
+sweep's result: it says when either happened. Tell the researcher which run the
+standing condition came from before you freeze.
+
 **A sweep** walks layer × α on a dev split and records a recommendation per
 concept, selecting by the manifest's declared criterion (`sweep.selection`: an
 objective, capability/coherence constraints, an optional matched-norm-random
