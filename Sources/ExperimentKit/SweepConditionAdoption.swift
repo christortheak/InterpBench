@@ -28,24 +28,36 @@ import Foundation
 /// A recommendation the answer rules hold back (its grid was scored, in whole
 /// or in part, before them: `AgentPromotion.answerRulesDecision`, from the
 /// run's own entry, snapshot, and engine) is never adopted, as the engine
-/// never projects it (eighth review, B1): the outcome counts it, and an
-/// earlier sweep's projection under its name is withdrawn from the draft,
-/// under the engine's rule (`held_sweep_conditions`): only a condition that
-/// carries a sweep's selection; one a person declared is kept.
+/// never projects it (eighth review, B1): the outcome counts it. A held
+/// winner adopts nothing and removes nothing, and neither does a concept the
+/// sweep selected no cell for: an earlier sweep's recommended condition stays
+/// in the draft, and the outcome names the run it came from, so the
+/// researcher sees that an older winner is still selected.
 public enum SweepConditionAdoption {
+
+    /// An earlier sweep's recommended condition that this run left in the
+    /// draft, because it gave no winner to use for the concept.
+    public struct Kept: Equatable, Sendable {
+        public let condition: String
+        /// The condition's own sweep run, not the one being adopted from.
+        public let sweepRun: String
+    }
 
     public enum Outcome: Equatable, Sendable {
         /// Conditions newly adopted (count) — plus how many were already
         /// present and identical, how many recommendations were held back by
-        /// the answer rules and not adopted, and how many earlier sweep
-        /// conditions were withdrawn for them.
+        /// the answer rules and not adopted, and the earlier sweeps'
+        /// conditions that stay in the draft.
         case adopted(
             experiment: String, added: Int, alreadyPresent: Int, held: Int = 0,
-            withdrawn: Int = 0)
-        /// Nothing adopted: every recommendation that could be was held back
-        /// by the answer rules (`held` of them), and `withdrawn` earlier sweep
-        /// conditions were taken out of the draft for them.
-        case heldBack(experiment: String, held: Int, withdrawn: Int)
+            kept: [Kept] = [])
+        /// Nothing adopted, and the draft unchanged: every recommendation that
+        /// could be was held back by the answer rules (`held` of them).
+        case heldBack(experiment: String, held: Int, kept: [Kept] = [])
+        /// Nothing adopted or held back, and the draft unchanged: the run
+        /// selected no cell for a concept whose earlier recommended condition
+        /// stays in the draft.
+        case earlierKept(experiment: String, kept: [Kept])
         /// Every projected condition is already in the local draft.
         case alreadyProjected(experiment: String)
         /// A same-named condition exists locally with a DIFFERENT cell —
@@ -83,24 +95,42 @@ public enum SweepConditionAdoption {
             }
             return nil
         }
-        guard !selected.isEmpty else { return .noRecommendations }
+        guard !run.recommendations.isEmpty else { return .noRecommendations }
         guard var manifest = try? ExperimentStore.load(name: snapshot.name)
-        else { return .noLocalExperiment }
+        else { return selected.isEmpty ? .noRecommendations : .noLocalExperiment }
         guard manifest.status == .draft else {
-            return .notADraft(experiment: snapshot.name)
+            return selected.isEmpty
+                ? .noRecommendations : .notADraft(experiment: snapshot.name)
         }
         let heldConcepts = heldConcepts(runDirectory, concepts: selected.map(\.0))
-        var withdrawn = 0
-        for concept in heldConcepts.sorted() {
-            let name = "\(concept)-recommended"
-            let before = manifest.conditions.count
-            manifest.conditions.removeAll { $0.name == name && $0.selection != nil }
-            withdrawn += before - manifest.conditions.count
+        let usable = Set(selected.map(\.0)).subtracting(heldConcepts)
+        let kept = run.recommendations.keys.filter { !usable.contains($0) }.sorted()
+            .compactMap { concept -> Kept? in
+                let name = "\(concept)-recommended"
+                guard
+                    let selection = manifest.conditions.first(where: { $0.name == name })?
+                        .selection,
+                    selection.sweepRun != run.runName
+                else { return nil }
+                return Kept(condition: name, sweepRun: selection.sweepRun)
+            }
+        let mark = ManifestFileDocument.newMark()
+        var blocks: [String: ExactJSONValue] = [:]
+        if let data = try? Data(
+            contentsOf: runDirectory.appending(component: "recommendations.json")),
+            case .object(let read)? = ManifestFileDocument.marked(data, mark: mark)
+        {
+            blocks = read
         }
         var added = 0
         var present = 0
-        for (concept, provenance) in selected.sorted(by: { $0.0 < $1.0 })
+        for (concept, read) in selected.sorted(by: { $0.0 < $1.0 })
         where !heldConcepts.contains(concept) {
+            // The run's whole block, as its file spells it.
+            var provenance = read
+            if let block = blocks[concept] {
+                provenance.carried.readSpellings(block, mark: mark)
+            }
             let name = "\(concept)-recommended"
             let condition = ExperimentManifest.Condition(
                 name: name,
@@ -126,10 +156,14 @@ public enum SweepConditionAdoption {
             manifest.conditions.append(condition)
             added += 1
         }
-        guard added > 0 || withdrawn > 0 else {
-            return heldConcepts.isEmpty
-                ? .alreadyProjected(experiment: snapshot.name)
-                : .heldBack(experiment: snapshot.name, held: heldConcepts.count, withdrawn: 0)
+        guard added > 0 else {
+            if !heldConcepts.isEmpty {
+                return .heldBack(
+                    experiment: snapshot.name, held: heldConcepts.count, kept: kept)
+            }
+            if !kept.isEmpty { return .earlierKept(experiment: snapshot.name, kept: kept) }
+            return selected.isEmpty
+                ? .noRecommendations : .alreadyProjected(experiment: snapshot.name)
         }
         do {
             try ExperimentStore.save(manifest)
@@ -137,18 +171,14 @@ public enum SweepConditionAdoption {
             return .saveFailed(
                 experiment: snapshot.name, message: "\(error)")
         }
-        guard added > 0 else {
-            return .heldBack(
-                experiment: snapshot.name, held: heldConcepts.count, withdrawn: withdrawn)
-        }
         return .adopted(
             experiment: snapshot.name, added: added, alreadyPresent: present,
-            held: heldConcepts.count, withdrawn: withdrawn)
+            held: heldConcepts.count, kept: kept)
     }
 
     /// The concepts whose recommendation in this run the answer rules hold
     /// back: the decision promotion makes, from the run's own entry (read
-    /// raw: the typed selection keeps no markers), its snapshot, and its
+    /// raw, as every reader of the decision takes it), its snapshot, and its
     /// engine. Server twin: `held_sweep_conditions.projection_held`.
     static func heldConcepts(_ runDirectory: URL, concepts: [String]) -> Set<String> {
         func decode(_ name: String) -> JSONValue? {
@@ -169,17 +199,20 @@ public enum SweepConditionAdoption {
     }
 
     /// The panel's reason for a held recommendation, in plain words.
-    static func heldSentence(held: Int, withdrawn: Int) -> String {
+    static func heldSentence(held: Int) -> String {
         "\(held) sweep recommendation\(held == 1 ? " was" : "s were") not adopted: "
             + "\(held == 1 ? "its" : "their") grid was scored, in whole or in part, before "
             + "the answer rules, so the winner is not used automatically (it stays in the "
             + "run's recommendations.json; promote the cell by hand with your reason, declare "
             + "it as your own condition, or sweep again)"
-            + (withdrawn > 0
-                ? "; \(withdrawn) earlier sweep condition\(withdrawn == 1 ? " was" : "s were") "
-                    + "taken out of the draft, so an earlier winner does not stay selected "
-                    + "without anyone choosing it"
-                : "")
+    }
+
+    /// Which earlier winners are still selected, and the run each came from.
+    static func keptSentence(_ kept: [Kept]) -> String {
+        kept.map {
+            "condition '\($0.condition)' stays in the draft as an earlier sweep left it "
+                + "(sweep run '\($0.sweepRun)'), so that sweep's winner is still the one selected"
+        }.joined(separator: "; ")
     }
 
     /// Notice text for the panel — nil for the silent outcomes.
@@ -187,15 +220,23 @@ public enum SweepConditionAdoption {
         for outcome: Outcome
     ) -> (message: String, isWarning: Bool)? {
         switch outcome {
-        case .adopted(let experiment, let added, _, let held, let withdrawn):
+        case .adopted(let experiment, let added, _, let held, let kept):
             let adopted =
                 "adopted \(added) sweep-recommended condition\(added == 1 ? "" : "s") "
                 + "into draft '\(experiment)' (the sweep projected them "
                 + "on the server; the workspace is the source of truth)"
-            guard held > 0 else { return (adopted, false) }
-            return (adopted + "; " + heldSentence(held: held, withdrawn: withdrawn), true)
-        case .heldBack(let experiment, let held, let withdrawn):
-            return ("draft '\(experiment)': " + heldSentence(held: held, withdrawn: withdrawn), true)
+            let parts =
+                [adopted] + (held > 0 ? [heldSentence(held: held)] : [])
+                + (kept.isEmpty ? [] : [keptSentence(kept)])
+            return (parts.joined(separator: "; "), parts.count > 1)
+        case .heldBack(let experiment, let held, let kept):
+            let parts = [heldSentence(held: held)] + (kept.isEmpty ? [] : [keptSentence(kept)])
+            return ("draft '\(experiment)': " + parts.joined(separator: "; "), true)
+        case .earlierKept(let experiment, let kept):
+            return (
+                "draft '\(experiment)': the newest sweep gave no winner to use here; "
+                    + keptSentence(kept),
+                true)
         case .conflict(let experiment, let condition):
             return (
                 "draft '\(experiment)' already carries '\(condition)' with a "

@@ -31,7 +31,7 @@ public struct DraftAuthoringSnapshot: Sendable {
     }
 
     public init(workspaceRoot: URL, name: String, file: ManifestFileSnapshot) throws {
-        let manifest = try JSONDecoder().decode(ExperimentManifest.self, from: file.data)
+        let manifest = try ManifestFileDocument.manifest(from: file.data)
         guard manifest.name == name else {
             throw ExperimentError(reason: "manifest name does not match its authoring destination")
         }

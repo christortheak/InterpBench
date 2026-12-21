@@ -89,9 +89,10 @@ extension ExperimentStoreTests {
     }
 
     /// A recommendation the answer rules hold back is not adopted (eighth
-    /// review, B1): the outcome counts it, and an earlier sweep's projection
-    /// under its name is withdrawn; a condition a person declared is kept,
-    /// and a recommendation that is not held adopts as before.
+    /// review, B1), and removes nothing (ninth review): the outcome counts it
+    /// and names the run of the earlier sweep's condition that stays; a
+    /// condition a person declared stays unremarked, and a recommendation that
+    /// is not held adopts as before.
     @Test func sweepConditionAdoptionLeavesAHeldRecommendationOut() throws {
         try withAdoptionTempWorkspace { root in
             var draft = try ExperimentStore.create(
@@ -160,22 +161,30 @@ extension ExperimentStoreTests {
                 outcome
                     == .adopted(
                         experiment: "hd", added: 1, alreadyPresent: 0, held: 2,
-                        withdrawn: 1))
+                        kept: [.init(condition: "fear-recommended", sweepRun: earlier)]))
             let loaded = try ExperimentStore.load(name: "hd")
-            // fear's earlier projection is out; joy's declared condition stays;
-            // calm is adopted.
-            #expect(loaded.conditions.map(\.name) == ["joy-recommended", "calm-recommended"])
-            #expect(loaded.conditions[0].selection == nil)
-            #expect(loaded.conditions[1].selection?.sweepRun == run)
+            // fear's earlier projection and joy's declared condition stay as
+            // they were; calm is adopted, with the counts its block carries.
+            #expect(
+                loaded.conditions.map(\.name)
+                    == ["fear-recommended", "joy-recommended", "calm-recommended"])
+            #expect(Array(loaded.conditions.prefix(2)) == draft.conditions)
+            #expect(loaded.conditions[2].selection?.sweepRun == run)
+            #expect(
+                loaded.conditions[2].selection?.carried.fields
+                    == ["devAnswers": .object(["answered": .integer(1), "generations": .integer(1)])])
             let notice = try #require(SweepConditionAdoption.notice(for: outcome))
             #expect(notice.isWarning)
             #expect(notice.message.contains("2 sweep recommendations were not adopted"))
             #expect(notice.message.contains("before the answer rules"))
-            #expect(notice.message.contains("1 earlier sweep condition was taken out"))
-            // Again: nothing more to adopt or withdraw; the held ones are said.
+            #expect(notice.message.contains("'fear-recommended' stays in the draft"))
+            #expect(notice.message.contains(earlier))
+            // Again: nothing more to adopt; the held ones are said.
             #expect(
                 SweepConditionAdoption.adoptProjectedConditions(fromSweepRun: directory)
-                    == .heldBack(experiment: "hd", held: 2, withdrawn: 0))
+                    == .heldBack(
+                        experiment: "hd", held: 2,
+                        kept: [.init(condition: "fear-recommended", sweepRun: earlier)]))
         }
     }
 }
