@@ -37,6 +37,18 @@ weights behind it can move. No such table is stored, and none is looked up.
 **Write once.** A table file is created atomically and never rewritten. A
 damaged or unreadable file is treated as absent, never raised.
 
+**One strict reader.** :func:`parse` is the only way a table's bytes become a
+table, for a lookup and for keeping alike. It accepts only this engine's
+schema version, a ``layerCount`` that is the length of the norms, norms that
+are finite numbers greater than zero, an identity that is an object of
+strings whose hash recomputes, and ``provenance`` and ``measuredOn`` that are
+objects when present. A file under a table's name that fails is one of three
+things, told apart by :func:`inspect` and named by file name only: a table a
+newer engine wrote (``newerSchema``: not used, left alone), a file being
+written right now (``inProgress``: it does not parse and changed within the
+last two minutes, so another job may be writing it), or persistent damage
+(``damaged``: the only one whose message advises removing it).
+
 **Where.** The site's lens library folder (``STEERLAB_LENS_LIBRARY_ROOT``,
 ``<library>/norm-tables``) when this engine has one: it is where a site keeps
 model-level instruments that outlive one workspace. Otherwise the engine's
@@ -63,6 +75,7 @@ import math
 import os
 import re
 import tempfile
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -78,12 +91,37 @@ RAW = "raw"
 STAMP_KEY = "normTable"
 
 _COMMIT = re.compile(r"[0-9a-f]{40}")
+_ANY_CASE_COMMIT = re.compile(r"[0-9a-fA-F]{40}")
 _SAFE = re.compile(r"[^A-Za-z0-9._-]+")
+
+#: A file under a table's name that does not parse and changed within this
+#: many seconds may still be being written by another job.
+IN_PROGRESS_SECONDS = 120
+#: Why a file under a table's name is not used (:func:`inspect`).
+NEWER_SCHEMA = "newerSchema"
+IN_PROGRESS = "inProgress"
+DAMAGED = "damaged"
 
 
 def is_pinned_revision(revision) -> bool:
     """A full commit hash: the only revision whose weights cannot move."""
     return isinstance(revision, str) and bool(_COMMIT.fullmatch(revision))
+
+
+def normalize_revision(revision):
+    """One spelling for a full commit: lower case. Anything else (absent, a
+    branch name) is returned as it is, since a branch name is not a commit."""
+    if isinstance(revision, str):
+        stripped = revision.strip()
+        if _ANY_CASE_COMMIT.fullmatch(stripped):
+            return stripped.lower()
+    return revision
+
+
+def same_revision(first, second) -> bool:
+    """Whether two revisions name the same weights: full commits compare
+    without regard to case, anything else exactly."""
+    return normalize_revision(first) == normalize_revision(second)
 
 
 def reading_position_label(sidecar_label) -> str:
@@ -96,7 +134,7 @@ def identity(*, model_id: str, revision: str, corpus_sha256: str,
              reading_position: str, substrate: str,
              convention: str = PER_TEXT_MEAN, rendering: str = RAW,
              source: str = "neutral-corpus") -> dict:
-    return {"modelID": model_id, "revision": revision,
+    return {"modelID": model_id, "revision": normalize_revision(revision),
             "neutralCorpusSHA256": corpus_sha256,
             "readingPosition": reading_position,
             "residualNormConvention": convention,
@@ -182,37 +220,89 @@ def _measurement_key(measured_on: dict) -> str:
     return _SAFE.sub("-", "_".join(parts))[:80] or "unknown"
 
 
-def _parse(data: bytes) -> dict | None:
-    """A table from its bytes, or None for anything that is not one."""
+def _positive_number(value) -> bool:
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value) and value > 0)
+
+
+def _examine(data: bytes) -> tuple[dict | None, str | None]:
+    """A table from its bytes and None, or None and why it is not one:
+    ``unparseable`` (not JSON at all), :data:`NEWER_SCHEMA`, or
+    :data:`DAMAGED`."""
     try:
         table = json.loads(data)
     except (ValueError, UnicodeError):
-        return None
+        return None, "unparseable"
     if not isinstance(table, dict) or table.get("kind") != KIND:
-        return None
+        return None, DAMAGED
+    version = table.get("schemaVersion")
+    if type(version) is int and version > SCHEMA_VERSION:
+        return None, NEWER_SCHEMA
+    if type(version) is not int or version != SCHEMA_VERSION:
+        return None, DAMAGED
     norms = table.get("residualNormPerLayer")
     if (not isinstance(norms, list) or not norms
-            or not all(isinstance(n, (int, float)) and not isinstance(n, bool)
-                       and math.isfinite(n) for n in norms)):
-        return None
+            or not all(_positive_number(n) for n in norms)):
+        return None, DAMAGED
+    if type(table.get("layerCount")) is not int or table["layerCount"] != len(norms):
+        return None, DAMAGED
     ident = table.get("identity")
-    if not isinstance(ident, dict) or \
-            identity_sha256(ident) != table.get("identitySHA256"):
-        return None
-    return table
+    if (not isinstance(ident, dict) or not ident
+            or not all(isinstance(k, str) and isinstance(v, str)
+                       for k, v in ident.items())
+            or identity_sha256(ident) != table.get("identitySHA256")):
+        return None, DAMAGED
+    for key in ("provenance", "measuredOn"):
+        if key in table and not isinstance(table[key], dict):
+            return None, DAMAGED
+    return table, None
+
+
+def parse(data: bytes) -> dict | None:
+    """A table from its bytes, or None for anything that is not a usable
+    table of this engine's schema (see the module's "One strict reader")."""
+    return _examine(data)[0]
+
+
+def _parse(data: bytes) -> dict | None:
+    return parse(data)
+
+
+@dataclass
+class Inspection:
+    """What a file under a table's name is: ``table`` and ``file_sha256``
+    when it is a usable table, else ``reason`` (:data:`NEWER_SCHEMA`,
+    :data:`IN_PROGRESS`, :data:`DAMAGED`, or ``missing``)."""
+    table: dict | None = None
+    file_sha256: str | None = None
+    reason: str | None = None
+
+
+def inspect(path: str, *, now_seconds: float | None = None) -> Inspection:
+    """Read one file under a table's name and say what it is. Never raises."""
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read()
+        modified = os.stat(path).st_mtime
+    except FileNotFoundError:
+        return Inspection(reason="missing")
+    except OSError:
+        return Inspection(reason=DAMAGED)
+    table, reason = _examine(data)
+    if table is not None:
+        return Inspection(table, hashlib.sha256(data).hexdigest())
+    if reason == "unparseable":
+        age = (time.time() if now_seconds is None else now_seconds) - modified
+        reason = IN_PROGRESS if age < IN_PROGRESS_SECONDS else DAMAGED
+    return Inspection(reason=reason)
 
 
 def _read(path: str) -> tuple[dict, str] | None:
     """A table and its file hash, or None for anything unreadable."""
-    try:
-        with open(path, "rb") as handle:
-            data = handle.read()
-    except OSError:
+    found = inspect(path)
+    if found.table is None:
         return None
-    table = _parse(data)
-    if table is None:
-        return None
-    return table, hashlib.sha256(data).hexdigest()
+    return found.table, found.file_sha256
 
 
 def file_name(table: dict) -> str:
@@ -241,13 +331,19 @@ class Candidate:
 @dataclass
 class Lookup:
     """``state``: ``hit`` (``candidate`` set), ``absent``, ``ambiguous`` (two
-    or more stored tables match and their norms differ: none is chosen), or
-    ``unpinned`` (no full commit revision, so no identity)."""
+    or more stored tables match and their norms differ: none is chosen),
+    ``unpinned`` (no full commit revision, so no identity), or
+    ``inProgress`` (no usable table, and a file under this identity's name is
+    being written right now: another job may be writing it).
+
+    ``unusable`` lists each file under this identity's name that was not used,
+    as ``(file name, reason)`` with a reason from :func:`inspect`."""
     state: str
     identity: dict
     identity_sha256: str
     candidate: Candidate | None = None
     candidates: list[Candidate] = field(default_factory=list)
+    unusable: list[tuple[str, str]] = field(default_factory=list)
 
     @property
     def message(self) -> str:
@@ -270,7 +366,12 @@ class Lookup:
             return (f"{len(self.candidates)} stored residual-norm tables match "
                     f"{what} and their norms differ, so none is used: "
                     f"{listed}")
-        return f"no stored residual-norm table exists for {what}"
+        notes = "; ".join(unusable_message(reason, name)
+                          for name, reason in self.unusable)
+        if self.state == "inProgress":
+            return f"no stored residual-norm table is ready for {what}: {notes}"
+        return (f"no stored residual-norm table exists for {what}"
+                + (f" ({notes})" if notes else ""))
 
 
 def lookup(ident: dict, dirs: list) -> Lookup:
@@ -281,6 +382,7 @@ def lookup(ident: dict, dirs: list) -> Lookup:
     if not is_pinned_revision(ident.get("revision")):
         return Lookup("unpinned", ident, digest)
     found: list[Candidate] = []
+    unusable: list[tuple[str, str]] = []
     seen: set[str] = set()
     for entry_dir in dirs:
         store, directory = (entry_dir if isinstance(entry_dir, tuple)
@@ -293,19 +395,26 @@ def lookup(ident: dict, dirs: list) -> Lookup:
             if not (entry.startswith(digest + ".") and entry.endswith(".json")):
                 continue
             path = os.path.join(directory, entry)
-            read = _read(path)
-            if read is None or read[0].get("identity") != ident:
+            read = inspect(path)
+            if read.table is None:
+                if read.reason != "missing":
+                    unusable.append((entry, read.reason))
                 continue
-            if read[1] in seen:
+            if read.table.get("identity") != ident:
                 continue
-            seen.add(read[1])
-            found.append(Candidate(path, read[1], read[0], store))
+            if read.file_sha256 in seen:
+                continue
+            seen.add(read.file_sha256)
+            found.append(Candidate(path, read.file_sha256, read.table, store))
     if not found:
-        return Lookup("absent", ident, digest)
+        state = ("inProgress" if any(r == IN_PROGRESS for _n, r in unusable)
+                 else "absent")
+        return Lookup(state, ident, digest, unusable=unusable)
     first = found[0].table["residualNormPerLayer"]
     if all(c.table["residualNormPerLayer"] == first for c in found[1:]):
-        return Lookup("hit", ident, digest, candidate=found[0], candidates=found)
-    return Lookup("ambiguous", ident, digest, candidates=found)
+        return Lookup("hit", ident, digest, candidate=found[0], candidates=found,
+                      unusable=unusable)
+    return Lookup("ambiguous", ident, digest, candidates=found, unusable=unusable)
 
 
 def store(ident: dict, norms: list[float], *, measured_on: dict,
@@ -318,21 +427,24 @@ def store(ident: dict, norms: list[float], *, measured_on: dict,
     say = log or (lambda _m: None)
     if not is_pinned_revision(ident.get("revision")):
         return None
-    if not norms or not all(math.isfinite(n) for n in norms):
+    if not norms or not all(_positive_number(n) for n in norms):
         return None
     digest = identity_sha256(ident)
     path = os.path.join(directory,
                         f"{digest}.{_measurement_key(measured_on)}.json")
-    existing = _read(path) if os.path.exists(path) else None
-    if existing is not None:
-        table, file_sha = existing
+    present = inspect(path)
+    if present.table is not None:
+        table = present.table
         if table["residualNormPerLayer"] != list(norms):
             say("RESIDUAL-NORM TABLE DISAGREEMENT: this measurement differs from "
                 f"the stored table {path}, which is kept unchanged. Stored: "
                 f"measured in {(table.get('provenance') or {}).get('runDirectory')} "
                 f"on {table.get('measuredOn')}; this one: measured in "
                 f"{provenance.get('runDirectory')} on {measured_on}")
-        return Candidate(path, file_sha, table)
+        return Candidate(path, present.file_sha256, table)
+    if present.reason != "missing":
+        say(unusable_message(present.reason, path))
+        return None
     table = {
         "schemaVersion": SCHEMA_VERSION, "kind": KIND,
         "identity": ident, "identitySHA256": digest,
@@ -343,9 +455,6 @@ def store(ident: dict, norms: list[float], *, measured_on: dict,
         "provenance": dict(provenance),
     }
     data = json.dumps(table, sort_keys=True, indent=2).encode("utf-8")
-    if existing is None and os.path.exists(path):
-        say(damaged_message(path))
-        return None
     try:
         write_once(directory, path, data)
     except OSError as exc:
@@ -370,6 +479,68 @@ def damaged_message(path: str) -> str:
     return (f"the residual-norm table file {os.path.basename(path)} is damaged "
             "(not a readable table), so this table is not kept there. Remove "
             "the damaged file; the next measurement writes it")
+
+
+def in_progress_message(path: str) -> str:
+    """What a store says about a file under a table's name that does not
+    parse and changed within :data:`IN_PROGRESS_SECONDS`: it is left alone."""
+    return (f"the residual-norm table file {os.path.basename(path)} is being "
+            "written now, so it is not used yet; another job may be writing "
+            "it; try again")
+
+
+def newer_schema_message(path: str) -> str:
+    """What a store says about a table a newer engine wrote: not read here,
+    and left as it is for the engine that can read it."""
+    return (f"the residual-norm table file {os.path.basename(path)} was "
+            "written by a newer engine version, so this engine does not use "
+            "it; it is left as it is")
+
+
+def unusable_message(reason: str, path: str) -> str:
+    """The message for a file :func:`inspect` found unusable, by file name."""
+    if reason == NEWER_SCHEMA:
+        return newer_schema_message(path)
+    if reason == IN_PROGRESS:
+        return in_progress_message(path)
+    return damaged_message(path)
+
+
+# --- names in a run folder ------------------------------------------------------
+# Kept here, beside ``plain_error``, because this module imports no model code:
+# a managed job's review checks a name without loading one.
+
+def output_name_clash(name: str, run_files) -> str | None:
+    """Why ``name`` cannot name a vector written into a run folder that also
+    holds ``run_files``, or None when it can. The vector is written as
+    ``<name>.json`` and ``<name>.safetensors``; compared without regard to
+    case, because the Mac's volumes ignore it, so ``Config`` would write over
+    ``config.json`` there."""
+    taken = {f.lower(): f for f in run_files}
+    clashes = [f"{name}.{ext}" for ext in ("json", "safetensors")
+               if f"{name}.{ext}".lower() in taken]
+    if not clashes:
+        return None
+    return (f"the output name {name!r} would write the new vector as "
+            f"{clashes[0]}, the name of the run's own "
+            f"{taken[clashes[0].lower()]}, so one file would replace the "
+            "other. The run folder also holds "
+            + ", ".join(sorted(run_files)) + ". Choose another output name, "
+            f"such as {safe_output_name(name, run_files)!r}")
+
+
+def safe_output_name(name: str, run_files) -> str:
+    """A name close to ``name`` that no file in ``run_files`` clashes with."""
+    candidate = f"{name}-norms"
+    while not output_name_clash_free(candidate, run_files):
+        candidate += "-vector"
+    return candidate
+
+
+def output_name_clash_free(name: str, run_files) -> bool:
+    taken = {f.lower() for f in run_files}
+    return not any(f"{name}.{ext}".lower() in taken
+                   for ext in ("json", "safetensors"))
 
 
 def plain_error(exc: BaseException) -> str:
@@ -444,30 +615,35 @@ def keep(data: bytes, directory: str) -> tuple[str, Candidate | None]:
       match its identity. Nothing is written.
     - ``damaged``: a file under this table's name is there and is not a
       readable table. It is left as it is (see :func:`damaged_message`).
+    - ``inProgress``: a file under this table's name does not parse and
+      changed within the last two minutes: another job may be writing it.
+      It is left as it is (see :func:`in_progress_message`).
+    - ``newerSchema``: a table a newer engine wrote is there. It is left as
+      it is (see :func:`newer_schema_message`).
     - ``unwritable``: the folder could not be written."""
-    table = _parse(data)
+    table = parse(data)
     if table is None or not is_pinned_revision(
             (table.get("identity") or {}).get("revision")):
         return "notATable", None
     path = os.path.join(directory, file_name(table))
-    existing = _read(path) if os.path.exists(path) else None
-    if existing is not None:
+    present = inspect(path)
+    if present.table is not None:
         state = ("alreadyKept"
-                 if existing[1] == hashlib.sha256(data).hexdigest() else "differs")
-        return state, Candidate(path, existing[1], existing[0])
-    if os.path.exists(path):
-        return "damaged", None
+                 if present.file_sha256 == hashlib.sha256(data).hexdigest() else "differs")
+        return state, Candidate(path, present.file_sha256, present.table)
+    if present.reason != "missing":
+        return present.reason, None
     try:
         state = "kept" if write_once(directory, path, data) else None
     except OSError:
         return "unwritable", None
-    read = _read(path)
-    if read is None:
-        return ("damaged" if os.path.exists(path) else "unwritable"), None
+    present = inspect(path)
+    if present.table is None:
+        return (present.reason if present.reason != "missing" else "unwritable"), None
     if state is None:
         state = ("alreadyKept"
-                 if read[1] == hashlib.sha256(data).hexdigest() else "differs")
-    return state, Candidate(path, read[1], read[0])
+                 if present.file_sha256 == hashlib.sha256(data).hexdigest() else "differs")
+    return state, Candidate(path, present.file_sha256, present.table)
 
 
 def stamp(candidate: Candidate) -> dict:
@@ -482,7 +658,9 @@ def stamp(candidate: Candidate) -> dict:
         "tableFileSHA256": candidate.file_sha256,
         "identity": dict(table["identity"]),
         "identitySHA256": table["identitySHA256"],
-        "tableLayerCount": table.get("layerCount"),
+        # The true depth: the length of the norms (the strict reader also
+        # requires ``layerCount`` to equal it).
+        "tableLayerCount": len(table["residualNormPerLayer"]),
         "measuredInRun": run_name(provenance.get("runDirectory")),
         "measuredAt": provenance.get("date"),
         "measuredBy": provenance.get("engineVersion"),

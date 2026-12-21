@@ -128,9 +128,17 @@ def test_a_damaged_table_is_absent_never_a_raise(tmp_path):
     stored = _store(directory, [1.0, 2.0])
     with open(stored.path, "w", encoding="utf-8") as handle:
         handle.write("{not json")
+    _age(stored.path)       # not one another job is writing right now
     assert norm_table.lookup(_ident(), [directory]).state == "absent"
     # A missing folder is absent too.
     assert norm_table.lookup(_ident(), [str(tmp_path / "nowhere")]).state == "absent"
+
+
+def _age(path, seconds=10 * 60):
+    """Make a file look as old as a finished write: one changed within the
+    last two minutes that does not parse may still be being written."""
+    then = time.time() - seconds
+    os.utime(path, (then, then))
 
 
 def test_two_tables_that_differ_are_ambiguous_and_neither_is_chosen(tmp_path):
@@ -189,7 +197,11 @@ def test_a_measurement_is_stored_and_a_second_direction_is_stamped_without_a_mod
     assert new["residualNormSource"] == "neutral-corpus"
     assert new["residualNormConvention"] == "perTextMean-v1"
     assert new["neutralCorpusHash"] == table["identity"]["neutralCorpusSHA256"]
-    assert set(new["normBackfill"]) == {"sourceArtifact", "sourceVectorsHash", "date"}
+    # The measurement revision is the table's, named where a record measured
+    # for itself names it too; the record's own revision is left as it was.
+    assert set(new["normBackfill"]) == {"sourceArtifact", "sourceVectorsHash", "date",
+                                        "measurementRevision"}
+    assert new["normBackfill"]["measurementRevision"] == REV
     block = new["normTable"]
     assert block["table"] == {"store": "other",
                               "fileName": os.path.basename(measured.table_path)}
@@ -568,6 +580,7 @@ def test_a_damaged_file_under_the_wanted_name_is_reported_never_replaced(tmp_pat
     stored = _store(directory, [1.0, 2.0])
     with open(stored.path, "w", encoding="utf-8") as handle:
         handle.write("{not json")
+    _age(stored.path)
     logged = []
     again = norm_table.store(_ident(), [1.0, 2.0], measured_on=stored.table["measuredOn"],
                              provenance={"runDirectory": "runs/later"}, corpus_text_count=4,

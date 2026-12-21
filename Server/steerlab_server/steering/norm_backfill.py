@@ -46,6 +46,59 @@ RESIDUAL_NORM_SOURCE_NEUTRAL_CORPUS = "neutral-corpus"
 # gate); a backfilled denominator must clear the same bar.
 MINIMUM_CORPUS_TEXTS = 4
 
+#: The files a direct backfill (the route and the engine CLI) writes into its
+#: run folder besides the new vector: ``run_config.RUN_CONFIG_FILENAME``.
+#: A test pins the two equal.
+DIRECT_RUN_FILES = ("config.json",)
+
+
+def check_direct_run(run_directory: str, output_name: str) -> None:
+    """:func:`check_run_folder` for the route's and the engine CLI's run
+    folder: the vector opens, and ``config.json`` reads back as this run's."""
+    check_run_folder(run_directory, output_name, DIRECT_RUN_FILES)
+    with open(os.path.join(run_directory, DIRECT_RUN_FILES[0]), encoding="utf-8") as handle:
+        if json.load(handle).get("runType") != "norm-backfill":
+            raise ValueError(
+                f"the run document {DIRECT_RUN_FILES[0]} does not read back as "
+                "this run's, so this run is not published as a success")
+
+
+def output_name_refusal(output_name: str, *, inherited: bool) -> str | None:
+    """A direct backfill's refusal of an output name one of its run's files
+    has, or None. ``inherited``: the name is the source vector's own."""
+    clash = norm_table.output_name_clash(output_name, DIRECT_RUN_FILES)
+    if clash is None:
+        return None
+    return (("the source vector's own name is used when no output name is "
+             "given, and " if inherited else "") + clash)
+
+
+def check_run_folder(run_directory: str, output_name: str,
+                     documents=()) -> None:
+    """Before success is published: the new vector opens with the normal
+    loader, and each run document in ``documents`` reads as a JSON object.
+    Raises ``ValueError`` with the true reason, naming files by name."""
+    try:
+        vector_store.load(run_directory, output_name)
+    except Exception as exc:  # noqa: BLE001 - any failure is the reason
+        raise ValueError(
+            f"the new vector {output_name} does not open after it was written "
+            f"({norm_table.plain_error(exc)}), so this run is not published "
+            "as a success") from None
+    for document in documents:
+        try:
+            with open(os.path.join(run_directory, document), encoding="utf-8") as handle:
+                value = json.load(handle)
+        except (OSError, ValueError) as exc:
+            raise ValueError(
+                f"the run document {document} cannot be read after the run "
+                f"was written ({norm_table.plain_error(exc)}), so this run is "
+                "not published as a success") from None
+        if not isinstance(value, dict):
+            raise ValueError(
+                f"the run document {document} is not a JSON object after the "
+                "run was written, so this run is not published as a success")
+
 
 @dataclass
 class BackfillResult:
@@ -65,8 +118,16 @@ class BackfillResult:
     #: :mod:`norm_table`; the sidecar then carries a ``normTable`` block).
     norms_origin: str = "measured"
     #: The table the norms were taken from, or the table this measurement
-    #: was stored as (None when no table was used or stored).
+    #: was stored as: only ever a table whose norms ARE the published ones
+    #: (None when no table was used or stored, or when the stored table of
+    #: this identity disagrees with this measurement).
     table_path: str | None = None
+    #: A stored table of this identity that this measurement disagrees with,
+    #: kept unchanged: ``{"store", "fileName", "fileSHA256", "differs": True}``
+    #: (None when there is none). Never the source of the published norms.
+    retained_table: dict | None = None
+    #: The full commit the norms were measured on (lower case), when known.
+    measurement_revision: str | None = None
 
 
 def _replaced_norm_source(sidecar, redenominate: bool) -> str | None:
@@ -167,8 +228,19 @@ def _write_artifact(vector_dir: str, name: str, run_directory: str, *,
                     fields: dict, replaced_norm_source: str | None,
                     output_name: str | None, layer_count: int,
                     norms_origin: str, table_path: str | None,
-                    source_reference: str | None = None
+                    source_reference: str | None = None,
+                    measurement_revision: str | None = None,
+                    retained_table: dict | None = None,
+                    run_files=DIRECT_RUN_FILES
                     ) -> BackfillResult:
+    out_name = output_name or name
+    clash = norm_table.output_name_clash(out_name, run_files)
+    if clash:
+        # Callers refuse this before any model load; this is the last guard.
+        raise ValueError(clash)
+    measurement_revision = norm_table.normalize_revision(measurement_revision)
+    if not norm_table.is_pinned_revision(measurement_revision):
+        measurement_revision = None
     # Copy the artifact as raw bytes/raw JSON, not through the dataclass, so
     # sidecar fields this engine does not model survive untouched.
     source_vectors_path = os.path.join(vector_dir, f"{name}.safetensors")
@@ -198,9 +270,14 @@ def _write_artifact(vector_dir: str, name: str, run_directory: str, *,
         "date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         **({"replacedNormSource": replaced_norm_source}
            if replaced_norm_source else {}),
+        # The full commit the norms were measured on, when known: on a record
+        # measured for itself, the revision the measuring model was pinned
+        # to; on one stamped from a table, the table's. Never the record's
+        # own extraction ``revision``, which is left as it was.
+        **({"measurementRevision": measurement_revision}
+           if measurement_revision else {}),
     }
 
-    out_name = output_name or name
     os.makedirs(run_directory, exist_ok=True)
     vectors_path = os.path.join(run_directory, f"{out_name}.safetensors")
     with open(vectors_path, "wb") as handle:
@@ -208,6 +285,7 @@ def _write_artifact(vector_dir: str, name: str, run_directory: str, *,
     sidecar_path = os.path.join(run_directory, f"{out_name}.json")
     with open(sidecar_path, "w", encoding="utf-8") as handle:
         json.dump(sidecar_dict, handle, sort_keys=True, indent=2)
+    check_run_folder(run_directory, out_name)
 
     return BackfillResult(
         run_directory=run_directory,
@@ -218,7 +296,9 @@ def _write_artifact(vector_dir: str, name: str, run_directory: str, *,
         residual_norm_convention=fields["residualNormConvention"],
         layer_count=layer_count,
         neutral_corpus_hash=fields["neutralCorpusHash"],
-        norms_origin=norms_origin, table_path=table_path)
+        norms_origin=norms_origin, table_path=table_path,
+        retained_table=retained_table,
+        measurement_revision=measurement_revision)
 
 
 def backfill_norms(model, vector_dir: str, name: str, corpus_path: str,
@@ -226,7 +306,9 @@ def backfill_norms(model, vector_dir: str, name: str, corpus_path: str,
                    redenominate: bool = False,
                    table_directory: str | None = None,
                    table_directories: list[str] | None = None,
-                   log=None, source_reference: str | None = None
+                   log=None, source_reference: str | None = None,
+                   measurement_revision: str | None = None,
+                   run_files=DIRECT_RUN_FILES
                    ) -> BackfillResult:
     """Measure per-layer residual norms for an existing vector artifact on a
     pinned neutral corpus and write a NEW artifact into ``run_directory``.
@@ -257,8 +339,19 @@ def backfill_norms(model, vector_dir: str, name: str, corpus_path: str,
     source. By default its path on this machine (the pinned historical
     value); a managed job passes the workspace-relative reference, so a
     record that travels in a bundle names no machine's path.
+
+    ``measurement_revision``: the full commit the model was pinned to (the
+    route and the managed job pin it); otherwise the loaded model's own
+    ``revision``. Recorded as ``normBackfill.measurementRevision`` when it
+    is a full commit. ``run_files``: the other files the caller writes into
+    ``run_directory``; an output name that would collide with one is refused.
     """
     say = log or (lambda _m: None)
+    clash = norm_table.output_name_clash(output_name or name, run_files)
+    if clash:
+        raise ValueError(clash)
+    if measurement_revision is None:
+        measurement_revision = getattr(model, "revision", None)
     vectors, sidecar = vector_store.load(vector_dir, name)
     replaced_norm_source = _replaced_norm_source(sidecar, redenominate)
     _require_model(sidecar, model.model_id, "the loaded model")
@@ -272,6 +365,7 @@ def backfill_norms(model, vector_dir: str, name: str, corpus_path: str,
     norms = aligned_norms(full, vectors.layer_count)
 
     table_path = None
+    retained = None
     if table_directory is not None:
         ident = table_identity(sidecar, corpus.hash,
                                revision=getattr(model, "revision", None),
@@ -281,6 +375,7 @@ def backfill_norms(model, vector_dir: str, name: str, corpus_path: str,
                                   + [table_directory])
         for candidate in prior.candidates:
             if candidate.table["residualNormPerLayer"] != full:
+                retained = retained or candidate
                 say("RESIDUAL-NORM TABLE DISAGREEMENT: this measurement "
                     f"(run {run_directory}, measured on {on}) differs from the "
                     f"stored table {candidate.path} (measured in "
@@ -295,7 +390,17 @@ def backfill_norms(model, vector_dir: str, name: str, corpus_path: str,
                         "sourceArtifact": norm_table.portable_artifact(
                             os.path.join(vector_dir, name))},
             directory=table_directory, log=say)
-        table_path = stored.path if stored is not None else None
+        if stored is not None and stored.table["residualNormPerLayer"] == full:
+            table_path = stored.path
+        elif stored is not None:
+            # The store kept an earlier table of this identity that this
+            # measurement disagrees with: it is not where these norms came
+            # from, so it is reported apart, never as their source.
+            retained = stored
+    retained_table = None
+    if retained is not None:
+        retained_table = {**norm_table.reference(retained),
+                          "fileSHA256": retained.file_sha256, "differs": True}
 
     fields = {"residualNormPerLayer": list(norms),
               "residualNormSource": RESIDUAL_NORM_SOURCE_NEUTRAL_CORPUS,
@@ -306,7 +411,10 @@ def backfill_norms(model, vector_dir: str, name: str, corpus_path: str,
                            output_name=output_name,
                            layer_count=vectors.layer_count,
                            norms_origin="measured", table_path=table_path,
-                           source_reference=source_reference)
+                           source_reference=source_reference,
+                           measurement_revision=measurement_revision,
+                           retained_table=retained_table,
+                           run_files=run_files)
 
 
 def lookup_table(vector_dir: str, name: str, corpus_path: str,
@@ -325,7 +433,8 @@ def stamp_from_table(vector_dir: str, name: str, corpus_path: str,
                      run_directory: str, candidate, *,
                      output_name: str | None = None,
                      redenominate: bool = False,
-                     source_reference: str | None = None) -> BackfillResult:
+                     source_reference: str | None = None,
+                     run_files=DIRECT_RUN_FILES) -> BackfillResult:
     """:func:`backfill_norms` with NO model: the norms come from a stored
     table (:mod:`norm_table`) of the artifact's own measurement identity.
 
@@ -334,11 +443,15 @@ def stamp_from_table(vector_dir: str, name: str, corpus_path: str,
     refusals (norms already present, wrong model, too few corpus texts,
     non-finite values), plus a ``normTable`` block naming the table, its file
     hash, its identity, and the run that measured it."""
+    clash = norm_table.output_name_clash(output_name or name, run_files)
+    if clash:
+        raise ValueError(clash)
     vectors, sidecar = vector_store.load(vector_dir, name)
     replaced_norm_source = _replaced_norm_source(sidecar, redenominate)
     ident = candidate.table["identity"]
     _require_model(sidecar, ident["modelID"], "the stored table's model")
-    if sidecar.revision and sidecar.revision != ident["revision"]:
+    if sidecar.revision and not norm_table.same_revision(sidecar.revision,
+                                                         ident["revision"]):
         raise ValueError(
             f"the artifact records revision {sidecar.revision!r}; the stored "
             f"table was measured on {ident['revision']!r}")
@@ -358,7 +471,9 @@ def stamp_from_table(vector_dir: str, name: str, corpus_path: str,
                            layer_count=vectors.layer_count,
                            norms_origin="stored-table",
                            table_path=candidate.path,
-                           source_reference=source_reference)
+                           source_reference=source_reference,
+                           measurement_revision=ident["revision"],
+                           run_files=run_files)
 
 
 def _engine_version() -> str | None:

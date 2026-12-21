@@ -461,8 +461,12 @@ def execute_packet(packet, job_id, record, expected_plan_sha256=None):
                 from ..experiment import nla_describe
                 submitted = nla_describe.submitted_under(reviewed.get('operationReview'))
             elif current['request']['operation'] == 'vector-norms':
+                # The reviewed plan's operation review (bound into planSHA256)
+                # says how the norms were expected to be obtained: from the
+                # named stored table, or by a measurement. The job compares,
+                # never stops for a difference, and its report marks one.
                 from ..experiment import vector_norms
-                submitted = vector_norms.engine_tables(engine_tables)
+                submitted = vector_norms.submitted(engine_tables, reviewed.get('operationReview'))
             else:
                 submitted = contextlib.nullcontext()
             with submitted:

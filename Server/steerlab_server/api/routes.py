@@ -2301,11 +2301,19 @@ def build_router(state: ServiceState) -> APIRouter:
 
         output_name = str(body.get("outputName") or name).strip()
         _safe_name(output_name)
+        # The new vector's <name>.json must never be one of the run folder's
+        # own files (config.json), in any case: one would replace the other.
+        clash = norm_backfill.output_name_refusal(
+            output_name, inherited=not str(body.get("outputName") or "").strip())
+        if clash:
+            raise HTTPException(status_code=400, detail=clash)
 
+        from ..steering import norm_table
         # Model pin at SUBMISSION time (see /api/reader/fit): an explicit
         # modelID (+ optional revision) wins; otherwise the ACTIVE model is
         # snapshotted synchronously, so the queued job never measures on
-        # "whatever is active later".
+        # "whatever is active later". A stored table needs no model at all,
+        # so it is looked up first, under the record's own model.
         bf_model_id = str(body.get("modelID") or "").strip() or None
         bf_revision = body.get("revision")
         if bf_revision is not None:
@@ -2313,10 +2321,11 @@ def build_router(state: ServiceState) -> APIRouter:
         # The revision is the vector record's own when the request names
         # none: a measurement is of the weights the vector was read from, and
         # the job's config.json says which. A request that names another one
-        # is refused here, before any job.
+        # is refused here, before any job. Full commits compare without
+        # regard to case.
         record_revision = str(sidecar.get("revision") or "").strip() or None
         if bf_revision is not None and record_revision is not None \
-                and bf_revision != record_revision:
+                and not norm_table.same_revision(bf_revision, record_revision):
             raise HTTPException(
                 status_code=400,
                 detail=f"the request names revision {bf_revision!r}, but the "
@@ -2325,7 +2334,51 @@ def build_router(state: ServiceState) -> APIRouter:
                        "the record's own revision")
         if bf_revision is None:
             bf_revision = record_revision
-        if bf_model_id is None:
+
+        def require_model_of_record():
+            # A norm table is a per-model measurement — reject a wrong-model
+            # submission synchronously when the pin is known here (the
+            # delegated worker re-runs this same check against its own
+            # snapshot; backfill_norms re-checks against the model it
+            # actually acquired — that guard stays authoritative).
+            if bf_model_id is not None and str(sidecar["modelID"]) != bf_model_id:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"vectors were extracted on model {sidecar['modelID']!r}, "
+                           f"not {bf_model_id!r} — a residual-norm table is a "
+                           "per-model measurement")
+
+        # A request that names a model contradicting the record is refused
+        # before any lookup, as it always was.
+        require_model_of_record()
+
+        # A residual-norm table measured once for this identity (model,
+        # revision, corpus, reading position, convention) stamps the record
+        # with NO model: a plain controller-side job like J-lens derive, never
+        # a GPU session. ``remeasure`` forces a fresh measurement.
+        table_dirs = norm_table.directories()
+        remeasure = bool(body.get("remeasure", False))
+
+        def find_table(revision):
+            if remeasure:
+                return None
+            try:
+                return norm_backfill.lookup_table(
+                    vector_dir, name, corpus_file, table_dirs, revision=revision)
+            except (OSError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+
+        def usable(found):
+            # A table shorter than the vector cannot give it its norms: the
+            # request measures instead, as the managed job's plan says.
+            layers = sidecar.get("layerCount")
+            return (found is not None and found.state == "hit"
+                    and (not isinstance(layers, int)
+                         or len(found.candidate.table["residualNormPerLayer"]) >= layers))
+
+        lookup = find_table(bf_revision)
+        hit = usable(lookup)
+        if not hit and bf_model_id is None:
             if _delegation_target() is not None:
                 # Delegated backfill: the WORKER's route snapshots ITS active
                 # model — this controller holds none by design (live
@@ -2333,53 +2386,32 @@ def build_router(state: ServiceState) -> APIRouter:
                 # route on a controller even with an idle session serving).
                 pass
             elif _controller_blocks_resident_models():
-                # A controller holds no model to snapshot: a stored table can
-                # still stamp the record below, and a miss is refused there
-                # with the scheduler job that measures it.
+                # A controller holds no model to snapshot: a miss is refused
+                # below with the scheduler job that measures it.
                 pass
             else:
                 active = state.require_model()
                 bf_model_id = active.model_id
-                bf_revision = bf_revision or active.revision
-        # A norm table is a per-model measurement — reject a wrong-model
-        # submission synchronously when the pin is known here (the delegated
-        # worker re-runs this same check against its own snapshot;
-        # backfill_norms re-checks against the model it actually acquired —
-        # that guard stays authoritative).
-        if bf_model_id is not None and str(sidecar["modelID"]) != bf_model_id:
-            raise HTTPException(
-                status_code=400,
-                detail=f"vectors were extracted on model {sidecar['modelID']!r}, "
-                       f"not {bf_model_id!r} — a residual-norm table is a "
-                       "per-model measurement")
-
-        # A residual-norm table measured once for this identity (model,
-        # revision, corpus, reading position, convention) stamps the record
-        # with NO model: a plain controller-side job like J-lens derive, never
-        # a GPU session. ``remeasure`` forces a fresh measurement.
-        from ..steering import norm_table
-        table_dirs = norm_table.directories()
-        remeasure = bool(body.get("remeasure", False))
-        lookup = None
-        if not remeasure:
-            try:
-                lookup = norm_backfill.lookup_table(
-                    vector_dir, name, corpus_file, table_dirs,
-                    revision=bf_revision)
-            except (OSError, ValueError) as exc:
-                raise HTTPException(status_code=400, detail=str(exc))
-        hit = lookup is not None and lookup.state == "hit" and (
-            bf_model_id is None
-            or lookup.identity["modelID"] == bf_model_id)
+                if bf_revision is None and active.revision:
+                    bf_revision = active.revision
+                    lookup = find_table(bf_revision)
+                    hit = usable(lookup)
+                require_model_of_record()
 
         def result_body(run_dir, result, table_note):
-            return {"runDirectory": run_dir,
-                    "artifact": result.artifact_id,
-                    "residualNormSource": result.residual_norm_source,
-                    "layerCount": result.layer_count,
-                    "normsOrigin": result.norms_origin,
-                    "normTable": result.table_path,
-                    "tableLookup": table_note}
+            out = {"runDirectory": run_dir,
+                   "artifact": result.artifact_id,
+                   "residualNormSource": result.residual_norm_source,
+                   "layerCount": result.layer_count,
+                   "normsOrigin": result.norms_origin,
+                   # Only ever the table the published norms came from.
+                   "normTable": result.table_path,
+                   "tableLookup": table_note}
+            if result.retained_table:
+                # A stored table this measurement disagrees with, kept
+                # unchanged: not the source of the published numbers.
+                out["retainedTable"] = result.retained_table
+            return out
 
         if hit:
             table_revision = lookup.identity["revision"]
@@ -2398,6 +2430,7 @@ def build_router(state: ServiceState) -> APIRouter:
                 result = norm_backfill.stamp_from_table(
                     vector_dir, name, corpus_file, run_dir, lookup.candidate,
                     output_name=output_name, redenominate=redenominate)
+                norm_backfill.check_direct_run(run_dir, output_name)
                 job.log(f"stamped {result.layer_count}-layer residual norms "
                         f"from the stored table (no model loaded) → {run_dir}")
                 return result_body(run_dir, result, note)
@@ -2413,6 +2446,20 @@ def build_router(state: ServiceState) -> APIRouter:
             return {"jobId": state.jobs.submit("vector:backfill-norms",
                                                table_work).id}
 
+        def miss_note():
+            if lookup is None:
+                return {"state": "remeasure",
+                        "message": "a fresh measurement was requested"}
+            if lookup.state == "hit":
+                depth = len(lookup.candidate.table["residualNormPerLayer"])
+                return {"state": "tooShort",
+                        "message": f"the stored residual-norm table "
+                                   f"{os.path.basename(lookup.candidate.path)} has "
+                                   f"{depth} layers but the vector has "
+                                   f"{sidecar.get('layerCount')}, so it is not used "
+                                   "and the norms are measured"}
+            return {"state": lookup.state, "message": lookup.message}
+
         def work(job):
             from ..experiment.run_config import write_run_config
             run_dir = paths.make_unique_run_directory(f"api-backfill-norms-{output_name}")
@@ -2421,17 +2468,16 @@ def build_router(state: ServiceState) -> APIRouter:
             job.log(f"backfilling residual norms for {vector_ref} on "
                     f"{bf_model_id}" + (f"@{bf_revision}" if bf_revision else "")
                     + f" (corpus {corpus_ref})")
-            note = ({"state": "remeasure",
-                     "message": "a fresh measurement was requested"}
-                    if lookup is None else
-                    {"state": lookup.state, "message": lookup.message})
+            note = miss_note()
             job.log(note["message"])
             with state.acquire_model(bf_model_id, bf_revision) as model:
                 result = norm_backfill.backfill_norms(
                     model, vector_dir, name, corpus_file, run_dir,
                     output_name=output_name, redenominate=redenominate,
                     table_directory=table_dirs[0],
-                    table_directories=table_dirs, log=job.log)
+                    table_directories=table_dirs, log=job.log,
+                    measurement_revision=bf_revision)
+            norm_backfill.check_direct_run(run_dir, output_name)
             job.log(f"measured {result.layer_count}-layer residual norms "
                     f"({result.residual_norm_source}) → {run_dir}")
             return result_body(run_dir, result, note)
@@ -2446,8 +2492,7 @@ def build_router(state: ServiceState) -> APIRouter:
                           "server's own process, and this server is a cluster "
                           "controller (role: controller) with no GPU session "
                           "running. No stored residual-norm table matches: "
-                          + (lookup.message if lookup is not None
-                             else "a fresh measurement was requested") + ".",
+                          + miss_note()["message"] + ".",
                 "repairAction": MEASURE_NORMS_REPAIR + " A GPU session (POST "
                                 "/api/session/start) also serves this route.",
                 "operation": "vector-norms",
