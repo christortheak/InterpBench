@@ -491,8 +491,18 @@ def _why_not_used(name: str, concept: str, newer: str, runs_root: str,
         return ("its winner is held back, because its grid was scored, in whole "
                 "or in part, before the answer rules")
     import shlex
-    return (f"the study's condition '{concept}-recommended' still names the earlier "
-            "run. To promote the newer one, name it: " + " ".join(
+
+    from . import held_sweep_conditions
+    still = f"the study's condition '{concept}-recommended' still names the earlier run"
+    run_dir = os.path.join(runs_root, newer)
+    # The command is printed only where it works: naming the run asks the
+    # epoch guard, which refuses a sweep of a study that has since changed.
+    if run_epoch.stamped_experiment_hash(run_dir) is None:
+        return still + (", and the newer run does not record which version of the "
+                        "study it swept")
+    if not held_sweep_conditions._promotable(name, run_dir, root):
+        return still + ", and the study has changed since the newer sweep"
+    return (still + ". To promote the newer one, name it: " + " ".join(
                 shlex.quote(word) for word in (
                     "steerlab-server", "experiment", "promote", name, concept,
                     "--sweep-run", newer)))

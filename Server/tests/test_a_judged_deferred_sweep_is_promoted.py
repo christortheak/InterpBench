@@ -817,3 +817,59 @@ def test_a_newest_sweep_that_names_another_run_is_still_refused_as_evidence(
     with pytest.raises(promote_mod.PromoteError, match=used):
         promote_mod.promote("dn", "fear", root=root, log=_quiet)
     assert _agents(root) == []
+
+
+@pytest.mark.parametrize("stamp", ["kept", "removed"])
+@pytest.mark.parametrize("changed", [False, True])
+def test_the_note_prints_a_command_only_where_it_works(
+        tmp_path, monkeypatch, capsys, changed, stamp):
+    """Sweep A wins; sweep B wins, of a study whose ``maxTokens`` was changed
+    or not; the earlier draft is put back, so it names A again."""
+    from steerlab_server import cli
+    root = str(tmp_path)
+    used, _ = _winner_then(root, "rv", monkeypatch)
+    draft = os.path.join(root, "experiments", "rv", "experiment.json")
+    with open(draft, encoding="utf-8") as handle:
+        saved = handle.read()
+    if changed:
+        d = es.load_raw("rv", root)
+        d["maxTokens"] = 77
+        es.save_raw(d, root)
+    newer_dir = _continue(root, "rv", None, monkeypatch, steered=ANSWERED)
+    newer = os.path.basename(newer_dir)
+    assert isinstance(_json(newer_dir, "recommendations.json")["fear"], dict)
+    with open(draft, "w", encoding="utf-8") as handle:
+        handle.write(saved)
+    if stamp == "removed":
+        os.remove(os.path.join(newer_dir, "experiment-hash.txt"))
+        config = _json(newer_dir, "config.json")
+        config.pop("experimentHash", None)
+        with open(os.path.join(newer_dir, "config.json"), "w", encoding="utf-8") as handle:
+            json.dump(config, handle)
+
+    def ran(*argv):
+        capsys.readouterr()
+        code = cli.main([*argv, "--root", root, "--json"])
+        return code, json.loads(capsys.readouterr().out)
+
+    code, envelope = ran("experiment", "promote", "rv", "fear")
+    assert code in (0, None)
+    [note] = envelope["result"]["notes"]
+    assert f"'{used}'" in note and f"'{newer}'" in note and NOT_USED in note
+    if stamp == "removed":
+        assert note.endswith("does not record which version of the study it swept")
+    elif changed:
+        assert note.endswith("and the study has changed since the newer sweep")
+    if stamp == "removed" or changed:
+        assert "steerlab-server" not in note and "--sweep-run" not in note
+        # What the command would have met.
+        code, _ = ran("experiment", "promote", "rv", "fear", "--sweep-run", newer)
+        assert code == 65
+        return
+    before = set(_agents(root))
+    code, _ = ran(*_parses(re.search(r"steerlab-server .*$", note).group(0)))
+    assert code in (0, None)
+    [agent] = set(_agents(root)) - before
+    [record] = [f for f in os.listdir(os.path.join(root, "runs", agent))
+                if f.endswith("-agent.json")]
+    assert _json(os.path.join(root, "runs", agent), record)["promotion"]["sweepRun"] == newer

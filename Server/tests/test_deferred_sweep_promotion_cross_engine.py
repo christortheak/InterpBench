@@ -15,7 +15,7 @@ import re
 
 import pytest
 
-from steerlab_server.experiment import promote
+from steerlab_server.experiment import held_sweep_conditions, promote, run_epoch
 
 from test_a_judged_deferred_sweep_is_promoted import _parses
 
@@ -71,14 +71,22 @@ def test_the_completion_command_in_the_contract_parses():
 
 
 @pytest.mark.parametrize("case", CONTRACT["notes"], ids=lambda c: c["label"])
-def test_the_note_is_the_contracts(case, tmp_path):
+def test_the_note_is_the_contracts(case, tmp_path, monkeypatch):
     root = str(tmp_path)
     _plant(case["files"], root)
     note = promote.newer_sweep_note(NAME, CONCEPT, RUN, root)
     if case["note"] is None or "still names" not in case["note"]:
         assert note == case["note"]
         return
-    # This engine's command line can name the newer run, so it adds how.
+    # The contract's runs carry no epoch stamp, so no command would work.
+    assert note.startswith(case["note"] + ", and the newer run does not record")
+    assert "steerlab-server" not in note
+    # This engine's command line can name the newer run, so it adds how when
+    # the epoch guard would accept it (its real answer is tested in
+    # test_a_judged_deferred_sweep_is_promoted.py).
+    monkeypatch.setattr(run_epoch, "stamped_experiment_hash", lambda _run: "stamped")
+    monkeypatch.setattr(held_sweep_conditions, "_promotable", lambda *_: True)
+    note = promote.newer_sweep_note(NAME, CONCEPT, RUN, root)
     assert note.startswith(case["note"] + ". To promote the newer one, name it: ")
     argv = _parses(note.split("name it: ")[1])
     assert argv[:4] == ["experiment", "promote", NAME, CONCEPT]
