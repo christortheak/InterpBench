@@ -119,7 +119,25 @@ def run(invocation) -> CLIResult:
             args[0], args[1], one("--artifact"), root=root, expected=one("--manifest-sha256"),
             artifact_sha256=one("--artifact-sha256"), sidecar_sha256=one("--sidecar-sha256"),
             source_concept=one("--source-concept"), eval_run=one("--eval-run")), "changed": True}
+    advisories = _attach_notes(spec, args, root)
     changed = payload.get("changed", False)
     print(f"{spec.label}: " + ("draft saved; review verification before execution" if changed else "review complete"))
+    for note in advisories:
+        print(f"advisory: {note['detail']}")
     return CLIResult(message="Draft saved; inspect verification before execution." if changed else "Review complete.",
-                     changed=changed, payload=payload)
+                     changed=changed, payload=payload, advisories=advisories,
+                     state="okWithAdvisories" if advisories else "ready")
+
+
+def _attach_notes(spec, args, root) -> list[dict]:
+    """The non-blocking notes about a concept just pinned by attach-artifact
+    (today: residual norms measured on another revision than the study's)."""
+    if spec.verb != "attach-artifact":
+        return []
+    from ..experiment import experiment_store
+    try:
+        d = experiment_store.load_raw(args[0], str(root))
+        notes = experiment_store.pinned_artifact_advisories(d, args[1], str(root))
+    except Exception:  # noqa: BLE001 - a note never fails an attach
+        return []
+    return [{"code": "attachArtifactNote", "detail": note} for note in notes]

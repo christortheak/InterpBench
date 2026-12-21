@@ -490,8 +490,30 @@ def jlens_attach_sidecar() -> dict:
     return sidecar
 
 
+def _jlens_reidentified(sidecar: dict, *, token_id=None, revision=None) -> dict:
+    """``sidecar`` with its identity and ``jlens:`` stimulus hash recomputed
+    as a lenient reader would (``token_id`` and ``revision`` standing in for
+    the record's own), so only a type or agreement check can refuse it."""
+    from steerlab_server.jlens import derive
+
+    identity = derive.derivation_identity_hash(
+        lens_id=sidecar["sourceLensID"], lens_source_hash=sidecar["sourceLensSHA256"],
+        model_id=sidecar["modelID"],
+        revision=sidecar["revision"] if revision is None else revision,
+        token_id=sidecar["tokenID"] if token_id is None else token_id,
+        direction_convention=sidecar["directionConvention"],
+        readout_convention=sidecar["readoutConvention"])
+    return {**sidecar, "derivationIdentityHash": identity,
+            "stimulusSetHash": derive.STIMULUS_PREFIX + identity}
+
+
 def jlens_attach_cases() -> list[tuple[str, dict]]:
-    """The record that attaches, and three that are refused."""
+    """The records that attach (the derive-stamped one, and the same with its
+    token id written 7.0), and the ones refused: no norms, no lens id, an
+    identity that does not match, a token id that is not a whole JSON number
+    (7.9, "7", true), and a nested block whose revision is not the record's
+    own. Each refused type case hashes, by the old lenient reading, to the
+    identity it records (pre-push review of 2026-12-21, H4)."""
     good = jlens_attach_sidecar()
     no_norms = {k: v for k, v in good.items()
                 if k not in ("residualNormPerLayer", "residualNormSource",
@@ -499,8 +521,25 @@ def jlens_attach_cases() -> list[tuple[str, dict]]:
                              "normTable")}
     stripped = {k: v for k, v in good.items() if k != "sourceLensID"}
     other_token = {**good, "tokenID": 9}
+    other_revision = "f" * 40
+    nested = _jlens_reidentified(good, revision=other_revision)
+    nested_block = {key: good.get(flat) for key, flat in (
+        ("derivationIdentityHash", "derivationIdentityHash"), ("lensID", "sourceLensID"),
+        ("lensSourceSHA256", "sourceLensSHA256"), ("tokenID", "tokenID"),
+        ("tokenPiece", "tokenPiece"), ("modelRevision", "revision"),
+        ("directionConvention", "directionConvention"),
+        ("readoutConvention", "readoutConvention"))}
+    nested_block.update(modelRevision=other_revision,
+                        derivationIdentityHash=nested["derivationIdentityHash"])
     return [("derive-stamped", good), ("no-norms", no_norms),
-            ("no-lens-id", stripped), ("identity-mismatch", other_token)]
+            ("no-lens-id", stripped), ("identity-mismatch", other_token),
+            ("token-id-whole-float", {**good, "tokenID": 7.0}),
+            ("token-id-fraction", _jlens_reidentified({**good, "tokenID": 7.9}, token_id=7)),
+            ("token-id-string", _jlens_reidentified({**good, "tokenID": "7"}, token_id=7)),
+            ("token-id-boolean", _jlens_reidentified({**good, "tokenID": True}, token_id=1)),
+            ("nested-revision-disagrees",
+             {**good, "jlensSource": nested_block,
+              "stimulusSetHash": nested["stimulusSetHash"]})]
 
 
 def jlens_attach_text(sidecar: dict) -> str:
@@ -552,9 +591,14 @@ def jlens_advisories(concept: dict) -> list[dict]:
 def jlens_attach() -> None:
     """A J-lens token direction attached as a pinned artifact (2026-12-21).
     Both engines must pin the same concept block for a derive-stamped record
-    and refuse a record without norms, one with no lens id, and one whose
-    provenance does not hash to its identity, in the same sentences
+    and refuse a record without norms, one with no lens id, one whose
+    provenance does not hash to its identity, one whose token id is not a
+    whole JSON number, and one whose nested block disagrees with its own
+    keys, in the same sentences; and give the same closing sentence of the
+    lens advisory and the same residual-norm revision sentence
     (JLensAttachTests.swift; checked inline in test_jlens_attach.py)."""
+    from steerlab_server.experiment import experiment_store as es
+
     cases = []
     for label, sidecar in jlens_attach_cases():
         text = jlens_attach_text(sidecar)
@@ -565,7 +609,39 @@ def jlens_attach() -> None:
         "modelID": JLENS_ATTACH_MODEL, "revision": JLENS_ATTACH_REVISION,
         "artifact": JLENS_ATTACH_ARTIFACT,
         "tensorBase64": base64.b64encode(JLENS_ATTACH_TENSOR).decode("ascii"),
-        "cases": cases, "advisories": jlens_advisories(cases[0]["concept"])})
+        "cases": cases, "advisories": jlens_advisories(cases[0]["concept"]),
+        "qualificationScope": es.JLENS_QUALIFICATION_SCOPE,
+        "normRevisionAdvisories": norm_revision_advisories()})
+
+
+#: The measured, pinned pairs the shared residual-norm revision sentence is
+#: pinned for, as (subject, measured, pinned, whose).
+NORM_REVISION_CASES = [
+    ("concept 'legacy' (vector artifact 'runs/20261221T000000000-legacy/legacy')",
+     "a" * 40, "b" * 40, "the study's pinned"),
+    ("The vector runs/20261221T000000000-legacy/legacy", "A" * 40, "b" * 40, "the agent's"),
+]
+
+
+def norm_revision_advisories() -> list[dict]:
+    """The shared sentence for a vector whose residual norms were measured on
+    another revision than the study or agent pins (pre-push review of
+    2026-12-21, H2). Swift's ``NormMeasurementRevision.advisory`` must give
+    each one; ``differs`` is the comparison both engines make."""
+    from steerlab_server.experiment import norm_revision
+
+    out = []
+    for subject, measured, pinned, whose in NORM_REVISION_CASES:
+        out.append({"subject": subject, "modelID": JLENS_ATTACH_MODEL,
+                    "measured": measured, "pinned": pinned, "whose": whose,
+                    "differs": norm_revision.differs(measured, pinned),
+                    "advisory": norm_revision.advisory(
+                        subject, JLENS_ATTACH_MODEL, measured, pinned, whose)})
+    for measured, pinned in (("a" * 40, "A" * 40), ("main", "b" * 40),
+                             ("a" * 12, "b" * 40), (None, "b" * 40)):
+        out.append({"measured": measured, "pinned": pinned,
+                    "differs": norm_revision.differs(measured, pinned)})
+    return out
 
 
 def agent_reasoning_effort() -> None:

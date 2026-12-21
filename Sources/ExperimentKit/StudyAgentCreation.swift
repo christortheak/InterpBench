@@ -502,6 +502,13 @@ public enum StudyAgentCreation {
             "The vector \(reference)", verb: "extracted from",
             recorded: sidecar["revision"] as? String, model: model, revision: revision,
             notes: &notes, redo: "extract the concept again at this revision")
+        if let measuredElsewhere = NormMeasurementRevision.note(
+            subject: "The vector \(reference)",
+            measured: NormMeasurementRevision.measurementRevision(sidecar), model: model,
+            pinned: revision, whose: "the agent's")
+        {
+            notes.append(measuredElsewhere + ".")
+        }
         guard let countNumber = sidecar["layerCount"] as? NSNumber,
             CFGetTypeID(countNumber) != CFBooleanGetTypeID()
         else {

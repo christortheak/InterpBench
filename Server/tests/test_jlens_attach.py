@@ -145,11 +145,53 @@ def test_a_direction_without_norms_is_refused_with_the_shared_repair(lens_env):
     assert refused.value.repair_action == residual_norm_convention.MEASURE_NORMS_REPAIR
 
 
+def _reidentify(sidecar, token_id=None, lens_source_hash="unset", revision="unset",
+                **flat):
+    """Set flat keys, then make the record's identity and stimulus hash the
+    ones the OLD coercion computed for them, so only a type check refuses."""
+    sidecar.update(flat)
+    identity = derive.derivation_identity_hash(
+        lens_id=sidecar["sourceLensID"],
+        lens_source_hash=(sidecar["sourceLensSHA256"] if lens_source_hash == "unset"
+                          else lens_source_hash),
+        model_id=sidecar["modelID"],
+        revision=sidecar["revision"] if revision == "unset" else revision,
+        token_id=sidecar["tokenID"] if token_id is None else token_id,
+        direction_convention=sidecar["directionConvention"],
+        readout_convention=sidecar["readoutConvention"])
+    sidecar.update(derivationIdentityHash=identity, stimulusSetHash="jlens:" + identity)
+    return identity
+
+
+def _nest(sidecar, token_id=None, revision="unset", **nested):
+    """A nested ``jlensSource`` block that differs from the flat keys beside
+    it in ``nested``, and hashes (on its own) to the identity it records."""
+    block = {**provenance.block(sidecar), **nested}
+    identity = _reidentify(dict(sidecar), token_id=token_id, revision=revision)
+    block["derivationIdentityHash"] = identity
+    sidecar.update(jlensSource=block, stimulusSetHash="jlens:" + identity)
+
+
 @pytest.mark.parametrize("damage, expected", [
     (lambda s: s.pop("sourceLensID"), "carries no J-lens provenance (lensID missing)"),
     (lambda s: s.update(tokenID=9), "provenance does not match its identity"),
     (lambda s: s.update(stimulusSetHash="jlens:" + "0" * 64),
      "provenance does not match its identity"),
+    # The reviewer's probe: 7.9 was coerced to 7 and attached on this engine
+    # while Swift refused it. Each record below hashes, by the old coercion, to
+    # the identity it records, so only the value's type can refuse it.
+    (lambda s: _reidentify(s, tokenID=7.9, token_id=7), "provenance does not match its identity"),
+    (lambda s: _reidentify(s, tokenID="7", token_id=7), "provenance does not match its identity"),
+    (lambda s: _reidentify(s, tokenID=True, token_id=1), "provenance does not match its identity"),
+    # The lens hash is a string or null, never a number.
+    (lambda s: _reidentify(s, sourceLensSHA256=7, lens_source_hash=7),
+     "provenance does not match its identity"),
+    # A nested block from revision A beside the record's own revision B (the
+    # study's), self-consistent on its own: the two statements must agree.
+    (lambda s: _nest(s, modelRevision="f" * 40, revision="f" * 40),
+     "provenance does not match its identity"),
+    (lambda s: _nest(s, tokenID=8, token_id=8), "provenance does not match its identity"),
+    (lambda s: _nest(s, modelID="other/model"), "provenance does not match its identity"),
 ])
 def test_a_damaged_provenance_block_is_refused(lens_env, damage, expected):
     root = lens_env["root"]
@@ -173,35 +215,112 @@ def test_a_source_concept_is_refused(lens_env):
 
 # --- freeze advisory ---------------------------------------------------------
 
+def _lens_advisories(d, root):
+    return [a for a in es.freeze_advisories(d, root) if "J-lens token direction" in a]
+
+
+def _head(lens_id):
+    return (f"concept '{CONCEPT}' pins a J-lens token direction (lens '{lens_id}', "
+            "token 7): it has no stimuli and no held-out validation.jsonl, so "
+            "validate has nothing to check for it. Its evidence is the lens it was "
+            "derived from and any qualification recorded for that lens on this "
+            "model; qualification is not a freeze gate")
+
+
+SCOPE = (". A lens qualification says the lens reads this model faithfully; it "
+         "does not validate reading the token direction as a behavior")
+
+
+def _bound(record, qualification_id="q-bound", **overrides):
+    from steerlab_server.jlens.schemas import Qualification
+    fields = dict(qualificationID=qualification_id, modelID=GEMMA, revision=REV,
+                  dtype="bfloat16", passed=True, lensSHA256=record.source.tensorSHA256,
+                  convertedSHA256=record.converted.sha256, layers=[1, 2],
+                  qualifiedAt="2026-12-21T00:00:00Z")
+    fields.update(overrides)
+    return Qualification(**fields)
+
+
 def test_the_freeze_advisory_says_what_validate_cannot_check_and_the_qualification(
         lens_env):
+    """Three outcomes, each closed by what a lens qualification does and does
+    not establish: none recorded; one recorded but not bound to the pinned
+    lens bytes (cannot be cited); one bound to them (can be cited)."""
     from steerlab_server.jlens import qualification
-    from steerlab_server.jlens.schemas import Qualification
     root = lens_env["root"]
     reference, _out = _derive(lens_env)
     _study(root)
     d = es.attach_artifact(STUDY, CONCEPT, reference, root=root)
     lens_id = lens_env["lens"].lensID
-    head = (f"concept '{CONCEPT}' pins a J-lens token direction (lens '{lens_id}', "
-            "token 7): it has no stimuli and no held-out validation.jsonl, so "
-            "validate has nothing to check for it. Its evidence is the lens it was "
-            "derived from and any qualification recorded for that lens on this "
-            "model; qualification is not a freeze gate")
-    advisories = [a for a in es.freeze_advisories(d, root) if "J-lens token direction" in a]
-    assert advisories == [head + (
-        ". No passing qualification of the lens on this model and revision is "
-        f"recorded (steerlab-server jlens qualify {lens_id} {GEMMA} records one)")]
+    head = _head(lens_id)
     assert es.jlens_pinned_advisory(CONCEPT, d["concepts"][0]["vectorArtifact"]) == head
+    assert _lens_advisories(d, root) == [head + (
+        ". No passing qualification of the lens on this model and revision is "
+        f"recorded (steerlab-server jlens qualify {lens_id} {GEMMA} records one)") + SCOPE]
 
     record = lens_env["lens"]
-    qualification.append_qualification(record, Qualification(
-        qualificationID="q-test", modelID=GEMMA, revision=REV, dtype="bfloat16",
-        passed=True, lensSHA256=record.source.tensorSHA256,
-        qualifiedAt="2026-12-21T00:00:00Z"), root=root)
-    advisories = [a for a in es.freeze_advisories(d, root) if "J-lens token direction" in a]
-    assert advisories == [head + (
-        ". A passing qualification of the lens on this model is recorded "
-        "(q-test, bfloat16, 2026-12-21T00:00:00Z): cite it")]
+    # The reviewer's probe: a historical pass with matching model and revision
+    # but no lens hash, converted hash, or layers. The ordinary resolver
+    # matches nothing, and the advisory no longer says "cite it".
+    qualification.append_qualification(record, _bound(
+        record, "q-historical", lensSHA256=None, convertedSHA256=None, layers=[]),
+        root=root)
+    assert record.qualification_for(GEMMA, REV, "bfloat16") is None
+    unbound = head + (
+        ". A passing qualification of the lens on this model and revision is "
+        "recorded (q-historical, bfloat16, 2026-12-21T00:00:00Z), but it is not "
+        "tied to this lens file (it records no lens hash), so it cannot be cited "
+        f"for it; steerlab-server jlens qualify {lens_id} {GEMMA} --revision {REV} "
+        "records one that is") + SCOPE
+    assert _lens_advisories(d, root) == [unbound]
+    assert "cite it" not in unbound
+
+    # Measured on other lens bytes: still not tied to this file.
+    qualification.append_qualification(record, _bound(
+        record, "q-other-bytes", lensSHA256="9" * 64), root=root)
+    assert _lens_advisories(d, root) == [unbound.replace(
+        "q-historical", "q-other-bytes").replace(
+        "it records no lens hash", "it was measured on other lens bytes")]
+
+    # Bound to the pinned bytes: the resolver's own binding, so it can be cited.
+    qualification.append_qualification(record, _bound(record), root=root)
+    assert record.qualification_for(GEMMA, REV, "bfloat16").qualificationID == "q-bound"
+    assert _lens_advisories(d, root) == [head + (
+        ". A passing qualification of the lens on this model and revision is "
+        "recorded for this lens file (q-bound, bfloat16, 2026-12-21T00:00:00Z; "
+        f"tested runtime {GEMMA}@{REV}/bfloat16/none, layers 1, 2): it can be "
+        "cited for this direction's lens") + SCOPE]
+
+
+def test_the_qualification_is_read_from_the_requested_root(lens_env, monkeypatch, tmp_path):
+    """The reviewer's second probe: the advisory receives ``root`` and must
+    resolve the lens there, whatever the ambient workspace is."""
+    from steerlab_server.jlens import qualification
+    root = lens_env["root"]
+    reference, _out = _derive(lens_env)
+    _study(root)
+    d = es.attach_artifact(STUDY, CONCEPT, reference, root=root)
+    record = lens_env["lens"]
+    qualification.append_qualification(record, _bound(record), root=root)
+    expected = _lens_advisories(d, root)
+    assert "is not in this engine's lens library" not in expected[0]
+    elsewhere = tmp_path / "another-workspace"
+    elsewhere.mkdir()
+    monkeypatch.setenv("STEERLAB_ROOT", str(elsewhere))
+    assert _lens_advisories(d, root) == expected
+
+
+def test_an_unreadable_lens_library_never_sinks_a_freeze(lens_env):
+    root = lens_env["root"]
+    reference, _out = _derive(lens_env)
+    _study(root)
+    d = es.attach_artifact(STUDY, CONCEPT, reference, root=root)
+    d["concepts"][0]["vectorArtifact"]["jlensSource"]["lensID"] = "no-such-lens"
+    advisories = [a for a in es.freeze_advisories(d, root)
+                  if "J-lens token direction" in a]
+    assert advisories == [_head("no-such-lens") + (
+        ". The lens 'no-such-lens' is not in this engine's lens library, so whether "
+        "it was qualified on this model cannot be checked here") + SCOPE]
 
 
 # --- the lifecycle -----------------------------------------------------------
@@ -591,8 +710,18 @@ def test_the_shared_fixture_is_what_this_engine_does(tmp_path):
             case["sidecarText"], str(tmp_path / case["label"]))
         expected = {k: case[k] for k in ("concept", "refusal") if k in case}
         assert outcome == expected, case["label"]
-    assert "concept" in fixture["cases"][0]
-    assert all("refusal" in case for case in fixture["cases"][1:])
+    attached = {"derive-stamped", "token-id-whole-float"}
+    assert {case["label"] for case in fixture["cases"] if "concept" in case} == attached
+    assert all("refusal" in case for case in fixture["cases"]
+               if case["label"] not in attached)
+    # A token id written 7.0 is pinned as the whole number 7, the same block.
+    whole = next(c for c in fixture["cases"] if c["label"] == "token-id-whole-float")
+    assert whole["concept"]["vectorArtifact"]["jlensSource"] == \
+        fixture["cases"][0]["concept"]["vectorArtifact"]["jlensSource"]
+    # The lens advisory's closing sentence, and the residual-norm revision
+    # sentence, as this engine writes them; Swift reads the same values.
+    assert fixture["qualificationScope"] == es.JLENS_QUALIFICATION_SCOPE
+    assert fixture["normRevisionAdvisories"] == regenerate.norm_revision_advisories()
     # The freeze advisory quotes each token piece as this engine does; Swift
     # reads the same list.
     assert fixture["advisories"] == regenerate.jlens_advisories(fixture["cases"][0]["concept"])

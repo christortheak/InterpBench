@@ -2988,12 +2988,68 @@ def jlens_pinned_advisory(concept: str, block: dict) -> str:
             "qualification is not a freeze gate")
 
 
+#: The closing sentence of every lens-pinned freeze advisory, on both
+#: engines. Swift twin: ``ExperimentStore.jlensQualificationScope``; pinned by
+#: ``Tests/Fixtures/cross-engine/jlens-attach.json``.
+JLENS_QUALIFICATION_SCOPE = (
+    "A lens qualification says the lens reads this model faithfully; it does "
+    "not validate reading the token direction as a behavior")
+
+
+def _jlens_qualification_sentence(record, source: dict, d: dict) -> str:
+    """What the lens library says about qualifying a pinned direction's lens
+    on this study's model and revision: a passing qualification BOUND to the
+    pinned lens bytes (the qualification resolver's own byte binding,
+    ``JLensRecord.binds_lens_bytes``) can be cited; one that is not bound
+    cannot; or none is recorded."""
+    lens_id = source.get("lensID")
+    model, revision = d.get("modelID"), d.get("modelRevision")
+    pinned = source.get("lensSourceSHA256")
+    passing = [q for q in record.qualifications
+               if q.passed and q.modelID == model and revision
+               and q.revision == revision]
+    bound = [q for q in passing
+             if pinned and record.source.tensorSHA256 == pinned
+             and record.binds_lens_bytes(q)]
+    if bound:
+        q = bound[-1]
+        layers = ", ".join(str(int(layer)) for layer in q.layers)
+        return (". A passing qualification of the lens on this model and "
+                "revision is recorded for this lens file "
+                f"({q.qualificationID}, {q.dtype}, {q.qualifiedAt}; tested "
+                f"runtime {q.runtime_key}, layers {layers}): it can be cited "
+                "for this direction's lens")
+    if passing:
+        q = passing[-1]
+        if not q.lensSHA256:
+            why = "it records no lens hash"
+        elif not pinned:
+            why = "this direction records no lens hash"
+        elif q.lensSHA256 != pinned:
+            why = "it was measured on other lens bytes"
+        elif record.source.tensorSHA256 != pinned:
+            why = "the lens library now holds other bytes under this lens id"
+        else:
+            why = ("it does not record both the converted lens hash and the "
+                   "layers it tested")
+        return (". A passing qualification of the lens on this model and "
+                f"revision is recorded ({q.qualificationID}, {q.dtype}, "
+                f"{q.qualifiedAt}), but it is not tied to this lens file "
+                f"({why}), so it cannot be cited for it; steerlab-server "
+                f"jlens qualify {lens_id} {model} --revision {revision} "
+                "records one that is")
+    return (". No passing qualification of the lens on this model and "
+            "revision is recorded (steerlab-server jlens qualify "
+            f"{lens_id} {model} records one)")
+
+
 def _jlens_pinned_advisories(d: dict, root: str | None = None) -> list[str]:
     """Non-blocking advisories for concepts pinned to J-lens token
     directions: that validate has nothing to check for them, and whether a
-    PASSING qualification of their lens on this study's model is recorded in
-    this engine's lens library. Advisory, never a gate: lack of a backend
-    qualification alone is not a reason to refuse. Best-effort reads."""
+    PASSING qualification of their lens on this study's model and revision,
+    bound to the pinned lens bytes, is recorded in the lens library of
+    ``root``. Advisory, never a gate: lack of a backend qualification alone is
+    not a reason to refuse. Best-effort reads."""
     from ..jlens import lens_store
     advisories: list[str] = []
     for concept in d.get("concepts") or []:
@@ -3004,33 +3060,89 @@ def _jlens_pinned_advisories(d: dict, root: str | None = None) -> list[str]:
                 ExtractionMethod.JLENS_TOKEN_DIRECTION.value:
             continue
         text = jlens_pinned_advisory(str(concept.get("name") or "?"), block)
-        source = block.get("jlensSource") or {}
+        source = block.get("jlensSource")
+        source = source if isinstance(source, dict) else {}
         lens_id = source.get("lensID")
         try:
-            record = lens_store.resolve(str(lens_id))
+            record = lens_store.resolve(str(lens_id), root)
         except Exception:  # noqa: BLE001 - advisories never block a freeze
             record = None
-        if record is None:
-            text += (f". The lens '{lens_id}' is not in this engine's lens "
-                     "library, so whether it was qualified on this model "
-                     "cannot be checked here")
-        else:
-            passing = [q for q in record.qualifications
-                       if q.passed and q.modelID == d.get("modelID")
-                       and (not d.get("modelRevision")
-                            or q.revision == d.get("modelRevision"))
-                       and q.lensSHA256 in (None, source.get("lensSourceSHA256"))]
-            if passing:
-                newest = passing[-1]
-                text += (f". A passing qualification of the lens on this model "
-                         f"is recorded ({newest.qualificationID}, "
-                         f"{newest.dtype}, {newest.qualifiedAt}): cite it")
-            else:
-                text += (". No passing qualification of the lens on this model "
-                         "and revision is recorded (steerlab-server jlens "
-                         f"qualify {lens_id} {d.get('modelID')} records one)")
-        advisories.append(text)
+        try:
+            sentence = None if record is None else \
+                _jlens_qualification_sentence(record, source, d)
+        except Exception:  # noqa: BLE001 - advisories never block a freeze
+            sentence = None
+        text += sentence or (
+            f". The lens '{lens_id}' is not in this engine's lens library, so "
+            "whether it was qualified on this model cannot be checked here"
+            if record is None else
+            f". The lens library's record of '{lens_id}' could not be read, "
+            "so whether it was qualified on this model cannot be checked here")
+        advisories.append(text + ". " + JLENS_QUALIFICATION_SCOPE)
     return advisories
+
+
+def pinned_norm_revision_advisory(d: dict, concept: dict,
+                                  root: str | None = None) -> str | None:
+    """The advisory for one pinned concept whose residual norms were
+    measured on another revision than the study pins, or ``None``.
+
+    The measurement revision is read from the pin's own ``normTable`` stamp
+    (in the manifest), else from ``normBackfill.measurementRevision`` in the
+    pinned sidecar file, read only when its SHA-256 is the one the pin
+    records (a drifted sidecar is ``verify()``'s finding, not this one's).
+    Best-effort and informational: never a gate. Swift twin:
+    ``ExperimentStore.pinnedNormRevisionAdvisory``."""
+    from . import norm_revision
+    block = concept.get("vectorArtifact")
+    if not isinstance(block, dict):
+        return None
+    record: dict = block
+    if norm_revision.measurement_revision(block) is None:
+        try:
+            base = paths.project_root() if root is None else root
+            sidecar_path = os.path.join(base, str(block.get("path")) + ".json")
+            if _sha256_path(sidecar_path) != block.get("sha256SidecarHash"):
+                return None
+            with open(sidecar_path, encoding="utf-8") as handle:
+                record = json.load(handle)
+        except Exception:  # noqa: BLE001 - advisories never block a freeze
+            return None
+        if not isinstance(record, dict):
+            return None
+    return norm_revision.note(
+        f"concept '{concept.get('name')}' (vector artifact "
+        f"'{block.get('path')}')", record, str(d.get("modelID")),
+        d.get("modelRevision"), "the study's pinned")
+
+
+def pinned_artifact_advisories(d: dict, concept: str,
+                               root: str | None = None) -> list[str]:
+    """The non-blocking notes for one concept just pinned by
+    :func:`attach_artifact`: today, residual norms measured on another
+    revision than the study's. Callers report them beside the attach."""
+    entry = next((c for c in d.get("concepts") or []
+                  if isinstance(c, dict) and c.get("name") == concept), None)
+    if entry is None:
+        return []
+    try:
+        note = pinned_norm_revision_advisory(d, entry, root)
+    except Exception:  # noqa: BLE001 - a note never fails an attach
+        note = None
+    return [note] if note else []
+
+
+def _pinned_norm_revision_advisories(d: dict, root: str | None = None) -> list[str]:
+    """One advisory per pinned concept whose residual norms were measured on
+    another revision than the study's (see
+    :func:`pinned_norm_revision_advisory`)."""
+    out: list[str] = []
+    for concept in d.get("concepts") or []:
+        if isinstance(concept, dict):
+            note = pinned_norm_revision_advisory(d, concept, root)
+            if note:
+                out.append(note)
+    return out
 
 
 def _sae_qualification_advisories(d: dict, root: str | None = None) -> list[str]:
@@ -3225,6 +3337,12 @@ def freeze_advisories(d: dict, root: str | None = None) -> list[str]:
     # whether their lens is qualified on this model. Never a gate.
     try:
         advisories += _jlens_pinned_advisories(d, root)
+    except Exception:  # noqa: BLE001 - advisories never block or sink a freeze
+        pass
+    # Pinned vectors whose residual norms were measured on another revision
+    # than the study pins. Never a gate.
+    try:
+        advisories += _pinned_norm_revision_advisories(d, root)
     except Exception:  # noqa: BLE001 - advisories never block or sink a freeze
         pass
     # A study that reads the residual stream but keeps no token ids. Advisory,
