@@ -10,6 +10,13 @@ cases; this module checks each against ``promote._require_established_answers``,
 and the Mac checks the same cases in
 ``Tests/ExperimentKitTests/SweepGenerationDriftTests.swift``
 (``AgentPromotion.answerRulesDecision`` and ``answerRulesCertificate``).
+
+The same decision answers every other consumer (eighth review, B1): whether a
+sweep writes its winner into the draft (``expect.projected``), and what
+freeze's ``selectionEvidence`` gate does with a draft condition carrying it
+(``expect.freeze``), including where the sweep's run is not in the workspace
+(``runNotInWorkspace``). The Mac checks the freeze cases in
+``HeldSweepConditionTests.swift``.
 """
 
 from __future__ import annotations
@@ -26,6 +33,23 @@ FIXTURE = os.path.join(os.path.dirname(__file__), "..", "..", "Tests", "Fixtures
 
 with open(FIXTURE, encoding="utf-8") as _handle:
     CONTRACT = json.load(_handle)
+
+
+def _sweep_run(case, root):
+    run_dir = os.path.join(root, "runs", CONTRACT["sweepRun"])
+    os.makedirs(run_dir, exist_ok=True)
+    with open(os.path.join(run_dir, "recommendations.json"), "w", encoding="utf-8") as h:
+        json.dump({"fear": case["block"]}, h)
+    if case["snapshot"] is not None:
+        with open(os.path.join(run_dir, "experiment.json"), "w", encoding="utf-8") as h:
+            json.dump(case["snapshot"], h)
+    with open(os.path.join(run_dir, "config.json"), "w", encoding="utf-8") as h:
+        h.write(case["config"])
+    return run_dir
+
+
+#: What freeze does with a draft condition, by the gate's finding.
+FREEZE = {None: "frozen", "held": "refused", "unchecked": "unchecked"}
 
 
 def _outcome(case, root, *, cell):
@@ -70,3 +94,33 @@ def test_a_recommendation_is_promoted_as_the_contract_says(case, tmp_path):
         == expect["byHand"]
     assert _outcome(case, str(tmp_path / "o"), cell=CONTRACT["otherCell"]) \
         == expect["byHandOtherCell"]
+
+
+def test_the_contract_covers_the_other_consumers():
+    assert all({"projected", "freeze"} <= set(c["expect"]) for c in CONTRACT["cases"])
+    freezes = {c["expect"]["freeze"] for c in CONTRACT["cases"]}
+    freezes |= {c["expect"]["freeze"] for c in CONTRACT["runNotInWorkspace"]}
+    assert freezes == {"refused", "frozen", "unchecked"}
+
+
+@pytest.mark.parametrize("case", CONTRACT["cases"], ids=lambda c: c["label"])
+def test_a_sweep_projects_and_freeze_decides_as_the_contract_says(case, tmp_path):
+    """One decision: a result held from promotion by the criterion is neither
+    written into the draft nor frozen there."""
+    from steerlab_server.experiment import held_sweep_conditions as held
+    root = str(tmp_path)
+    run_dir = _sweep_run(case, root)
+    selection = case.get("selection") or case["block"]
+    assert (not held.projection_held(selection, run_dir)) is case["expect"]["projected"]
+    assert case["expect"]["projected"] is (case["expect"]["criterion"] == "promoted")
+    assert FREEZE[held.condition_outcome(selection, "fear", root)] == \
+        case["expect"]["freeze"]
+
+
+@pytest.mark.parametrize("case", CONTRACT["runNotInWorkspace"], ids=lambda c: c["label"])
+def test_freeze_decides_as_the_contract_says_when_the_run_is_elsewhere(case, tmp_path):
+    from steerlab_server.experiment import held_sweep_conditions as held
+    root = str(tmp_path)
+    os.makedirs(os.path.join(root, "runs"))
+    assert FREEZE[held.condition_outcome(case["selection"], "fear", root)] == \
+        case["expect"]["freeze"]

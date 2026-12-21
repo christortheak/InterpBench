@@ -2379,6 +2379,14 @@ def _experiment(invocation: Invocation) -> CLIResult:
                     manifest, _paths.project_root()):
                 sys.stderr.write(f"ADVISORY: {note}\n")
                 advisories.append(_advisory("seatTemperatureChangesNothing", note))
+            # A draft condition that rests on a sweep recommendation the
+            # answer rules hold back (freeze refuses it), or whose sweep
+            # could not be checked. Swift twin: the Mac `experiment verify`.
+            from .experiment import held_sweep_conditions as _held
+            for code, note in _held.verify_advisories(
+                    manifest.name, manifest.raw, _paths.project_root()):
+                sys.stderr.write(f"ADVISORY: {note}\n")
+                advisories.append(_advisory(code, note))
             return CLIResult(
                 message="OK — all pinned inputs verified",
                 state="okWithAdvisories" if advisories else "ready",

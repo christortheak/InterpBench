@@ -2757,6 +2757,13 @@ def _experiment(args: list[str]):
             for note in _agent_identity.manifest_raw_completion_level_notes(manifest, root):
                 sys.stderr.write(f"ADVISORY: {note}\n")
                 verified_advisories.append(advisory("agentLevelRunsAsOn", note))
+            # A draft condition that rests on a sweep recommendation the
+            # answer rules hold back, or whose sweep could not be checked
+            # (the clients' and the Mac's `verify` twin).
+            from .experiment import held_sweep_conditions as _held
+            for code, note in _held.verify_advisories(manifest.name, manifest.raw, root):
+                sys.stderr.write(f"ADVISORY: {note}\n")
+                verified_advisories.append(advisory(code, note))
             return CLIResult(
                 message="OK — all pinned inputs verified",
                 state="okWithAdvisories" if verified_advisories else "ready",

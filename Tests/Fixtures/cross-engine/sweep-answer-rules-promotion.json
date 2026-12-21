@@ -1,5 +1,5 @@
 {
-  "about": "Generated from the Python engine (2026-12-20): whether a sweep's recommendation may be promoted by the criterion, and what the birth certificate of a cell promoted by hand gains, under the rule that a reasoning sweep whose grid was scored, in whole or in part, before the answer rules is never promoted by the criterion (promote._require_established_answers, Swift AgentPromotion.answerRulesDecision and answerRulesCertificate). Each case is the sweep run's own recommendations.json entry for 'fear' (block), its manifest snapshot (null: none), and its config.json text. Where that entry is not a block (a deferred sweep's run says 'awaiting judgment'), the selection promote holds (selection: the judgment's block, or the manifest's projection of it) is read in its place, with the snapshot and engine still the sweep run's own. expect.criterion is refused or promoted; byHand is the certificate fields a promotion of the winning cell by hand gains, byHandOtherCell those of another cell. No text is read: the Python engine's reading of retained texts only words a refusal more specifically. A retry that returns an agent already minted is never refused (each engine's own test). Checked by test_sweep_answer_rules_promotion_cross_engine.py and SweepGenerationDriftTests.swift.",
+  "about": "Generated from the Python engine (2026-12-20): whether a sweep's recommendation may be promoted by the criterion, and what the birth certificate of a cell promoted by hand gains, under the rule that a reasoning sweep whose grid was scored, in whole or in part, before the answer rules is never promoted by the criterion (promote._require_established_answers, Swift AgentPromotion.answerRulesDecision and answerRulesCertificate). Each case is the sweep run's own recommendations.json entry for 'fear' (block), its manifest snapshot (null: none), and its config.json text. Where that entry is not a block (a deferred sweep's run says 'awaiting judgment'), the selection promote holds (selection: the judgment's block, or the manifest's projection of it) is read in its place, with the snapshot and engine still the sweep run's own. expect.criterion is refused or promoted; byHand is the certificate fields a promotion of the winning cell by hand gains, byHandOtherCell those of another cell. No text is read: the Python engine's reading of retained texts only words a refusal more specifically. A retry that returns an agent already minted is never refused (each engine's own test). The same decision answers every other consumer (eighth review, B1): expect.projected says whether a sweep finishing with that block (or, for a deferred sweep, the judgment's block) writes it into its draft as <concept>-recommended, and expect.freeze what freeze's selectionEvidence gate does with a draft condition carrying it (selection, else block) that the study runs: refused, frozen, or unchecked (frozen, with an advisory that the grid's scoring could not be checked). runNotInWorkspace holds a draft condition's selection whose sweep run is not in the workspace's runs/ folder: a marker is still refused, a block that counted its answers needs no run, and any other is unchecked. Checked by test_sweep_answer_rules_promotion_cross_engine.py and SweepGenerationDriftTests.swift.",
   "sweepRun": "20261220T000000000-exp-pr-sweep",
   "winningCell": {
     "layer": 2,
@@ -37,7 +37,9 @@
         "byHandOtherCell": {
           "scoredBeforeAnswerRules": true,
           "scoredBeforeAnswerRulesNote": "A person accepted this cell from a sweep whose grid was scored, in whole or in part, before the answer rules: there, judge scores and battery accuracies were earned on whole replies and are not comparable with a grid scored on answers, so the criterion did not promote it."
-        }
+        },
+        "projected": false,
+        "freeze": "refused"
       }
     },
     {
@@ -67,7 +69,9 @@
         "byHandOtherCell": {
           "scoredBeforeAnswerRules": true,
           "scoredBeforeAnswerRulesNote": "A person accepted this cell from a sweep whose grid was scored, in whole or in part, before the answer rules: there, judge scores and battery accuracies were earned on whole replies and are not comparable with a grid scored on answers, so the criterion did not promote it."
-        }
+        },
+        "projected": false,
+        "freeze": "refused"
       }
     },
     {
@@ -97,7 +101,9 @@
         "byHandOtherCell": {
           "scoredBeforeAnswerRules": true,
           "scoredBeforeAnswerRulesNote": "A person accepted this cell from a sweep whose grid was scored, in whole or in part, before the answer rules: there, judge scores and battery accuracies were earned on whole replies and are not comparable with a grid scored on answers, so the criterion did not promote it."
-        }
+        },
+        "projected": false,
+        "freeze": "refused"
       }
     },
     {
@@ -128,7 +134,9 @@
         "byHandOtherCell": {
           "scoredBeforeAnswerRules": true,
           "scoredBeforeAnswerRulesNote": "A person accepted this cell from a sweep whose grid was scored, in whole or in part, before the answer rules: there, judge scores and battery accuracies were earned on whole replies and are not comparable with a grid scored on answers, so the criterion did not promote it."
-        }
+        },
+        "projected": false,
+        "freeze": "refused"
       }
     },
     {
@@ -152,7 +160,9 @@
       "expect": {
         "criterion": "promoted",
         "byHand": {},
-        "byHandOtherCell": {}
+        "byHandOtherCell": {},
+        "projected": true,
+        "freeze": "frozen"
       }
     },
     {
@@ -176,7 +186,9 @@
       "expect": {
         "criterion": "promoted",
         "byHand": {},
-        "byHandOtherCell": {}
+        "byHandOtherCell": {},
+        "projected": true,
+        "freeze": "frozen"
       }
     },
     {
@@ -196,7 +208,9 @@
       "expect": {
         "criterion": "promoted",
         "byHand": {},
-        "byHandOtherCell": {}
+        "byHandOtherCell": {},
+        "projected": true,
+        "freeze": "unchecked"
       }
     },
     {
@@ -238,7 +252,9 @@
         "byHandOtherCell": {
           "scoredBeforeAnswerRules": true,
           "scoredBeforeAnswerRulesNote": "A person accepted this cell from a sweep whose grid was scored, in whole or in part, before the answer rules: there, judge scores and battery accuracies were earned on whole replies and are not comparable with a grid scored on answers, so the criterion did not promote it."
-        }
+        },
+        "projected": false,
+        "freeze": "refused"
       }
     },
     {
@@ -291,7 +307,9 @@
         "byHandOtherCell": {
           "scoredBeforeAnswerRules": true,
           "scoredBeforeAnswerRulesNote": "A person accepted this cell from a sweep whose grid was scored, in whole or in part, before the answer rules: there, judge scores and battery accuracies were earned on whole replies and are not comparable with a grid scored on answers, so the criterion did not promote it."
-        }
+        },
+        "projected": false,
+        "freeze": "refused"
       }
     },
     {
@@ -339,7 +357,9 @@
         "byHandOtherCell": {
           "scoredBeforeAnswerRules": true,
           "scoredBeforeAnswerRulesNote": "A person accepted this cell from a sweep whose grid was scored, in whole or in part, before the answer rules: there, judge scores and battery accuracies were earned on whole replies and are not comparable with a grid scored on answers, so the criterion did not promote it."
-        }
+        },
+        "projected": false,
+        "freeze": "refused"
       }
     },
     {
@@ -371,7 +391,9 @@
       "expect": {
         "criterion": "promoted",
         "byHand": {},
-        "byHandOtherCell": {}
+        "byHandOtherCell": {},
+        "projected": true,
+        "freeze": "frozen"
       }
     },
     {
@@ -395,7 +417,9 @@
       "expect": {
         "criterion": "promoted",
         "byHand": {},
-        "byHandOtherCell": {}
+        "byHandOtherCell": {},
+        "projected": true,
+        "freeze": "frozen"
       }
     },
     {
@@ -427,7 +451,9 @@
         "byHandOtherCell": {
           "scoredBeforeAnswerRules": true,
           "scoredBeforeAnswerRulesNote": "A person accepted this cell from a sweep whose grid was scored, in whole or in part, before the answer rules: there, judge scores and battery accuracies were earned on whole replies and are not comparable with a grid scored on answers, so the criterion did not promote it."
-        }
+        },
+        "projected": false,
+        "freeze": "refused"
       }
     },
     {
@@ -461,7 +487,107 @@
       "expect": {
         "criterion": "promoted",
         "byHand": {},
-        "byHandOtherCell": {}
+        "byHandOtherCell": {},
+        "projected": true,
+        "freeze": "frozen"
+      }
+    }
+  ],
+  "runNotInWorkspace": [
+    {
+      "label": "a block marked as scored in part before the rules",
+      "selection": {
+        "sweepRun": "20261220T000000000-exp-pr-sweep",
+        "winningCell": {
+          "layer": 2,
+          "alpha": 0.4
+        },
+        "metrics": {
+          "markerDensity": 0.3
+        },
+        "scoredBeforeAnswerRules": {
+          "rows": 2
+        }
+      },
+      "expect": {
+        "freeze": "refused"
+      }
+    },
+    {
+      "label": "a block whose winning cell's answers are unknown",
+      "selection": {
+        "sweepRun": "20261220T000000000-exp-pr-sweep",
+        "winningCell": {
+          "layer": 2,
+          "alpha": 0.4
+        },
+        "metrics": {
+          "markerDensity": 0.3
+        },
+        "answersUnknown": {
+          "winningCell": true,
+          "baseline": false,
+          "cells": [
+            {
+              "layer": 2,
+              "alpha": 0.4
+            }
+          ]
+        }
+      },
+      "expect": {
+        "freeze": "refused"
+      }
+    },
+    {
+      "label": "a block that counted its answers",
+      "selection": {
+        "sweepRun": "20261220T000000000-exp-pr-sweep",
+        "winningCell": {
+          "layer": 2,
+          "alpha": 0.4
+        },
+        "metrics": {
+          "markerDensity": 0.3
+        },
+        "devAnswers": {
+          "answered": 1,
+          "generations": 1
+        }
+      },
+      "expect": {
+        "freeze": "frozen"
+      }
+    },
+    {
+      "label": "a block that says nothing of how its grid was scored",
+      "selection": {
+        "sweepRun": "20261220T000000000-exp-pr-sweep",
+        "winningCell": {
+          "layer": 2,
+          "alpha": 0.4
+        },
+        "metrics": {
+          "markerDensity": 0.3
+        }
+      },
+      "expect": {
+        "freeze": "unchecked"
+      }
+    },
+    {
+      "label": "a block that names no sweep run",
+      "selection": {
+        "winningCell": {
+          "layer": 2,
+          "alpha": 0.4
+        },
+        "metrics": {
+          "markerDensity": 0.3
+        }
+      },
+      "expect": {
+        "freeze": "unchecked"
       }
     }
   ]

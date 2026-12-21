@@ -12,7 +12,7 @@ from .study_shape import baseline_only_study
 
 FORCED_GATE_IDS = ("revision", "validateEvidence", "batteryEvidence",
                    "judgeValidity", "variantValidity", "gitClean",
-                   "measurementPins")
+                   "measurementPins", "selectionEvidence")
 
 #: Freeze stamp (cross-engine manifest key): the variant conditions the
 #: capability battery was NOT applied to, and why — a list of
@@ -190,6 +190,14 @@ BATTERY_SCOPE_PHRASE = (
     "static steering, when it has any, is scored without the policy")
 
 
+#: The selection gate's repair where no held condition is in hand to name.
+SELECTION_GATE_REPAIR = (
+    "for each condition the refusal names, declare the cell as your own "
+    "condition under the same name (experiment declare-condition), promote "
+    "the cell to an agent by hand with your reason (experiment promote --cell "
+    "<layer>:<alpha> --reason …), or sweep again on this engine")
+
+
 @dataclass(frozen=True)
 class FreezeEvidence:
     jlens: str | None = None
@@ -199,6 +207,10 @@ class FreezeEvidence:
     vacuous_validation: str | None = None
     battery: str | None = None
     git: str | None = None
+    #: A condition the study runs rests on a sweep recommendation the answer
+    #: rules hold back (``held_sweep_conditions``): the refusal, then its
+    #: repair, which names each held condition's cell.
+    selection: tuple[str, str] | None = None
 
 
 def needs_validation(d: dict) -> bool:
@@ -239,6 +251,10 @@ def evaluate(name: str, d: dict, evidence: FreezeEvidence) -> list[tuple[str, st
             failures.append(("variantValidity", evidence.variant))
     if evidence.judge is not None:
         failures.append(("judgeValidity", evidence.judge))
+    # Before the validation gate: the repair changes the study's conditions,
+    # so validating first would be work the repair undoes.
+    if evidence.selection is not None:
+        failures.append(("selectionEvidence", evidence.selection[0]))
     if needs_validation(d):
         if not evidence.validation_present:
             failures.append(("validateEvidence", (
@@ -259,11 +275,17 @@ def evaluate(name: str, d: dict, evidence: FreezeEvidence) -> list[tuple[str, st
     return failures
 
 
-def freeze_gate_repair(gate: str, name: str, d: dict | None = None) -> str:
+def freeze_gate_repair(gate: str, name: str, d: dict | None = None,
+                       evidence: FreezeEvidence | None = None) -> str:
     """The repair for a freeze-gate refusal (:func:`_gate_repair`), plus,
     for the battery gate of a study ``d`` with a policy agent that owes a
     static-part reading, the fact that only a 0.9.16-or-later validate takes
-    it. Swift twin: the battery gate's entry in ``freezeGateTable``."""
+    it, and, for the selection gate, the repair its evidence composed for
+    each held condition. Swift twin: the battery gate's entry in
+    ``freezeGateTable``."""
+    if gate == "selectionEvidence" and evidence is not None \
+            and evidence.selection is not None:
+        return evidence.selection[1]
     repair = _gate_repair(gate, name)
     if gate == "batteryEvidence" and isinstance(d, dict) and any(
             owes_static_part_reading(vc)
@@ -326,6 +348,7 @@ def _gate_repair(gate: str, name: str) -> str:
                              f"{freeze_again}",
             "gitClean": "commit the pinned inputs in the workspace git "
                         f"repository, then {freeze_again}",
+            "selectionEvidence": SELECTION_GATE_REPAIR + f", then {freeze_again}",
         }
         return repairs.get(
             gate, f"satisfy the '{gate}' gate, then {freeze_again}")
@@ -348,18 +371,20 @@ def _gate_repair(gate: str, name: str) -> str:
         "judgeValidity": f"{pin_rubric}. Then {freeze_again}",
         "gitClean": "commit the pinned inputs in the workspace git repo, then "
                     f"{freeze_again}",
+        "selectionEvidence": SELECTION_GATE_REPAIR + f", then {freeze_again}",
     }
     return repairs.get(
         gate, f"satisfy the '{gate}' gate, then {freeze_again}")
 
 
 def admit_failures(name: str, failures: list[tuple[str, str]], *, force: bool,
-                   d: dict | None = None) -> None:
+                   d: dict | None = None,
+                   evidence: FreezeEvidence | None = None) -> None:
     if failures and not force:
         raise ExperimentStoreError(
             failures[0][1], gate=failures[0][0],
             gates=tuple(g for g in FORCED_GATE_IDS if g in {gid for gid, _ in failures}),
-            repair=freeze_gate_repair(failures[0][0], name, d))
+            repair=freeze_gate_repair(failures[0][0], name, d, evidence))
 
 
 def check_variant_validity(name: str, d: dict, *, evidence_grade_variants: set[int]) -> None:

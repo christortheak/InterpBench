@@ -1099,7 +1099,7 @@ def answer_rules_decision(block, snapshot, substrate) -> dict:
     return {"scoredBefore": scored, "completedBefore": completed, "unknown": unknown}
 
 
-def _sweep_run_answer_inputs(selection, concept: str, root):
+def sweep_run_answer_inputs(selection, concept: str, root):
     """The sweep run's own recommendation for ``concept`` (never the
     manifest's projection of it, which a client may have saved without keys
     it does not know), its manifest snapshot, and the substrate its
@@ -1122,7 +1122,7 @@ def _sweep_run_answer_inputs(selection, concept: str, root):
     return entries.get(concept), read("experiment.json"), config.get("substrate")
 
 
-def _judged_selection(selection: dict, concept: str, root) -> dict:
+def judged_selection(selection: dict, concept: str, root) -> dict:
     """The selection block a deferred (client-judged) sweep's recommendation
     rests on, for a sweep run whose own entry for ``concept`` is the
     "awaiting judgment" string: the judgment run's block when the selection
@@ -1172,12 +1172,12 @@ def _require_established_answers(selection, *, layer: int, alpha: float,
     from . import sweep_selection
     if not isinstance(selection, dict):
         return {}
-    block, snapshot, substrate = _sweep_run_answer_inputs(selection, concept, root)
+    block, snapshot, substrate = sweep_run_answer_inputs(selection, concept, root)
     if not isinstance(block, dict):
         # A deferred sweep's run says "awaiting judgment": its selection was
         # computed in a judgment run, and the same rule reads that block,
         # with the snapshot and engine still the sweep run's own.
-        block = _judged_selection(selection, concept, root)
+        block = judged_selection(selection, concept, root)
     decision = answer_rules_decision(block, snapshot, substrate)
     if not decision["scoredBefore"]:
         return {}

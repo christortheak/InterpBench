@@ -2561,6 +2561,30 @@ def add_conditions(name: str, conditions: list[dict],
     return _write_conditions(d, [_condition_entry(c) for c in conditions], root)
 
 
+def project_sweep_conditions(name: str, conditions: list[dict],
+                             withdraw: list[str], root: str | None = None) -> list[str]:
+    """A sweep's projection into its draft, in one load and one save: put
+    ``conditions`` (one of the same name replaces it, as
+    :func:`add_conditions` does) and take out each condition named in
+    ``withdraw`` that carries a sweep ``selection`` block (an earlier sweep's
+    projection, which a held recommendation must not leave selected). A
+    condition of that name with no selection block was declared by a person
+    and stays. Returns the names taken out."""
+    d = load_raw(name, root)
+    gone = set(withdraw)
+    removed = [c.get("name") for c in d.get("conditions") or []
+               if isinstance(c, dict) and c.get("name") in gone
+               and isinstance(c.get("selection"), dict)]
+    if not conditions and not removed:
+        return []
+    if removed:
+        d["conditions"] = [c for c in d.get("conditions") or []
+                           if not (isinstance(c, dict) and c.get("name") in removed
+                                   and isinstance(c.get("selection"), dict))]
+    _write_conditions(d, [_condition_entry(c) for c in conditions], root)
+    return removed
+
+
 def _write_conditions(d: dict, entries: list[dict], root: str | None) -> dict:
     """Put ``entries`` (conditions in the stored shape; one of the same name
     replaces it) into the loaded document ``d`` and save it, under the file
@@ -3144,6 +3168,18 @@ def freeze_advisories(d: dict, root: str | None = None) -> list[str]:
     single_coder = single_judge_panel_advisory(d)
     if single_coder:
         advisories.append(single_coder)
+    # A draft condition from a sweep whose run is not in this workspace: the
+    # selection gate could not check how its grid was scored, and says so
+    # rather than guess (a held one is the gate's refusal, not an advisory).
+    from . import held_sweep_conditions
+    try:
+        unchecked = [f for f in held_sweep_conditions.draft_findings(d, root)
+                     if f.outcome == held_sweep_conditions.UNCHECKED]
+    except Exception:  # advisories must never block or sink a freeze
+        unchecked = []
+    for finding in unchecked:
+        advisories.append(held_sweep_conditions.unchecked_advisory(
+            str(d.get("name") or "?"), finding))
     if d.get("concepts") or d.get("conditions") or d.get("variantConditions"):
         try:
             scope = Manifest.from_dict(d).validation_scope_hash()
@@ -3579,6 +3615,12 @@ from .manifest_declaration_policy import model_output_surfaces_operative
 def _evaluate_freeze_gates(name: str, d: dict, manifest: Manifest,
                            root: str | None) -> list[tuple[str, str]]:
     """Gather live evidence in historical order, then apply value-only policy."""
+    return freeze_policy.evaluate(name, d, _freeze_gate_evidence(name, d, manifest, root))
+
+
+def _freeze_gate_evidence(name: str, d: dict, manifest: Manifest,
+                          root: str | None):
+    """The live evidence every freeze gate reads (:class:`freeze_policy.FreezeEvidence`)."""
     def problem(check, *args):
         try:
             check(*args)
@@ -3599,10 +3641,17 @@ def _evaluate_freeze_gates(name: str, d: dict, manifest: Manifest,
     battery = (problem(_check_battery_evidence, name, d, evidence, root)
                if operative and d.get("variantConditions") else None)
     git = problem(_check_git_pin_cleanliness, name, d, root)
-    return freeze_policy.evaluate(name, d, freeze_policy.FreezeEvidence(
+    # A condition the study runs that rests on a sweep recommendation the
+    # answer rules hold back (the decision promotion makes).
+    from . import held_sweep_conditions
+    held = [f for f in held_sweep_conditions.draft_findings(d, root)
+            if f.outcome == held_sweep_conditions.HELD]
+    selection = ((held_sweep_conditions.refusal(name, held),
+                  held_sweep_conditions.repair(name, held)) if held else None)
+    return freeze_policy.FreezeEvidence(
         jlens=jlens, variant=variant, judge=judge,
         validation_present=evidence is not None, vacuous_validation=vacuous,
-        battery=battery, git=git))
+        battery=battery, git=git, selection=selection)
 
 
 from .freeze_policy import freeze_gate_repair
@@ -3862,12 +3911,14 @@ def freeze(name: str, *, force: bool = False, cached_revision=None,
         # Evaluate EVERY gate even under force, so what force skips is known,
         # printed, and stamped — a silent force freeze is indistinguishable from
         # a clean one, which is exactly the non-citability hole being closed.
-        gate_failures = _evaluate_freeze_gates(name, d, manifest, root)
+        gate_evidence = _freeze_gate_evidence(name, d, manifest, root)
+        gate_failures = freeze_policy.evaluate(name, d, gate_evidence)
         if force:
             for gate_id, message in gate_failures:
                 print(f"freeze '{name}' FORCE WARNING: skipping failing gate "
                       f"'{gate_id}' — {message}", file=sys.stderr)
-        freeze_policy.admit_failures(name, gate_failures, force=force, d=d)
+        freeze_policy.admit_failures(name, gate_failures, force=force, d=d,
+                                     evidence=gate_evidence)
 
         # Frozen studies must be self-contained: pinned scenario/variant inputs
         # that live under gitignored runs/ are copied into the experiment
