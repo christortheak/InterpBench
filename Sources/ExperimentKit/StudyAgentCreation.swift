@@ -558,9 +558,8 @@ public enum StudyAgentCreation {
                     "The vector \(reference) records no residual norm at layer \(missing), so "
                         + "a strength in residual-norm units has nothing to be measured against "
                         + "there.",
-                    repair: "Measure the vector's residual norms first (steerlab-cli vectors "
-                        + "backfill-norms on the Mac, or steerlab-server vectors backfill-norms "
-                        + "where the model is installed), then preview again.")
+                    repair: ResidualNormConvention.measureNormsRepair
+                        + " Then preview again with that artifact.")
             }
         } else if spec.centering == "neutralMean" {
             guard let source = sidecar["neutralMeanSource"] as? String, !source.isEmpty else {

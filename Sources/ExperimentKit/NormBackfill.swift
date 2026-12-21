@@ -137,6 +137,10 @@ public enum NormBackfill {
         // how a researcher chooses to move one onto the stamped convention.
         sidecar.residualNormConvention = ResidualNormConvention.perTextMean
         sidecar.neutralCorpusHash = corpusHash
+        // These norms were measured for this record, so a `normTable` block
+        // the source carried (norms taken from a stored table) no longer
+        // describes them. The server twin drops it the same way.
+        sidecar.normTable = nil
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
         formatter.timeZone = TimeZone(identifier: "UTC")

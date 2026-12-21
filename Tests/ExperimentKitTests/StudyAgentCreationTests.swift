@@ -200,7 +200,8 @@ struct StudyAgentCreationTests {
             case "norms":
                 let bare = try vector(root, name: "bare", norms: false)
                 args = base() + vectorArgs(bare.reference, bare.sha256)
-                reason = "no residual norm at layer 2"; repair = "backfill-norms"
+                reason = "no residual norm at layer 2"
+                repair = ResidualNormConvention.measureNormsRepair
             case "adapterHash":
                 args = base() + ["--adapter", adapterPath, "--adapter-sha256", String(repeating: "1", count: 64)]
                 reason = "not the ones you reviewed"; repair = "shasum -a 256"

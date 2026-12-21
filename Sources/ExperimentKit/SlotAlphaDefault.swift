@@ -275,8 +275,9 @@ public enum SlotAlphaDefault {
     }
 
     static func backfillHint(for artifactID: String) -> String {
-        "steerlab-cli vectors backfill-norms \(artifactID) "
-            + "--corpus prompts/neutral/corpus.jsonl"
+        ResidualNormConvention.measureNormsRepair
+            + " For this vector on this Mac: steerlab-cli vectors backfill-norms "
+            + "\(artifactID) --corpus prompts/neutral/corpus.jsonl"
     }
 
     private static func formatted(_ value: Double) -> String {

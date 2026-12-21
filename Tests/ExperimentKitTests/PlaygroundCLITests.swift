@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import SteeringKit
 
 @testable import ExperimentKit
 
@@ -1204,6 +1205,9 @@ import Testing
         let unmeasured = try await refusal(cell, vectors: [Self.vector("happy", hasNorms: false)])
         #expect(unmeasured.exitCode == 65)
         #expect(unmeasured.code == "noResidualNorm")
+        #expect(
+            unmeasured.envelope.error?.repairAction
+                == ResidualNormConvention.measureNormsRepair)
 
         let unmeasuredAtThree = Self.vector(
             "happy", norms: [1, 1, 1, 0] + Array(repeating: 1, count: 20))

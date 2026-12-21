@@ -314,6 +314,29 @@ import Testing
         // The norms are what backfill was FOR — still filled.
         #expect(written.residualNormPerLayer == [12, 14])
     }
+
+    /// A `normTable` block says the record's norms were TAKEN from a stored
+    /// table. A backfill measures them afresh, so the block no longer
+    /// describes them and is dropped, as the server twin drops it.
+    @Test func backfillDropsANormTableBlock() throws {
+        let json = """
+            {"modelID":"example/model","concept":"unlike",
+             "stimulusSetHash":"-","layerCount":2,"hiddenSize":2,
+             "normsPerLayer":[1.0,1.0],
+             "extractionDate":"2026-12-20T00:00:00Z",
+             "residualNormPerLayer":[3.0,4.0],
+             "normTable":{"table":{"store":"runRoot","fileName":"abc.json"}}}
+            """
+        let original = try JSONDecoder().decode(
+            SteeringVectorSidecar.self, from: Data(json.utf8))
+        #expect(original.normTable != nil)
+        let backfilled = NormBackfill.backfilledSidecar(
+            from: original, residualNormPerLayer: [12, 14],
+            corpusHash: "corpus-hash",
+            sourceArtifact: "runs/x/unlike", sourceVectorsHash: "deadbeef")
+        #expect(backfilled.normTable == nil)
+        #expect(backfilled.residualNormPerLayer == [12, 14])
+    }
 }
 
 /// `selection.devMaxTokens` is the length the sweep's coherence floor was

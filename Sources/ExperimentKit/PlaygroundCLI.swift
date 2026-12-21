@@ -1874,10 +1874,7 @@ enum PlaygroundCLI {
                                     ? "" : ", which the band around layer \(center) reaches")
                                 + ", so a strength in residual-norm units has nothing to "
                                 + "be measured against there.",
-                            repairAction: "Measure the vector's residual norms first "
-                                + "(\(program) vectors backfill-norms on the Mac, or "
-                                + "steerlab-server vectors backfill-norms where the "
-                                + "model is installed), then name the new artifact.",
+                            repairAction: ResidualNormConvention.measureNormsRepair,
                             payload: target.payload)
                     }
                 }

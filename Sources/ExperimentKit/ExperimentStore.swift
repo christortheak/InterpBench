@@ -2194,10 +2194,10 @@ public enum ExperimentStore {
         "vector artifact '\(rel)' is a RepE-reader-derived direction with no "
             + "residualNormSource — a reader measures a task template's LAT "
             + "token, not a neutral corpus, so its reading direction is BORN "
-            + "without a denominator. Run the residual-norm backfill against "
-            + "the pinned neutral corpus first and attach the BACKFILLED "
-            + "artifact: α in norm units is meaningless until the denominator "
-            + "is measured"
+            + "without a denominator. Measure its residual norms on the pinned "
+            + "neutral corpus first and attach the NEW artifact: α in norm units "
+            + "is meaningless until the denominator is measured. "
+            + ResidualNormConvention.measureNormsRepair
     }
 
     public static func attachArtifact(
@@ -2345,11 +2345,11 @@ public enum ExperimentStore {
                 throw ExperimentError(
                     reason: "vector artifact '\(rel)' is an OptVec vector "
                         + "with no residualNormSource — an optvec vector is "
-                        + "BORN without one. Run the residual-norm backfill "
-                        + "against the pinned neutral corpus first "
-                        + "(POST /api/vectors/backfill-norms) and attach the "
-                        + "BACKFILLED artifact: α in norm units is "
-                        + "meaningless until the denominator is measured")
+                        + "BORN without one. Measure its residual norms on the "
+                        + "pinned neutral corpus first and attach the NEW "
+                        + "artifact: α in norm units is meaningless until the "
+                        + "denominator is measured. "
+                        + ResidualNormConvention.measureNormsRepair)
             }
             if sourceMethodRaw == ExtractionMethod.repeReaderLAT.rawValue {
                 throw ExperimentError(
@@ -2359,7 +2359,7 @@ public enum ExperimentStore {
                 reason: "vector artifact '\(rel)' records no "
                     + "residualNormSource — its norm denominator (and so its "
                     + "recipe identity, which promotion matches on) cannot "
-                    + "be proved")
+                    + "be proved. " + ResidualNormConvention.measureNormsRepair)
         }
         guard let method = ExtractionMethod(rawValue: sourceMethodRaw) else {
             throw ExperimentError(

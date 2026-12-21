@@ -100,6 +100,29 @@ public enum ResidualNormConvention {
     /// whether its corpus was downsampled).
     public static let legacyLabel = "legacy (pre-stamp)"
 
+    /// How to give a vector residual norms, in the order to try: a J-lens
+    /// direction derived again with the neutral corpus (stamped without a model
+    /// when the engine holds a table), the managed `vector-norms` scheduler job
+    /// with each client's command, then the on-machine commands. Every refusal
+    /// that tells a researcher to measure norms says this, in these words.
+    /// Server twin: `residual_norm_convention.MEASURE_NORMS_REPAIR`
+    /// (byte-identical, pinned by `test_vector_norms.py`).
+    public static let measureNormsRepair =
+        "To measure the residual norms: for a J-lens direction, first derive "
+        + "it again with the neutral corpus (jlens derive --corpus <path>, or "
+        + "neutralCorpusPath on the route), which stamps the norms from a "
+        + "stored table without loading the model when the engine holds one. "
+        + "Otherwise run the managed operation vector-norms as a scheduler job: "
+        + "steerlab science interview vector-norms --root <workspace> --json on "
+        + "the Python client, or steerlab-cli science interview vector-norms "
+        + "--workspace <workspace> --json on the Mac, then draft, publish, "
+        + "package, science-stage, science-plan, science-submit, and "
+        + "science-fetch (runner science-* --runner <url>, or remote science-* "
+        + "--site <id>). Where the model is installed, steerlab-cli vectors "
+        + "backfill-norms on the Mac or steerlab-server vectors backfill-norms "
+        + "measures them on that machine. Each writes a new vector artifact; "
+        + "use that one."
+
     /// The convention label to display for a sidecar's stamp, `nil` meaning
     /// "no norms recorded at all" (there is no denominator to describe).
     public static func displayLabel(

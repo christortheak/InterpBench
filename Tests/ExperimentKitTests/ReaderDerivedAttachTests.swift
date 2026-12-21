@@ -73,6 +73,45 @@ import Testing
         return ("runs/20260827T090000000-derive-reader-vector/\(name)", stamped)
     }
 
+    /// Every attach refusal for a vector with no measured norms ends in the
+    /// one shared repair (`ResidualNormConvention.measureNormsRepair`), for an
+    /// OptVec vector and for any other method alike.
+    @Test func unmeasuredVectorsOfOtherMethodsNameTheSharedRepair() throws {
+        try ExperimentRootOverrideLock.withTempRoot(prefix: "reader-attach") { root in
+            try WorkspaceCompute.declare(.localMLX, root: root)
+            _ = try ExperimentStore.create(
+                name: "reader-study", description: "",
+                modelID: "mlx-community/gemma-3-4b-it-4bit")
+            for (method, expected) in [
+                ("optvec", "is an OptVec vector with no residualNormSource"),
+                ("meanDifference", "records no residualNormSource"),
+            ] {
+                let name = "candour-\(method.lowercased())"
+                let (reference, _) = try plantDerived(
+                    root: root, backfilled: false, name: name)
+                let sidecarURL = root.appending(path: reference + ".json")
+                var object = try #require(
+                    JSONSerialization.jsonObject(with: Data(contentsOf: sidecarURL))
+                        as? [String: Any])
+                object["extractionMethod"] = method
+                try JSONSerialization.data(withJSONObject: object)
+                    .write(to: sidecarURL)
+                do {
+                    _ = try ExperimentStore.attachArtifact(
+                        "c-\(method.lowercased())", artifact: reference,
+                        experimentName: "reader-study")
+                    Issue.record("a \(method) vector with no norms attached")
+                } catch let error as ExperimentError {
+                    #expect(error.reason.contains(expected), "\(error.reason)")
+                    #expect(
+                        error.reason.hasSuffix(
+                            ResidualNormConvention.measureNormsRepair),
+                        "\(error.reason)")
+                }
+            }
+        }
+    }
+
     @Test func readerDerivedVectorAttachesAndPinsTheReaderDataset() throws {
         try ExperimentRootOverrideLock.withTempRoot(prefix: "reader-attach") { root in
             try WorkspaceCompute.declare(.localMLX, root: root)
@@ -229,10 +268,11 @@ import Testing
                             + "direction with no residualNormSource — a reader "
                             + "measures a task template's LAT token, not a neutral "
                             + "corpus, so its reading direction is BORN without a "
-                            + "denominator. Run the residual-norm backfill against "
-                            + "the pinned neutral corpus first and attach the "
-                            + "BACKFILLED artifact: α in norm units is meaningless "
-                            + "until the denominator is measured")
+                            + "denominator. Measure its residual norms on the "
+                            + "pinned neutral corpus first and attach the NEW "
+                            + "artifact: α in norm units is meaningless until the "
+                            + "denominator is measured. "
+                            + ResidualNormConvention.measureNormsRepair)
             }
         }
     }

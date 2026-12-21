@@ -117,6 +117,7 @@ import Testing
         #expect(decision.conventionNote == nil)
         // The one-click repair, naming this artifact.
         let hint = try? #require(decision.backfillHint)
+        #expect(hint?.hasPrefix(ResidualNormConvention.measureNormsRepair) == true)
         #expect(hint?.contains("vectors backfill-norms") == true)
         #expect(
             hint?.contains("runs/20260820T000000Z-concept-fear/fear") == true)

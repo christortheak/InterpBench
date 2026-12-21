@@ -263,6 +263,15 @@ public struct SteeringVectorSidecar: Codable, Sendable {
     /// `alphaAbsolute`, and the residual-norm denominator's provenance. Read
     /// them through `OptVecPackaging` rather than by poking at keys.
     public var optvec: SidecarJSON?
+    /// Set when this artifact's residual norms were TAKEN from a stored
+    /// residual-norm table (measured once per model, revision, corpus, and
+    /// reading position) rather than measured for it: the table's store and
+    /// file name, its file hash, its identity, and the run that measured it.
+    /// Written only by the server (`norm_table.stamp`); carried VERBATIM
+    /// here for the same reason as `gemmascopeSource`: `NormBackfill`
+    /// decodes and re-encodes through this struct, and must not drop the
+    /// provenance of the norms a record already carries.
+    public var normTable: SidecarJSON?
 
     public struct NormBackfillProvenance: Codable, Sendable, Equatable {
         /// The original artifact id (`<runDir>/<name>` base path).
@@ -414,6 +423,7 @@ public struct SteeringVectorSidecar: Codable, Sendable {
         self.recipeIdentityHash = nil  // stamped by the experiment writers
         self.gemmascopeSource = nil  // stamped by the server's SAE importer
         self.optvec = nil  // stamped by the server's OptVec trainer
+        self.normTable = nil  // stamped by the server from a stored table
         // Full depth: every extraction this initializer serves writes one row
         // per block. The partial families stamp `false` themselves.
         self.coversModelDepth = nil

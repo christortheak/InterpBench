@@ -225,6 +225,41 @@ import Testing
         #expect(makeSidecar().gemmascopeSource == nil)
     }
 
+    // MARK: normTable passthrough (norms taken from a stored table)
+
+    /// The block the server's `norm_table.stamp` writes: names only, no path.
+    private static let normTableJSON = """
+        {"modelID": "example/model", "concept": "unlike", "stimulusSetHash": "-",
+         "layerCount": 2, "hiddenSize": 2, "normsPerLayer": [1.0, 1.0],
+         "extractionDate": "2026-12-20T00:00:00Z",
+         "residualNormPerLayer": [3.5, 4.5],
+         "normTable": {"table": {"store": "library", "fileName": "abc.float32_cpu_eager.json"},
+           "tableFileSHA256": "f00d", "identitySHA256": "abc", "tableLayerCount": 2,
+           "measuredInRun": "vector-norms-unlike-0123456789ab",
+           "identity": {"modelID": "example/model", "readingPosition": "last"}}}
+        """
+
+    @Test func normTableSurvivesDecodeAndReEncode() throws {
+        let decoded = try JSONDecoder().decode(
+            SteeringVectorSidecar.self, from: Data(Self.normTableJSON.utf8))
+        let round = try JSONDecoder().decode(
+            SteeringVectorSidecar.self, from: JSONEncoder().encode(decoded))
+        #expect(round.normTable != nil)
+        #expect(round.normTable == decoded.normTable)
+        guard case .object(let block)? = round.normTable,
+              case .object(let table)? = block["table"]
+        else {
+            Issue.record("normTable did not decode as an object")
+            return
+        }
+        #expect(table["store"] == .string("library"))
+        #expect(block["measuredInRun"] == .string("vector-norms-unlike-0123456789ab"))
+        // Absent stays absent: no `"normTable": null` on other sidecars.
+        let text = String(
+            decoding: try JSONEncoder().encode(makeSidecar()), as: UTF8.self)
+        #expect(!text.contains("normTable"))
+    }
+
     // MARK: Non-finite artifact guard (pure twin of server vector_store.save)
 
     @Test func validateFiniteAcceptsCleanArtifacts() throws {
