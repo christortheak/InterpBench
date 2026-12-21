@@ -852,6 +852,70 @@ migration that rewrites frozen bytes.
   - A stored panel run is not read again. A panel in which a seat received
     another seat's reasoning needs a replay from that turn.
 
+- **A derived direction gets its residual norms from the command line**
+  (feature request of 20 December). A lens direction derived on a cluster
+  could not be used until its record carried residual norms, and measuring
+  them there needed the app, an interactive GPU session, or a site token
+  handled by hand. Each direction also loaded the model to measure a table
+  that does not depend on the direction.
+  - **One table per measurement.** The measurement reads the model, the
+    neutral corpus, the reading position, and the rendering, and nothing else
+    about the vector. The Python engine now keeps the table once for each
+    model, revision, corpus hash, convention, reading position, rendering, and
+    engine, and stamps later records from it with no model load. A table is
+    kept only for a full commit revision, and it is never rewritten.
+  - **Norms at derive time.** `jlens derive --corpus <path>`
+    (`neutralCorpusPath` on the route) stamps the new record from the stored
+    table. Where no table exists the direction is derived as before, and the
+    answer names the command that measures one. Derive never loads a model.
+  - **A record says where its norms came from** (`normTable`: the table's
+    file name and hashes, the run that measured it, and the dtype and device
+    it was measured on). A record with no such block was measured for itself.
+    Where two stored tables for one identity disagree, nothing is stamped and
+    both are named.
+  - **A scheduler job for the measurement** (managed operation
+    `vector-norms`, both clients). It runs through the site's scheduler with
+    no interactive session, pins the model revision to the vector record's
+    own, and returns a bundle that is verified on import. The controller
+    keeps the job's table once it has checked it against the job's report.
+  - **The existing route is catalogued** (`science-call vector-norms --action
+    post-vectors-backfill-norms`). With a stored table it stamps as a quick
+    controller job. Without one, on a controller with no GPU session, it
+    names the scheduler job as the repair.
+  - **The revision is pinned.** A request that names no revision measures on
+    the vector record's own, and the job's `config.json` records it. A
+    request that contradicts the record is refused.
+  - **Refusals name the commands.** Where `agent create`, attach, or the
+    playground refuses a record without norms, the repair names derive with
+    a corpus, the scheduler job, and the on-machine command, in the same
+    words on both engines.
+  - Nothing here has run on a GPU or a cluster yet.
+- **A lens direction can be attached, swept, and promoted** (both engines).
+  `experiment attach-artifact` refused a lens direction as an unknown method,
+  so one could enter a study only as an agent made by hand.
+  - A lens direction that carries residual norms now attaches as a pinned
+    artifact, beside OptVec vectors and imported SAE features. The study pins
+    both files by hash and records the lens, the token, the model revision,
+    and the conventions (`jlensSource`), and the stored table its norms came
+    from.
+  - A record whose lens provenance is missing, or does not match its own
+    identity, is refused, and the repair is to derive it again.
+  - `validate` skips a lens concept and says why: it has no stimuli and no
+    held-out set. Freeze adds an advisory naming the lens and token and
+    saying whether a passing qualification of that lens on the model is
+    recorded. Qualification is not a gate.
+  - A study whose only steering inputs are lens directions freezes without
+    `--force`, runs, and analyzes on the Python engine.
+  - An agent promoted from a sweep and an agent made by hand from the same
+    direction, layer, and strength inject the same vector.
+  - The Mac opens, verifies, and lists a study that pins a lens direction.
+    Running one on the Mac's own engine is refused, because directions do not
+    transfer between engines.
+- **The Mac keeps the generation length on an agent the Python engine
+  promoted.** The Mac dropped `devMaxTokens` when it read such an agent, so
+  it reported a study frozen by the Python engine with that agent as changed
+  after freeze.
+
 ## [0.9.26] — 2026-12-10
 
 - **`optvec-interpret` can sample several generations per prompt**
