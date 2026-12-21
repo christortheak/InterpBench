@@ -256,7 +256,8 @@ def test_the_freeze_advisory_says_what_validate_cannot_check_and_the_qualificati
     assert es.jlens_pinned_advisory(CONCEPT, d["concepts"][0]["vectorArtifact"]) == head
     assert _lens_advisories(d, root) == [head + (
         ". No passing qualification of the lens on this model and revision is "
-        f"recorded (steerlab-server jlens qualify {lens_id} {GEMMA} records one)") + SCOPE]
+        f"recorded (steerlab-server jlens qualify {lens_id} {GEMMA} --revision {REV} "
+        "records one)") + SCOPE]
 
     record = lens_env["lens"]
     # The reviewer's probe: a historical pass with matching model and revision
@@ -323,6 +324,57 @@ def test_an_unreadable_lens_library_never_sinks_a_freeze(lens_env):
         "it was qualified on this model cannot be checked here") + SCOPE]
 
 
+def test_a_direction_derived_with_no_revision_records_null_on_both_sides(lens_env, monkeypatch):
+    """Follow-up review, item 3(a). With no revision given and none cached,
+    derive writes ``revision: null`` and no nested block, so the provenance
+    block's ``modelRevision`` is null too and the check accepts it; with no
+    pinned revision no stored table is used, so attach refuses it for its
+    missing norms (the shared norms repair), not for its provenance."""
+    monkeypatch.setattr(derive, "cached_revision_of", lambda model_id: None)
+    root = lens_env["root"]
+    out = derive.derive_direction(lens_env["lens"].lensID, 7, model_id=GEMMA,
+                                  revision=None, root=root, name=CONCEPT,
+                                  neutral_corpus_path=lens_env["corpus"])
+    reference = os.path.relpath(os.path.join(out["runDirectory"], out["name"]),
+                                root).replace(os.sep, "/")
+    sidecar = _sidecar(root, reference)
+    assert sidecar.get("revision") is None and provenance.BLOCK_KEY not in sidecar
+    assert provenance.block(sidecar)["modelRevision"] is None
+    assert provenance.problem(sidecar, reference) is None
+    _study(root)
+    with pytest.raises(es.ExperimentStoreError, match="records no residualNormSource"):
+        es.attach_artifact(STUDY, CONCEPT, reference, root=root)
+
+
+def test_a_lens_direction_stamped_on_another_revision_names_the_derive_repair(lens_env):
+    """A lens direction stamped from a table at derive time has a normTable
+    and no normBackfill block, so the backfill repair would lead nowhere: the
+    advisory says to derive it again at the pinned revision (pre-push review
+    of 2026-12-21, item 1 of the follow-up). The table's revision is edited
+    here; the identity does not read it."""
+    from steerlab_server.experiment import norm_revision
+    root = lens_env["root"]
+    reference, _out = _derive(lens_env)
+    other = "f" * 40
+    _rewrite(root, reference, lambda s: s["normTable"]["identity"].update(revision=other))
+    assert "normBackfill" not in _sidecar(root, reference)
+    _study(root)
+    d = es.attach_artifact(STUDY, CONCEPT, reference, root=root)
+    expected = (
+        f"concept '{CONCEPT}' (vector artifact '{reference}') has residual norms "
+        f"measured on revision {other} of {GEMMA}, not on the study's pinned revision "
+        f"{REV}: its residual-norm denominator, and so every strength in norm units, "
+        f"was measured on the other checkpoint. To measure it on revision {REV}, "
+        "derive it again at that revision with the neutral corpus (steerlab-server "
+        f"jlens derive <lens-id> {GEMMA} --token-id N --revision {REV} --corpus "
+        "<path>), or derive it without --corpus and run the vector-norms job on that "
+        f"direction with revision {REV} and remeasure set, then use the new artifact. "
+        "Nothing is refused, and a run is not changed")
+    assert es.pinned_artifact_advisories(d, CONCEPT, root) == [expected]
+    assert expected in es.freeze_advisories(d, root)
+    assert norm_revision.repair_kind(_sidecar(root, reference)) == norm_revision.JLENS
+
+
 # --- the lifecycle -----------------------------------------------------------
 
 def _write(path, text):
@@ -342,6 +394,12 @@ def test_attach_validate_sweep_promote_and_the_agent_from_one_lens_direction(
     reference, out = _derive(lens_env)
     assert out["residualNorms"]["state"] == "hit"
     _study(root)
+    # Every record the lens provenance check reads, through the whole
+    # lifecycle: only the original attach reaches it (follow-up review, item 3).
+    checked = []
+    real_problem = provenance.problem
+    monkeypatch.setattr(provenance, "problem", lambda sidecar, artifact: (
+        checked.append(artifact), real_problem(sidecar, artifact))[1])
     es.attach_artifact(STUDY, CONCEPT, reference, root=root)
     assert Manifest.load(STUDY, root).verify(root) == []
 
@@ -404,6 +462,20 @@ def test_attach_validate_sweep_promote_and_the_agent_from_one_lens_direction(
     length = sum(x * x for x in cells[0].vector) ** 0.5
     assert cells[0].alpha == pytest.approx(
         injection["alpha"] * NORMS[injection["layer"]] / length, rel=1e-5)
+    # The sweep's and the agent's materialized copies carry the nested block
+    # beside the running revision, and agree with it; but no product path
+    # passes a copy through the provenance check: verify, sweep
+    # materialization, promotion, and the agent's injection never call it,
+    # and an attach of a copy is refused earlier, as a materialized pin.
+    assert Manifest.load(STUDY, root).verify(root) == []
+    assert checked == [reference]
+    for document in (copy, injected):
+        assert document["extractionMethod"] == "pinnedArtifact"
+        assert document["revision"] == document["jlensSource"]["modelRevision"] == REV
+    copy_reference = injection["vectorArtifactID"]
+    with pytest.raises(es.ExperimentStoreError, match="is itself a materialized pinned artifact"):
+        es.attach_artifact(STUDY, "copy", copy_reference, root=root)
+    assert checked == [reference]
     # A run steers with it: the promoted agent seated as a condition injects
     # the lens direction's materialized copy, and the baseline injects nothing.
     from steerlab_server.experiment import tasks as run_tasks

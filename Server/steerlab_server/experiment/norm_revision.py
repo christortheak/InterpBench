@@ -47,19 +47,50 @@ def differs(measured: str | None, pinned: str | None) -> bool:
                 and a != b)
 
 
+#: How a record can be measured again on the pinned revision, by what it
+#: carries: a ``normBackfill`` block names the vector it was made from; a
+#: J-lens direction with none was stamped at derive time and is derived again;
+#: any other record goes through the vector-norms job.
+BACKFILLED, JLENS, OTHER = "backfilled", "jlensDirection", "other"
+
+_JLENS_METHOD = "jlensTokenDirection"
+
+
+def repair_kind(record: dict) -> str:
+    """Which repair applies to a record (a sidecar, or a manifest pin with
+    the sidecar's keys merged in)."""
+    if isinstance(record.get("normBackfill"), dict):
+        return BACKFILLED
+    if _JLENS_METHOD in (record.get("extractionMethod"), record.get("sourceMethod")):
+        return JLENS
+    return OTHER
+
+
 def advisory(subject: str, model: str, measured: str, pinned: str,
-             whose: str) -> str:
+             whose: str, kind: str = BACKFILLED) -> str:
     """The shared sentence. ``subject`` names the vector as the caller does;
-    ``whose`` is ``"the study's pinned"`` or ``"the agent's"``."""
+    ``whose`` is ``"the study's pinned"`` or ``"the agent's"``; ``kind`` is
+    :func:`repair_kind` of the record."""
+    if kind == BACKFILLED:
+        repair = ("run steerlab-server vectors backfill-norms on the vector it "
+                  "was made from (the sourceArtifact in its normBackfill block) "
+                  f"with --revision {pinned} --remeasure, or the vector-norms job "
+                  f"with revision {pinned} and remeasure set")
+    elif kind == JLENS:
+        repair = ("derive it again at that revision with the neutral corpus "
+                  f"(steerlab-server jlens derive <lens-id> {model} --token-id N "
+                  f"--revision {pinned} --corpus <path>), or derive it without "
+                  "--corpus and run the vector-norms job on that direction with "
+                  f"revision {pinned} and remeasure set")
+    else:
+        repair = ("run the vector-norms job on the vector it came from, before "
+                  f"its norms were added, with revision {pinned} and remeasure set")
     return (f"{subject} has residual norms measured on revision {measured} of "
             f"{model}, not on {whose} revision {pinned}: its residual-norm "
             "denominator, and so every strength in norm units, was measured "
-            "on the other checkpoint. To measure it on revision "
-            f"{pinned}, run steerlab-server vectors backfill-norms on the "
-            "vector it was made from (the sourceArtifact in its normBackfill "
-            f"block) with --revision {pinned} --remeasure, or the vector-norms "
-            f"job with revision {pinned} and remeasure set, then use the new "
-            "artifact. Nothing is refused, and a run is not changed")
+            f"on the other checkpoint. To measure it on revision {pinned}, "
+            f"{repair}, then use the new artifact. Nothing is refused, and a "
+            "run is not changed")
 
 
 def note(subject: str, record: dict, model: str, pinned: str | None,
@@ -69,4 +100,5 @@ def note(subject: str, record: dict, model: str, pinned: str | None,
     measured = measurement_revision(record)
     if not differs(measured, pinned):
         return None
-    return advisory(subject, model, str(measured), str(pinned).strip(), whose)
+    return advisory(subject, model, str(measured), str(pinned).strip(), whose,
+                    repair_kind(record))

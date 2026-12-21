@@ -168,6 +168,7 @@
     {
       "advisory": "concept 'legacy' (vector artifact 'runs/20261221T000000000-legacy/legacy') has residual norms measured on revision aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa of org/lens-model, not on the study's pinned revision bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb: its residual-norm denominator, and so every strength in norm units, was measured on the other checkpoint. To measure it on revision bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, run steerlab-server vectors backfill-norms on the vector it was made from (the sourceArtifact in its normBackfill block) with --revision bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb --remeasure, or the vector-norms job with revision bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb and remeasure set, then use the new artifact. Nothing is refused, and a run is not changed",
       "differs": true,
+      "kind": "backfilled",
       "measured": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "modelID": "org/lens-model",
       "pinned": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
@@ -177,11 +178,32 @@
     {
       "advisory": "The vector runs/20261221T000000000-legacy/legacy has residual norms measured on revision AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA of org/lens-model, not on the agent's revision bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb: its residual-norm denominator, and so every strength in norm units, was measured on the other checkpoint. To measure it on revision bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, run steerlab-server vectors backfill-norms on the vector it was made from (the sourceArtifact in its normBackfill block) with --revision bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb --remeasure, or the vector-norms job with revision bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb and remeasure set, then use the new artifact. Nothing is refused, and a run is not changed",
       "differs": true,
+      "kind": "backfilled",
       "measured": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
       "modelID": "org/lens-model",
       "pinned": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       "subject": "The vector runs/20261221T000000000-legacy/legacy",
       "whose": "the agent's"
+    },
+    {
+      "advisory": "concept 'unlike' (vector artifact 'runs/20261221T000000000-jlens-direction/unlike-id7') has residual norms measured on revision ffffffffffffffffffffffffffffffffffffffff of org/lens-model, not on the study's pinned revision 0123456789abcdef0123456789abcdef01234567: its residual-norm denominator, and so every strength in norm units, was measured on the other checkpoint. To measure it on revision 0123456789abcdef0123456789abcdef01234567, derive it again at that revision with the neutral corpus (steerlab-server jlens derive <lens-id> org/lens-model --token-id N --revision 0123456789abcdef0123456789abcdef01234567 --corpus <path>), or derive it without --corpus and run the vector-norms job on that direction with revision 0123456789abcdef0123456789abcdef01234567 and remeasure set, then use the new artifact. Nothing is refused, and a run is not changed",
+      "differs": true,
+      "kind": "jlensDirection",
+      "measured": "ffffffffffffffffffffffffffffffffffffffff",
+      "modelID": "org/lens-model",
+      "pinned": "0123456789abcdef0123456789abcdef01234567",
+      "subject": "concept 'unlike' (vector artifact 'runs/20261221T000000000-jlens-direction/unlike-id7')",
+      "whose": "the study's pinned"
+    },
+    {
+      "advisory": "concept 'other' (vector artifact 'runs/20261221T000000000-other/other') has residual norms measured on revision aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa of org/lens-model, not on the study's pinned revision bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb: its residual-norm denominator, and so every strength in norm units, was measured on the other checkpoint. To measure it on revision bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, run the vector-norms job on the vector it came from, before its norms were added, with revision bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb and remeasure set, then use the new artifact. Nothing is refused, and a run is not changed",
+      "differs": true,
+      "kind": "other",
+      "measured": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "modelID": "org/lens-model",
+      "pinned": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "subject": "concept 'other' (vector artifact 'runs/20261221T000000000-other/other')",
+      "whose": "the study's pinned"
     },
     {
       "differs": false,

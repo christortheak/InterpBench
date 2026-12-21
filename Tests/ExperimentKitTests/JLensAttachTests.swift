@@ -164,7 +164,9 @@ import Testing
                     subject: try #require(entry["subject"] as? String),
                     model: try #require(entry["modelID"] as? String),
                     measured: try #require(measured), pinned: try #require(pinned),
-                    whose: try #require(entry["whose"] as? String)) == advisory)
+                    whose: try #require(entry["whose"] as? String),
+                    kind: try #require(NormMeasurementRevision.RepairKind(
+                        rawValue: entry["kind"] as? String ?? ""))) == advisory)
         }
     }
 
@@ -195,7 +197,10 @@ import Testing
                 subject: "concept 'unlike' (vector artifact '\(artifact)')",
                 model: try #require(fixture["modelID"] as? String), measured: measured,
                 pinned: try #require(fixture["revision"] as? String),
-                whose: "the study's pinned")
+                whose: "the study's pinned", kind: .jlensDirection)
+            // A lens direction stamped at derive time has no normBackfill
+            // block: the repair derives it again at the pinned revision.
+            #expect(expected.contains("steerlab-server jlens derive <lens-id> "))
             #expect(ExperimentStore.freezeAdvisories(for: manifest).contains(expected))
             // The fixture's own record (no measurement revision) says nothing.
         }

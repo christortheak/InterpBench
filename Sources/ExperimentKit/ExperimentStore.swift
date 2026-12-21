@@ -6613,19 +6613,23 @@ public enum ExperimentStore {
         _ manifest: ExperimentManifest, concept ref: ExperimentManifest.ConceptRef
     ) -> String? {
         guard let pin = ref.vectorArtifact, !pin.path.isEmpty else { return nil }
-        var measured = NormMeasurementRevision.measurementRevision(
-            normTable: pin.normTable, normBackfill: nil)
-        if measured == nil {
-            let url = workspaceRoot.appending(path: pin.path).appendingPathExtension("json")
-            guard let data = try? Data(contentsOf: url), sha256Hex(data) == pin.sha256SidecarHash,
-                let record = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-            else { return nil }
-            measured = NormMeasurementRevision.measurementRevision(record)
+        var record: [String: Any] = [:]
+        let url = workspaceRoot.appending(path: pin.path).appendingPathExtension("json")
+        if let data = try? Data(contentsOf: url), sha256Hex(data) == pin.sha256SidecarHash,
+            let read = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        {
+            record = read
         }
+        // The pin's own normTable stamp (in the manifest) first; the sidecar
+        // supplies normBackfill and what the repair depends on.
+        record["sourceMethod"] = pin.sourceMethod
+        let measured =
+            NormMeasurementRevision.measurementRevision(normTable: pin.normTable, normBackfill: nil)
+            ?? NormMeasurementRevision.measurementRevision(record)
         return NormMeasurementRevision.note(
             subject: "concept '\(ref.name)' (vector artifact '\(pin.path)')",
             measured: measured, model: manifest.modelID, pinned: manifest.modelRevision,
-            whose: "the study's pinned")
+            whose: "the study's pinned", kind: NormMeasurementRevision.repairKind(record))
     }
 
     static func freezeAdvisories(

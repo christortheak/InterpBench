@@ -59,29 +59,68 @@ public enum NormMeasurementRevision {
         return isFullCommit(a) && isFullCommit(b) && a != b
     }
 
+    /// How a record can be measured again on the pinned revision, by what it
+    /// carries. Server twin: `norm_revision.repair_kind` (same raw values).
+    public enum RepairKind: String, Sendable {
+        /// A `normBackfill` block names the vector it was made from.
+        case backfilled
+        /// A J-lens direction with no such block, stamped at derive time.
+        case jlensDirection
+        /// Any other record: the vector-norms job.
+        case other
+    }
+
+    /// Which repair applies to a record (a raw sidecar, with the pin's
+    /// `sourceMethod` merged in where the caller has one).
+    public static func repairKind(_ record: [String: Any]) -> RepairKind {
+        if record["normBackfill"] is [String: Any] { return .backfilled }
+        let lens = ExtractionMethod.jlensTokenDirection.rawValue
+        if record["extractionMethod"] as? String == lens
+            || record["sourceMethod"] as? String == lens
+        {
+            return .jlensDirection
+        }
+        return .other
+    }
+
     /// The shared sentence. `subject` names the vector as the caller does;
     /// `whose` is "the study's pinned" or "the agent's".
     public static func advisory(
-        subject: String, model: String, measured: String, pinned: String, whose: String
+        subject: String, model: String, measured: String, pinned: String, whose: String,
+        kind: RepairKind = .backfilled
     ) -> String {
-        "\(subject) has residual norms measured on revision \(measured) of \(model), not on "
+        let repair: String
+        switch kind {
+        case .backfilled:
+            repair = "run steerlab-server vectors backfill-norms on the vector it was made from "
+                + "(the sourceArtifact in its normBackfill block) with --revision \(pinned) "
+                + "--remeasure, or the vector-norms job with revision \(pinned) and remeasure set"
+        case .jlensDirection:
+            repair = "derive it again at that revision with the neutral corpus "
+                + "(steerlab-server jlens derive <lens-id> \(model) --token-id N --revision "
+                + "\(pinned) --corpus <path>), or derive it without --corpus and run the "
+                + "vector-norms job on that direction with revision \(pinned) and remeasure set"
+        case .other:
+            repair = "run the vector-norms job on the vector it came from, before its norms "
+                + "were added, with revision \(pinned) and remeasure set"
+        }
+        return "\(subject) has residual norms measured on revision \(measured) of \(model), not on "
             + "\(whose) revision \(pinned): its residual-norm denominator, and so every "
             + "strength in norm units, was measured on the other checkpoint. To measure it on "
-            + "revision \(pinned), run steerlab-server vectors backfill-norms on the vector it "
-            + "was made from (the sourceArtifact in its normBackfill block) with --revision "
-            + "\(pinned) --remeasure, or the vector-norms job with revision \(pinned) and "
-            + "remeasure set, then use the new artifact. Nothing is refused, and a run is not "
-            + "changed"
+            + "revision \(pinned), \(repair), then use the new artifact. Nothing is refused, "
+            + "and a run is not changed"
     }
 
     /// The advisory for one record's measurement revision, or nil when it is
     /// unknown or is not a different full commit.
     public static func note(
-        subject: String, measured: String?, model: String, pinned: String?, whose: String
+        subject: String, measured: String?, model: String, pinned: String?, whose: String,
+        kind: RepairKind
     ) -> String? {
         guard let measured, let pinned, differs(measured, pinned) else { return nil }
         return advisory(
             subject: subject, model: model, measured: measured,
-            pinned: pinned.trimmingCharacters(in: .whitespacesAndNewlines), whose: whose)
+            pinned: pinned.trimmingCharacters(in: .whitespacesAndNewlines), whose: whose,
+            kind: kind)
     }
 }
