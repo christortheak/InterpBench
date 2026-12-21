@@ -537,6 +537,7 @@ def test_a_table_that_describes_another_measurement_is_never_kept(tmp_path, isol
         table["identity"]["modelID"] = "other/model"
         table["identity"]["readingPosition"] = "mean-pool from token 0"
         table["residualNormPerLayer"] = [100.0, 200.0, 300.0]
+        table["layerCount"] = 3
     _retabled(run, other)
     store = tmp_path / "store"
     kept = vector_norms.keep_table(run, store, store="runRoot")
@@ -570,6 +571,8 @@ def test_a_damaged_file_under_the_tables_name_is_reported_by_name(tmp_path, isol
     store = tmp_path / "store"
     store.mkdir()
     (store / norm_table.file_name(table)).write_text("{not json")
+    then = time.time() - 600     # finished long ago: damage, not a write in progress
+    os.utime(store / norm_table.file_name(table), (then, then))
     kept = vector_norms.keep_table(run, store)
     assert kept["kept"] is False and kept["state"] == "damaged"
     assert kept["reason"] == (f"The residual-norm table file {norm_table.file_name(table)} is damaged (not a "
