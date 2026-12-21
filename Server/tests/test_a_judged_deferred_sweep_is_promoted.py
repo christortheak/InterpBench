@@ -592,3 +592,228 @@ def test_no_note_when_the_newest_sweep_is_the_one_used(tmp_path, monkeypatch, de
         assert "notes" not in out
         assert out["variant"]["promotion"]["sweepRun"] == os.path.basename(run_dir)
         assert not [line for line in logs if "most recent" in line]
+
+
+# --- a damaged newer folder never costs a promotion -------------------------------
+
+NEWER = "29990101T000000000-exp-dn-sweep"
+#: Damage to the newer folder, and what the note says of it (None: nothing,
+#: the folder is passed over). ``{file: text}``; None removes the file.
+NOT_USED = "still names the earlier run"
+DAMAGED = {
+    "snapshot is a list": ({"experiment.json": "[]"}, NOT_USED),
+    "snapshot is a number": ({"experiment.json": "5"}, NOT_USED),
+    "snapshot is not JSON": ({"experiment.json": "{"}, NOT_USED),
+    "snapshot is missing": ({"experiment.json": None}, NOT_USED),
+    "snapshot names no study": ({"experiment.json": "{}"}, NOT_USED),
+    "recommendations are null": ({"recommendations.json": "null"}, None),
+    "recommendations are a number": ({"recommendations.json": "5"}, None),
+    "recommendations are a list": ({"recommendations.json": '["fear"]'}, None),
+    "recommendations are text": ({"recommendations.json": '"fear"'}, None),
+    "recommendations are not JSON": ({"recommendations.json": "{"}, None),
+    "recommendations are missing": ({"recommendations.json": None}, None),
+    "entry is a number": ({"recommendations.json": '{"fear": 5}'}, None),
+    "entry is null": ({"recommendations.json": '{"fear": null}'}, None),
+    "entry is a list": ({"recommendations.json": '{"fear": []}'}, None),
+    "entry has no winning cell": (
+        {"recommendations.json": '{"fear": {"sweepRun": "%s"}}' % NEWER}, None),
+    "entry's winning cell is a number": (
+        {"recommendations.json":
+         '{"fear": {"sweepRun": "%s", "winningCell": 5}}' % NEWER}, None),
+    "entry cannot be printed": ({"recommendations.json": '{"fear": "\\ud800"}'}, None),
+    "config is missing": ({"config.json": None}, NOT_USED),
+    "config is a list": ({"config.json": "[]"}, NOT_USED),
+    "config names an odd engine": ({"config.json": '{"substrate": [1]}'}, NOT_USED),
+    "grid is missing": ({"sweep.csv": None}, None),
+}
+
+
+def _newer_copy(root, used):
+    """The used sweep again, as a later run of its own. Without the vector
+    the scripted sweep keeps beside its results: promotion takes the newest
+    matching vector, and which one that is is not this test's subject."""
+    source, folder = (os.path.join(root, "runs", run) for run in (used, NEWER))
+    shutil.copytree(source, folder,
+                    ignore=shutil.ignore_patterns("fear.safetensors", "fear.json"))
+    path = os.path.join(folder, "recommendations.json")
+    entries = _json(folder, "recommendations.json")
+    entries["fear"]["sweepRun"] = NEWER
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(entries, handle)
+    return folder
+
+
+@pytest.fixture
+def still(monkeypatch):
+    """The clock and the agent's folder name stand still, so two promotions
+    can be compared byte for byte."""
+    from steerlab_server.experiment import paths
+
+    class Clock:
+        @staticmethod
+        def now(_tz):
+            return Clock()
+
+        def strftime(self, _form):
+            return "2026-12-21T00:00:00Z"
+
+    unique = paths.make_unique_run_directory
+
+    def minted(name, root=None):
+        if not name.startswith("variant-"):
+            return unique(name, root)
+        where = os.path.join(paths.runs_directory(root), "minted-" + name)
+        os.makedirs(where)
+        return where
+
+    monkeypatch.setattr(promote_mod, "datetime", Clock)
+    monkeypatch.setattr(paths, "make_unique_run_directory", minted)
+
+
+def _promotion(root, name="dn"):
+    """``(result, log, agent file)`` of one promotion, then undone."""
+    logs: list[str] = []
+    out = promote_mod.promote(name, "fear", root=root, log=logs.append)
+    with open(out["path"], "rb") as handle:
+        written = handle.read()
+    [agent] = _agents(root)
+    shutil.rmtree(os.path.join(root, "runs", agent))
+    return out, logs, written
+
+
+def _same_but_for_the_note(root, clean, said):
+    out, logs, written = _promotion(root)
+    assert written == clean[2]
+    notes = out.pop("notes", [])
+    assert out == clean[0]
+    assert [line for line in logs if not any(n in line for n in notes)] == clean[1]
+    if said is None:
+        assert notes == []
+    else:
+        [note] = notes
+        assert NEWER in note and said in note
+
+
+@pytest.mark.parametrize("damage", sorted(DAMAGED))
+def test_a_damaged_newer_sweep_changes_nothing(tmp_path, monkeypatch, still, damage):
+    root = str(tmp_path)
+    used, _ = _winner_then(root, "dn", monkeypatch)
+    clean = _promotion(root)
+    folder = _newer_copy(root, used)
+    files, said = DAMAGED[damage]
+    for file, text in files.items():
+        path = os.path.join(folder, file)
+        if os.path.exists(path):
+            os.remove(path)
+        if text is not None:
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(text)
+    _same_but_for_the_note(root, clean, said)
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0,
+                    reason="permissions do not bind this user")
+def test_an_unreadable_newer_recommendation_changes_nothing(tmp_path, monkeypatch, still):
+    root = str(tmp_path)
+    used, _ = _winner_then(root, "dn", monkeypatch)
+    clean = _promotion(root)
+    path = os.path.join(_newer_copy(root, used), "recommendations.json")
+    mode = os.stat(path).st_mode
+    os.chmod(path, 0)
+    try:
+        _same_but_for_the_note(root, clean, None)
+    finally:
+        os.chmod(path, mode)
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0,
+                    reason="permissions do not bind this user")
+def test_the_note_passes_over_a_folder_that_cannot_be_opened(tmp_path, monkeypatch):
+    """A guard on the note alone. The promotion itself still stops at such a
+    folder, note or no note: the search for the concept's vector lists every
+    run folder (``catalog.list_vectors``)."""
+    root = str(tmp_path)
+    used, _ = _winner_then(root, "dn", monkeypatch)
+    folder = _newer_copy(root, used)
+    mode = os.stat(folder).st_mode
+    os.chmod(folder, 0)
+    try:
+        assert promote_mod.newer_sweep_note("dn", "fear", used, root) is None
+    finally:
+        os.chmod(folder, mode)
+
+
+def test_a_damaged_newest_sweep_does_not_hide_the_newer_one_behind_it(
+        tmp_path, monkeypatch, still):
+    root = str(tmp_path)
+    used, _ = _winner_then(root, "dn", monkeypatch)
+    clean = _promotion(root)
+    _newer_copy(root, used)
+    damaged = os.path.join(root, "runs", "29990102T000000000-exp-dn-sweep")
+    shutil.copytree(os.path.join(root, "runs", NEWER), damaged)
+    with open(os.path.join(damaged, "recommendations.json"), "w") as handle:
+        handle.write("null")
+    _same_but_for_the_note(root, clean, NOT_USED)
+
+
+def test_a_newer_judgment_with_no_winning_cell_is_not_called_a_winner(
+        tmp_path, monkeypatch, still):
+    root = str(tmp_path)
+    used, _ = _winner_then(root, "dn", monkeypatch)
+    clean = _promotion(root)
+    folder = _newer_copy(root, used)
+    judgment = "29990102T000000000-exp-dn-sweep-judgment"
+    texts = {
+        "recommendations.json": json.dumps({"fear": {"sweepRun": NEWER}}),
+        "judgments.jsonl": "{}\n"}
+    marker = {"schema": 1, "experiment": "dn", "sweepRun": NEWER,
+              "packetsSha256": "p", "experimentHashAtJudgment": "e",
+              "recommendationsSha256": hashlib.sha256(
+                  texts["recommendations.json"].encode()).hexdigest(),
+              "judgmentsSha256": hashlib.sha256(
+                  texts["judgments.jsonl"].encode()).hexdigest()}
+    os.makedirs(os.path.join(root, "runs", judgment))
+    for where, file, text in [
+            (folder, "recommendations.json", '{"fear": "awaiting judgment"}'),
+            (folder, "judging-manifest.json",
+             '{"packetsSha256": "p", "experimentHash": "e"}'),
+            *((os.path.join(root, "runs", judgment), f, t) for f, t in texts.items()),
+            (os.path.join(root, "runs", judgment), "judgment-source.json",
+             json.dumps(marker))]:
+        with open(os.path.join(where, file), "w", encoding="utf-8") as handle:
+            handle.write(text)
+    _same_but_for_the_note(root, clean, "could not be verified")
+
+
+def test_the_command_line_promotes_past_a_damaged_newer_sweep(
+        tmp_path, monkeypatch, capsys):
+    from steerlab_server import cli
+    root = str(tmp_path)
+    used, _ = _winner_then(root, "dn", monkeypatch)
+    folder = _newer_copy(root, used)
+    with open(os.path.join(folder, "recommendations.json"), "w") as handle:
+        handle.write("null")
+    capsys.readouterr()
+    assert cli.main(["experiment", "promote", "dn", "fear", "--root", root, "--json"]) \
+        in (0, None)
+    assert "notes" not in json.loads(capsys.readouterr().out)["result"]
+    assert len(_agents(root)) == 1
+
+
+def test_a_newest_sweep_that_names_another_run_is_still_refused_as_evidence(
+        tmp_path, monkeypatch):
+    """A guard: with no condition the newest sweep IS the evidence, and one
+    whose entry names another run refuses rather than being passed over."""
+    root = str(tmp_path)
+    used, _ = _winner_then(root, "dn", monkeypatch)
+    folder = _newer_copy(root, used)
+    entries = _json(folder, "recommendations.json")
+    entries["fear"]["sweepRun"] = used
+    with open(os.path.join(folder, "recommendations.json"), "w") as handle:
+        json.dump(entries, handle)
+    d = es.load_raw("dn", root)
+    d["conditions"] = []
+    es.save_raw(d, root)
+    with pytest.raises(promote_mod.PromoteError, match=used):
+        promote_mod.promote("dn", "fear", root=root, log=_quiet)
+    assert _agents(root) == []

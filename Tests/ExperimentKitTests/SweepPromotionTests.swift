@@ -1215,6 +1215,66 @@ extension ExperimentStoreTests {
         }
     }
 
+    /// A damaged newer sweep folder never costs a promotion, or changes the
+    /// agent it writes. Server twin:
+    /// `test_a_damaged_newer_sweep_changes_nothing`.
+    @Test(arguments: [
+        ("experiment.json", "[]", true), ("experiment.json", "{", true),
+        ("experiment.json", "{}", true), ("experiment.json", nil, true),
+        ("config.json", "[]", true), ("config.json", #"{"substrate": [1]}"#, true),
+        ("recommendations.json", "null", false), ("recommendations.json", "5", false),
+        ("recommendations.json", #"["fear"]"#, false), ("recommendations.json", "{", false),
+        ("recommendations.json", nil, false),
+        ("recommendations.json", #"{"fear": 5}"#, false),
+        ("recommendations.json", #"{"fear": null}"#, false),
+        ("recommendations.json", #"{"fear": {}}"#, false),
+        ("sweep.csv", nil, false), ("", nil, false),
+    ] as [(String, String?, Bool)])
+    func aDamagedNewerSweepChangesNothing(file: String, text: String?, said: Bool) throws {
+        try withTempWorkspace { root in
+            let provenance = try promotableExperiment(name: "dn")
+            _ = try plantVectorArtifact(in: root)
+            var notes: [String] = []
+            func promoted() throws -> ModelVariantArtifact {
+                try AgentPromotion.promote(
+                    experimentName: "dn", concept: "fear", agentName: "same",
+                    note: { notes.append($0) }, log: { _ in }
+                ).artifact
+            }
+            // The one field that differs between any two promotions.
+            func bytes(_ artifact: ModelVariantArtifact) throws -> Data {
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = .sortedKeys
+                var object = try #require(
+                    try JSONSerialization.jsonObject(with: encoder.encode(artifact))
+                        as? [String: Any])
+                object["createdAt"] = nil
+                return try JSONSerialization.data(withJSONObject: object, options: .sortedKeys)
+            }
+            let clean = try bytes(promoted())
+            #expect(notes.isEmpty)
+            let newer = "29990101T000000000-exp-dn-sweep"
+            try plantSweepRun(
+                in: root, run: newer, recommendations: #"{"fear": "no eligible cell"}"#)
+            let folder = root.appending(components: "runs", newer)
+            let manager = FileManager.default
+            let path = folder.path(percentEncoded: false)
+            defer { try? manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path) }
+            if file.isEmpty {
+                try manager.setAttributes([.posixPermissions: 0], ofItemAtPath: path)
+            } else {
+                let damaged = folder.appending(component: file)
+                try? manager.removeItem(at: damaged)
+                if let text { try Data(text.utf8).write(to: damaged) }
+            }
+            let artifact = try promoted()
+            #expect(try bytes(artifact) == clean)
+            #expect(artifact.promotion?.sweepRun == provenance.sweepRun)
+            #expect(notes.count == (said ? 1 : 0))
+            #expect(notes.allSatisfy { $0.contains(newer) })
+        }
+    }
+
     // MARK: mirrored-pole inheritance (promotion.poleProvenance)
 
     private static let parentStimulusHash = String(repeating: "p", count: 64)
