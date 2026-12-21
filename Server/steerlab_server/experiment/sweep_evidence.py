@@ -145,6 +145,11 @@ def _project_judgment_conditions(name, manifest, run_dir, root, _log) -> None:
             cell = block.get("winningCell") or {}
             _log(held_mod.not_projected_line(
                 name, concept, cell.get("layer"), cell.get("alpha")))
+            # Recorded in the judgment run's folder (the run that completes
+            # this sweep, written now) before the draft changes, so promoting
+            # from the sweep is not refused for this change.
+            held_mod.record_withdrawal(
+                run_dir, sweep_run, held_mod.withdrawable(name, [cname], root))
             withdrawn = experiment_store.project_sweep_conditions(
                 name, [], [cname], root)
             if withdrawn:

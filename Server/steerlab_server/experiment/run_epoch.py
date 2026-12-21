@@ -62,13 +62,77 @@ def snapshot(run_directory: str):
         return None
 
 
-def _without_self_projected(manifest, run_name: str):
+#: A sweep's record, in its own run folder (or, for a deferred sweep, in the
+#: folder of the judgment that completed it), of the earlier sweeps'
+#: projections it took out of the draft because its own recommendation was
+#: held back by the answer rules (``held_sweep_conditions.record_withdrawal``).
+WITHDRAWN_FILE = "withdrawn-conditions.json"
+
+
+def withdrawn_conditions(run_directory: str, run_name: str) -> set:
+    """``{(condition name, its selection's sweepRun)}`` this run took out of
+    the draft as it finished: read from the run's own
+    :data:`WITHDRAWN_FILE`, and from that of the judgment run that completed
+    it (a deferred sweep withdraws when its judgment lands). Only a record
+    naming this run as the sweep it speaks for counts. Swift twin:
+    ``RunEpoch.withdrawnConditions``."""
+    places = [run_directory]
+    parent = os.path.dirname(os.path.abspath(run_directory))
+    try:
+        entries = sorted(os.listdir(parent))
+    except OSError:
+        entries = []
+    for entry in entries:
+        marker = os.path.join(parent, entry, "judgment-source.json")
+        if not os.path.exists(os.path.join(parent, entry, WITHDRAWN_FILE)):
+            continue
+        try:
+            with open(marker, encoding="utf-8") as handle:
+                source = json.load(handle)
+        except (OSError, ValueError):
+            continue
+        if isinstance(source, dict) and source.get("sweepRun") == run_name:
+            places.append(os.path.join(parent, entry))
+    found: set = set()
+    for place in places:
+        try:
+            with open(os.path.join(place, WITHDRAWN_FILE),
+                      encoding="utf-8") as handle:
+                record = json.load(handle)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(record, dict) or record.get("sweepRun") != run_name:
+            continue
+        for entry in record.get("withdrawn") or []:
+            if isinstance(entry, dict) and isinstance(entry.get("condition"), str):
+                earlier = entry.get("sweepRun")
+                found.add((entry["condition"],
+                           earlier if isinstance(earlier, str) else None))
+    return found
+
+
+def _withdrawn_match(condition, withdrawn: set) -> bool:
+    """Whether ``condition`` is one of the earlier projections ``withdrawn``
+    names: same name, carrying a selection block from the same sweep run."""
+    if not isinstance(condition, dict):
+        return False
+    selection = condition.get("selection")
+    if not isinstance(selection, dict):
+        return False
+    earlier = selection.get("sweepRun")
+    return (condition.get("name"),
+            earlier if isinstance(earlier, str) else None) in withdrawn
+
+
+def _without_self_projected(manifest, run_name: str, drop=None):
     """A condition THIS run projected (``selection.sweepRun`` equals the
     run's own name) is the run's completion, not a different epoch: the
     sweep writes ``<concept>-recommended`` AFTER its start-time snapshot,
     and the Mac adopts the same projection into its local draft. Comparing
     epochs over those conditions made the guard refuse the exact state the
-    run itself produced (field incident 2026-08-04). Cross-engine twin:
+    run itself produced (field incident 2026-08-04). ``drop`` names further
+    conditions that are the run's own completion: the earlier projections it
+    withdrew (:func:`withdrawn_conditions`). Cross-engine twin:
     ``RunEpoch.withoutSelfProjectedConditions``."""
     if manifest is None:
         return None
@@ -78,7 +142,8 @@ def _without_self_projected(manifest, run_name: str):
     raw["conditions"] = [
         c for c in conditions
         if not (isinstance(c, dict)
-                and (c.get("selection") or {}).get("sweepRun") == run_name)]
+                and (c.get("selection") or {}).get("sweepRun") == run_name)
+        and not (drop is not None and drop(c))]
     # Presentation-classifier normalization (field incident 2026-08-04,
     # second refusal): the Studies panel stamps `studyType` on drafts when
     # the study is merely OPENED — absent and declared-as-derived mean the
@@ -363,8 +428,24 @@ def epoch_refusal(verb: str, name: str, live_hash: str, run_directory: str,
         # evidence comes from the other engine can never promote or analyze
         # its own runs.
         foreign = foreign_substrate(run_directory)
-        snap = _without_self_projected(snapshot(run_directory), run_name)
-        live_cmp = _without_self_projected(live_manifest, run_name)
+        # An earlier sweep's projection this run withdrew, because its own
+        # recommendation was held back by the answer rules, is the run's
+        # completion too: it left the snapshot's conditions as the run found
+        # them. Exactly those are set aside: from the snapshot, the ones the
+        # run's record names; from the live draft, only a condition identical
+        # to one of them (a draft the withdrawal never reached). Anything a
+        # person changed is still a change.
+        snap_raw = snapshot(run_directory)
+        withdrawn = withdrawn_conditions(run_directory, run_name)
+        taken_out = [c for c in ((snap_raw.raw.get("conditions") or [])
+                                 if snap_raw is not None and withdrawn else [])
+                     if _withdrawn_match(c, withdrawn)]
+        snap = _without_self_projected(
+            snap_raw, run_name,
+            drop=(lambda c: _withdrawn_match(c, withdrawn)) if taken_out else None)
+        live_cmp = _without_self_projected(
+            live_manifest, run_name,
+            drop=(lambda c: c in taken_out) if taken_out else None)
         live_cmp_hash = (live_cmp.content_hash() if live_cmp is not None
                          else live_hash)
         if foreign is not None:

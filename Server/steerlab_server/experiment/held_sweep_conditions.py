@@ -101,7 +101,66 @@ def _condition_cell(condition: dict, selection: dict):
     return concept, layer, alpha
 
 
-def condition_outcome(selection: dict, concept: str, root) -> str | None:
+def withdrawable(name: str, conditions: list, root) -> list[dict]:
+    """The conditions of draft ``name`` named in ``conditions`` that carry a
+    sweep's selection block: what :func:`experiment_store.
+    project_sweep_conditions` takes out (a condition a person declared, with
+    no selection, stays)."""
+    from . import experiment_store
+    wanted = set(conditions)
+    return [c for c in experiment_store.load_raw(name, root).get("conditions") or []
+            if isinstance(c, dict) and c.get("name") in wanted
+            and isinstance(c.get("selection"), dict)]
+
+
+def record_withdrawal(run_directory: str, sweep_run: str, conditions: list) -> None:
+    """Record, in ``run_directory`` while that run is still being written, the
+    earlier projections ``conditions`` that the sweep ``sweep_run`` is about to
+    take out of the draft. Written BEFORE the draft changes, so a crash between
+    the two leaves an unfinished run naming a withdrawal that did not happen
+    (never a finished one that hides it). Merged with what the folder already
+    records, so a sweep of several concepts, or a judgment completed again
+    after a crash, adds to the record and never loses an entry. The epoch
+    guard reads it (``run_epoch.withdrawn_conditions``), so promoting from
+    this run is not refused for a change the run itself made."""
+    from . import run_epoch
+    entries = []
+    for condition in conditions:
+        selection = condition.get("selection") or {}
+        earlier = selection.get("sweepRun")
+        entries.append({"condition": str(condition.get("name")),
+                        "sweepRun": earlier if isinstance(earlier, str) else None})
+    if not entries:
+        return
+    path = os.path.join(run_directory, run_epoch.WITHDRAWN_FILE)
+    record = _read_object(path) or {}
+    known = [e for e in record.get("withdrawn") or [] if isinstance(e, dict)]
+    for entry in entries:
+        if entry not in known:
+            known.append(entry)
+    document = {
+        "about": ("Earlier sweeps' recommended conditions this sweep took out of "
+                  "the draft: its own recommendation for the concept was held back "
+                  "by the answer rules, so the earlier winner would otherwise have "
+                  "stayed selected without anyone choosing it."),
+        "sweepRun": sweep_run, "withdrawn": known}
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        json.dump(document, handle, indent=2, sort_keys=True)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
+
+
+def _draft_reasons(d) -> bool:
+    """Whether a draft declares reasoning, by the reading the decision gives a
+    run's snapshot (``prompt_render.read_reasoning_effort``)."""
+    from . import prompt_render
+    return (isinstance(d, dict)
+            and prompt_render.read_reasoning_effort(d) != prompt_render.REASONING_OFF)
+
+
+def condition_outcome(selection: dict, concept: str, root, draft=None) -> str | None:
     """:data:`HELD`, :data:`UNCHECKED`, or None (nothing to say) for one
     condition's ``selection`` block.
 
@@ -110,7 +169,10 @@ def condition_outcome(selection: dict, concept: str, root) -> str | None:
     sweep run's own entry, snapshot, and engine decide, as they do for
     promotion; where the run's snapshot cannot be read from this workspace (a
     Mac workspace whose sweep ran on a cluster), a block that counted its
-    answers (``devAnswers``) needs no snapshot, and any other is unchecked."""
+    answers (``devAnswers``) needs no snapshot, and any other is unchecked,
+    unless ``draft`` (the manifest holding the condition) declares no
+    reasoning: a study that does not reason was never scored on answers, so
+    there is nothing to check."""
     from . import promote
     run_block, snapshot, substrate = promote.sweep_run_answer_inputs(selection, concept, root)
     marked = promote.answer_rules_decision(selection, None, None)["scoredBefore"] or (
@@ -121,7 +183,9 @@ def condition_outcome(selection: dict, concept: str, root) -> str | None:
     if snapshot is None:
         counted = "devAnswers" in selection or (
             isinstance(run_block, dict) and "devAnswers" in run_block)
-        return None if counted else UNCHECKED
+        if counted or (draft is not None and not _draft_reasons(draft)):
+            return None
+        return UNCHECKED
     block = run_block if isinstance(run_block, dict) else promote.judged_selection(
         selection, concept, root)
     held = promote.answer_rules_decision(block, snapshot, substrate)["scoredBefore"]
@@ -148,7 +212,7 @@ def draft_findings(d: dict, root) -> list[DraftFinding]:
         if not isinstance(selection, dict):
             continue
         concept, layer, alpha = _condition_cell(condition, selection)
-        outcome = condition_outcome(selection, concept, root)
+        outcome = condition_outcome(selection, concept, root, d)
         if outcome is None:
             continue
         run = selection.get("sweepRun")
@@ -166,6 +230,19 @@ def _alpha(alpha) -> str:
     return f"{alpha:g}" if isinstance(alpha, (int, float)) else "?"
 
 
+def command_alpha(alpha) -> str:
+    """Alpha as a command carries it: the shortest text that reads back as
+    the same number (``repr`` of the float; Swift's ``description`` of a
+    ``Double`` is the same text), so a re-declared or promoted cell is the
+    sweep's cell, never one rounded to six digits."""
+    return repr(float(alpha)) if _number(alpha) is not None else "<alpha>"
+
+
+def _command_cell(layer, alpha) -> str:
+    return (f"{layer if _number(layer) is not None else '<layer>'}:"
+            f"{command_alpha(alpha)}")
+
+
 def _cell(layer, alpha) -> str:
     return f"L{layer if layer is not None else '?'} α{_alpha(alpha)}"
 
@@ -176,8 +253,7 @@ def declare_own(name: str, concept: str, layer, alpha) -> str:
     its selection block."""
     return vocabulary.authoring(
         f"experiment declare-condition {name} {concept}-recommended --slots "
-        f"{concept}:{layer if layer is not None else '<layer>'}:"
-        f"{_alpha(alpha) if alpha is not None else '<alpha>'} --alpha-units norm")
+        f"{concept}:{_command_cell(layer, alpha)} --alpha-units norm")
 
 
 def promote_by_hand(name: str, concept: str, layer, alpha) -> str:
@@ -186,13 +262,23 @@ def promote_by_hand(name: str, concept: str, layer, alpha) -> str:
     its own runs."""
     program = (vocabulary.MAC_PROGRAM if vocabulary.surface() == vocabulary.MAC
                else vocabulary.ENGINE_PROGRAM)
-    cell = (f"{layer if layer is not None else '<layer>'}:"
-            f"{_alpha(alpha) if alpha is not None else '<alpha>'}")
-    command = (f'{program} experiment promote {name} {concept} --cell {cell} '
+    command = (f'{program} experiment promote {name} {concept} '
+               f'--cell {_command_cell(layer, alpha)} '
                f'--reason "{REASON_PLACEHOLDER}"')
     if vocabulary.is_client():
         return f"on the engine that holds the sweep's run: {command}"
     return command
+
+
+def sweep_again(name: str) -> str:
+    """Sweeping the draft again, as the reader can do it. The engine and the
+    Mac sweep a draft themselves; the cross-platform client sends a runner
+    only a draft's extract and validate (``client_cli.DRAFT_STUDY_VERBS``), so
+    there the sweep is the engine's."""
+    if vocabulary.is_client():
+        return (f"on the engine that holds the sweep's run: "
+                f"{vocabulary.ENGINE_PROGRAM} experiment sweep {name}")
+    return vocabulary.study_verb("sweep", name)
 
 
 def held_sentence(finding: DraftFinding) -> str:
@@ -213,8 +299,8 @@ def choices(name: str, finding: DraftFinding) -> str:
             + "; (b) promote the cell to an agent by hand, with your reason, and "
             "run the agent: "
             + promote_by_hand(name, finding.concept, finding.layer, finding.alpha)
-            + "; or (c) sweep again on this engine, so the recommendation is "
-            "scored wholly on answers: " + vocabulary.study_verb("sweep", name))
+            + "; or (c) sweep again, so the recommendation is scored wholly on "
+            "answers: " + sweep_again(name))
 
 
 def refusal(name: str, held: list[DraftFinding]) -> str:
@@ -259,7 +345,7 @@ def not_projected_line(name: str, concept: str, layer, alpha) -> str:
             "recommendations.json). To use the cell, promote it by hand with your "
             f"reason ({promote_by_hand(name, concept, layer, alpha)}) or declare it "
             f"as your own condition ({declare_own(name, concept, layer, alpha)}); "
-            f"or sweep again on this engine ({vocabulary.study_verb('sweep', name)})")
+            f"or sweep again ({sweep_again(name)})")
 
 
 def removed_line(condition: str, concept: str) -> str:

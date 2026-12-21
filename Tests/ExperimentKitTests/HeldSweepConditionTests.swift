@@ -122,10 +122,23 @@ import Testing
                     continue
                 }
                 let outcome = HeldSweepConditions.conditionOutcome(
-                    selection: selection, concept: "fear")
+                    selection: selection, concept: "fear",
+                    draftReasons: fields["draftReasons"] == .bool(true))
                 #expect(
                     expect["freeze"] == .string(Self.freezeWords[outcome] ?? "?"), "\(label)")
             }
+        }
+        // The alpha a repair command prints is the engine's text for it.
+        guard case .array(let alphas)? = contract["commandAlphas"] else {
+            Issue.record("the contract has no command alphas")
+            return
+        }
+        #expect(alphas.count >= 5)
+        for case .object(let entry) in alphas {
+            guard case .number(let alpha)? = entry["alpha"], case .string(let text)? = entry["text"]
+            else { continue }
+            #expect(HeldSweepConditions.commandAlpha(alpha) == text)
+            #expect(Double(text) == alpha)
         }
     }
 
@@ -136,7 +149,7 @@ import Testing
     /// as the server engine writes it (raw keys the typed selection does not
     /// keep).
     private func draft(
-        selection: [String: JSONValue], name: String = "held"
+        selection: [String: JSONValue], name: String = "held", reasons: Bool = false
     ) throws -> ExperimentManifest {
         var manifest = try ExperimentStore.create(
             name: name, description: "", modelID: "test/model")
@@ -168,6 +181,7 @@ import Testing
         condition["selection"] = .object(block)
         conditions[conditions.count - 1] = .object(condition)
         document["conditions"] = .array(conditions)
+        if reasons { document["reasoningEffort"] = .string("low") }
         try write(.object(document), to: url)
         return try ExperimentStore.load(name: name)
     }
@@ -210,8 +224,8 @@ import Testing
                         + "--alpha-units norm; (b) promote the cell to an agent by hand, with "
                         + "your reason, and run the agent: steerlab-cli experiment promote held "
                         + "french --cell 2:0.4 --reason \"<why accept this cell, given how it "
-                        + "was scored>\"; or (c) sweep again on this engine, so the "
-                        + "recommendation is scored wholly on answers: steerlab-cli experiment "
+                        + "was scored>\"; or (c) sweep again, so the recommendation "
+                        + "is scored wholly on answers: steerlab-cli experiment "
                         + "sweep held. Then steerlab-cli experiment freeze held. Freezing with "
                         + "--force instead records in the frozen study, permanently, that this "
                         + "check was skipped"
@@ -253,7 +267,7 @@ import Testing
 
     @Test func anUnmarkedBlockWhoseRunIsElsewhereIsUnchecked() throws {
         try withTempRoot { _ in
-            let manifest = try draft(selection: [:])
+            let manifest = try draft(selection: [:], reasons: true)
             #expect(HeldSweepConditions.freezeOutcome(manifest, name: "held") == nil)
             let findings = HeldSweepConditions.draftFindings(for: manifest)
             #expect(findings.map(\.outcome) == [.unchecked])
@@ -271,8 +285,16 @@ import Testing
             let devAnswered = try draft(
                 selection: [
                     "devAnswers": .object(["answered": .number(1), "generations": .number(1)])
-                ], name: "counted")
+                ], name: "counted", reasons: true)
             #expect(HeldSweepConditions.draftFindings(for: devAnswered).isEmpty)
+            // A study that does not reason was never scored on answers:
+            // nothing to check, and nothing said.
+            let plain = try draft(selection: [:], name: "plain")
+            #expect(HeldSweepConditions.draftFindings(for: plain).isEmpty)
+            #expect(
+                !ExperimentStore.freezeAdvisories(for: plain).contains {
+                    $0.contains("could not be checked")
+                })
         }
     }
 
