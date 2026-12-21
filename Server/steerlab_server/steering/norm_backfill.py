@@ -29,7 +29,7 @@ import hashlib
 import json
 import math
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from . import extractor, norm_table, stimulus_set, vector_store
@@ -125,7 +125,13 @@ class BackfillResult:
     #: A stored table of this identity that this measurement disagrees with,
     #: kept unchanged: ``{"store", "fileName", "fileSHA256", "differs": True}``
     #: (None when there is none). Never the source of the published norms.
+    #: After a stamp, the same block (with ``changedDuringRun`` and a
+    #: ``message``) says the stored file changed while this run used it
+    #: (:func:`norm_table.changed_in_store`).
     retained_table: dict | None = None
+    #: The bytes of the table the published norms came from, as they were
+    #: when it was read; a caller that copies the table writes these.
+    table_data: bytes | None = field(default=None, repr=False)
     #: The full commit the norms were measured on (lower case), when known.
     measurement_revision: str | None = None
 
@@ -231,6 +237,7 @@ def _write_artifact(vector_dir: str, name: str, run_directory: str, *,
                     source_reference: str | None = None,
                     measurement_revision: str | None = None,
                     retained_table: dict | None = None,
+                    table_data: bytes | None = None,
                     run_files=DIRECT_RUN_FILES
                     ) -> BackfillResult:
     out_name = output_name or name
@@ -297,7 +304,7 @@ def _write_artifact(vector_dir: str, name: str, run_directory: str, *,
         layer_count=layer_count,
         neutral_corpus_hash=fields["neutralCorpusHash"],
         norms_origin=norms_origin, table_path=table_path,
-        retained_table=retained_table,
+        retained_table=retained_table, table_data=table_data,
         measurement_revision=measurement_revision)
 
 
@@ -365,6 +372,7 @@ def backfill_norms(model, vector_dir: str, name: str, corpus_path: str,
     norms = aligned_norms(full, vectors.layer_count)
 
     table_path = None
+    table_data = None
     retained = None
     if table_directory is not None:
         ident = table_identity(sidecar, corpus.hash,
@@ -391,7 +399,7 @@ def backfill_norms(model, vector_dir: str, name: str, corpus_path: str,
                             os.path.join(vector_dir, name))},
             directory=table_directory, log=say)
         if stored is not None and stored.table["residualNormPerLayer"] == full:
-            table_path = stored.path
+            table_path, table_data = stored.path, stored.data
         elif stored is not None:
             # The store kept an earlier table of this identity that this
             # measurement disagrees with: it is not where these norms came
@@ -414,7 +422,7 @@ def backfill_norms(model, vector_dir: str, name: str, corpus_path: str,
                            source_reference=source_reference,
                            measurement_revision=measurement_revision,
                            retained_table=retained_table,
-                           run_files=run_files)
+                           table_data=table_data, run_files=run_files)
 
 
 def lookup_table(vector_dir: str, name: str, corpus_path: str,
@@ -465,15 +473,20 @@ def stamp_from_table(vector_dir: str, name: str, corpus_path: str,
         raise ValueError("the neutral corpus is not the one the stored table "
                          "was measured on")
     fields = table_fields(candidate, vectors.layer_count)
-    return _write_artifact(vector_dir, name, run_directory, fields=fields,
-                           replaced_norm_source=replaced_norm_source,
-                           output_name=output_name,
-                           layer_count=vectors.layer_count,
-                           norms_origin="stored-table",
-                           table_path=candidate.path,
-                           source_reference=source_reference,
-                           measurement_revision=ident["revision"],
-                           run_files=run_files)
+    result = _write_artifact(vector_dir, name, run_directory, fields=fields,
+                             replaced_norm_source=replaced_norm_source,
+                             output_name=output_name,
+                             layer_count=vectors.layer_count,
+                             norms_origin="stored-table",
+                             table_path=candidate.path,
+                             source_reference=source_reference,
+                             measurement_revision=ident["revision"],
+                             table_data=candidate.data,
+                             run_files=run_files)
+    result.retained_table = norm_table.changed_in_store(candidate)
+    if result.retained_table:
+        result.table_path = None        # the file there is no longer the source
+    return result
 
 
 def _engine_version() -> str | None:

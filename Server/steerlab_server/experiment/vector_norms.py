@@ -494,7 +494,6 @@ def measure(config, *, root, log=print, model=None):
                 vector_dir, name, str(facts['corpusPath']), str(output), candidate,
                 output_name=out_name, redenominate=config.redenominate, source_reference=reference,
                 run_files=RUN_FILES)
-            table_bytes = Path(candidate.path).read_bytes()
             measured_on = candidate.table.get('measuredOn')
             used_table = {'fileName': Path(candidate.path).name, 'fileSHA256': candidate.file_sha256}
         else:
@@ -513,8 +512,11 @@ def measure(config, *, root, log=print, model=None):
             # Finite, complete norms are published even when the table could not
             # be written: the artifact is then measured for itself (no normTable
             # block), and the report says why no table came with it.
-            table_bytes = Path(result.table_path).read_bytes() if result.table_path else None
             measured_on = norm_table.measured_on(model)
+        # The bytes the norms were read from, never the path again: a store's
+        # file may be replaced while this job runs, and the vector, the
+        # exported table, and every digest must name one table.
+        table_bytes = result.table_data
         table = norm_table.parse(table_bytes) if table_bytes is not None else None
         if table_bytes is not None and table is None:
             raise _refuse(f'The residual-norm table this job used ({TABLE}) does not read as a usable table, so '
@@ -530,6 +532,10 @@ def measure(config, *, root, log=print, model=None):
         comparison = _plan_comparison(_SUBMITTED_REVIEW.get(), result.norms_origin, used_table)
         if comparison.get('changedSincePlan'):
             log('[vector-norms] ' + comparison['message'])
+        # Looked at again here, so a change after the stamp is reported too.
+        retained_table = norm_table.changed_in_store(candidate) if state == 'hit' else result.retained_table
+        if state == 'hit' and retained_table:
+            log('[vector-norms] ' + retained_table['message'])
         report = {
             'schemaVersion': SCHEMA_VERSION, 'operation': OPERATION, 'runType': RUN_TYPE, 'status': 'completed',
             'config': config.to_dict(),
@@ -551,10 +557,11 @@ def measure(config, *, root, log=print, model=None):
                      if table else {'kept': False, 'reason': TABLE_NOT_WRITTEN, 'repairAction': TABLE_REPAIR},
             'timings': {'totalSeconds': round(time.monotonic() - started, 3)},
         }
-        if result.retained_table:
-            # A stored table of this identity that this measurement disagrees
-            # with: kept unchanged, and never the source of these norms.
-            report['retainedTable'] = result.retained_table
+        if retained_table:
+            # A stored table that is not the source of these norms: one this
+            # measurement disagrees with, kept unchanged, or (changedDuringRun)
+            # what the store holds now where this job's table was.
+            report['retainedTable'] = retained_table
         (output / REPORT).write_text(json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + '\n',
                                      encoding='utf-8')
         _verify_run(output, out_name, table is not None)
@@ -565,7 +572,7 @@ def measure(config, *, root, log=print, model=None):
             'artifact': f'runs/{target.name}/{out_name}', 'normsOrigin': result.norms_origin,
             'modelLoaded': loaded_model, 'tableIdentitySHA256': table['identitySHA256'] if table else None,
             'planComparison': comparison,
-            **({'retainedTable': result.retained_table} if result.retained_table else {})}
+            **({'retainedTable': retained_table} if retained_table else {})}
 
 
 _VERIFY_REPAIR = ('Nothing was published. Review a fresh plan and submit it again; if it fails the same way, keep '
