@@ -44,8 +44,7 @@ enum HeldSweepConditions {
     }
 
     /// `.held`, `.unchecked`, or nil (nothing to say) for one condition's
-    /// `selection` block, read as raw JSON (the typed selection keeps no
-    /// markers and no answer counts). The decision promotion makes: a marker
+    /// `selection` block, as raw JSON. The decision promotion makes: a marker
     /// on the block itself, or on the sweep run's own entry, holds it
     /// wherever the run is; otherwise the run's own entry, snapshot, and
     /// engine decide; where the run's snapshot cannot be read here, a block

@@ -556,7 +556,9 @@ public struct ExperimentManifest: Codable, Sendable, Equatable {
             }
         }
 
-        public var sweepRun: String
+        public var sweepRun: String {
+            didSet { if sweepRun != oldValue { carried = CarriedSelection() } }
+        }
         public var criterion: SweepSelection
         public var devPromptsHash: String
         /// The generation length the sweep's coherence floor was measured at
@@ -570,9 +572,17 @@ public struct ExperimentManifest: Codable, Sendable, Equatable {
         /// edited. Optional + omit-when-nil so pre-existing manifests decode
         /// unchanged and keep their content hash.
         public var devMaxTokens: Int?
-        public var winningCell: Cell
+        public var winningCell: Cell {
+            didSet { if winningCell != oldValue { carried = CarriedSelection() } }
+        }
         public var metrics: [String: Double]
         public var control: Control?
+        /// Everything else the block holds, as the engine that made the choice
+        /// wrote it (`devAnswers`, `scoredBeforeAnswerRules`, `judgmentRun`,
+        /// …). Every encoding writes it back; `ExperimentStore.manifestHash`
+        /// leaves it out, as it always did, and the freeze hash covers it
+        /// (`ExperimentStore.freezeContentHash`).
+        public internal(set) var carried = CarriedSelection()
 
         public init(
             sweepRun: String,
@@ -590,6 +600,57 @@ public struct ExperimentManifest: Codable, Sendable, Equatable {
             self.winningCell = winningCell
             self.metrics = metrics
             self.control = control
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case sweepRun, criterion, devPromptsHash, devMaxTokens, winningCell, metrics, control
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            sweepRun = try container.decode(String.self, forKey: .sweepRun)
+            criterion = try container.decode(SweepSelection.self, forKey: .criterion)
+            devPromptsHash = try container.decode(String.self, forKey: .devPromptsHash)
+            devMaxTokens = try container.decodeIfPresent(Int.self, forKey: .devMaxTokens)
+            winningCell = try container.decode(Cell.self, forKey: .winningCell)
+            metrics = try container.decode([String: Double].self, forKey: .metrics)
+            control = try container.decodeIfPresent(Control.self, forKey: .control)
+            if case .object(let raw) = try ExactJSONValue(from: decoder),
+                case .object(let typed) = try typedBlock()
+            {
+                carried = CarriedSelection(
+                    raw: raw, typed: typed, modelled: { CodingKeys(stringValue: $0) != nil })
+            }
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            let mark =
+                carried.spellings.isEmpty
+                ? nil : encoder.userInfo[ManifestFileDocument.spellingMark] as? String
+            if carried.fields.isEmpty, mark == nil {
+                try encodeTyped(to: encoder)
+                return
+            }
+            let block = carried.merged(into: try typedBlock())
+            try (mark.map { carried.spelled(block, mark: $0) } ?? block).encode(to: encoder)
+        }
+
+        private func encodeTyped(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(sweepRun, forKey: .sweepRun)
+            try container.encode(criterion, forKey: .criterion)
+            try container.encode(devPromptsHash, forKey: .devPromptsHash)
+            try container.encodeIfPresent(devMaxTokens, forKey: .devMaxTokens)
+            try container.encode(winningCell, forKey: .winningCell)
+            try container.encode(metrics, forKey: .metrics)
+            try container.encodeIfPresent(control, forKey: .control)
+        }
+
+        /// The typed fields alone, as the JSON they encode to.
+        private func typedBlock() throws -> ExactJSONValue {
+            var typed = self
+            typed.carried = CarriedSelection()
+            return try JSONDecoder().decode(ExactJSONValue.self, from: JSONEncoder().encode(typed))
         }
     }
 

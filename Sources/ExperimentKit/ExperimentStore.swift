@@ -813,7 +813,7 @@ public enum ExperimentStore {
             manifestURL: storage.manifestURL(name), workspaceRoot: root
         ) {
             let snapshot = try storage.snapshot(name: name)
-            var manifest = try JSONDecoder().decode(ExperimentManifest.self, from: snapshot.data)
+            var manifest = try ManifestFileDocument.manifest(from: snapshot.data)
             try ManifestMutationPolicy.admitDraftEdit(manifest)
             try mutate(&manifest)
             try save(manifest, mayClearArms: mayClearArms, workspaceRoot: root,
@@ -3840,12 +3840,15 @@ public enum ExperimentStore {
         if let frozen = manifest.freezeHash, manifest.status != .draft {
             if manifest.frozenBy == "server" {
                 violations += serverFreezeCanonicalViolations(manifest, freezeHash: frozen)
-            } else if frozen != manifestHash(manifest),
-                frozen != legacyManifestHash(manifest)
+            } else if frozen != freezeContentHash(manifest),
+                manifest.conditions.contains(where: { $0.selection?.carried.fields.isEmpty == false })
+                    || frozen != legacyManifestHash(manifest)
             {
                 // The legacy branch accepts manifests frozen before
                 // `createdAt` left the hash — same acceptance the old code
-                // gave them, nothing wider.
+                // gave them, nothing wider. A build from then could not write
+                // a carried selection key, so it is not offered to a manifest
+                // that has one.
                 violations.append("manifest content changed after freeze (hash mismatch)")
             }
         }
@@ -5436,7 +5439,33 @@ public enum ExperimentStore {
     /// Swift-only compat: the server's hash never included `createdAt`, so
     /// there is no server twin. Never stamp new artifacts with this.
     static func legacyManifestHash(_ manifest: ExperimentManifest) -> String {
+        contentHash(manifest, coveringCarriedSelection: false)
+    }
+
+    /// What this engine's freeze stamps: `manifestHash`, covering in addition
+    /// the selection keys this build carries without modelling
+    /// (`CarriedSelection`), so a frozen study's marker, answer counts, and
+    /// judgment run cannot change unnoticed. The same value as `manifestHash`
+    /// for every study that has none, which is every study an earlier Mac
+    /// build froze.
+    static func freezeContentHash(_ manifest: ExperimentManifest) -> String {
         var canonical = manifest
+        canonical.createdAt = ""
+        return contentHash(canonical, coveringCarriedSelection: true)
+    }
+
+    /// Carried selection keys are outside `manifestHash` because it also
+    /// stamps runs: a run made before this build carried them was stamped
+    /// without them, and stays a run of the same study.
+    private static func contentHash(
+        _ manifest: ExperimentManifest, coveringCarriedSelection: Bool
+    ) -> String {
+        var canonical = manifest
+        if !coveringCarriedSelection {
+            for index in canonical.conditions.indices {
+                canonical.conditions[index].selection?.carried = CarriedSelection()
+            }
+        }
         canonical.status = .draft
         canonical.frozenAt = nil
         canonical.freezeHash = nil
@@ -7885,7 +7914,7 @@ public enum ExperimentStore {
             manifest.status = .frozen
             manifest.frozenAt = ISO8601DateFormatter().string(from: Date())
             manifest.frozenBy = "swift"
-            manifest.freezeHash = manifestHash(manifest)
+            manifest.freezeHash = freezeContentHash(manifest)
             manifest.gitCommit = currentGitCommit()
 
             // A9: export the freeze-time settings summary beside the frozen

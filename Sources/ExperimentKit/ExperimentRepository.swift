@@ -38,7 +38,7 @@ public struct ExperimentRepository: Sendable {
 
     public func load(name: String) throws -> ExperimentManifest {
         let data = try Data(contentsOf: manifestURL(name))
-        return try JSONDecoder().decode(ExperimentManifest.self, from: data)
+        return try ManifestFileDocument.manifest(from: data)
     }
 
     /// Internal persistence primitive. The lifecycle owner must admit the

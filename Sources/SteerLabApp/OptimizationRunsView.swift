@@ -355,7 +355,7 @@ struct OptimizationRunsView: View {
                         notice.message,
                         severity: notice.isWarning ? .warning : .success)
                     switch outcome {
-                    case .adopted, .heldBack(_, _, 1...): panel.refresh()
+                    case .adopted: panel.refresh()
                     default: break
                     }
                 }
