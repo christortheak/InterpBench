@@ -940,9 +940,17 @@ migration that rewrites frozen bytes.
   - Where the sweep's run is not in the workspace and its recommendation
     carries no mark, freeze proceeds with an advisory that the grid's scoring
     could not be checked.
-  - A study already frozen is not changed, and a run is never refused.
+  - The Mac app does not adopt a held winner from a server sweep into the
+    local draft, and its panel says how many were held back and why.
+  - A held sweep records the earlier condition it removed
+    (`withdrawn-conditions.json` in its run), so promoting from that run by
+    name is not refused as a changed study.
+  - A study already frozen is not changed, and a run is never refused. A
+    draft that does not reason is never asked about its sweep's scoring.
   - Not covered: a sweep finished on an unreleased build between 19 and 21
-    December.
+    December. For a held sweep from the 0.9.26 engine, the Mac's removal of
+    an earlier condition is not recorded in that finished run, so promoting
+    from it by name is refused; the other two choices still work.
 - **The norms job and the norm tables are stricter** (same review, B2, H1,
   H3).
   - An output name that would collide with one of the run's own files
