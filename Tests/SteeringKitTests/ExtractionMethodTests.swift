@@ -226,7 +226,7 @@ import Testing
                 == [
                     "meanDifference", "lat", "emotionGrandMean",
                     "designatedReference", "pinnedArtifact", "optvec",
-                    "gemmaScopeSAE", "repeReaderLAT",
+                    "gemmaScopeSAE", "repeReaderLAT", "jlensTokenDirection",
                 ])
     }
 
@@ -274,11 +274,11 @@ import Testing
         #expect(!sae.isGrandMean)
         #expect(!sae.usesStoryCorpus)
         #expect(!sae.usesContrastiveValidation)
-        // The three methods with no source concept, and each says WHY in
+        // The four methods with no source concept, and each says WHY in
         // its own words instead of a call site carrying a two-way condition.
         #expect(
             ExtractionMethod.allCases.filter { !$0.hasSourceConcept }
-                == [.optvec, .gemmaScopeSAE, .repeReaderLAT])
+                == [.optvec, .gemmaScopeSAE, .repeReaderLAT, .jlensTokenDirection])
         #expect(
             ExtractionMethod.allCases.allSatisfy {
                 ($0.sourceConceptAbsence == nil) == $0.hasSourceConcept
