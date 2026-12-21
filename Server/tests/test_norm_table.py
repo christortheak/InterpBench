@@ -503,9 +503,7 @@ def test_a_derived_record_with_table_norms_makes_an_agent_with_no_backfill(
 
 def test_attach_treats_a_derive_stamped_record_as_its_backfilled_copy(lens_env):
     """Attach answers a record born with table norms exactly as it answers a
-    backfilled copy of the same direction. (Today both engines' attach refuse
-    a J-lens direction by its method, before norms are read; the norms are not
-    what decides.)"""
+    backfilled copy of the same direction: both attach."""
     from steerlab_server.experiment import experiment_store as es
     from steerlab_server.jlens import derive
     stored = _seed_table(lens_env, [5.0, 6.0, 7.0, 8.0])
@@ -530,8 +528,7 @@ def test_attach_treats_a_derive_stamped_record_as_its_backfilled_copy(lens_env):
 
     first = outcome(os.path.join(born["runDirectory"], born["name"]), "born")
     second = outcome(copy.artifact_id, "copy")
-    assert first == second
-    assert "residualNormSource" not in first
+    assert first == second == "attached"
 
 
 def test_the_engine_cli_derive_takes_a_corpus(lens_env, monkeypatch, capsys):

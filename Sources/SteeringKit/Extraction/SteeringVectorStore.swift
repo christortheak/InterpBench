@@ -272,6 +272,11 @@ public struct SteeringVectorSidecar: Codable, Sendable {
     /// decodes and re-encodes through this struct, and must not drop the
     /// provenance of the norms a record already carries.
     public var normTable: SidecarJSON?
+    /// A J-lens token direction MATERIALIZED for a study (server
+    /// `vector_materialization`): the lens provenance block copied from the
+    /// manifest pin. Server-written only; carried verbatim for the same
+    /// reason as `normTable`.
+    public var jlensSource: SidecarJSON?
 
     public struct NormBackfillProvenance: Codable, Sendable, Equatable {
         /// The original artifact id (`<runDir>/<name>` base path).
@@ -424,6 +429,7 @@ public struct SteeringVectorSidecar: Codable, Sendable {
         self.gemmascopeSource = nil  // stamped by the server's SAE importer
         self.optvec = nil  // stamped by the server's OptVec trainer
         self.normTable = nil  // stamped by the server from a stored table
+        self.jlensSource = nil  // stamped by the server's materialization
         // Full depth: every extraction this initializer serves writes one row
         // per block. The partial families stamp `false` themselves.
         self.coversModelDepth = nil

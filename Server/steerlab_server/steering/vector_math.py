@@ -117,6 +117,17 @@ class ExtractionMethod(str, Enum):
     #: is pinned separately as a ``readerRef``, and the derived vector's
     #: sidecar carries ``readerID``/``readerHash`` back to it.
     REPE_READER_LAT = "repeReaderLAT"
+    #: NOT a direction-finding method either: a J-LENS TOKEN DIRECTION,
+    #: ``J_l^T (g . u_t)`` for one vocabulary token, written by
+    #: ``jlens/derive.py`` (its ``RECIPE_METHOD``) and entering studies only
+    #: as a ``pinnedArtifact`` concept whose sidecar records this as its
+    #: SOURCE method (2026-12-21). Same position as ``gemmaScopeSAE``: no
+    #: stimuli (its stimulusSetHash is the ``jlens:<derivation identity>``
+    #: hash over lens, lens bytes, model, revision, token, and conventions),
+    #: no source concept, and no held-out validation.jsonl. Its evidence is
+    #: the lens it was derived from and any qualification recorded for that
+    #: lens on the study's model, surfaced as a freeze advisory, never a gate.
+    JLENS_TOKEN_DIRECTION = "jlensTokenDirection"
 
     @property
     def label(self) -> str:
@@ -127,7 +138,8 @@ class ExtractionMethod(str, Enum):
                 "pinnedArtifact": "Pinned artifact (hash-pinned derived vectors)",
                 "optvec": "Optimized injection vector (OptVec)",
                 "gemmaScopeSAE": "Gemma Scope SAE feature (decoder row)",
-                "repeReaderLAT": "RepE reader LAT (derived from a fitted reader)"}[self.value]
+                "repeReaderLAT": "RepE reader LAT (derived from a fitted reader)",
+                "jlensTokenDirection": "J-lens token direction (derived from a lens)"}[self.value]
 
     @property
     def is_paired(self) -> bool:
@@ -155,6 +167,11 @@ class ExtractionMethod(str, Enum):
     def is_gemma_scope_sae(self) -> bool:
         """An imported Gemma Scope SAE decoder row (see the member's note)."""
         return self is ExtractionMethod.GEMMA_SCOPE_SAE
+
+    @property
+    def is_jlens_token_direction(self) -> bool:
+        """A J-lens token direction (see the member's note)."""
+        return self is ExtractionMethod.JLENS_TOKEN_DIRECTION
 
     @property
     def is_repe_reader_lat(self) -> bool:
@@ -188,6 +205,12 @@ class ExtractionMethod(str, Enum):
                     "pairs.jsonl test split), pinned as the study's readerRef",
                     "the reader's dataset "
                     "(prompts/readers/<concept>/pairs.jsonl)")
+        if self is ExtractionMethod.JLENS_TOKEN_DIRECTION:
+            return ("a J-lens token direction",
+                    "the lens it was derived from, and any qualification "
+                    "recorded for that lens on this model",
+                    "the lens and token it was derived from (its jlens: "
+                    "derivation identity)")
         return None
 
     @property

@@ -380,6 +380,14 @@ def attach(name: str, concepts: list[str], *, method: str = "meanDifference",
             "imported SAE feature enters as a PINNED ARTIFACT. Import it "
             "(gemmascope import-id), then attach with method "
             "'pinnedArtifact' (--artifact <run>/<name>)")
+    if method == ExtractionMethod.JLENS_TOKEN_DIRECTION.value:
+        # Same rule, same reason: a lens direction is computed from a lens
+        # and one token, never read off stimuli, so it enters as its bytes.
+        raise ExperimentStoreError(
+            "'jlensTokenDirection' is not a recipe a study can re-derive — a "
+            "J-lens token direction enters as a PINNED ARTIFACT. Derive it "
+            "with the neutral corpus (jlens derive ... --corpus <path>), then "
+            "attach with method 'pinnedArtifact' (--artifact <run>/<name>)")
     d = load_raw(name, root)
     refs = {c["name"]: c for c in d.get("concepts", [])}
     if method == "emotionGrandMean":
@@ -783,6 +791,16 @@ def attach_artifact(name: str, concept: str, artifact_path: str, *,
                 "optvec vector with no recorded objective certifies nothing. "
                 "Re-attach the artifact the training run wrote (or its "
                 "norm-backfilled copy, which preserves the block verbatim)")
+    jlens_source: dict | None = None
+    if method.is_jlens_token_direction:
+        # The lens, token, and conventions are what this direction IS; a
+        # record whose provenance is missing, or does not hash to its own
+        # identity, cannot say which direction a study would be citing.
+        from ..jlens import provenance as jlens_provenance
+        trouble = jlens_provenance.problem(sidecar, rel)
+        if trouble:
+            raise ExperimentStoreError(trouble, repair=jlens_provenance.REPAIR)
+        jlens_source = jlens_provenance.block(sidecar)
     # A MIRRORED POLE declares its stimuli differently, and the difference is
     # the whole of external review round 8, finding 1.
     #
@@ -965,6 +983,12 @@ def attach_artifact(name: str, concept: str, artifact_path: str, *,
         entry["options"]["extractionRendering"] = recorded_rendering.to_dict()
     if sidecar.get("neutralCorpusHash"):
         entry["vectorArtifact"]["normCorpusHash"] = sidecar["neutralCorpusHash"]
+    if isinstance(sidecar.get("normTable"), dict):
+        # The denominator came from a stored residual-norm table: the pin
+        # says so, by table name and identity, beside the corpus hash.
+        entry["vectorArtifact"]["normTable"] = sidecar["normTable"]
+    if jlens_source is not None:
+        entry["vectorArtifact"]["jlensSource"] = jlens_source
     if mirrored_pole:
         # The mirror linkage: the LIVE pin above is this concept's own hash,
         # and this is the parent hash the sidecar inherited, so the manifest
@@ -2947,6 +2971,68 @@ def _adapter_variant_advisories(d: dict, root: str | None = None) -> list[str]:
     return advisories
 
 
+def jlens_pinned_advisory(concept: str, block: dict) -> str:
+    """The engine-independent half of a lens-pinned concept's freeze
+    advisory. Swift twin: ``ExperimentStore.jlensPinnedAdvisory`` (the same
+    sentence); only this engine adds the lens library's qualification line."""
+    source = block.get("jlensSource") if isinstance(
+        block.get("jlensSource"), dict) else {}
+    piece = source.get("tokenPiece")
+    token = (f"token {source.get('tokenID')}"
+             + (f" {json.dumps(piece, ensure_ascii=False)}" if piece else ""))
+    return (f"concept '{concept}' pins a J-lens token direction (lens "
+            f"'{source.get('lensID')}', {token}): it has no stimuli and no "
+            "held-out validation.jsonl, so validate has nothing to check for "
+            "it. Its evidence is the lens it was derived from and any "
+            "qualification recorded for that lens on this model; "
+            "qualification is not a freeze gate")
+
+
+def _jlens_pinned_advisories(d: dict, root: str | None = None) -> list[str]:
+    """Non-blocking advisories for concepts pinned to J-lens token
+    directions: that validate has nothing to check for them, and whether a
+    PASSING qualification of their lens on this study's model is recorded in
+    this engine's lens library. Advisory, never a gate: lack of a backend
+    qualification alone is not a reason to refuse. Best-effort reads."""
+    from ..jlens import lens_store
+    advisories: list[str] = []
+    for concept in d.get("concepts") or []:
+        if not isinstance(concept, dict):
+            continue
+        block = concept.get("vectorArtifact")
+        if not isinstance(block, dict) or block.get("sourceMethod") != \
+                ExtractionMethod.JLENS_TOKEN_DIRECTION.value:
+            continue
+        text = jlens_pinned_advisory(str(concept.get("name") or "?"), block)
+        source = block.get("jlensSource") or {}
+        lens_id = source.get("lensID")
+        try:
+            record = lens_store.resolve(str(lens_id))
+        except Exception:  # noqa: BLE001 - advisories never block a freeze
+            record = None
+        if record is None:
+            text += (f". The lens '{lens_id}' is not in this engine's lens "
+                     "library, so whether it was qualified on this model "
+                     "cannot be checked here")
+        else:
+            passing = [q for q in record.qualifications
+                       if q.passed and q.modelID == d.get("modelID")
+                       and (not d.get("modelRevision")
+                            or q.revision == d.get("modelRevision"))
+                       and q.lensSHA256 in (None, source.get("lensSourceSHA256"))]
+            if passing:
+                newest = passing[-1]
+                text += (f". A passing qualification of the lens on this model "
+                         f"is recorded ({newest.qualificationID}, "
+                         f"{newest.dtype}, {newest.qualifiedAt}): cite it")
+            else:
+                text += (". No passing qualification of the lens on this model "
+                         "and revision is recorded (steerlab-server jlens "
+                         f"qualify {lens_id} {d.get('modelID')} records one)")
+        advisories.append(text)
+    return advisories
+
+
 def _sae_qualification_advisories(d: dict, root: str | None = None) -> list[str]:
     """Non-blocking advisories about SEATED SAE-feature arms (SAE proposal r2
     §6 / §8 P0-4).
@@ -3133,6 +3219,12 @@ def freeze_advisories(d: dict, root: str | None = None) -> list[str]:
     # proposal r2 §6). Non-blocking by design — see the helper.
     try:
         advisories += _sae_qualification_advisories(d, root)
+    except Exception:  # noqa: BLE001 - advisories never block or sink a freeze
+        pass
+    # Concepts pinned to J-lens token directions: nothing to validate, and
+    # whether their lens is qualified on this model. Never a gate.
+    try:
+        advisories += _jlens_pinned_advisories(d, root)
     except Exception:  # noqa: BLE001 - advisories never block or sink a freeze
         pass
     # A study that reads the residual stream but keeps no token ids. Advisory,

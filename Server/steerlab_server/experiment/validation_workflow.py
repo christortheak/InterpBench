@@ -235,7 +235,12 @@ def _validate_impl(name: str, manifest: manifest_module.Manifest, model, root, _
             # + qualification artifact (proposal r2 §4/§6). Neither has
             # stimuli, class means or a held-out validation.jsonl, so there is
             # no probe to run. Skipped rather than refused so a MIXED study
-            # still validates its ordinary concepts.
+            # still validates its ordinary concepts. The skip is said, with
+            # where the direction's evidence is instead.
+            absence = method.source_concept_absence
+            _log(f"{concept_name}: skipped — {absence[0]} has no stimuli and "
+                 f"no held-out validation.jsonl, so there is nothing to "
+                 f"validate; its evidence is {absence[1]}")
             continue
         if not (method.uses_contrastive_validation or method.is_grand_mean):
             raise RuntimeError(

@@ -2421,6 +2421,17 @@ public enum ExperimentStore {
             }
             optvecBlock = block
         }
+        // The lens, token, and conventions are what a lens direction IS: a
+        // record whose provenance is missing, or does not hash to its own
+        // identity, cannot say which direction a study would be citing.
+        // Server twin: `jlens.provenance.problem` in `attach_artifact`.
+        var jlensSource: [String: SidecarJSON]?
+        if method.isJLensTokenDirection {
+            if let trouble = JLensProvenance.problem(rawSidecar, artifact: rel) {
+                throw ExperimentError(reason: trouble)
+            }
+            jlensSource = JLensProvenance.block(rawSidecar)
+        }
         // A MIRRORED POLE declares its stimuli differently, and the difference
         // is the whole of external review round 8, finding 1.
         //
@@ -2541,6 +2552,10 @@ public enum ExperimentStore {
             // relation implicit in a sidecar nobody re-reads.
             polesSwappedFromSource: mirroredPole ? true : nil,
             sourceStimulusSetHash: mirroredPole ? sidecar.stimulusSetHash : nil)
+        // A denominator taken from a stored residual-norm table says so, by
+        // table name and identity; a lens direction carries its provenance.
+        pin.normTable = sidecar.normTable
+        pin.jlensSource = jlensSource.map { .object($0) }
         if let optvecBlock {
             // The optimization's own identity, copied so the manifest is
             // self-describing. Absent keys stay absent — never a guessed
@@ -6530,6 +6545,37 @@ public enum ExperimentStore {
         }
     }
 
+    /// The engine-independent half of a lens-pinned concept's freeze
+    /// advisory. Server twin: `experiment_store.jlens_pinned_advisory` (the
+    /// same sentence).
+    public static func jlensPinnedAdvisory(
+        concept: String, pin: ExperimentManifest.ConceptRef.VectorArtifactPin
+    ) -> String {
+        var source: [String: SidecarJSON] = [:]
+        if case .object(let block)? = pin.jlensSource { source = block }
+        func text(_ key: String) -> String {
+            switch source[key] {
+            case .string(let value)?: return value
+            case .number(let value)?:
+                return value == value.rounded() && abs(value) < 1e15
+                    ? String(Int64(value)) : String(value)
+            default: return "None"
+            }
+        }
+        var token = "token \(text("tokenID"))"
+        if case .string(let piece)? = source["tokenPiece"], !piece.isEmpty {
+            let escaped = piece.replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "\"", with: "\\\"")
+            token += " \"\(escaped)\""
+        }
+        return "concept '\(concept)' pins a J-lens token direction (lens "
+            + "'\(text("lensID"))', \(token)): it has no stimuli and no "
+            + "held-out validation.jsonl, so validate has nothing to check for "
+            + "it. Its evidence is the lens it was derived from and any "
+            + "qualification recorded for that lens on this model; "
+            + "qualification is not a freeze gate"
+    }
+
     static func freezeAdvisories(
         for manifest: ExperimentManifest,
         runSubstrate: String = ExperimentStore.evidenceSubstrate
@@ -6586,6 +6632,21 @@ public enum ExperimentStore {
                         + "the direction enters the study with no held-out "
                         + "evidence at all")
             }
+        }
+        // Concepts pinned to J-lens token directions: nothing to validate,
+        // and where the lens's qualification is recorded. Never a gate. The
+        // server engine adds whether a passing qualification exists; this
+        // engine has no lens library to read.
+        for ref in manifest.concepts {
+            guard let pin = ref.vectorArtifact,
+                pin.sourceMethod == ExtractionMethod.jlensTokenDirection.rawValue
+            else { continue }
+            advisories.append(
+                jlensPinnedAdvisory(concept: ref.name, pin: pin)
+                    + ". Whether the lens was qualified on this model is "
+                    + "recorded in the server engine's lens library "
+                    + "(steerlab-server jlens inspect <lens-id>), which this "
+                    + "engine cannot read")
         }
         // Forward-referenced conditions are BY DEFINITION sweep-promoted
         // (the server resolves them from a criterion promotion at run

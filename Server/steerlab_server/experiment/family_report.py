@@ -90,6 +90,7 @@ FAMILY_BY_METHOD = {
     "pinnedArtifact": "pinned-artifact",
     "optvec": "OptVec",
     "gemmaScopeSAE": "SAE",
+    "jlensTokenDirection": "J-lens",
 }
 
 #: The label a row carries when its sidecar stamps no method at all.

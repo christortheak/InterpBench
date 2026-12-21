@@ -690,6 +690,28 @@ public enum ExperimentTasks {
         let stimuli: StimulusSet?
     }
 
+    /// Why this engine cannot run a study with an artifact-pinned concept, or
+    /// nil when it has none. A J-lens token direction says the plainer reason
+    /// first: it was derived on the Python engine, and steering directions do
+    /// not transfer between engines.
+    static func localPinnedArtifactRefusal(_ manifest: ExperimentManifest) -> String? {
+        guard let pinned = manifest.concepts.first(where: {
+            $0.options.method == .pinnedArtifact
+        }) else { return nil }
+        if pinned.vectorArtifact?.sourceMethod
+            == ExtractionMethod.jlensTokenDirection.rawValue
+        {
+            return "concept '\(pinned.name)' pins a J-lens token direction, "
+                + "derived on the Python server engine — steering directions "
+                + "do not transfer between engines, so this study runs on the "
+                + "server (bundle submit), not local MLX"
+        }
+        return "concept '\(pinned.name)' is artifact-pinned "
+            + "(method pinnedArtifact) — materialization from pinned "
+            + "bytes runs on the Python server engine only; run this "
+            + "study on the server (bundle submit), not local MLX"
+    }
+
     /// Re-derives all concept vectors from the pinned recipes, asserting the
     /// stimulus hashes still match (deterministic re-extraction is the
     /// pinning model the project chose over pinned vector bytes).
@@ -709,14 +731,8 @@ public enum ExperimentTasks {
         // server engine only today. Refuse up front: silently skipping the
         // concept here would surface later as a baffling "missing vector"
         // at injection time.
-        if let pinned = manifest.concepts.first(where: {
-            $0.options.method == .pinnedArtifact
-        }) {
-            throw ExperimentError(
-                reason: "concept '\(pinned.name)' is artifact-pinned "
-                    + "(method pinnedArtifact) — materialization from pinned "
-                    + "bytes runs on the Python server engine only; run this "
-                    + "study on the server (bundle submit), not local MLX")
+        if let refusal = localPinnedArtifactRefusal(manifest) {
+            throw ExperimentError(reason: refusal)
         }
         let neutral = try neutralTexts(for: manifest)
         for ref in manifest.concepts where ref.options.method.isPaired {

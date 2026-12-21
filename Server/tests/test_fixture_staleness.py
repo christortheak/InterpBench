@@ -383,6 +383,9 @@ def test_every_committed_fixture_has_a_staleness_test():
         # list re-run through the agent cell builder) and read by
         # AblationLayerSubsetTests.swift.
         "ablation-layers.json",
+        # Checked inline in test_jlens_attach.py (every record re-attached
+        # through this engine) and read by JLensAttachTests.swift.
+        "jlens-attach.json",
         # Checked inline in test_preregistration_arms.py (each manifest's
         # Conditions section re-rendered by the freeze writer) and read by
         # PreregistrationArmsTests.swift.

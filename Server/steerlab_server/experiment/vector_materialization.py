@@ -99,6 +99,14 @@ class ConceptVectorBundle:
     # sidecars byte-identical (``to_dict`` drops None).
     poles_swapped_from_source: bool | None = None
     negated_from: dict | None = None
+    # Artifact-pinned J-lens token directions only: the lens provenance
+    # (``jlensSource``, copied from the pinned sidecar at attach) and, where
+    # the norms were taken from a stored residual-norm table, that table's
+    # ``normTable`` block. Same claiming-less-than-it-knows rule as the SAE
+    # keys above: the copy a promoted agent injects says which lens and
+    # token it is. None on every other bundle (``to_dict`` drops None).
+    jlens_source: dict | None = None
+    norm_table: dict | None = None
 
 
 def extract_all(model: model_loader.SteeredModel, manifest: manifest_module.Manifest,
@@ -273,6 +281,8 @@ def _materialize_pinned_artifact(manifest: manifest_module.Manifest, concept,
                 covers=sidecar.coversModelDepth,
                 extraction_method=sidecar.extractionMethod,
                 recipe_method=sidecar.recipeMethod) else False),
+        jlens_source=block.get("jlensSource"),
+        norm_table=block.get("normTable"),
         pinned_from={
             "path": rel,
             "sha256TensorHash": block.get("sha256TensorHash"),
@@ -454,6 +464,10 @@ def persist_vectors(bundles: dict[str, ConceptVectorBundle], manifest: manifest_
         # so carrying them cannot move `recipeIdentityHash`.
         sidecar.polesSwappedFromSource = bundle.poles_swapped_from_source
         sidecar.negatedFrom = bundle.negated_from
+        # Lens provenance and the stored-table stamp, carried from the pin
+        # for the same reason. `recipe_identity` reads neither.
+        sidecar.jlensSource = bundle.jlens_source
+        sidecar.normTable = bundle.norm_table
         # Stamp the canonical full-recipe identity from the sidecar's own
         # recorded fields — the stamp always describes THIS artifact, and
         # stamping exercises the same reader promotion uses. An extraction

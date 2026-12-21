@@ -117,6 +117,18 @@ public enum ExtractionMethod: String, Codable, Sendable, CaseIterable {
     /// pinned separately as a `readerRef`, and the derived vector's sidecar
     /// carries `readerID`/`readerHash` back to it.
     case repeReaderLAT
+    /// NOT a direction-finding method either: a J-LENS TOKEN DIRECTION,
+    /// `J_l^T (g . u_t)` for one vocabulary token, written only by the
+    /// server's `jlens/derive.py` (its `RECIPE_METHOD`) and entering studies
+    /// only as a `pinnedArtifact` concept whose sidecar records this as its
+    /// SOURCE method (2026-12-21). Same position as `gemmaScopeSAE`: no
+    /// stimuli (its stimulusSetHash is the `jlens:<derivation identity>`
+    /// hash), no source concept, and no held-out validation.jsonl. Known on
+    /// this engine so a manifest that pins one decodes, verifies, and shows;
+    /// it is never steered here (directions do not transfer between engines).
+    /// Cross-engine contract raw value (server
+    /// `vector_math.ExtractionMethod.JLENS_TOKEN_DIRECTION`).
+    case jlensTokenDirection
 
     public var label: String {
         switch self {
@@ -128,6 +140,7 @@ public enum ExtractionMethod: String, Codable, Sendable, CaseIterable {
         case .optvec: "Optimized injection vector (OptVec)"
         case .gemmaScopeSAE: "SAE feature (decoder row)"
         case .repeReaderLAT: "RepE reader LAT (derived from a fitted reader)"
+        case .jlensTokenDirection: "J-lens token direction (derived from a lens)"
         }
     }
 
@@ -136,7 +149,7 @@ public enum ExtractionMethod: String, Codable, Sendable, CaseIterable {
         switch self {
         case .meanDifference, .pairedDifferencePCA: true
         case .emotionGrandMean, .designatedReference, .pinnedArtifact, .optvec,
-            .gemmaScopeSAE, .repeReaderLAT:
+            .gemmaScopeSAE, .repeReaderLAT, .jlensTokenDirection:
             false
         }
     }
@@ -155,6 +168,9 @@ public enum ExtractionMethod: String, Codable, Sendable, CaseIterable {
 
     /// A direction derived from a fitted RepE reader (see the case's note).
     public var isRepeReaderLAT: Bool { self == .repeReaderLAT }
+
+    /// A J-lens token direction (see the case's note).
+    public var isJLensTokenDirection: Bool { self == .jlensTokenDirection }
 
     /// For a method with NO source concept: what it is, where its evidence
     /// lives, and what its `stimulusSetHash` refers to. One place, so the
@@ -183,6 +199,13 @@ public enum ExtractionMethod: String, Codable, Sendable, CaseIterable {
                 "the reader artifact's own held-out accuracy (its pairs.jsonl "
                     + "test split), pinned as the study's readerRef",
                 "the reader's dataset (prompts/readers/<concept>/pairs.jsonl)")
+        case .jlensTokenDirection:
+            return (
+                "a J-lens token direction",
+                "the lens it was derived from, and any qualification "
+                    + "recorded for that lens on this model",
+                "the lens and token it was derived from (its jlens: "
+                    + "derivation identity)")
         case .meanDifference, .pairedDifferencePCA, .emotionGrandMean,
             .designatedReference, .pinnedArtifact:
             return nil
@@ -211,7 +234,9 @@ public enum ExtractionMethod: String, Codable, Sendable, CaseIterable {
         switch self {
         case .meanDifference, .pairedDifferencePCA, .emotionGrandMean, .designatedReference:
             true
-        case .pinnedArtifact, .optvec, .gemmaScopeSAE, .repeReaderLAT: false
+        case .pinnedArtifact, .optvec, .gemmaScopeSAE, .repeReaderLAT,
+            .jlensTokenDirection:
+            false
         }
     }
 
@@ -260,7 +285,10 @@ public enum ExtractionMethod: String, Codable, Sendable, CaseIterable {
         // through the READER's held-out split (recorded on the reader
         // artifact), never through a concept's validation.jsonl, and
         // `hasSourceConcept == false` routes every validate path around it.
-        case .pinnedArtifact, .optvec, .gemmaScopeSAE, .repeReaderLAT: .population
+        // `jlensTokenDirection` is in the same position as gemmaScopeSAE.
+        case .pinnedArtifact, .optvec, .gemmaScopeSAE, .repeReaderLAT,
+            .jlensTokenDirection:
+            .population
         }
     }
 
@@ -574,7 +602,7 @@ public enum SteeringVectorMath {
         let meanDiff = try meanDifference(positive: positive, negative: negative)
         switch method {
         case .emotionGrandMean, .pinnedArtifact, .optvec, .gemmaScopeSAE,
-            .repeReaderLAT:
+            .repeReaderLAT, .jlensTokenDirection:
             // Unreachable past the guard above; listed so a new method must
             // decide its direction semantics here explicitly.
             throw SteeringVectorError.notPairedMethod(method.rawValue)

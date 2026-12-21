@@ -232,6 +232,16 @@ public struct ExperimentManifest: Codable, Sendable, Equatable {
             /// existed (2026-08-10) — the freeze advisory says so.
             public var optvecEvalRunVerified: Bool?
             public var optvecEvalRunUnverifiedReason: String?
+            /// The sidecar's `normTable` block, verbatim, when the residual
+            /// norms were taken from a stored residual-norm table: the table
+            /// by store and file name, its identity, and the measuring run.
+            /// Absent on every other pin.
+            public var normTable: SidecarJSON?
+            /// A J-lens token direction's provenance (`JLensProvenance`): the
+            /// derivation identity, lens id and source hash, token id and
+            /// piece, model revision, and direction and readout conventions.
+            /// Absent on every other pin.
+            public var jlensSource: SidecarJSON?
 
             public init(
                 path: String, sha256TensorHash: String,

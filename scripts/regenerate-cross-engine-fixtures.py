@@ -438,6 +438,118 @@ def ablation_layers() -> None:
             "cases": cases})
 
 
+JLENS_ATTACH_MODEL = "org/lens-model"
+JLENS_ATTACH_REVISION = "0123456789abcdef0123456789abcdef01234567"
+JLENS_ATTACH_ARTIFACT = "runs/20261221T000000000-jlens-direction/unlike-id7"
+#: Stand-in tensor bytes: attach hashes the tensor file and never parses it.
+JLENS_ATTACH_TENSOR = b"jlens-direction-tensor-bytes"
+
+
+def jlens_attach_sidecar() -> dict:
+    """A derive-stamped lens record, as ``jlens/derive.py`` writes one when a
+    stored residual-norm table matched: the ordinary sidecar, the flat lens
+    keys, and the norms with their ``normTable`` block."""
+    from steerlab_server.jlens import derive
+    from steerlab_server.jlens.schemas import CANONICAL_READOUT, DIRECTION_CONVENTION
+    from steerlab_server.steering import vector_store
+
+    lens_sha = "a" * 64
+    identity = derive.derivation_identity_hash(
+        lens_id="lens-fixture", lens_source_hash=lens_sha,
+        model_id=JLENS_ATTACH_MODEL, revision=JLENS_ATTACH_REVISION, token_id=7,
+        direction_convention=DIRECTION_CONVENTION,
+        readout_convention=CANONICAL_READOUT)
+    vectors = vector_store.ConceptVectors(
+        per_layer=[[1.0, 0.0], [0.0, 2.0], [3.0, 4.0], [1.0, 1.0]])
+    sidecar = vector_store.SteeringVectorSidecar.make(
+        model_id=JLENS_ATTACH_MODEL, concept="unlike-id7",
+        stimulus_set_hash=derive.STIMULUS_PREFIX + identity, vectors=vectors,
+        revision=JLENS_ATTACH_REVISION, extraction_method=derive.RECIPE_METHOD,
+        residual_norm_per_layer=[5.0, 6.0, 7.0, 8.0],
+        residual_norm_source="neutral-corpus").to_dict()
+    sidecar.update({
+        "extractionDate": "2026-12-21T00:00:00Z",
+        "recipeMethod": derive.RECIPE_METHOD,
+        "source": derive.SOURCE,
+        "residualNormConvention": "perTextMean-v1",
+        "neutralCorpusHash": "c" * 64,
+        "normTable": {
+            "table": {"store": "runRoot", "fileName": "f" * 64 + ".bfloat16_cpu_sdpa.json"},
+            "tableFileSHA256": "d" * 64, "identitySHA256": "f" * 64,
+            "tableLayerCount": 4, "measuredInRun": "vector-norms-unlike-0123456789ab"},
+        "derivationIdentityHash": identity,
+        "sourceLensID": "lens-fixture",
+        "sourceLensCommit": None,
+        "sourceLensSHA256": lens_sha,
+        "sourceLensConfigSHA256": "b" * 64,
+        "tokenID": 7,
+        "tokenPiece": " Unlike",
+        "directionConvention": DIRECTION_CONVENTION,
+        "readoutConvention": CANONICAL_READOUT,
+    })
+    return sidecar
+
+
+def jlens_attach_cases() -> list[tuple[str, dict]]:
+    """The record that attaches, and three that are refused."""
+    good = jlens_attach_sidecar()
+    no_norms = {k: v for k, v in good.items()
+                if k not in ("residualNormPerLayer", "residualNormSource",
+                             "residualNormConvention", "neutralCorpusHash",
+                             "normTable")}
+    stripped = {k: v for k, v in good.items() if k != "sourceLensID"}
+    other_token = {**good, "tokenID": 9}
+    return [("derive-stamped", good), ("no-norms", no_norms),
+            ("no-lens-id", stripped), ("identity-mismatch", other_token)]
+
+
+def jlens_attach_text(sidecar: dict) -> str:
+    """The sidecar file's exact text: the pin hashes these bytes, so both
+    engines write the fixture's text verbatim rather than re-serializing."""
+    return json.dumps(sidecar, indent=2, sort_keys=True) + "\n"
+
+
+def jlens_attach_outcome(sidecar_text: str, root: str) -> dict:
+    """What this engine's attach does with one sidecar file: the concept
+    block it pins, or the sentence it refuses with."""
+    from steerlab_server.experiment import experiment_store as es
+
+    directory = os.path.join(root, os.path.dirname(JLENS_ATTACH_ARTIFACT))
+    os.makedirs(directory, exist_ok=True)
+    name = os.path.basename(JLENS_ATTACH_ARTIFACT)
+    with open(os.path.join(directory, f"{name}.safetensors"), "wb") as handle:
+        handle.write(JLENS_ATTACH_TENSOR)
+    with open(os.path.join(directory, f"{name}.json"), "w", encoding="utf-8") as handle:
+        handle.write(sidecar_text)
+    if not os.path.exists(os.path.join(root, "experiments", "lens-study")):
+        es.create("lens-study", model_id=JLENS_ATTACH_MODEL,
+                  revision=JLENS_ATTACH_REVISION, root=root)
+    try:
+        d = es.attach_artifact("lens-study", "unlike", JLENS_ATTACH_ARTIFACT, root=root)
+    except es.ExperimentStoreError as exc:
+        return {"refusal": str(exc)}
+    return {"concept": next(c for c in d["concepts"] if c["name"] == "unlike")}
+
+
+def jlens_attach() -> None:
+    """A J-lens token direction attached as a pinned artifact (2026-12-21).
+    Both engines must pin the same concept block for a derive-stamped record
+    and refuse a record without norms, one with no lens id, and one whose
+    provenance does not hash to its identity, in the same sentences
+    (JLensAttachTests.swift; checked inline in test_jlens_attach.py)."""
+    cases = []
+    for label, sidecar in jlens_attach_cases():
+        text = jlens_attach_text(sidecar)
+        with tempfile.TemporaryDirectory() as root:
+            cases.append({"label": label, "sidecarText": text,
+                          **jlens_attach_outcome(text, root)})
+    _write(os.path.join(FIXTURES, "jlens-attach.json"), {
+        "modelID": JLENS_ATTACH_MODEL, "revision": JLENS_ATTACH_REVISION,
+        "artifact": JLENS_ATTACH_ARTIFACT,
+        "tensorBase64": base64.b64encode(JLENS_ATTACH_TENSOR).decode("ascii"),
+        "cases": cases})
+
+
 def agent_reasoning_effort() -> None:
     """How an agent file's thinking fields read (FR6-B): for every spelling
     of ``reasoningEffort`` (absent, null, each level, an unknown string, and
@@ -3535,6 +3647,7 @@ def main() -> int:
     scenario_diagnostics()
     validation_layers()
     ablation_layers()
+    jlens_attach()
     choice_margins()
     agent_reasoning_effort()
     agent_origin_summaries()
