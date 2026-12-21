@@ -695,12 +695,13 @@ public enum ExperimentTasks {
     /// first: it was derived on the Python engine, and steering directions do
     /// not transfer between engines.
     static func localPinnedArtifactRefusal(_ manifest: ExperimentManifest) -> String? {
-        guard let pinned = manifest.concepts.first(where: {
+        let pinnedConcepts = manifest.concepts.filter {
             $0.options.method == .pinnedArtifact
-        }) else { return nil }
-        if pinned.vectorArtifact?.sourceMethod
-            == ExtractionMethod.jlensTokenDirection.rawValue
-        {
+        }
+        guard let pinned = pinnedConcepts.first(where: isLensDirection)
+            ?? pinnedConcepts.first
+        else { return nil }
+        if isLensDirection(pinned) {
             return "concept '\(pinned.name)' pins a J-lens token direction, "
                 + "derived on the Python server engine — steering directions "
                 + "do not transfer between engines, so this study runs on the "
@@ -710,6 +711,10 @@ public enum ExperimentTasks {
             + "(method pinnedArtifact) — materialization from pinned "
             + "bytes runs on the Python server engine only; run this "
             + "study on the server (bundle submit), not local MLX"
+    }
+
+    static func isLensDirection(_ ref: ExperimentManifest.ConceptRef) -> Bool {
+        ref.vectorArtifact?.sourceMethod == ExtractionMethod.jlensTokenDirection.rawValue
     }
 
     /// Re-derives all concept vectors from the pinned recipes, asserting the
@@ -3723,6 +3728,14 @@ public enum ExperimentTasks {
         // Temperature 0 with several seeds would write identical records
         // (public issue #9): refused before anything is read or loaded.
         try refuseGreedySeedList(manifest)
+        // A study that pins a J-lens token direction runs on the Python
+        // engine only, whether its concepts steer directly or through agents
+        // made from them: refused here, before anything is read or loaded.
+        if manifest.concepts.contains(where: isLensDirection),
+            let refusal = localPinnedArtifactRefusal(manifest)
+        {
+            throw ExperimentError(reason: refusal)
+        }
         // …and so is one whose attached agent arms break a settings-only
         // rule (FR6-B round 2), draft or frozen. Server twin:
         // `study_admission.agent_arm_refusal`.

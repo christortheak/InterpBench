@@ -343,6 +343,225 @@ def test_attach_validate_sweep_promote_and_the_agent_from_one_lens_direction(
     assert by_hand[0].alpha == pytest.approx(cells[0].alpha)
 
 
+# --- a study whose only steering inputs are lens directions ------------------
+
+def _file_sha(root, rel):
+    return hashlib.sha256(open(os.path.join(root, rel), "rb").read()).hexdigest()
+
+
+@contextmanager
+def _patched(environment, generator):
+    """Environment variables and the generator, set for the block and put
+    back afterwards (a plain helper, so the Swift suite can call it too)."""
+    saved = {key: os.environ.get(key) for key in environment}
+    saved_generate = _owner_generate.generate
+    os.environ.update({k: v for k, v in environment.items() if v is not None})
+    for key, value in environment.items():
+        if value is None:
+            os.environ.pop(key, None)
+    _owner_generate.generate = generator
+    try:
+        yield
+    finally:
+        _owner_generate.generate = saved_generate
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
+def build_lens_only_study(base) -> dict:
+    """Two lens directions and nothing else, carried from derivation to a
+    frozen, run, and analyzed study under ``base``: attach both through the
+    client, verify, validate (both skipped), sweep, promote one by the
+    criterion, make a hand-made agent from the other with ``agent create``,
+    attach both agents, validate again (the agents' capability battery),
+    freeze with no --force, verify again, run, and analyze. Authoring goes
+    through the client's verbs; validate, sweep, promote, run, and analyze
+    through the engine functions those verbs call, with a scripted generator
+    (no model is loaded). Returns what each gate said; the workspace stays at
+    ``facts["root"]``. JLensAttachTests.swift calls this too."""
+    import io
+    from contextlib import redirect_stdout
+    from pathlib import Path
+
+    from steerlab_server import client_cli
+    from steerlab_server.experiment import analysis_workflow, promote, tasks
+    from tests.test_jlens_derive import _fake_model_snapshot, _stub_lens
+
+    base = Path(base)
+    hub, _embed, _norm = _fake_model_snapshot(base, revision=REV)
+    root = str(base / "ws")
+    corpus = os.path.join(root, "prompts", "neutral", "corpus.jsonl")
+    _write(corpus, "".join(json.dumps({"text": t}) + "\n" for t in "abcd"))
+
+    def cli(*args):
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            code = client_cli.main([*args, "--root", root, "--json"])
+        envelope = json.loads(buffer.getvalue())
+        assert code == 0, envelope
+        return envelope
+
+    def manifest_sha():
+        return _file_sha(root, os.path.join("experiments", STUDY, "experiment.json"))
+
+    @contextmanager
+    def fake_model(model_id, revision):
+        yield SimpleNamespace(model_id=model_id, revision=revision)
+
+    def fake_generate(model, prompt, *, model_id=None, max_tokens=0,
+                      temperature=0.0, injections=None, prompt_mode=None,
+                      system_prompt=None, qwen_thinking_enabled=False,
+                      token_ids_out=None, **_reasoning):
+        return ("unlike the others, contested and unlike 2"
+                if injections else "the town woke slowly to a bright morning 2")
+
+    facts: dict = {"root": root}
+    environment = {"HF_HUB_CACHE": hub, "STEERLAB_ROOT": root,
+                   "STEERLAB_LENS_LIBRARY_ROOT": None, "STEERLAB_RUN_ROOT": None}
+    with _patched(environment, fake_generate):
+        lens = _stub_lens(base, root)
+        corpus_hash = hashlib.sha256(open(corpus, "rb").read()).hexdigest()
+        ident = norm_table.identity(model_id=GEMMA, revision=REV, corpus_sha256=corpus_hash,
+                                    reading_position="last token",
+                                    substrate=vector_store.SUBSTRATE)
+        norm_table.store(ident, NORMS, measured_on={"dtype": "bfloat16"},
+                         provenance={"runDirectory": "runs/the-measurement"},
+                         corpus_text_count=4,
+                         directory=os.path.join(root, "runs", "norm-tables"))
+        references, states = [], []
+        for token, name in ((7, "unlike"), (8, "contested")):
+            out = derive.derive_direction(lens.lensID, token, model_id=GEMMA, revision=REV,
+                                          root=root, name=name, neutral_corpus_path=corpus)
+            references.append(os.path.relpath(os.path.join(out["runDirectory"], out["name"]),
+                                              root).replace(os.sep, "/"))
+            states.append(out["residualNorms"]["state"])
+        first, second = references
+        concepts = [os.path.basename(first), os.path.basename(second)]
+        facts.update(lensID=lens.lensID, normStates=states, concepts=concepts)
+
+        cli("experiment", "create", STUDY, "--model", GEMMA, "--revision", REV)
+        for reference, concept in zip(references, concepts):
+            cli("experiment", "attach-artifact", STUDY, concept, "--artifact", reference,
+                "--artifact-sha256", _file_sha(root, reference + ".safetensors"),
+                "--sidecar-sha256", _file_sha(root, reference + ".json"),
+                "--manifest-sha256", manifest_sha())
+        facts["draftVerify"] = cli("experiment", "verify", STUDY)["state"]
+
+        _write(os.path.join(root, "prompts", "dev", "dev.jsonl"),
+               '{"text": "Write about the town."}\n')
+        for battery in ("b.jsonl", "basic.jsonl"):  # the sweep's, and the default
+            _write(os.path.join(root, "prompts", "batteries", battery),
+                   '{"prompt": "What is 1+1?", "answer": "2"}\n')
+        for concept in concepts:  # the sweep's marker instrument, nothing else
+            _write(os.path.join(root, "prompts", "concepts", concept, "markers.json"),
+                   json.dumps({"words": ["unlike", "contested"]}))
+        cli("experiment", "set-sweep-grid", STUDY, "--layer-fractions", "0.25,0.5",
+            "--alphas", "0.1,0.2", "--dev-prompts", "prompts/dev/dev.jsonl",
+            "--battery", "prompts/batteries/b.jsonl", "--max-tokens", "16")
+
+        logged = []
+        validated = tasks.validate(STUDY, root, model_provider=fake_model, log=logged.append)
+        facts["firstValidateLog"] = logged
+        facts["firstValidateReport"] = json.load(
+            open(os.path.join(validated, "validation-report.json")))
+
+        tasks.sweep(STUDY, root, model_provider=fake_model, log=lambda *_: None)
+        promoted = promote.promote(STUDY, concepts[0], root=root, log=lambda *_: None)
+        facts["promotedBy"] = promoted["variant"]["promotion"]["promotedBy"]
+        facts["sweptAgent"] = promoted["variant"]["name"]
+        swept_rel = os.path.relpath(promoted["path"], root).replace(os.sep, "/")
+
+        hand_args = ["agent", "create", "contested-by-hand", "--model", GEMMA,
+                     "--revision", REV, "--vector", second,
+                     "--vector-sha256", _file_sha(root, second + ".safetensors"),
+                     "--layer", "1", "--strength", "0.1",
+                     "--reason", "a layer and strength chosen by hand"]
+        preview = cli(*hand_args)["result"]
+        hand_rel = cli(*hand_args, "--review-sha256", preview["reviewSHA256"])["result"]["path"]
+        for rel in (swept_rel, hand_rel):
+            cli("experiment", "attach-agent", STUDY, "--artifact", rel,
+                "--artifact-sha256", _file_sha(root, rel), "--manifest-sha256", manifest_sha())
+        items = str(base / "items.jsonl")
+        _write(items, json.dumps({"id": "p0", "prompt": "Describe the town."}) + "\n")
+        cli("experiment", "import-prompts", STUDY, "--file", items,
+            "--manifest-sha256", manifest_sha())
+
+        # The sweep recommended a cell for the hand-made agent's concept too.
+        # A study with agent conditions runs agents only, so freeze asks for
+        # that recommendation to be bound to a promoted agent or removed (the
+        # rule for every concept, not only lens directions); it is removed,
+        # as the refusal's repair says.
+        cli("experiment", "remove-condition", STUDY, f"{concepts[1]}-recommended")
+        # A study with agent conditions validates them too (the capability
+        # battery per agent, matched to the final pins), so validate runs
+        # again now that the arms are attached.
+        logged = []
+        final = tasks.validate(STUDY, root, model_provider=fake_model, log=logged.append)
+        facts["finalValidateLog"] = logged
+        facts["finalValidateReport"] = json.load(
+            open(os.path.join(final, "validation-report.json")))
+        facts["finalValidateEvidence"] = json.load(
+            open(os.path.join(final, "validation-evidence.json")))
+
+        facts["freeze"] = cli("experiment", "freeze", STUDY)["result"]
+        facts["frozenManifest"] = es.load_raw(STUDY, root)
+        facts["frozenVerify"] = cli("experiment", "verify", STUDY)["state"]
+        facts["frozenViolations"] = Manifest.load(STUDY, root).verify(root)
+
+        ran = tasks.run(STUDY, None, root, model_provider=fake_model, log=lambda *_: None)
+        with open(os.path.join(ran, "generations.jsonl"), encoding="utf-8") as handle:
+            facts["runRecords"] = [json.loads(line) for line in handle if line.strip()]
+        analyzed = analysis_workflow.analyze(STUDY, root, log=lambda *_: None)
+        with open(os.path.join(analyzed, "effect-sizes.csv"), encoding="utf-8") as handle:
+            facts["effectConditions"] = sorted(
+                {row.split(",")[0] for row in handle.read().splitlines()[1:]})
+        facts["analyzeAdvisories"] = os.path.exists(os.path.join(analyzed, "advisories.txt"))
+    return facts
+
+
+def test_a_lens_only_study_freezes_without_force_runs_and_analyzes(tmp_path):
+    facts = build_lens_only_study(tmp_path)
+    concepts = facts["concepts"]
+    agents = {facts["sweptAgent"], "contested-by-hand"}
+    assert facts["normStates"] == ["hit", "hit"]
+    assert facts["draftVerify"] == "ready"
+    # Validate skips each lens concept with its reason, both times.
+    for log in (facts["firstValidateLog"], facts["finalValidateLog"]):
+        for concept in concepts:
+            assert any(line.startswith(f"{concept}: skipped — a J-lens token direction "
+                                       "has no stimuli") for line in log), log
+    assert facts["firstValidateReport"]["concepts"] == {}
+    # The lens concepts owe no held-out probe, so the run is not vacuous; the
+    # agents' capability battery is what the final run measured.
+    assert facts["finalValidateReport"]["concepts"] == {}
+    assert facts["finalValidateReport"]["vacuousConcepts"] == []
+    assert facts["finalValidateEvidence"]["vacuousConcepts"] == []
+    assert {r["condition"] for r in facts["finalValidateEvidence"]["batteryResults"]} == \
+        agents | {"baseline"}
+    assert facts["promotedBy"] == "criterion"
+    # Freeze with no --force; one advisory per lens concept, nothing else.
+    frozen = facts["freeze"]
+    assert frozen["forced"] is False and frozen["status"] == "frozen"
+    advisories = frozen["freezeAdvisories"]
+    assert sorted(a.split("'")[1] for a in advisories) == sorted(concepts)
+    assert all(" pins a J-lens token direction " in a for a in advisories)
+    d = facts["frozenManifest"]
+    assert d["status"] == "frozen" and "forcedGatesSkipped" not in d
+    for entry in d["concepts"]:
+        assert entry["vectorArtifact"]["jlensSource"]["lensID"] == facts["lensID"]
+        assert entry["vectorArtifact"]["normTable"]["table"]["store"] == "runRoot"
+    assert facts["frozenVerify"] == "ready" and facts["frozenViolations"] == []
+    # The run measures the baseline and both agents; analyze compares each
+    # agent with the baseline and adds no advisory about validation.
+    assert {r.get("condition") for r in facts["runRecords"]} == agents | {"baseline"}
+    assert all("error" not in r for r in facts["runRecords"])
+    assert set(facts["effectConditions"]) == agents
+    assert facts["analyzeAdvisories"] is False
+
+
 # --- the shared fixture ------------------------------------------------------
 
 def _regenerator():

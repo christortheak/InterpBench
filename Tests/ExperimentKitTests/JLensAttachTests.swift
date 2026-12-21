@@ -154,4 +154,114 @@ import Testing
                     + "study runs on the server (bundle submit), not local MLX")
         }
     }
+
+    // MARK: - A lens-only study frozen by the Python engine
+
+    /// Runs `build_lens_only_study` from `Server/tests/test_jlens_attach.py`
+    /// (derive, attach, validate, sweep, promote, agent create, freeze with
+    /// no --force, run, and analyze on the Python engine, with a scripted
+    /// generator) into `base`, and returns its facts file.
+    private func buildPythonLensOnlyStudy(base: URL) throws -> [String: Any] {
+        let repository = CodeResources.compiledCheckoutPath
+        let server = repository.appending(component: "Server")
+        let local = server.appending(path: ".venv.nosync/bin/python").path
+        let executable = ProcessInfo.processInfo.environment["STEERLAB_TEST_PYTHON"]
+            ?? (FileManager.default.isExecutableFile(atPath: local) ? local : "python3")
+        let factsFile = base.appending(component: "facts.json")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.currentDirectoryURL = server
+        process.arguments = [executable, "-c", """
+            import json, sys
+            from tests.test_jlens_attach import build_lens_only_study
+            facts = build_lens_only_study(sys.argv[1])
+            keep = ("root", "concepts", "lensID", "sweptAgent", "freeze")
+            with open(sys.argv[2], "w", encoding="utf-8") as handle:
+                json.dump({k: facts[k] for k in keep}, handle)
+            """, base.path, factsFile.path]
+        var environment = ProcessInfo.processInfo.environment
+        environment["PYTHONPATH"] = server.path
+        environment["HF_HUB_OFFLINE"] = "1"
+        process.environment = environment
+        let errors = Pipe()
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = errors
+        try process.run()
+        let diagnostics = errors.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            throw ExperimentError(
+                reason: String(decoding: diagnostics, as: UTF8.self)
+                    + "\nSet TEST_RUNNER_STEERLAB_TEST_PYTHON=<engine python> before xcodebuild.")
+        }
+        return try #require(
+            try JSONSerialization.jsonObject(with: Data(contentsOf: factsFile))
+                as? [String: Any])
+    }
+
+    /// The Mac reads a lens-only study the Python engine froze without
+    /// --force: frozen, verified clean, listed, both lens blocks kept through
+    /// decoding, the same lens advisories, and only the local MLX run
+    /// refused, before anything is loaded.
+    @Test func aLensOnlyStudyFrozenByThePythonEngineIsFrozenAndValidHere() async throws {
+        ExperimentRootOverrideLock.acquire()
+        let base = FileManager.default.temporaryDirectory
+            .appending(component: "jlens-lens-only-\(UUID().uuidString)")
+        defer {
+            ExperimentStore.rootOverride = nil
+            WorkspaceRoot.programmaticOverride = nil
+            try? FileManager.default.removeItem(at: base)
+            ExperimentRootOverrideLock.release()
+        }
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        let facts = try buildPythonLensOnlyStudy(base: base)
+        let root = URL(fileURLWithPath: try #require(facts["root"] as? String))
+        ExperimentStore.rootOverride = root
+        WorkspaceRoot.programmaticOverride = root
+        let concepts = try #require(facts["concepts"] as? [String])
+
+        let manifest = try ExperimentStore.load(name: "lens-study")
+        #expect(manifest.status == .frozen)
+        let violations = ExperimentStore.verify(manifest)
+        #expect(violations == [], "\(violations)")
+        #expect(ExperimentStore.list().contains { $0.name == "lens-study" && $0.status == .frozen })
+        #expect(manifest.concepts.map(\.name) == concepts)
+        #expect(manifest.concepts.allSatisfy { $0.effectiveMethod == .jlensTokenDirection })
+        #expect(manifest.variantConditions.count == 2)
+
+        // Every pin key the Python engine wrote survives decoding.
+        let raw = try #require(
+            try JSONSerialization.jsonObject(with: Data(contentsOf: root.appending(
+                path: "experiments/lens-study/experiment.json"))) as? [String: Any])
+        let rawConcepts = try #require(raw["concepts"] as? [[String: Any]])
+        for (entry, ref) in zip(rawConcepts, manifest.concepts) {
+            let written = try #require(entry["vectorArtifact"] as? [String: Any])
+            #expect(written["jlensSource"] != nil && written["normTable"] != nil)
+            let decoded = try #require(
+                try JSONSerialization.jsonObject(
+                    with: JSONEncoder().encode(ref.vectorArtifact)) as? NSDictionary)
+            #expect(decoded == written as NSDictionary, "\(ref.name)")
+        }
+
+        // The same lens sentence the Python freeze gave, once per concept.
+        let pythonAdvisories = try #require(
+            (facts["freeze"] as? [String: Any])?["freezeAdvisories"] as? [String])
+        let advisories = ExperimentStore.freezeAdvisories(for: manifest)
+            .filter { $0.contains(" pins a J-lens token direction ") }
+        #expect(advisories.count == 2)
+        for (mac, python) in zip(advisories, pythonAdvisories) {
+            let head = try #require(python.components(separatedBy: "; qualification is not a freeze gate").first)
+            #expect(mac.hasPrefix(head + "; qualification is not a freeze gate"))
+        }
+
+        do {
+            try await ExperimentTasks.run(experimentName: "lens-study")
+            Issue.record("the local MLX engine ran a lens-only study")
+        } catch let error as ExperimentError {
+            #expect(error.reason == "concept '\(concepts[0])' pins a J-lens token direction, "
+                + "derived on the Python server engine — steering directions do not "
+                + "transfer between engines, so this study runs on the server "
+                + "(bundle submit), not local MLX")
+        }
+    }
 }
