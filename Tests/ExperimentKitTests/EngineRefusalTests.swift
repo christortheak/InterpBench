@@ -2,6 +2,7 @@ import Foundation
 import Testing
 
 @testable import ExperimentKit
+import SteeringKit
 
 /// The Mac's half of an engine's refusal on a science route.
 ///
@@ -189,7 +190,8 @@ import Testing
         #expect(count("relayingEngineRefusal {", in: workflows) == count(#"post("/api/science/"#, in: workflows))
         let client = try #require(naming["ClusterClient.swift"])
         #expect(client.contains(
-            #"if resolved.path.hasPrefix("/api/science/"), let refusal = Self.engineRefusal(in: error) { throw refusal }"#))
+            #"if resolved.path.hasPrefix("/api/science/") || Self.refusalOperation(in: error) == operation,"#
+                + "\n" + #"                let refusal = Self.engineRefusal(in: error) { throw refusal }"#))
         #expect(!client.contains(#"post("/api/science/"#) && !client.contains(#"get("/api/science/"#))
     }
 
@@ -275,6 +277,44 @@ import Testing
             #expect(status == other.status && text == other.body)
         }
         #expect(engine.paths == [other.path])
+    }
+
+    /// The backfill route's refusal on a controller with no stored table and
+    /// no GPU session names its operation, `vector-norms`. Called as that
+    /// operation's catalogued action, on the command line or by the app's
+    /// "Measure norms", a person reads its sentence and its repair, never
+    /// the detail object. Python twin:
+    /// `test_the_client_science_call_relays_the_controller_refusal`.
+    @Test func theBackfillRoutesRefusalReadsAsTextOnTheCommandLineAndInTheApp() async throws {
+        let repair = ResidualNormConvention.measureNormsRepair
+        let body = String(decoding: try JSONEncoder().encode(JSONValue.object(["detail": .object([
+            "code": .string("vectorNormsNeedsGPUProcess"), "reason": .string("No GPU session."),
+            "repairAction": .string(repair), "operation": .string("vector-norms"),
+        ])])), as: UTF8.self)
+        let engine = Engine(server: "https://engine.example.invalid")
+        engine.answer(409, body)
+
+        let directory = try Self.temporary()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let action = directory.appending(component: "action.json")
+        try Data(#"{"path": {}, "query": {}, "body": {"vectorID": "runs/r/v", "neutralCorpusPath": "c"}}"#.utf8)
+            .write(to: action)
+        let outcome = await Self.run(
+            ["science-call", "vector-norms", "--action", "post-vectors-backfill-norms", "--request", action.path,
+             "--url", engine.server], engine: engine, in: directory)
+        #expect(outcome.envelope.state == .refused && outcome.exitCode(json: true) == 65)
+        #expect(outcome.envelope.error?.code == "vectorNormsNeedsGPUProcess")
+        #expect(outcome.envelope.error?.reason == "No GPU session.")
+        #expect(outcome.envelope.error?.repairAction == repair)
+        #expect(engine.paths == ["/api/vectors/backfill-norms"])
+
+        do {
+            _ = try await engine.client().backfillNorms(vectorID: "runs/r/v", neutralCorpusPath: "c")
+            Issue.record("a refused backfill must throw")
+        } catch let refusal as ClusterClient.EngineRefusal {
+            // What ConceptBuilder's "server norm backfill failed: \(error)" shows.
+            #expect("\(refusal)" == "No GPU session. " + repair)
+        }
     }
 
     // MARK: - On the command line

@@ -629,7 +629,8 @@ follow the site's storage policy through an explicitly reviewed cleanup.
 
 A derived direction is born without residual norms, and `agent create` takes
 strength in residual-norm units only. Name the neutral corpus when you derive
-(`jlens derive ... --corpus prompts/neutral/corpus.jsonl`, or
+(`steerlab-server jlens derive <lens-id> <model-id> --token-id N --revision
+<commit> --corpus prompts/neutral/corpus.jsonl` on the engine, or
 `neutralCorpusPath` on `POST /api/jlens/directions/derive`). When the engine
 holds a residual-norm table for that model, revision, and corpus, the
 direction is written with its norms and a `normTable` block naming the table,
@@ -648,10 +649,13 @@ time. The extraction method guide (`science guide extraction`) has the full
 command sequence and what the imported run folder holds.
 
 A direction with norms reaches a study by either of two routes. When the layer
-and strength are already known, `agent create --vector runs/<run>/<name>`
-makes the agent by hand. When a sweep should choose them, `experiment
-attach-artifact <study> <concept> --artifact runs/<run>/<name>` pins it as a
-concept: validate skips it with the reason, `sweep` and `promote` treat it like
+and strength are already known, `agent create <name> --model <id> --revision
+<commit> --vector runs/<run>/<name> --vector-sha256 <digest> --layer <n>
+--strength <s>` makes the agent by hand (it previews; the same command with
+`--review-sha256 <digest>` writes it). When a sweep should choose them,
+`experiment attach-artifact <study> <concept> --artifact runs/<run>/<name>
+--artifact-sha256 <digest> --manifest-sha256 <digest> --sidecar-sha256
+<digest>` pins it as a concept: validate skips it with the reason, `sweep` and `promote` treat it like
 any other concept, and the promoted agent carries the lens provenance. Attach
 refuses a record whose lens provenance is missing or does not hash to its
 `jlens:` identity; derive it again. Freeze then names the lens and says

@@ -1405,6 +1405,19 @@ class RunnerClient:
                     text(detail.get("repairAction")) or outer)
         return None, text(detail), outer
 
+    @staticmethod
+    def _refusal_operation(response):
+        """The ``operation`` a refusal's structured ``detail`` names, if any.
+        Swift twin: ``ClusterClient.refusalOperation``."""
+        if not 400 <= response.status_code < 500:
+            return None
+        try:
+            response.read()
+            detail = response.json().get("detail")
+        except Exception:      # noqa: BLE001 - an unreadable body names none
+            return None
+        return detail.get("operation") if isinstance(detail, dict) else None
+
     def _raise_for_lens_library(self, response, *, url: str) -> None:
         """Status handling for the lens-library routes alone. A refusal there
         is reported as the engine gave it: its code, its sentence, and its
@@ -1924,6 +1937,16 @@ class RunnerClient:
             # A science route's refusal is the engine's own (`_raise_for_science`).
             kwargs["timeout"] = self.diagnostic_timeout
             kwargs["raise_for_status"] = self._raise_for_science
+        else:
+            # Another route's typed refusal that names this very operation
+            # (the backfill route's `vectorNormsNeedsGPUProcess` names
+            # `vector-norms`) is the operation's own, and is relayed the same
+            # way. Every other answer keeps the general handling.
+            def owned(response, *, url):
+                if self._refusal_operation(response) == operation:
+                    self._raise_for_science(response, url=url)
+                self._raise_for_status(response, url=url)
+            kwargs["raise_for_status"] = owned
         if action["method"] != "GET": kwargs["json_body"] = body
         return self._json(action["method"], path, **kwargs)
 

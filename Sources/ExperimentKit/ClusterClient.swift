@@ -3323,8 +3323,12 @@ public struct ClusterClient: Sendable {
         do {
             try validate(response: response, data: data)
         } catch let error as ClientError {
-            // A science route's refusal is the engine's own (`relayingEngineRefusal`).
-            if resolved.path.hasPrefix("/api/science/"), let refusal = Self.engineRefusal(in: error) { throw refusal }
+            // A science route's refusal is the engine's own (`relayingEngineRefusal`),
+            // and so is another route's typed refusal that names this very
+            // operation (the backfill route's `vectorNormsNeedsGPUProcess`
+            // names `vector-norms`). Python twin: `RunnerClient.science_call`.
+            if resolved.path.hasPrefix("/api/science/") || Self.refusalOperation(in: error) == operation,
+                let refusal = Self.engineRefusal(in: error) { throw refusal }
             throw error
         }
         struct MutationStatus: Decodable { let changed: Bool? }
@@ -4574,11 +4578,16 @@ public struct ClusterClient: Sendable {
             var redenominate: Bool?
         }
         struct Response: Decodable { var jobId: String }
-        let response: Response = try await post(
-            "/api/vectors/backfill-norms",
-            body: Body(
-                vectorID: vectorID, neutralCorpusPath: neutralCorpusPath,
-                modelID: modelID, revision: revision, outputName: outputName, redenominate: redenominate ? true : nil))
+        // A controller with no stored table and no GPU session refuses with a
+        // typed detail; it is thrown as the engine's sentence and repair.
+        let response: Response = try await relayingEngineRefusal {
+            try await post(
+                "/api/vectors/backfill-norms",
+                body: Body(
+                    vectorID: vectorID, neutralCorpusPath: neutralCorpusPath,
+                    modelID: modelID, revision: revision, outputName: outputName,
+                    redenominate: redenominate ? true : nil))
+        }
         return response.jobId
     }
 
@@ -6268,6 +6277,16 @@ extension ClusterClient {
             status: status, code: code,
             reason: detail.message ?? EngineRefusal.fallbackReason(status: status),
             repairAction: detail.repair ?? LensLibrary.refusalFallbackRepair)
+    }
+
+    /// The `operation` a refusal's structured `detail` names, if any.
+    /// Python twin: `RunnerClient._refusal_operation`.
+    static func refusalOperation(in error: ClientError) -> String? {
+        guard case .badResponse(let status, let body) = error, (400..<500).contains(status),
+            case .object(let object)? = try? JSONDecoder().decode(JSONValue.self, from: Data(body.utf8)),
+            case .object(let detail)? = object["detail"], case .string(let operation)? = detail["operation"]
+        else { return nil }
+        return operation
     }
 
     /// The same, read from the error a call threw.

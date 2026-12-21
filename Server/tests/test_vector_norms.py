@@ -210,7 +210,9 @@ def test_a_managed_job_measures_once_keeps_the_table_and_a_later_derive_hits_it(
         return plan, staged, json.loads(record.read_text())["result"]
 
     plan, staged, result = run("vn-first")
+    first_resources = plan["resources"]
     assert plan["operationReview"]["modelLoad"] == "required"
+    assert vector_norms.NO_GPU_JOB_NEEDED not in plan["operationReview"]["summary"]
     assert result["normsOrigin"] == "measured" and loads == [GEMMA]
     run_dir = Path(result["runDirectory"])
     # The job ran in the isolated copy: its runs/ is not the workspace's.
@@ -242,6 +244,9 @@ def test_a_managed_job_measures_once_keeps_the_table_and_a_later_derive_hits_it(
                                 root).replace(os.sep, "/")
     plan, staged, result = run("vn-second")
     assert plan["operationReview"]["modelLoad"] == "notNeeded"
+    # The plan says the job is not needed at all; its compute class is unchanged.
+    assert plan["operationReview"]["summary"].endswith(vector_norms.NO_GPU_JOB_NEEDED)
+    assert plan["resources"] == first_resources
     assert result["normsOrigin"] == "stored-table" and loads == [GEMMA]
     assert result["normTableKept"]["state"] == "alreadyKept"
     second = Path(result["runDirectory"])
@@ -363,6 +368,17 @@ def test_the_client_science_call_relays_the_controller_refusal(monkeypatch, tmp_
     envelope = json.loads(capsys.readouterr().out)
     assert "vector-norms" in envelope["error"]["repairAction"] and len(calls) == 1
     assert calls[0].url.path == "/api/vectors/backfill-norms"
+    # The reason and the repair are readable text, never the detail object.
+    assert envelope["error"]["code"] == "vectorNormsNeedsGPUProcess"
+    assert envelope["error"]["reason"] == "no GPU session"
+    assert envelope["error"]["repairAction"] == residual_norm_convention.MEASURE_NORMS_REPAIR
+    assert client_cli.main(["runner", "science-call", "vector-norms", "--action",
+                            "post-vectors-backfill-norms", "--request", str(request),
+                            "--runner", "https://runner.example.invalid"]) == 65
+    shown = capsys.readouterr()
+    text = shown.out + shown.err
+    assert "no GPU session" in text and residual_norm_convention.MEASURE_NORMS_REPAIR in text
+    assert '"repairAction"' not in text and '{"code"' not in text
 
 
 def test_a_controller_with_no_session_names_the_scheduler_job(tmp_path, monkeypatch):
@@ -395,11 +411,12 @@ def test_the_repair_names_derive_then_the_managed_job_then_the_machine_commands(
     order = [phrase.index(text) for text in (
         "jlens derive", "--corpus", "steerlab science interview vector-norms --root <workspace> --json",
         "steerlab-cli science interview vector-norms --workspace <workspace> --json",
-        "vectors backfill-norms <runDir/name>", "science guide extraction",
+        "steerlab-cli vectors backfill-norms <runDir/name> on the Mac",
+        "steerlab-server vectors backfill-norms <runDir/name> on the engine", "science guide extraction",
         "Each writes a new vector artifact; use that one.")]
     assert order == sorted(order)
     # Short: three routes, one pointer, one instruction.
-    assert phrase.count(". ") <= 5 and len(phrase) < 700
+    assert phrase.count(". ") <= 5 and len(phrase) < 800
     # Byte-identical to the Swift twin, ResidualNormConvention.measureNormsRepair.
     swift = (Path(__file__).resolve().parents[2]
              / "Sources/SteeringKit/Extraction/ResidualNormConvention.swift").read_text()
@@ -435,3 +452,127 @@ def test_attach_of_a_vector_with_no_norm_source_names_the_repair(isolated):
     assert "records no residualNormSource" in str(refused.value)
     assert str(refused.value).endswith(residual_norm_convention.MEASURE_NORMS_REPAIR)
     assert refused.value.repair_action == residual_norm_convention.MEASURE_NORMS_REPAIR
+
+
+# --- review corrections: one revision spelling, a job that always publishes, a table
+# --- tied to its job -----------------------------------------------------------------
+
+def _measured(root, monkeypatch, *, revision=REV, norms=(5.0, 6.0)):
+    monkeypatch.setattr(extractor, "activations", _fake_activations(list(norms)))
+    config = vector_norms.VectorNormsConfig.from_dict({
+        "modelID": MODEL, "revision": revision, "vectorArtifact": SOURCE,
+        "neutralCorpus": {"path": CORPUS, "sha256": archives.file_hash(Path(root) / CORPUS)}})
+    fake = SimpleNamespace(model_id=MODEL, revision=config.revision, dtype="float32",
+                           attn_implementation="sdpa")
+    return config, vector_norms.measure(config, root=root, log=lambda _m: None, model=fake)
+
+
+def test_an_upper_case_revision_reviews_runs_and_keeps_a_table_as_lower_case_does(
+        tmp_path, isolated, monkeypatch):
+    _corpus(isolated)
+    _vector(isolated)
+    outcomes = []
+    for spelling in (REV.upper(), REV):
+        config, result = _measured(isolated, monkeypatch, revision=spelling)
+        assert config.revision == REV
+        review = vector_norms.preflight(config, isolated)
+        kept = vector_norms.keep_table(result["runDirectory"], tmp_path / f"store-{len(outcomes)}", store="runRoot")
+        outcomes.append((review["tableLookup"]["identitySHA256"], result["tableIdentitySHA256"],
+                         kept["state"], kept["fileName"]))
+    assert outcomes[0][0] == outcomes[1][0] == outcomes[0][1] == outcomes[1][1]
+    assert outcomes[0][2] == outcomes[1][2] == "kept" and outcomes[0][3] == outcomes[1][3]
+
+
+def test_a_measurement_whose_table_cannot_be_written_is_still_published(isolated, monkeypatch):
+    _corpus(isolated)
+    _vector(isolated)
+
+    def refused(directory, path, data):
+        raise PermissionError(13, "Permission denied", str(Path(directory) / "x.json"))
+    monkeypatch.setattr(norm_table, "write_once", refused)
+    _config, result = _measured(isolated, monkeypatch)
+    run = Path(result["runDirectory"])
+    report = json.loads((run / vector_norms.REPORT).read_text())
+    sidecar = json.loads((run / "unlike.json").read_text())
+    assert (run / "COMPLETED").is_file() and not (run / vector_norms.TABLE).exists()
+    assert sidecar["residualNormPerLayer"] == [5.0, 6.0] and norm_table.STAMP_KEY not in sidecar
+    assert report["table"] == {"kept": False, "reason": vector_norms.TABLE_NOT_WRITTEN,
+                               "repairAction": vector_norms.TABLE_REPAIR}
+    assert result["tableIdentitySHA256"] is None
+    kept = vector_norms.keep_table(run, isolated / "store")
+    assert kept == {"kept": False, "reason": vector_norms.TABLE_NOT_WRITTEN}
+
+
+def test_non_finite_or_short_norms_still_refuse_with_their_reason(isolated, monkeypatch):
+    _corpus(isolated)
+    _vector(isolated)
+    with pytest.raises(ValueError, match="non-finite"):
+        _measured(isolated, monkeypatch, norms=(5.0, float("nan")))
+    with pytest.raises(ValueError, match="1 per-layer norms but the artifact has 2"):
+        _measured(isolated, monkeypatch, norms=(5.0,))
+    assert not [p for p in (isolated / "runs").iterdir() if p.name.startswith(vector_norms.RUN_TYPE)]
+
+
+def _retabled(run, change):
+    table = json.loads((run / vector_norms.TABLE).read_text())
+    change(table)
+    table["identitySHA256"] = norm_table.identity_sha256(table["identity"])
+    data = json.dumps(table).encode()
+    (run / vector_norms.TABLE).write_bytes(data)
+    report = json.loads((run / vector_norms.REPORT).read_text())
+    report["table"]["fileSHA256"] = hashlib.sha256(data).hexdigest()
+    report["table"]["identitySHA256"] = table["identitySHA256"]
+    (run / vector_norms.REPORT).write_text(json.dumps(report))
+
+
+def test_a_table_that_describes_another_measurement_is_never_kept(tmp_path, isolated, monkeypatch):
+    """The reviewer's probe: a run folder whose table was replaced by one of
+    another model, reading position, and norms, rehashed so every hash agrees."""
+    _corpus(isolated)
+    _vector(isolated)
+    _config, result = _measured(isolated, monkeypatch)
+    run = Path(result["runDirectory"])
+
+    def other(table):
+        table["identity"]["modelID"] = "other/model"
+        table["identity"]["readingPosition"] = "mean-pool from token 0"
+        table["residualNormPerLayer"] = [100.0, 200.0, 300.0]
+    _retabled(run, other)
+    store = tmp_path / "store"
+    kept = vector_norms.keep_table(run, store, store="runRoot")
+    assert kept["kept"] is False and "modelID, readingPosition" in kept["reason"]
+    assert not store.exists()
+
+
+def test_a_measured_artifact_must_carry_the_tables_norms(tmp_path, isolated, monkeypatch):
+    _corpus(isolated)
+    _vector(isolated)
+    _config, result = _measured(isolated, monkeypatch)
+    run = Path(result["runDirectory"])
+    assert json.loads((run / vector_norms.REPORT).read_text())["normsOrigin"] == "measured"
+    _retabled(run, lambda table: table.update(residualNormPerLayer=[50.0, 60.0]))
+    kept = vector_norms.keep_table(run, tmp_path / "store")
+    assert kept == {"kept": False, "reason": "The new artifact does not carry the table's norms."}
+
+
+def test_keeping_a_table_never_raises_and_names_no_path(tmp_path, isolated):
+    kept = vector_norms.keep_table(tmp_path / "no-such-run", tmp_path / "store")
+    assert kept["kept"] is False and "No such file or directory: norms-report.json" in kept["reason"]
+    assert str(tmp_path) not in kept["reason"]
+
+
+def test_a_damaged_file_under_the_tables_name_is_reported_by_name(tmp_path, isolated, monkeypatch):
+    _corpus(isolated)
+    _vector(isolated)
+    _config, result = _measured(isolated, monkeypatch)
+    run = Path(result["runDirectory"])
+    table = json.loads((run / vector_norms.TABLE).read_text())
+    store = tmp_path / "store"
+    store.mkdir()
+    (store / norm_table.file_name(table)).write_text("{not json")
+    kept = vector_norms.keep_table(run, store)
+    assert kept["kept"] is False and kept["state"] == "damaged"
+    assert kept["reason"] == (f"The residual-norm table file {norm_table.file_name(table)} is damaged (not a "
+                              "readable table), so this table is not kept there. Remove the damaged file; the "
+                              "next measurement writes it.")
+    assert (store / norm_table.file_name(table)).read_text() == "{not json"

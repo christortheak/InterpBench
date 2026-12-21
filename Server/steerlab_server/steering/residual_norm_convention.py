@@ -106,8 +106,9 @@ MEASURE_NORMS_REPAIR = (
     "which starts with steerlab science interview vector-norms --root "
     "<workspace> --json on the Python client or steerlab-cli science "
     "interview vector-norms --workspace <workspace> --json on the Mac. "
-    "Where the model is installed, run vectors backfill-norms <runDir/name> "
-    "on that machine. The full sequence is in the extraction method guide "
+    "Where the model is installed, run steerlab-cli vectors backfill-norms "
+    "<runDir/name> on the Mac or steerlab-server vectors backfill-norms "
+    "<runDir/name> on the engine. The full sequence is in the extraction method guide "
     "(science guide extraction), under \"Residual norms for a vector that "
     "has none\". Each writes a new vector artifact; use that one.")
 

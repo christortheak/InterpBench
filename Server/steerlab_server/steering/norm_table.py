@@ -123,7 +123,12 @@ def labelled_directories(root: str | None = None) -> list[tuple[str, str]]:
         library = None
     if library:
         out.append(("library", os.path.join(str(library), DIRECTORY)))
-    out.append(("runRoot", os.path.join(paths.runs_directory(root), DIRECTORY)))
+    # Expanded as the server profile expands STEERLAB_RUN_ROOT, which is the
+    # spelling a scheduler job's bundle carries: a controller started with a
+    # literal ``~`` or ``$VAR`` in it then reads the folder its jobs keep
+    # tables in, not a folder of that literal name.
+    runs = os.path.expanduser(os.path.expandvars(paths.runs_directory(root)))
+    out.append(("runRoot", os.path.join(runs, DIRECTORY)))
     return out
 
 
@@ -252,7 +257,7 @@ class Lookup:
                 f"{ident.get('readingPosition')}")
         if self.state == "hit":
             return (f"residual norms taken from the stored table "
-                    f"{self.candidate.path} (measured in "
+                    f"{os.path.basename(self.candidate.path)} (measured in "
                     f"{self.candidate.describe()['measuredInRun']}) for {what}")
         if self.state == "unpinned":
             return (f"no stored residual-norm table is used for {what}: the "
@@ -260,7 +265,7 @@ class Lookup:
                     "it can move")
         if self.state == "ambiguous":
             listed = "; ".join(
-                f"{c.path} (measured on {c.table.get('measuredOn')})"
+                f"{os.path.basename(c.path)} (measured on {c.table.get('measuredOn')})"
                 for c in self.candidates)
             return (f"{len(self.candidates)} stored residual-norm tables match "
                     f"{what} and their norms differ, so none is used: "
@@ -338,24 +343,14 @@ def store(ident: dict, norms: list[float], *, measured_on: dict,
         "provenance": dict(provenance),
     }
     data = json.dumps(table, sort_keys=True, indent=2).encode("utf-8")
+    if existing is None and os.path.exists(path):
+        say(damaged_message(path))
+        return None
     try:
-        os.makedirs(directory, exist_ok=True)
-        handle, tmp = tempfile.mkstemp(dir=directory, prefix=".incoming-",
-                                       suffix=".json")
-        try:
-            with os.fdopen(handle, "wb") as out:
-                out.write(data)
-            try:
-                os.link(tmp, path)        # first write wins, atomically
-            except FileExistsError:
-                pass
-        finally:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
+        write_once(directory, path, data)
     except OSError as exc:
-        say(f"residual-norm table not stored ({directory}): {exc}")
+        say(f"residual-norm table not stored in {os.path.basename(directory)}: "
+            f"{plain_error(exc)}")
         return None
     read = _read(path)
     if read is None:
@@ -366,6 +361,74 @@ def store(ident: dict, norms: list[float], *, measured_on: dict,
             "measurement first and is kept unchanged")
     say(f"stored residual-norm table {path}")
     return Candidate(path, read[1], read[0])
+
+
+def damaged_message(path: str) -> str:
+    """What a store says about a file under a table's name that is not a
+    readable table. It is never replaced automatically: a file another
+    writer is still creating reads as damaged until it is complete."""
+    return (f"the residual-norm table file {os.path.basename(path)} is damaged "
+            "(not a readable table), so this table is not kept there. Remove "
+            "the damaged file; the next measurement writes it")
+
+
+def plain_error(exc: BaseException) -> str:
+    """An error as a sentence that names files by name, never by path."""
+    if isinstance(exc, OSError):
+        text = exc.strerror or type(exc).__name__
+        for name in (exc.filename, exc.filename2):
+            if name:
+                text += f": {os.path.basename(str(name))}"
+        return text
+    detail = str(exc)
+    return (f"{type(exc).__name__}: {detail}"
+            if detail and os.sep not in detail else type(exc).__name__)
+
+
+def write_once(directory: str, path: str, data: bytes) -> bool:
+    """Write ``data`` to ``path`` unless a file is already there: True when
+    written now, False when another writer was first. A file is linked into
+    place from a complete temporary copy; where hard links are refused, the
+    final name is created exclusively and then written and synced. Either way
+    the first writer wins, and no rename that replaces is used (some cluster
+    filesystems cannot rename without replacing). Raises ``OSError`` when the
+    folder cannot be written."""
+    os.makedirs(directory, exist_ok=True)
+    handle, tmp = tempfile.mkstemp(dir=directory, prefix=".incoming-",
+                                   suffix=".json")
+    try:
+        with os.fdopen(handle, "wb") as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        try:
+            os.link(tmp, path)            # first write wins, atomically
+            return True
+        except FileExistsError:
+            return False
+        except OSError:
+            pass                          # no hard links here: create instead
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    except FileExistsError:
+        return False
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+    except OSError:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        raise
+    return True
 
 
 def keep(data: bytes, directory: str) -> tuple[str, Candidate | None]:
@@ -379,6 +442,8 @@ def keep(data: bytes, directory: str) -> tuple[str, Candidate | None]:
       returned table is the stored one;
     - ``notATable``: the bytes are not a table, or its identity hash does not
       match its identity. Nothing is written.
+    - ``damaged``: a file under this table's name is there and is not a
+      readable table. It is left as it is (see :func:`damaged_message`).
     - ``unwritable``: the folder could not be written."""
     table = _parse(data)
     if table is None or not is_pinned_revision(
@@ -390,28 +455,15 @@ def keep(data: bytes, directory: str) -> tuple[str, Candidate | None]:
         state = ("alreadyKept"
                  if existing[1] == hashlib.sha256(data).hexdigest() else "differs")
         return state, Candidate(path, existing[1], existing[0])
+    if os.path.exists(path):
+        return "damaged", None
     try:
-        os.makedirs(directory, exist_ok=True)
-        handle, tmp = tempfile.mkstemp(dir=directory, prefix=".incoming-",
-                                       suffix=".json")
-        try:
-            with os.fdopen(handle, "wb") as out:
-                out.write(data)
-            try:
-                os.link(tmp, path)        # first write wins, atomically
-                state = "kept"
-            except FileExistsError:
-                state = None
-        finally:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
+        state = "kept" if write_once(directory, path, data) else None
     except OSError:
         return "unwritable", None
     read = _read(path)
     if read is None:
-        return "unwritable", None
+        return ("damaged" if os.path.exists(path) else "unwritable"), None
     if state is None:
         state = ("alreadyKept"
                  if read[1] == hashlib.sha256(data).hexdigest() else "differs")

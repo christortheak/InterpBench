@@ -41,8 +41,9 @@ machine.
 
 In this order:
 
-1. **A J-lens direction: derive it with the neutral corpus.** `jlens derive
-   ... --corpus prompts/neutral/corpus.jsonl` on the engine, or
+1. **A J-lens direction: derive it with the neutral corpus.**
+   `steerlab-server jlens derive <lens-id> <model-id> --token-id N --revision
+   <commit> --corpus prompts/neutral/corpus.jsonl` on the engine, or
    `neutralCorpusPath` on `POST /api/jlens/directions/derive`. When the engine
    holds a table for that model, revision, and corpus, the new direction is
    stamped with its norms at derive time, without loading the model. When it
@@ -104,13 +105,17 @@ by the transfer that machine permits.
 verifies every file against the export, and imports it into the workspace with
 a custody receipt: `runs/<vector-norms run>/` holds the new artifact (the same
 name, or `outputName`), `residual-norm-table.json` (the table its norms came
-from), `norms-report.json`, and `config.json` with the pinned revision. Use
+from; absent, with the reason in the report, when no table could be written),
+`norms-report.json`, and `config.json` with the pinned revision. Use
 the new artifact. A J-lens direction reaches a study by either of two routes.
-When the layer and strength are already known, `agent create --vector
-runs/<vector-norms run>/<name>` makes the agent by hand. When a sweep should
-choose them, `experiment attach-artifact <study> <concept> --artifact
-runs/<vector-norms run>/<name>` pins it as a concept, and `sweep` and
-`promote` mint the agent.
+When the layer and strength are already known, `agent create <name> --model
+<id> --revision <commit> --vector runs/<vector-norms run>/<name>
+--vector-sha256 <its .safetensors SHA-256> --layer <n> --strength <s>` makes
+the agent by hand: it previews, and the same command with `--review-sha256
+<digest>` writes it. When a sweep should choose them, `experiment
+attach-artifact <study> <concept> --artifact runs/<vector-norms run>/<name>
+--artifact-sha256 <digest> --manifest-sha256 <digest> --sidecar-sha256
+<digest>` pins it as a concept, and `sweep` and `promote` mint the agent.
 
 On a controller with no GPU session, `POST /api/vectors/backfill-norms`
 (`steerlab runner science-call vector-norms --action
