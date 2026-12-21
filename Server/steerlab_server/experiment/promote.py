@@ -411,45 +411,91 @@ def _settled_entry(name: str, concept: str, sweep_run: str, entry, root, *,
 def newer_sweep_note(name: str, concept: str, used_run, root) -> str | None:
     """What promotion says when the run it uses is not the concept's most
     recent sweep: both runs, and why the newer one is not used. None when it
-    is the most recent. A note only: nothing here refuses, and a newer run
-    that cannot be read is described, not raised. Swift twin:
-    ``AgentPromotion.newerSweepNote``."""
-    newest = next(_sweep_entries(name, concept, root), None)
-    if newest is None or not isinstance(used_run, str) or newest[0] <= used_run:
+    is the most recent. A note only: nothing here refuses or raises, and a
+    newer folder that cannot be read is passed over, as if it were not there.
+    Swift twin: ``AgentPromotion.newerSweepNote``."""
+    if not isinstance(used_run, str):
         return None
-    newer, entry = newest
-    ambiguous = False
+    runs_root = paths.runs_directory(root)
     try:
-        entry, _ = _settled_entry(name, concept, newer, entry, root, by_hand=False)
-    except _UnusableCompletion:
-        why = "the judgment that completed it could not be verified"
-    except PromoteError:
-        why = "it is awaiting judgment"
-    else:
-        if not isinstance(entry, dict):
-            why = f"it found no eligible winner ({entry})"
-        else:
-            _, snapshot, substrate = sweep_run_answer_inputs(
-                {"sweepRun": newer}, concept, root)
-            if entry.get("sweepRun") != newer:
-                why = "its recommendation does not name its own run"
-            elif answer_rules_decision(entry, snapshot, substrate)["scoredBefore"]:
-                why = ("its winner is held back, because its grid was scored, in whole "
-                       "or in part, before the answer rules")
-            else:
-                why = (f"the study's condition '{concept}-recommended' still names the "
-                       "earlier run")
-                ambiguous = True
-    note = (f"this promotion of '{concept}' uses sweep run '{used_run}', which is not "
-            f"the most recent sweep of '{concept}'. The newer sweep run '{newer}' was "
-            f"not used: {why}")
-    if ambiguous:
-        import shlex
-        note += ". To promote the newer one, name it: " + " ".join(
-            shlex.quote(word) for word in (
-                "steerlab-server", "experiment", "promote", name, concept,
-                "--sweep-run", newer))
-    return note
+        newer_first = sorted(os.listdir(runs_root), reverse=True)
+    except OSError:
+        return None
+    for dirname in newer_first:
+        if dirname <= used_run:
+            return None
+        if not _sweep_run_name_matches(dirname, name):
+            continue
+        # Broad on purpose: whatever is wrong with a folder this promotion
+        # does not use, it is not a reason to fail the promotion. The run
+        # that IS used is read elsewhere, and refuses there.
+        try:
+            why = _why_not_used(name, concept, dirname, runs_root, root)
+            if why is None:
+                continue
+            note = (f"this promotion of '{concept}' uses sweep run '{used_run}', which "
+                    f"is not the most recent sweep of '{concept}'. The newer sweep run "
+                    f"'{dirname}' was not used: {why}")
+            note.encode("utf-8")  # it is printed: text that cannot be is damage
+        except Exception:  # noqa: BLE001
+            continue
+        return note
+    return None
+
+
+def _why_not_used(name: str, concept: str, newer: str, runs_root: str,
+                  root) -> str | None:
+    """Why promotion does not use the sweep run ``newer``, or None when the
+    folder is not a readable sweep of this concept."""
+    def read(file):
+        try:
+            with open(os.path.join(runs_root, newer, file), encoding="utf-8") as handle:
+                found = json.load(handle)
+        except (OSError, ValueError):
+            return {}
+        return found if isinstance(found, dict) else {}
+
+    def is_block(entry):
+        from . import steering_layers
+        winning = entry.get("winningCell") if isinstance(entry, dict) else None
+        return (isinstance(winning, dict)
+                and steering_layers.whole_layer(winning.get("layer")) is not None
+                and isinstance(winning.get("alpha"), (int, float))
+                and not isinstance(winning.get("alpha"), bool))
+
+    if not os.path.isfile(os.path.join(runs_root, newer, "sweep.csv")):
+        return None
+    # A snapshot that names no study leaves the folder's own name to say.
+    stated = read("experiment.json").get("name")
+    if isinstance(stated, str) and stated != name:
+        return None
+    entry = read("recommendations.json").get(concept)
+    if not isinstance(entry, str) and not is_block(entry):
+        return None
+    if awaiting_judgment(entry):
+        try:
+            found = completed_judgment(name, concept, newer, root)
+        except PromoteError:
+            return "the judgment that completed it could not be verified"
+        if found is None:
+            return "it is awaiting judgment"
+        entry = found[1]
+        if not isinstance(entry, str) and not is_block(entry):
+            return "the judgment that completed it could not be verified"
+    if isinstance(entry, str):
+        return f"it found no eligible winner ({entry})"
+    if entry.get("sweepRun") != newer:
+        return "its recommendation does not name its own run"
+    _, snapshot, substrate = sweep_run_answer_inputs({"sweepRun": newer}, concept, root)
+    if answer_rules_decision(entry, snapshot, substrate)["scoredBefore"]:
+        return ("its winner is held back, because its grid was scored, in whole "
+                "or in part, before the answer rules")
+    import shlex
+    return (f"the study's condition '{concept}-recommended' still names the earlier "
+            "run. To promote the newer one, name it: " + " ".join(
+                shlex.quote(word) for word in (
+                    "steerlab-server", "experiment", "promote", name, concept,
+                    "--sweep-run", newer)))
 
 
 def _whole_cell(cell, what: str):
@@ -1764,27 +1810,11 @@ def _newest_sweep_evidence(experiment: str, concept: str, root: str | None):
     selection-provenance dict or the failure message the sweep recorded.
     Returns ``(run_dir_basename, entry)`` or ``None``.
     """
-    for dirname, entry in _sweep_entries(experiment, concept, root):
-        if isinstance(entry, dict):
-            # Self-identity applies to the AMBIENT fallback too (review
-            # 2026-08-03 round 6, P1): a directory whose entry stamps
-            # another run refuses LOUDLY here — silently skipping to an
-            # older run would promote from different evidence while hiding
-            # the corruption. Failure strings carry no stamp to check.
-            _require_entry_names_its_run(entry, dirname, concept)
-        return dirname, entry
-    return None
-
-
-def _sweep_entries(experiment: str, concept: str, root: str | None):
-    """Each sweep run of the experiment that carries an entry for the
-    concept, newest first, as ``(run_dir_basename, entry)``: the discovery
-    rule :func:`_newest_sweep_evidence` states."""
     runs_root = paths.runs_directory(root)
     try:
         entries = sorted(os.listdir(runs_root))
     except OSError:
-        return
+        return None
     # Timestamp-prefixed names: reverse-lexicographic is newest-first.
     for dirname in reversed(entries):
         if not _sweep_run_name_matches(dirname, experiment):
@@ -1808,7 +1838,16 @@ def _sweep_entries(experiment: str, concept: str, root: str | None):
             continue
         if concept not in recommendations:
             continue
-        yield dirname, recommendations[concept]
+        entry = recommendations[concept]
+        if isinstance(entry, dict):
+            # Self-identity applies to the AMBIENT fallback too (review
+            # 2026-08-03 round 6, P1): a directory whose entry stamps
+            # another run refuses LOUDLY here — silently skipping to an
+            # older run would promote from different evidence while hiding
+            # the corruption. Failure strings carry no stamp to check.
+            _require_entry_names_its_run(entry, dirname, concept)
+        return dirname, entry
+    return None
 
 
 def _matching_vector_artifact(manifest: Manifest, ref, root: str | None,
