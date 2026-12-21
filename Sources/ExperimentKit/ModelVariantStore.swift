@@ -346,6 +346,14 @@ public struct ModelVariantArtifact: Codable, Sendable, Equatable {
         public var sweepRun: String?
         public var criterion: ExperimentManifest.SweepSelection?
         public var devPromptsHash: String?
+        /// The generation length the sweep's metrics were measured at,
+        /// copied from the sweep's selection (cross-engine key
+        /// `devMaxTokens`; server twin: `promote.promote`, which carries it
+        /// with the metrics). This engine's own promotions do not stamp it;
+        /// it is kept here so an agent the server promoted decodes and
+        /// re-encodes with it, and a server-frozen study that seats one still
+        /// matches its freeze-canonical.json. Absent = never encoded.
+        public var devMaxTokens: Int? = nil
         public var winningCell: ExperimentManifest.SelectionProvenance.Cell?
         public var metrics: [String: Double]?
         public var control: ExperimentManifest.SelectionProvenance.Control?
