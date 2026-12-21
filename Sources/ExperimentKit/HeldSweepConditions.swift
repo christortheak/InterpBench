@@ -89,16 +89,23 @@ enum HeldSweepConditions {
             let counted = fields["devAnswers"] != nil || runFields?["devAnswers"] != nil
             return counted || draftReasons == false ? nil : .unchecked
         }
-        // A deferred sweep's run says "awaiting judgment": the judgment's
-        // block is read in its place, else the condition's own block, with
-        // the snapshot and engine still the sweep run's own.
-        let block: JSONValue =
-            runFields != nil
-            ? runBlock!
-            : (sweepRun.flatMap {
-                AgentPromotion.judgedSelection(
-                    sweepRun: $0, concept: concept, experimentName: nil, heldCell: nil)
-            } ?? selection)
+        // A deferred sweep's run says "awaiting judgment": the block of the
+        // judgment run that completed it is read in its place, chosen and
+        // verified as promotion chooses it, for the study the sweep run's
+        // snapshot names; else the condition's own block. The snapshot and
+        // engine are still the sweep run's own. Server twin:
+        // `held_sweep_conditions._completed_block`.
+        var block = selection
+        if runFields != nil {
+            block = runBlock!
+        } else if let sweepRun, case .object(let study)? = snapshot,
+            case .string(let name)? = study["name"],
+            case .completed(let judged) = AgentPromotion.completedJudgment(
+                experiment: name, concept: concept, sweepRun: sweepRun),
+            case .object = judged.raw
+        {
+            block = judged.raw
+        }
         let held = AgentPromotion.answerRulesDecision(
             block: block, snapshot: snapshot, substrate: substrate
         ).scoredBefore

@@ -13,6 +13,7 @@ from . import judgment_evidence
 from . import manifest as manifest_module
 from . import rubric_inputs
 from . import run_artifacts
+from . import run_epoch
 from . import study_admission
 
 
@@ -585,6 +586,9 @@ def complete_sweep_judgment(name: str, sweep_run: str, judgments: list,
               "experimentHashAtJudgment": live_hash,
               "judgmentsSha256": _artifact_sha("judgments.jsonl"),
               "recommendationsSha256": _artifact_sha("recommendations.json")}
+    replaced = run_epoch.replaced_file_sha256(run_directory)
+    if replaced is not None:
+        marker[run_epoch.REPLACED_STAMP] = replaced
     marker_path = os.path.join(run_directory, "judgment-source.json")
     tmp_marker = marker_path + ".tmp"
     with open(tmp_marker, "w", encoding="utf-8") as handle:

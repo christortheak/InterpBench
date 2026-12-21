@@ -27,6 +27,10 @@ extension ExperimentStoreTests {
         manifest.concepts.append(
             ExperimentStore.makeConceptRef(
                 name: "french", stimulusSetHash: "ff", options: .init()))
+        // An arm, so the freeze has nothing else to say.
+        manifest.conditions = [
+            .init(name: "steered", slots: [.init(concept: "french", layer: 3, alpha: 0.2)])
+        ]
         manifest.markersHash = ExperimentStore.liveMarkersHash(manifest)
         try ExperimentStore.save(manifest)
         return manifest

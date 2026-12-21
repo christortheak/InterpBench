@@ -140,6 +140,30 @@ def read_replaced(directory: str, sweep_run: str) -> set:
     return found
 
 
+#: The completion marker's key for the SHA-256 of the record beside it. The
+#: marker verifier of an earlier engine ignores it.
+REPLACED_STAMP = "replacedConditionsSha256"
+
+
+def replaced_file_sha256(directory: str) -> str | None:
+    """The SHA-256 of ``directory``'s record, or None where there is none."""
+    try:
+        with open(os.path.join(directory, REPLACED_FILE), "rb") as handle:
+            return hashlib.sha256(handle.read()).hexdigest()
+    except OSError:
+        return None
+
+
+def sealed_replaced(directory: str, marker, sweep_run: str) -> set:
+    """:func:`read_replaced` for a completed judgment's folder: only where
+    its completion ``marker`` stamps the record as it is. Swift twin:
+    ``RunEpoch.sealedReplaced``."""
+    digest = replaced_file_sha256(directory)
+    if digest is None or not isinstance(marker, dict) or marker.get(REPLACED_STAMP) != digest:
+        return set()
+    return read_replaced(directory, sweep_run)
+
+
 def replaced_conditions(run_directory: str, run_name: str, experiment: str) -> set:
     """The earlier projections the SWEEP ``run_name`` replaced with its own as
     it finished (:func:`read_replaced`): from its own folder, and from the
@@ -158,20 +182,26 @@ def replaced_conditions(run_directory: str, run_name: str, experiment: str) -> s
         entries = []
     for entry in entries:
         place = os.path.join(parent, entry)
-        if not os.path.exists(os.path.join(place, REPLACED_FILE)):
+        source = os.path.join(place, "judgment-source.json")
+        if not os.path.exists(source):
             continue
         try:
-            with open(os.path.join(place, "judgment-source.json"),
-                      encoding="utf-8") as handle:
+            with open(source, encoding="utf-8") as handle:
                 marker = json.load(handle)
-            if not isinstance(marker, dict) or marker.get("sweepRun") != run_name:
-                continue
+        except (OSError, ValueError):
+            continue
+        if not isinstance(marker, dict) or marker.get("sweepRun") != run_name:
+            continue
+        # The first that names the sweep is the one that completed it
+        # (``judgment_evidence.find_judgment_run``); no later one speaks for it.
+        try:
             judgment_evidence.verify_judgment_marker(
                 place, marker, name=experiment,
                 sweep_jm=judgment_evidence.sweep_judging_manifest(parent, run_name))
-        except (OSError, ValueError):
-            continue
-        found |= read_replaced(place, run_name)
+        except ValueError:
+            break
+        found |= sealed_replaced(place, marker, run_name)
+        break
     return found
 
 

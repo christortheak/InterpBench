@@ -124,14 +124,78 @@ import Testing
             Issue.record("the contract has no sentences")
             return
         }
-        let kept = SweepDraftNotes.ownConditionKept(
-            "s", concept: "fear", layer: 2, alpha: 0.2,
-            standing: try condition(alpha: 0.6, from: nil))
-        #expect(notes["ownConditionKept"] == .string(kept))
+        for (promotable, key) in [
+            (true, "ownConditionKept"), (false, "ownConditionKeptNotPromotable"),
+        ] {
+            let kept = SweepDraftNotes.ownConditionKept(
+                "s", concept: "fear", layer: 2, alpha: 0.2,
+                standing: try condition(alpha: 0.6, from: nil), promotable: promotable)
+            #expect(notes[key] == .string(kept))
+        }
         for (held, key) in [(false, "earlierChoiceStands"), (true, "earlierChoiceStandsHeld")] {
             let stands = SweepDraftNotes.earlierChoiceStands(
                 concept: "fear", standing: try condition(), sweepRun: Self.second, held: held)
             #expect(notes[key] == .string(stands))
+        }
+    }
+
+    static let deferred = "20261201T000000000-exp-d-sweep"
+
+    /// Each case of `key`, with its run folders planted in an empty workspace.
+    private func eachCase(_ key: String, _ body: ([String: JSONValue], String) throws -> Void) throws {
+        guard case .array(let cases)? = try contract()[key], !cases.isEmpty else {
+            Issue.record("the contract has no \(key)")
+            return
+        }
+        for case .object(let fields) in cases {
+            guard case .string(let label)? = fields["label"], case .object(let files)? = fields["files"]
+            else {
+                Issue.record("a case of \(key) has no label or files")
+                continue
+            }
+            try withTempRoot { root in
+                for case (let relative, .string(let text)) in files {
+                    let url = root.appending(component: "runs").appending(path: relative)
+                    try FileManager.default.createDirectory(
+                        at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try Data(text.utf8).write(to: url)
+                }
+                try body(fields, label)
+            }
+        }
+    }
+
+    @Test func aDeferredSweepsBlockIsTheVerifiedCompletions() throws {
+        try eachCase("judgedSelections") { fields, label in
+            let outcome = HeldSweepConditions.conditionOutcome(
+                selection: fields["selection"] ?? .null, concept: "fear")
+            #expect((outcome == .held) == (fields["held"] == .bool(true)), "\(label)")
+        }
+    }
+
+    @Test func aJudgmentsRecordCountsOnlyWhereItCompletedTheSweep() throws {
+        try eachCase("judgmentRecords") { fields, label in
+            let found = RunEpoch.replacedInSnapshot(
+                ExperimentStore.runsDirectory.appending(component: Self.deferred),
+                runName: Self.deferred, experiment: "d")
+            #expect(!found.isEmpty == (fields["counts"] == .bool(true)), "\(label)")
+        }
+    }
+
+    @Test func theFreezeReviewSaysTheSameTwoThings() throws {
+        guard case .string(let start)? = try contract()["nothingToRunStart"] else {
+            Issue.record("the contract has no opening for a study with nothing to run")
+            return
+        }
+        try eachCase("freezeReview") { fields, label in
+            let manifest = try JSONDecoder().decode(
+                ExperimentManifest.self, from: JSONEncoder().encode(fields["draft"]))
+            let notes = ExperimentStore.freezeAdvisories(for: manifest)
+            let earlier = notes.filter { $0.contains("a freeze would use") }.map(JSONValue.string)
+            #expect(earlier == [fields["earlierChoice"] ?? .null].filter { $0 != .null }, "\(label)")
+            let nothing = notes.filter { $0.hasPrefix(start) }.count
+            #expect(nothing == (fields["nothingToRun"] == .bool(true) ? 1 : 0), "\(label)")
+            #expect(notes.filter { $0.contains("its run is refused") }.count == nothing, "\(label)")
         }
     }
 
@@ -156,6 +220,19 @@ import Testing
             #expect(notes.count == 1)
             #expect(notes.first?.contains("the draft kept your own condition") == true)
             #expect(refusal(after, directory) == nil)
+            #expect(notes.first?.contains("experiment promote s fear") == true)
+            // Declared while the grid ran, the draft is not the one the sweep
+            // ran on: promoting would be refused, so it is not offered.
+            let empty = try run(
+                "20260301T000000000-exp-s-sweep", snapshot: draft([]), under: root)
+            let during = SweepDraftNotes.notes(
+                for: after,
+                recommendations: ["fear": .selected(try provenance(empty.lastPathComponent))],
+                sweepRun: empty.lastPathComponent)
+            #expect(refusal(after, empty) != nil)
+            #expect(during.count == 1)
+            #expect(during.first?.contains("experiment declare-condition s") == true)
+            #expect(during.first?.contains("experiment promote") == false)
         }
     }
 
@@ -178,6 +255,50 @@ import Testing
                     recommendations: ["fear": .selected(try provenance(Self.second, alpha: 0.4))],
                     sweepRun: Self.second
                 ).isEmpty)
+        }
+    }
+
+    /// The sweep's last write is a draft edit like any other: made on the
+    /// draft as it stands then, so what a person saved while the grid ran is
+    /// kept; a study frozen meanwhile is not written; and a draft that takes
+    /// no winner keeps its bytes.
+    @Test func theSweepsLastWriteKeepsWhatWasSavedMeanwhile() throws {
+        try withTempRoot { root in
+            try ExperimentStore.create(name: "s", description: "", modelID: "org/m")
+            var draft = try ExperimentStore.load(name: "s")
+            draft.conditions = [try condition()]
+            try ExperimentStore.save(draft)
+            let directory = try run(Self.second, snapshot: draft, under: root)
+            try ExperimentStore.updateDraft(name: "s") { live in
+                live.maxTokens = 321
+                live.conditions.append(.init(name: "mine", slots: []))
+            }
+            let winner = try condition(alpha: 0.4, from: Self.second)
+            let after = try SweepDraftNotes.write(
+                [winner], experiment: "s", runDirectory: directory)
+            #expect(after == (try ExperimentStore.load(name: "s")))
+            #expect(after.maxTokens == 321)
+            #expect(after.conditions.map(\.name).sorted() == ["fear-recommended", "mine"])
+            #expect(after.conditions.compactMap(\.selection?.sweepRun) == [Self.second])
+            #expect(RunEpoch.readReplaced(directory, sweepRun: Self.second).count == 1)
+
+            try ExperimentStore.updateDraft(name: "s") { live in
+                live.conditions = [try condition(alpha: 0.6, from: nil)]
+            }
+            let file = ExperimentStore.manifestURL("s")
+            let kept = try Data(contentsOf: file)
+            _ = try SweepDraftNotes.write([winner], experiment: "s", runDirectory: directory)
+            #expect(try Data(contentsOf: file) == kept)
+
+            var frozen = after
+            frozen.status = .frozen
+            frozen.freezeHash = ExperimentStore.manifestHash(frozen)
+            try ExperimentStore.save(frozen)
+            let sealed = try Data(contentsOf: file)
+            let read = try SweepDraftNotes.write(
+                [winner], experiment: "s", runDirectory: directory)
+            #expect(read.status == .frozen)
+            #expect(try Data(contentsOf: file) == sealed)
         }
     }
 
@@ -211,6 +332,31 @@ import Testing
                     to: directory.appending(component: RunEpoch.replacedFile))
                 #expect(refusal(live, directory) != nil, "\(value)")
             }
+        }
+    }
+
+    /// A folder that only names a sweep, beside it, with the right content
+    /// hash, is not the judgment that completed it.
+    @Test func aForgedJudgmentBesideASweepCountsForNothing() throws {
+        try withTempRoot { root in
+            let before = draft([try condition()])
+            let directory = try run(Self.second, snapshot: before, under: root)
+            let live = draft([try condition(alpha: 0.4, from: Self.second)])
+            try RunEpoch.recordReplaced(before.conditions, in: directory)
+            #expect(refusal(live, directory) == nil)
+            let forged = root.appending(components: "runs", "20990101T000000000-forged")
+            try FileManager.default.createDirectory(at: forged, withIntermediateDirectories: true)
+            try FileManager.default.moveItem(
+                at: directory.appending(component: RunEpoch.replacedFile),
+                to: forged.appending(component: RunEpoch.replacedFile))
+            let record = try Data(
+                contentsOf: forged.appending(component: RunEpoch.replacedFile))
+            try write(
+                ["sweepRun": .string(Self.second), "experiment": .string("s"),
+                 "schema": .number(1),
+                 "replacedConditionsSha256": .string(ExperimentStore.sha256Hex(record))],
+                to: forged.appending(component: "judgment-source.json"))
+            #expect(refusal(live, directory) != nil)
         }
     }
 
@@ -261,28 +407,33 @@ import Testing
         }
     }
 
-    /// `verify` accepts a draft with nothing to run, and explains what its
-    /// run would say; the command the note names declares the winner's cell.
-    @Test func verifyExplainsADraftWithNothingToRun() async throws {
+    /// `verify` says nothing of a draft with nothing to run (every draft is
+    /// here before its sweep); the freeze review explains it, in the words
+    /// its run would refuse it with. The commands a sweep's note names run.
+    @Test func theFreezeReviewExplainsADraftWithNothingToRun() async throws {
         let helper = ConditionSlotLayersTests()
         try await helper.withTempRoot { root in
             try await helper.attachedDraft(root)
             let verified = await helper.invoke(["verify", "demo"])
             #expect(verified.envelope.exitCode == 0)
-            let notes = (verified.envelope.advisories ?? []).filter {
-                $0.code == CLIAdvisory.refusedWhenRun.rawValue
+            #expect(verified.envelope.state == .ready)
+            func explained() throws -> [String] {
+                ExperimentStore.freezeAdvisories(for: try ExperimentStore.load(name: "demo"))
+                    .filter { $0.contains("its run is refused") }
             }
             let problem = try #require(
                 ExperimentStore.noMeasuredConditionsProblem(
                     try ExperimentStore.load(name: "demo")))
+            let notes = try explained()
             #expect(notes.count == 1)
-            #expect(notes.first?.detail.contains(problem) == true)
+            #expect(notes.first?.contains(problem) == true)
             // The commands the sweep prints, run as printed.
             let kept = SweepDraftNotes.ownConditionKept(
                 "demo", concept: "french", layer: 3, alpha: 0.1234567,
                 standing: .init(
                     name: "french-recommended",
-                    slots: [.init(concept: "french", layer: 1, alpha: 0.5)]))
+                    slots: [.init(concept: "french", layer: 1, alpha: 0.5)]),
+                promotable: true)
             let commands = kept.split(separator: "steerlab-cli experiment ").dropFirst().map {
                 $0.prefix { $0 != ")" }.split(separator: " ").map(String.init)
             }
@@ -293,11 +444,7 @@ import Testing
             }
             let slot = try ExperimentStore.load(name: "demo").conditions.first?.slots.first
             #expect(slot?.layer == 3 && slot?.alpha == 0.1234567)
-            let after = await helper.invoke(["verify", "demo"])
-            #expect(
-                !(after.envelope.advisories ?? []).contains {
-                    $0.code == CLIAdvisory.refusedWhenRun.rawValue
-                })
+            #expect(try explained().isEmpty)
         }
     }
 }

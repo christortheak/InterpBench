@@ -168,7 +168,9 @@ def recorded_predecessors(run_directory: str, sweep_run: str, names) -> dict:
     found = _read_object(os.path.join(run_directory, "experiment.json"))
     if found is None:
         return {}
-    recorded = run_epoch.read_replaced(run_directory, sweep_run)
+    recorded = run_epoch.sealed_replaced(
+        run_directory, _read_object(os.path.join(run_directory, "judgment-source.json")),
+        sweep_run)
     out: dict = {}
     for name in names:
         standing = standing_condition(found, name)
@@ -185,6 +187,25 @@ def _draft_reasons(d) -> bool:
     from . import prompt_render
     return (isinstance(d, dict)
             and prompt_render.read_reasoning_effort(d) != prompt_render.REASONING_OFF)
+
+
+def _completed_block(selection: dict, concept: str, snapshot: dict, root) -> dict:
+    """The block that decides a deferred sweep's condition: that of the
+    judgment run that completed the sweep, chosen and verified as promotion
+    chooses it (``promote.completed_judgment``, for the study the sweep run's
+    ``snapshot`` names), else the condition's own ``selection``. Swift twin:
+    in ``HeldSweepConditions.conditionOutcome``."""
+    from . import promote
+    study = snapshot.get("name")
+    if isinstance(study, str) and study:
+        try:
+            completed = promote.completed_judgment(
+                study, concept, selection["sweepRun"], root)
+        except promote.PromoteError:  # one that does not verify decides nothing
+            completed = None
+        if completed is not None and isinstance(completed[1], dict):
+            return completed[1]
+    return selection
 
 
 def condition_outcome(selection: dict, concept: str, root, draft=None) -> str | None:
@@ -213,8 +234,8 @@ def condition_outcome(selection: dict, concept: str, root, draft=None) -> str | 
         if counted or (draft is not None and not _draft_reasons(draft)):
             return None
         return UNCHECKED
-    block = run_block if isinstance(run_block, dict) else promote.judged_selection(
-        selection, concept, root)
+    block = run_block if isinstance(run_block, dict) else _completed_block(
+        selection, concept, snapshot, root)
     held = promote.answer_rules_decision(block, snapshot, substrate)["scoredBefore"]
     return HELD if held else None
 
@@ -394,11 +415,27 @@ def promote_winner(name: str, concept: str, sweep_run: str) -> str:
     return command
 
 
-def _take_winner(name: str, concept: str, layer, alpha, sweep_run: str) -> str:
+def _take_winner(name: str, concept: str, layer, alpha, sweep_run: str,
+                 promotable: bool) -> str:
     return ("To take the winner instead, declare its cell under the same name ("
-            + declare_own(name, concept, layer, alpha)
-            + ") or promote it to an agent ("
-            + promote_winner(name, concept, sweep_run) + ")")
+            + declare_own(name, concept, layer, alpha) + ")"
+            + (" or promote it to an agent ("
+               + promote_winner(name, concept, sweep_run) + ")" if promotable else ""))
+
+
+def _promotable(name: str, run_directory: str, root) -> bool:
+    """Whether promoting from this sweep would pass the epoch guard with the
+    draft as it is now. Promoting is offered only then: a draft that changed
+    while the sweep ran, or since, is refused."""
+    from . import run_epoch
+    from .manifest import Manifest
+    try:
+        live = Manifest.load(name, root)
+        return run_epoch.epoch_refusal(
+            "promote", name, live.content_hash(), run_directory,
+            allow_unverified=False, live_manifest=live)[0] is None
+    except Exception:  # noqa: BLE001 — a note never fails a finished sweep
+        return False
 
 
 def _standing_cell(condition: dict, concept: str) -> str:
@@ -408,18 +445,18 @@ def _standing_cell(condition: dict, concept: str) -> str:
 
 
 def own_condition_kept(name: str, concept: str, layer, alpha, sweep_run: str,
-                       standing: dict) -> str:
+                       standing: dict, promotable: bool) -> str:
     """A winner the draft did not take, because a person declared a condition
-    under its name."""
+    under its name. ``promotable``: :func:`_promotable`."""
     return (f"⚠︎ the draft kept your own condition '{concept}-recommended' "
             f"({_standing_cell(standing, concept)}), which a person declared. This "
             f"sweep's winner for '{concept}' is {_cell(layer, alpha)}; it is recorded "
             "in recommendations.json and was not written into the draft. "
-            + _take_winner(name, concept, layer, alpha, sweep_run))
+            + _take_winner(name, concept, layer, alpha, sweep_run, promotable))
 
 
 def changed_since_judged(name: str, concept: str, layer, alpha, sweep_run: str,
-                         standing: dict | None) -> str:
+                         standing: dict | None, promotable: bool) -> str:
     """A completed judgment's winner that the draft did not take, because the
     draft changed after the sweep was judged."""
     if standing is None:
@@ -431,7 +468,7 @@ def changed_since_judged(name: str, concept: str, layer, alpha, sweep_run: str,
     return (f"⚠︎ condition '{concept}-recommended' is left as it is: the draft {now}, "
             f"which is not what this sweep's judgment found. Its winner for "
             f"'{concept}' is {_cell(layer, alpha)}, recorded in recommendations.json. "
-            + _take_winner(name, concept, layer, alpha, sweep_run))
+            + _take_winner(name, concept, layer, alpha, sweep_run, promotable))
 
 
 def not_yet_written(name: str, concept: str, layer, alpha, sweep_run: str) -> str:
@@ -516,7 +553,8 @@ def draft_notes(name: str, recommendations, sweep_run: str, root,
             layer, alpha = cell.get("layer"), cell.get("alpha")
             if standing is not None and not isinstance(selection, dict):
                 notes.append(own_condition_kept(
-                    name, concept, layer, alpha, sweep_run, standing))
+                    name, concept, layer, alpha, sweep_run, standing,
+                    _promotable(name, run_directory, root)))
             elif _holds(standing, projected_condition(concept, block)):
                 pass
             elif unwritten and f"{concept}-recommended" in unwritten \
@@ -525,7 +563,8 @@ def draft_notes(name: str, recommendations, sweep_run: str, root,
                 notes.append(not_yet_written(name, concept, layer, alpha, sweep_run))
             else:
                 notes.append(changed_since_judged(
-                    name, concept, layer, alpha, sweep_run, standing))
+                    name, concept, layer, alpha, sweep_run, standing,
+                    _promotable(name, run_directory, root)))
             continue
         if isinstance(block, str) and block.startswith(AWAITING):
             continue

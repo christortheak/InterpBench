@@ -308,7 +308,8 @@ public enum RunEpoch {
         // replacement never reached). Anything a person changed is still a
         // change. Server twin: `run_epoch.replaced_conditions`.
         let rawSnapshot = snapshot(runDirectory)
-        let replaced = replacedInSnapshot(runDirectory, runName: runName)
+        let replaced = replacedInSnapshot(
+            runDirectory, runName: runName, experiment: experiment)
         let takenOut =
             replaced.isEmpty
             ? [] : (rawSnapshot?.conditions ?? []).filter { isReplaced($0, replaced) }
@@ -457,28 +458,43 @@ public enum RunEpoch {
         return found
     }
 
+    /// `readReplaced` for a completed judgment's folder: only where its
+    /// completion marker stamps the record as it is. Server twin:
+    /// `run_epoch.sealed_replaced`.
+    static func sealedReplaced(_ directory: URL, sweepRun: String) -> Set<Replaced> {
+        guard
+            let record = try? Data(contentsOf: directory.appending(component: replacedFile)),
+            case .object(let marker)? = readJSON(
+                directory.appending(component: "judgment-source.json")),
+            marker["replacedConditionsSha256"] == .string(ExperimentStore.sha256Hex(record))
+        else { return [] }
+        return readReplaced(directory, sweepRun: sweepRun)
+    }
+
     /// The earlier projections the SWEEP `runName` replaced with its own as
     /// it finished: from its own record, and from that of the judgment run
-    /// that completed it. Empty for a run that is not a sweep: no other run
-    /// changes a draft's conditions. Server twin:
-    /// `run_epoch.replaced_conditions`, which also verifies the judgment's
-    /// completion record; this engine has no such verifier.
-    static func replacedConditions(_ runDirectory: URL, runName: String) -> Set<Replaced> {
+    /// that completed it, where that completion verifies
+    /// (`AgentPromotion.completedJudgment`). Empty for a run that is not a
+    /// sweep: no other run changes a draft's conditions. Server twin:
+    /// `run_epoch.replaced_conditions`.
+    static func replacedConditions(
+        _ runDirectory: URL, runName: String, experiment: String
+    ) -> Set<Replaced> {
         guard isSweepRun(runDirectory) else { return [] }
         var found = readReplaced(runDirectory, sweepRun: runName)
-        let parent = runDirectory.deletingLastPathComponent()
-        let entries =
-            (try? FileManager.default.contentsOfDirectory(atPath: parent.path)) ?? []
-        for entry in entries {
-            let place = parent.appending(component: entry)
+        let runs = runDirectory.deletingLastPathComponent()
+        let suffix = "-recommended"
+        let names = Set(rawSnapshotConditions(runDirectory).compactMap(identity).map(\.condition))
+        for name in names where name.hasSuffix(suffix) {
             guard
-                FileManager.default.fileExists(
-                    atPath: place.appending(component: replacedFile).path),
-                case .object(let source)? = readJSON(
-                    place.appending(component: "judgment-source.json")),
-                source["sweepRun"] == .string(runName)
+                case .completed(let judged) = AgentPromotion.completedJudgment(
+                    experiment: experiment, concept: String(name.dropLast(suffix.count)),
+                    sweepRun: runName, runsDirectory: runs)
             else { continue }
-            found.formUnion(readReplaced(place, sweepRun: runName))
+            found.formUnion(
+                sealedReplaced(
+                    runs.appending(component: judged.judgmentRun), sweepRun: runName)
+                    .filter { $0.condition == name })
         }
         return found
     }
@@ -507,8 +523,10 @@ public enum RunEpoch {
     /// The conditions of the run's snapshot that its record names, content
     /// included. The hash is of the snapshot's own JSON: the typed manifest
     /// does not carry every field another engine writes.
-    static func replacedInSnapshot(_ runDirectory: URL, runName: String) -> Set<Replaced> {
-        let recorded = replacedConditions(runDirectory, runName: runName)
+    static func replacedInSnapshot(
+        _ runDirectory: URL, runName: String, experiment: String
+    ) -> Set<Replaced> {
+        let recorded = replacedConditions(runDirectory, runName: runName, experiment: experiment)
         guard !recorded.isEmpty else { return [] }
         return Set(rawSnapshotConditions(runDirectory).compactMap(identity)).intersection(recorded)
     }
