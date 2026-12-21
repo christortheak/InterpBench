@@ -991,6 +991,18 @@ migration that rewrites frozen bytes.
     name the way to measure on the study's own. Nothing is refused. The Mac
     says it at freeze and at the agent preview.
 
+- **Promoting from a second sweep of a concept is no longer refused**
+  (present since 0.9.0). A sweep writes its winner into the draft as
+  `<concept>-recommended`. A second sweep of the same concept replaced the
+  first sweep's condition, and promotion that named the second run (as the
+  app's Create Agent does) was then refused as "changed since the source
+  run", because the run's starting snapshot still held the first sweep's
+  condition. A sweep now records the earlier condition it replaced
+  (`withdrawn-conditions.json` in its run, list `replaced`), and the check
+  sets aside exactly that condition, on both engines. A person's edit after
+  the sweep is still refused. A second sweep finished on an earlier engine
+  has no such record and is still refused when promoted by name.
+
 ## [0.9.26] — 2026-12-10
 
 - **`optvec-interpret` can sample several generations per prompt**
