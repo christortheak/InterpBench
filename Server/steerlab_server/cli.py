@@ -2764,6 +2764,13 @@ def _experiment(args: list[str]):
             for code, note in _held.verify_advisories(manifest.name, manifest.raw, root):
                 sys.stderr.write(f"ADVISORY: {note}\n")
                 verified_advisories.append(advisory(code, note))
+            # A study with nothing to run verifies and freezes; its run is
+            # refused, and the reader learns here (the Mac's `verify` twin).
+            from .experiment import study_admission as _admission
+            nothing_note = _admission.nothing_to_run_advisory(manifest.raw)
+            if nothing_note:
+                sys.stderr.write(f"ADVISORY: {nothing_note}\n")
+                verified_advisories.append(advisory("refusedWhenRun", nothing_note))
             return CLIResult(
                 message="OK — all pinned inputs verified",
                 state="okWithAdvisories" if verified_advisories else "ready",
@@ -2890,12 +2897,16 @@ def _experiment(args: list[str]):
         if defaulted:
             advisories.append(advisory("sweepSelectionDefaulted", defaulted))
         run_directory = tasks.sweep(name, root, dtype, device)
-        from .experiment import sweep_selection
+        from .experiment import (held_sweep_conditions, sweep_evidence,
+                                 sweep_selection)
         criterion = sweep_selection.resolve_selection(
             (manifest.raw.get("sweep") or {}).get("selection")).metric
         payload = cli_payloads.sweep_payload(
             name, run_directory, manifest_status=manifest.status,
-            criterion=criterion)
+            criterion=criterion,
+            draft_notes=held_sweep_conditions.draft_notes(
+                name, sweep_evidence.read_recommendations(run_directory),
+                os.path.basename(run_directory), root))
         if payload["recommendationsOnly"]:
             advisories.append(advisory(
                 "sweepRecommendationsOnly",

@@ -570,6 +570,12 @@ import Testing
                 "experiment",
                 ["create", "demo", "--model", "mlx-community/gemma-3-4b-it-4bit"])
             await invoke("experiment", ["attach", "demo", "french"])
+            // An arm, so the run has something to measure and verify nothing to add.
+            await invoke(
+                "experiment", [
+                    "declare-condition", "demo", "steered", "--slots", "french:12:0.2",
+                    "--alpha-units", "norm",
+                ])
             let outcome = await invoke("experiment", ["verify", "demo"])
             #expect(outcome.envelope.state == .ready)
             try check(outcome, fixture: "experiment-verify", root: root)

@@ -255,6 +255,10 @@ import Testing
             try await attachedDraft(root, "demo")
             var manifest = try ExperimentStore.load(name: "demo")
             manifest.seeds = [11, 22, 33]
+            // An arm, so the seed list is the one thing its run is refused for.
+            manifest.conditions = [
+                .init(name: "steered", slots: [.init(concept: "french", layer: 12, alpha: 0.2)])
+            ]
             manifest.status = .frozen
             manifest.freezeHash = ExperimentStore.manifestHash(manifest)
             try ExperimentStore.save(manifest)

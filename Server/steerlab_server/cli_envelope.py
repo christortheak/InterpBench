@@ -220,7 +220,10 @@ ADVISORY_CODES: tuple[str, ...] = (
     # repair (duplicate, then set one seed). Never a refusal at verify. The
     # detail is ``sampling.frozen_greedy_seed_list_advisory`` (Swift twin
     # ``StudySampling.frozenGreedySeedListAdvisory``), each client spelling
-    # its own repair.
+    # its own repair. Also said of a draft that declares no arm: it can freeze
+    # (a preregistration may), and its run is refused
+    # (``study_admission.nothing_to_run_advisory``, Swift twin
+    # ``SweepDraftNotes.nothingToRunAdvisory``).
     "refusedWhenRun",
     # A panel seat declares its own temperature, and it is the study's
     # temperature, so the declaration changes nothing (public issue #15).

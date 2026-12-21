@@ -7942,6 +7942,8 @@ public enum ExperimentTasks {
         var csv = SweepRunCatalog.csvHeader
         csv += extraMetric ? ",objective\n" : "\n"
         var recommendations: [String: Any] = [:]
+        // Each concept's winner, as the condition it is written as.
+        var winners: [ExperimentManifest.Condition] = []
 
         var cancelled = false
         // (baseline texts, baseline battery accuracy) — generated once,
@@ -8336,24 +8338,11 @@ public enum ExperimentTasks {
                     baselineAccuracy: Double(baselineAccuracy)),
                 control: control)
             recommendations[ref.name] = try jsonObject(of: provenance)
-            if manifest.status == .draft {
-                let name = "\(ref.name)-recommended"
-                // An earlier sweep's projection this one replaces is
-                // recorded in this run's folder first (it is still being
-                // written): the epoch guard reads it, so promoting from this
-                // run is not refused for the replacement it makes here.
-                try RunEpoch.recordReplaced(
-                    manifest.conditions.filter { $0.name == name }, in: runDirectory)
-                manifest.conditions.removeAll { $0.name == name }
-                manifest.conditions.append(
-                    .init(
-                        name: name,
-                        slots: [
-                            .init(concept: ref.name, layer: best.layer, alpha: best.alpha)
-                        ],
-                        bandWidth: 1, alphaInNormUnits: true,
-                        selection: provenance))
-            }
+            winners.append(
+                .init(
+                    name: "\(ref.name)-recommended",
+                    slots: [.init(concept: ref.name, layer: best.layer, alpha: best.alpha)],
+                    bandWidth: 1, alphaInNormUnits: true, selection: provenance))
         }
 
         if cancelled {
@@ -8371,13 +8360,36 @@ public enum ExperimentTasks {
             atomically: true, encoding: .utf8)
         let recommendationData = try JSONSerialization.data(
             withJSONObject: recommendations, options: [.prettyPrinted, .sortedKeys])
+        // The draft as it is now, not as the sweep found it: a condition a
+        // person declared while the grid ran is theirs too.
+        manifest = (try? ExperimentStore.load(name: manifest.name)) ?? manifest
+        let recommendationsOnly = manifest.status != .draft
+        if !recommendationsOnly {
+            for winner in winners {
+                try SweepDraftNotes.project(winner, into: &manifest, runDirectory: runDirectory)
+            }
+        }
+        // Written after the record of what it replaced, so a sweep that has its
+        // recommendations has that record too.
         try recommendationData.write(
             to: runDirectory.appending(component: "recommendations.json"))
-
-        let recommendationsOnly = manifest.status != .draft
+        // What the sweep left standing in the draft in place of its own
+        // result (server twin: `held_sweep_conditions.draft_notes`).
+        let draftNotes = SweepDraftNotes.notes(
+            for: manifest,
+            recommendations: (try? SweepRunCatalog.parseRecommendations(recommendationData))
+                ?? [:],
+            sweepRun: runDirectory.lastPathComponent)
         if manifest.status == .draft {
-            try ExperimentStore.save(manifest)
-            await emit("recommended conditions written into draft manifest")
+            let written = manifest.conditions.filter {
+                $0.selection?.sweepRun == runDirectory.lastPathComponent
+            }
+            if !written.isEmpty { try ExperimentStore.save(manifest) }
+            await emit(
+                written.isEmpty
+                    ? "no recommended condition was written into the draft manifest"
+                    : "recommended conditions written into draft manifest")
+            for note in draftNotes { await emit(note) }
         } else {
             await emit("manifest is \(manifest.status.rawValue) — recommendations reported only")
         }
@@ -8417,7 +8429,8 @@ public enum ExperimentTasks {
                 case nil:
                     return SweepOutcome.ConceptRecommendation(concept: concept)
                 }
-            })
+            },
+            draftNotes: draftNotes)
     }
 
     /// What one sweep decided (WP0 step 7, punch list #1 P2).
@@ -8480,12 +8493,16 @@ public enum ExperimentTasks {
         public var criterion: String
         public var devPromptsHash: String
         public var recommendations: [ConceptRecommendation]
+        /// What the sweep left standing in the draft in place of its own
+        /// result, one sentence per concept (`SweepDraftNotes`).
+        public var draftNotes: [String]
 
         public init(
             runDirectory: URL, experiment: String, manifestStatus: String,
             recommendationsOnly: Bool, cancelled: Bool, criterion: String,
             devPromptsHash: String,
-            recommendations: [ConceptRecommendation]
+            recommendations: [ConceptRecommendation],
+            draftNotes: [String] = []
         ) {
             self.runDirectory = runDirectory
             self.experiment = experiment
@@ -8495,6 +8512,7 @@ public enum ExperimentTasks {
             self.criterion = criterion
             self.devPromptsHash = devPromptsHash
             self.recommendations = recommendations
+            self.draftNotes = draftNotes
         }
     }
 

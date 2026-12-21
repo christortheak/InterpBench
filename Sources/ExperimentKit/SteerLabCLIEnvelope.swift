@@ -335,7 +335,8 @@ public enum CLIAdvisory: String, CaseIterable, Sendable, Codable {
     /// and the repair (duplicate, then set one seed). The detail is
     /// `StudySampling.frozenGreedySeedListAdvisory` (server twin
     /// `sampling.frozen_greedy_seed_list_advisory`), each client spelling its
-    /// own repair.
+    /// own repair. Also said of a draft that declares no arm, which can
+    /// freeze and whose run is refused (`SweepDraftNotes.nothingToRunAdvisory`).
     case refusedWhenRun
 
     /// A panel seat declares its own temperature, and it is the study's

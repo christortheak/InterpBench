@@ -156,6 +156,26 @@ def declare_an_arm_repair(name: str) -> str:
         "<concept>:<layer>:<alpha> --alpha-units norm|raw")
 
 
+def nothing_to_run_advisory(d: dict) -> str | None:
+    """What ``verify`` and the freeze review say of a study its run would
+    refuse for declaring no arm (``manifest.no_measured_conditions_problem``,
+    the same explanation), or None. Freezing it stays allowed. Swift twin:
+    ``SweepDraftNotes.nothingToRunAdvisory``."""
+    from .manifest import no_measured_conditions_problem
+    problem = no_measured_conditions_problem(d)
+    if problem is None:
+        return None
+    name = str(d.get("name") or "?")
+    if (d.get("status") or "draft") == "draft":
+        return ("this draft can be frozen, but its run is refused as it stands: "
+                f"{problem}. A frozen study takes no new arm, so if you plan to run "
+                f"it, add one before freezing: {declare_an_arm_repair(name)}")
+    return (f"this frozen study's run is refused: {problem}. A frozen study takes no "
+            "new arm; to run one, copy the study and add an arm to the copy: "
+            + vocabulary.authoring(f"experiment duplicate {name} {name}-v2")
+            + f"; then {declare_an_arm_repair(f'{name}-v2')}")
+
+
 def inert_arms_repair(name: str) -> str:
     """The repair for a declared agent comparison whose injection arms would
     not run (``manifest.inert_conditions_problem``), at run start and at the

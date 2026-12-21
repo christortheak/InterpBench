@@ -176,7 +176,8 @@ def validation_summary(scores: list[dict]) -> str:
 
 
 def sweep_payload(experiment: str, run_directory: str, *, manifest_status: str,
-                  criterion: str, dev_prompts_hash: str = "") -> dict:
+                  criterion: str, dev_prompts_hash: str = "",
+                  draft_notes: list | None = None) -> dict:
     """The sweep's DECISION, machine-readable (punch list #1, P2: the sweep's
     ``--json`` result carried no run directory, no winning cell, no criterion
     and no metrics).
@@ -185,6 +186,10 @@ def sweep_payload(experiment: str, run_directory: str, *, manifest_status: str,
     the concept selected nothing (a failure reason, or "awaiting judgment").
     Both are reported: a failure entry is evidence a sweep ran, and ``promote``
     reads it as such.
+
+    ``draft_notes`` says what the sweep left standing in the draft in place
+    of its own result (``held_sweep_conditions.draft_notes``); the key is
+    there only when there is something to say.
     """
     recommendations = _read_json(
         os.path.join(run_directory, "recommendations.json"))
@@ -230,6 +235,7 @@ def sweep_payload(experiment: str, run_directory: str, *, manifest_status: str,
         # FULL hash: the dev split is what the selection is provenance FOR.
         "devPromptsHash": dev_prompts_hash,
         "recommendations": entries,
+        **({"draftNotes": list(draft_notes)} if draft_notes else {}),
     }
 
 

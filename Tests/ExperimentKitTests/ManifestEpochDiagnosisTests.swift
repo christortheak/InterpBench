@@ -156,67 +156,6 @@ struct ManifestEpochDiagnosisTests {
         }
     }
 
-    /// A held sweep's withdrawal of an earlier projection (eighth review, B1)
-    /// is the run's own completion: the run records it, and the guard sets
-    /// exactly that condition aside. A person's change after the run still
-    /// refuses. Server twin:
-    /// `test_a_pinned_promotion_from_the_held_run_is_not_refused_for_its_withdrawal`.
-    @Test func aWithdrawalTheRunRecordedIsTheRunsOwnEpoch() throws {
-        var snapshot = manifest()
-        snapshot.conditions.append(
-            .init(
-                name: "fear-recommended",
-                slots: [.init(concept: "fear", layer: 31, alpha: 0.2)],
-                bandWidth: 1, alphaInNormUnits: true,
-                selection: .init(
-                    sweepRun: "20260101T000000000-exp-s-sweep",
-                    criterion: try SweepSelectionRule.resolve(nil).asCriterion,
-                    devPromptsHash: String(repeating: "d", count: 64),
-                    winningCell: .init(layer: 31, alpha: 0.2),
-                    metrics: [:])))
-        let live = manifest()
-        try withRun(substrate: nil, snapshot: snapshot) { directory in
-            func refusal(_ live: ExperimentManifest) -> String? {
-                RunEpoch.refusal(
-                    verb: "promote", experiment: "s",
-                    liveHash: ExperimentStore.manifestHash(live),
-                    runDirectory: directory, liveManifest: live)
-            }
-            // Without the run's record, the withdrawal reads as a change.
-            #expect(refusal(live) != nil)
-            let record: [String: Any] = [
-                "sweepRun": directory.lastPathComponent,
-                "withdrawn": [
-                    ["condition": "fear-recommended",
-                     "sweepRun": "20260101T000000000-exp-s-sweep"]
-                ],
-            ]
-            try JSONSerialization.data(withJSONObject: record).write(
-                to: directory.appending(component: RunEpoch.withdrawnFile))
-            #expect(refusal(live) == nil)
-            // A draft the withdrawal never reached is the same epoch too.
-            #expect(refusal(snapshot) == nil)
-            // A person declares the cell as their own condition: a change.
-            var declared = live
-            declared.conditions.append(
-                .init(
-                    name: "fear-recommended",
-                    slots: [.init(concept: "fear", layer: 31, alpha: 0.2)],
-                    bandWidth: 1, alphaInNormUnits: true))
-            #expect(refusal(declared)?.contains("fear-recommended") == true)
-            // A projection edited after the run: a change.
-            var edited = snapshot
-            edited.conditions[0].slots[0].alpha = 0.4
-            #expect(refusal(edited) != nil)
-            // A record naming another run counts for nothing.
-            var foreign = record
-            foreign["sweepRun"] = "someone-else"
-            try JSONSerialization.data(withJSONObject: foreign).write(
-                to: directory.appending(component: RunEpoch.withdrawnFile))
-            #expect(refusal(live) != nil)
-        }
-    }
-
     /// A second sweep of a concept replaces the first's projection with its
     /// own; the run records the one it replaced, and the guard sets exactly
     /// that aside. Refused before (the guard set aside only the run's own
@@ -272,7 +211,7 @@ struct ManifestEpochDiagnosisTests {
                     bandWidth: 1, alphaInNormUnits: true))
             #expect(refusal(added) != nil)
             // A record naming another run counts for nothing.
-            let url = directory.appending(component: RunEpoch.withdrawnFile)
+            let url = directory.appending(component: RunEpoch.replacedFile)
             var record = try #require(
                 try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
             #expect((record["replaced"] as? [Any])?.count == 1)

@@ -16,8 +16,10 @@ substrates, so a run is checked on the engine that produced it.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import struct
 
 from . import manifest_diff
 from ..steering.vector_store import SUBSTRATE
@@ -62,71 +64,127 @@ def snapshot(run_directory: str):
         return None
 
 
-#: A sweep's record, in its own run folder (or, for a deferred sweep, in the
-#: folder of the judgment that completed it), of the earlier sweeps'
-#: projections it took out of the draft because its own recommendation was
-#: held back by the answer rules (``withdrawn``), or replaced with its own
-#: projection of the same concept (``replaced``)
-#: (``held_sweep_conditions.record_withdrawal``).
-WITHDRAWN_FILE = "withdrawn-conditions.json"
-#: The record's lists, one per kind of change.
-RECORDED_KINDS = ("withdrawn", "replaced")
+#: A sweep's record of the earlier sweeps' projections it replaced in the
+#: draft with its own (``held_sweep_conditions.record_replaced``): in its own
+#: run folder, or, for a deferred sweep, in the folder of the judgment that
+#: completed it.
+REPLACED_FILE = "replaced-conditions.json"
 
 
-def withdrawn_conditions(run_directory: str, run_name: str) -> set:
-    """``{(condition name, its selection's sweepRun)}`` this run took out of
-    the draft, or replaced with its own projection, as it finished: read from
-    the run's own
-    :data:`WITHDRAWN_FILE`, and from that of the judgment run that completed
-    it (a deferred sweep withdraws when its judgment lands). Only a record
-    naming this run as the sweep it speaks for counts. Swift twin:
-    ``RunEpoch.withdrawnConditions``."""
-    places = [run_directory]
+def condition_sha256(condition) -> str | None:
+    """A content hash of one condition as JSON, the same on both engines (Swift
+    twin: ``RunEpoch.conditionSHA256``; pinned by
+    ``cross-engine/replaced-conditions.json``). Object keys are sorted, a null
+    member counts as absent, and a number is its 64-bit float, so ``1`` and
+    ``1.0`` are one number and no engine's decimal text matters. None for
+    what is not a JSON object, or holds a number no float can."""
+    def quoted(string: str) -> str:
+        return json.dumps(string, ensure_ascii=False)
+
+    def text(value) -> str:
+        if value is None:
+            return "null"
+        if isinstance(value, bool):
+            return "true" if value else "false"
+        if isinstance(value, (int, float)):
+            return struct.pack(">d", float(value)).hex()
+        if isinstance(value, str):
+            return quoted(value)
+        if isinstance(value, (list, tuple)):
+            return "[" + ",".join(text(v) for v in value) + "]"
+        if isinstance(value, dict):
+            return "{" + ",".join(
+                f"{quoted(k)}:{text(v)}" for k, v in sorted(value.items())
+                if v is not None) + "}"
+        raise ValueError(f"not JSON: {type(value).__name__}")
+    if not isinstance(condition, dict):
+        return None
+    try:
+        return hashlib.sha256(text(condition).encode("utf-8")).hexdigest()
+    except (OverflowError, ValueError, TypeError):
+        return None
+
+
+def is_sweep_run(run_directory: str) -> bool:
+    """Whether the run's own ``config.json`` says it is a sweep."""
+    try:
+        with open(os.path.join(run_directory, "config.json"),
+                  encoding="utf-8") as handle:
+            config = json.load(handle)
+    except (OSError, ValueError):
+        return False
+    return isinstance(config, dict) and config.get("runType") == "sweep"
+
+
+def read_replaced(directory: str, sweep_run: str) -> set:
+    """``{(condition name, its selection's sweepRun, its content hash)}`` from
+    ``directory``'s :data:`REPLACED_FILE`, when it speaks for ``sweep_run``.
+    A record of any other shape counts for nothing, entry by entry, and
+    raises nothing."""
+    try:
+        with open(os.path.join(directory, REPLACED_FILE), encoding="utf-8") as handle:
+            record = json.load(handle)
+    except (OSError, ValueError):
+        return set()
+    if not isinstance(record, dict) or record.get("sweepRun") != sweep_run:
+        return set()
+    listed = record.get("replaced")
+    found: set = set()
+    for entry in listed if isinstance(listed, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        key = (entry.get("condition"), entry.get("sweepRun"),
+               entry.get("conditionSha256"))
+        if all(isinstance(part, str) for part in key):
+            found.add(key)
+    return found
+
+
+def replaced_conditions(run_directory: str, run_name: str, experiment: str) -> set:
+    """The earlier projections the SWEEP ``run_name`` replaced with its own as
+    it finished (:func:`read_replaced`): from its own folder, and from the
+    judgment run that completed it, where that judgment passes the completion
+    verifier (``judgment_evidence.verify_judgment_marker``). Empty for a run
+    that is not a sweep: no other run changes a draft's conditions. Swift
+    twin: ``RunEpoch.replacedConditions``."""
+    from . import judgment_evidence
+    if not is_sweep_run(run_directory):
+        return set()
+    found = read_replaced(run_directory, run_name)
     parent = os.path.dirname(os.path.abspath(run_directory))
     try:
         entries = sorted(os.listdir(parent))
     except OSError:
         entries = []
     for entry in entries:
-        marker = os.path.join(parent, entry, "judgment-source.json")
-        if not os.path.exists(os.path.join(parent, entry, WITHDRAWN_FILE)):
+        place = os.path.join(parent, entry)
+        if not os.path.exists(os.path.join(place, REPLACED_FILE)):
             continue
         try:
-            with open(marker, encoding="utf-8") as handle:
-                source = json.load(handle)
-        except (OSError, ValueError):
-            continue
-        if isinstance(source, dict) and source.get("sweepRun") == run_name:
-            places.append(os.path.join(parent, entry))
-    found: set = set()
-    for place in places:
-        try:
-            with open(os.path.join(place, WITHDRAWN_FILE),
+            with open(os.path.join(place, "judgment-source.json"),
                       encoding="utf-8") as handle:
-                record = json.load(handle)
+                marker = json.load(handle)
+            if not isinstance(marker, dict) or marker.get("sweepRun") != run_name:
+                continue
+            judgment_evidence.verify_judgment_marker(
+                place, marker, name=experiment,
+                sweep_jm=judgment_evidence.sweep_judging_manifest(parent, run_name))
         except (OSError, ValueError):
             continue
-        if not isinstance(record, dict) or record.get("sweepRun") != run_name:
-            continue
-        for entry in [e for kind in RECORDED_KINDS for e in record.get(kind) or []]:
-            if isinstance(entry, dict) and isinstance(entry.get("condition"), str):
-                earlier = entry.get("sweepRun")
-                found.add((entry["condition"],
-                           earlier if isinstance(earlier, str) else None))
+        found |= read_replaced(place, run_name)
     return found
 
 
-def _withdrawn_match(condition, withdrawn: set) -> bool:
-    """Whether ``condition`` is one of the earlier projections ``withdrawn``
-    names: same name, carrying a selection block from the same sweep run."""
-    if not isinstance(condition, dict):
+def replaced_match(condition, replaced: set) -> bool:
+    """Whether ``condition`` is one of the earlier projections ``replaced``
+    names: the same name, from the same sweep run, with the same content."""
+    if not replaced or not isinstance(condition, dict):
         return False
     selection = condition.get("selection")
     if not isinstance(selection, dict):
         return False
-    earlier = selection.get("sweepRun")
-    return (condition.get("name"),
-            earlier if isinstance(earlier, str) else None) in withdrawn
+    return (condition.get("name"), selection.get("sweepRun"),
+            condition_sha256(condition)) in replaced
 
 
 def _without_self_projected(manifest, run_name: str, drop=None):
@@ -137,7 +195,7 @@ def _without_self_projected(manifest, run_name: str, drop=None):
     epochs over those conditions made the guard refuse the exact state the
     run itself produced (field incident 2026-08-04). ``drop`` names further
     conditions that are the run's own completion: the earlier projections it
-    withdrew (:func:`withdrawn_conditions`). Cross-engine twin:
+    replaced (:func:`replaced_conditions`). Cross-engine twin:
     ``RunEpoch.withoutSelfProjectedConditions``."""
     if manifest is None:
         return None
@@ -433,21 +491,19 @@ def epoch_refusal(verb: str, name: str, live_hash: str, run_directory: str,
         # evidence comes from the other engine can never promote or analyze
         # its own runs.
         foreign = foreign_substrate(run_directory)
-        # An earlier sweep's projection this run withdrew, because its own
-        # recommendation was held back by the answer rules, is the run's
-        # completion too: it left the snapshot's conditions as the run found
-        # them. Exactly those are set aside: from the snapshot, the ones the
-        # run's record names; from the live draft, only a condition identical
-        # to one of them (a draft the withdrawal never reached). Anything a
-        # person changed is still a change.
+        # An earlier sweep's projection this SWEEP replaced with its own is
+        # its completion too. Exactly those are set aside: from the snapshot,
+        # the ones the run's record names, by content; from the live draft,
+        # only a condition identical to one of them (a draft the replacement
+        # never reached). Anything a person changed is still a change.
         snap_raw = snapshot(run_directory)
-        withdrawn = withdrawn_conditions(run_directory, run_name)
+        replaced = replaced_conditions(run_directory, run_name, name)
         taken_out = [c for c in ((snap_raw.raw.get("conditions") or [])
-                                 if snap_raw is not None and withdrawn else [])
-                     if _withdrawn_match(c, withdrawn)]
+                                 if snap_raw is not None and replaced else [])
+                     if replaced_match(c, replaced)]
         snap = _without_self_projected(
             snap_raw, run_name,
-            drop=(lambda c: _withdrawn_match(c, withdrawn)) if taken_out else None)
+            drop=(lambda c: replaced_match(c, replaced)) if taken_out else None)
         live_cmp = _without_self_projected(
             live_manifest, run_name,
             drop=(lambda c: c in taken_out) if taken_out else None)

@@ -4550,6 +4550,13 @@ public struct ExperimentCLIRunner: Sendable {
                     sink.err("ADVISORY: \(note)\n")
                     capabilityAdvisories.append(.init(code, note))
                 }
+                // A study with nothing to run verifies and freezes; its run
+                // is refused, and the reader learns here. Server twin: the
+                // client's `verify`.
+                if let note = SweepDraftNotes.nothingToRunAdvisory(manifest) {
+                    sink.err("ADVISORY: \(note)\n")
+                    capabilityAdvisories.append(.init(CLIAdvisory.refusedWhenRun, note))
+                }
                 // A study that measures the baseline agent alone verifies,
                 // and says what it is. Server twin: the client's `verify`.
                 if ExperimentStore.isBaselineOnlyStudy(manifest) {
@@ -7096,7 +7103,7 @@ public struct ExperimentCLIRunner: Sendable {
     static func sweepPayload(
         _ outcome: ExperimentTasks.SweepOutcome
     ) -> [String: JSONValue] {
-        [
+        var payload: [String: JSONValue] = [
             "experiment": .string(outcome.experiment),
             "runDirectory": .string(outcome.runDirectory.path),
             "manifestStatus": .string(outcome.manifestStatus),
@@ -7134,6 +7141,11 @@ public struct ExperimentCLIRunner: Sendable {
                     return .object(fields)
                 }),
         ]
+        // Only when there is something to say (server twin: `sweep_payload`).
+        if !outcome.draftNotes.isEmpty {
+            payload["draftNotes"] = .array(outcome.draftNotes.map(JSONValue.string))
+        }
+        return payload
     }
 
     /// One concept's held-out probe score, as the validate run recorded it

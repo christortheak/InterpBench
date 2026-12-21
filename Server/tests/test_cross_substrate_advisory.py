@@ -30,6 +30,10 @@ def _study(root, name="s"):
     _concept(root)
     es.create(name, model_id="org/m", revision="abc", root=root)
     es.attach(name, ["french"], root=root)
+    # An arm, so the run has something to measure and nothing else is noted.
+    es.add_condition(name, {"name": "steered", "bandWidth": 1, "alphaInNormUnits": True,
+                               "slots": [{"concept": "french", "layer": 3, "alpha": 0.2}]},
+                     root)
     return Manifest.load(name, root=root)
 
 
