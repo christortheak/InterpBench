@@ -26,7 +26,7 @@ extension AgentPromotion {
     struct JudgedEntry {
         var judgmentRun: String
         var recommendation: SweepRunCatalog.Recommendation
-        /// The entry as written: the typed selection keeps no answer counts.
+        /// The entry as written, for the answer rules' raw reading.
         var raw: JSONValue
     }
 
@@ -62,7 +62,8 @@ extension AgentPromotion {
                 return .unusable(
                     "completion record in '\(run)' failed verification (\(why)) — an "
                         + "unverified judgment run is never canonical; inspect it by hand "
-                        + "(a genuine one re-heals by re-running completion)")
+                        + "(completing again does not repair it: restore the run folder "
+                        + "from an intact copy if you have one)")
             }
             let raw = jsonObject(directory.appending(component: "recommendations.json"))?[concept]
             switch raw {

@@ -24,7 +24,8 @@ def verify_judgment_marker(run_dir: str, marker: dict, *, name: str,
         raise ValueError(
             f"completion record in '{run}' failed verification ({why}) — "
             "an unverified judgment run is never canonical; inspect it by "
-            "hand (a genuine one re-heals by re-running completion)")
+            "hand (completing again does not repair it: restore the run "
+            "folder from an intact copy if you have one)")
 
     if marker.get("schema") != JUDGMENT_MARKER_SCHEMA:
         _refuse(f"schema {marker.get('schema')!r}, expected "
@@ -140,8 +141,8 @@ def verify_evaluate_marker(run_dir: str, marker: dict, *, name: str,
         raise ValueError(
             f"evaluate completion record in '{run}' failed verification "
             f"({why}) — an unverified judgment run is never canonical; "
-            "inspect it by hand (a genuine one re-heals by re-running "
-            "completion)")
+            "inspect it by hand (completing again does not repair it: "
+            "restore the run folder from an intact copy if you have one)")
 
     if marker.get("schema") != JUDGMENT_MARKER_SCHEMA:
         _refuse(f"schema {marker.get('schema')!r}, expected "
