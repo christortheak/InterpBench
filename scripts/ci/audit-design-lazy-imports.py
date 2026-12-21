@@ -359,6 +359,18 @@ for module in ('model_variant', 'multi_agent'):
                  '                variant.name, inj.get("concept"), inj["layer"], vectors.layer_count)\n',
                  '            center = steering_layers.injection_center(\n'
                  '                variant.name, inj, vectors.layer_count)\n'),
+                # The measure-the-norms repair (approved by the maintainer
+                # 2026-12-21): a variant in residual-norm units whose vector has
+                # no norms names the one repair every such refusal names
+                # (residual_norm_convention.MEASURE_NORMS_REPAIR: derive with
+                # a neutral corpus, the vector-norms scheduler job, then the
+                # on-machine commands). Message text only.
+                ('                        f"{inj.get(\'concept\')} has no residual norms — backfill norms "\n'
+                 '                        f"(POST /api/vectors/backfill-norms) or switch the variant to "\n'
+                 '                        f"raw alpha")',
+                 '                        f"{inj.get(\'concept\')} has no residual norms — measure them "\n'
+                 '                        f"or switch the variant to raw alpha. "\n'
+                 '                        + residual_norm_convention.MEASURE_NORMS_REPAIR)'),
             ):
                 assert expected.count(before_text) == 1, f'approved change no longer applies: {before_text!r}'
                 expected = expected.replace(before_text, after_text, 1)

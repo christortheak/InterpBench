@@ -204,6 +204,15 @@ OPTVEC_INTERPRET_CHANGES = (
      ''),
 )
 
+#: Approved by the maintainer 2026-12-21 (J-lens token directions as attachable pinned
+#: artifacts): family_report names their family "J-lens" instead of reporting
+#: the method as unrecognized. One mapping entry; no statistic, column, or
+#: discovery rule changes.
+FAMILY_REPORT_CHANGES = (
+    ('    "gemmaScopeSAE": "SAE",\n    "jlensTokenDirection": "J-lens",\n',
+     '    "gemmaScopeSAE": "SAE",\n'),
+)
+
 #: Reviewed wording changes in other owners (approved by the maintainer,
 #: 2026-10-23): researcher-facing text states facts instead of citability
 #: verdicts ("citable", "not citable evidence"). Each is removed exactly once
@@ -436,6 +445,19 @@ def main():
                     continue
                 raise AssertionError('Negative control was accepted: ' + label)
             after = without_declared_changes(after, OPTVEC_INTERPRET_CHANGES, 'optvec_interpret')
+        elif name == 'family_report':
+            # Mutation controls through the SAME gate: a different label, and
+            # a changed existing mapping, are both refused.
+            for label, mutant in (
+                    ('altered J-lens label', after.replace('"jlensTokenDirection": "J-lens"', '"jlensTokenDirection": "SAE"', 1)),
+                    ('changed existing mapping', after.replace('"optvec": "OptVec"', '"optvec": "J-lens"', 1))):
+                assert mutant != after, 'Mutation control did not apply: ' + label
+                try:
+                    assert tree(before) == tree(without_declared_changes(mutant, FAMILY_REPORT_CHANGES, 'family_report'))
+                except AssertionError:
+                    continue
+                raise AssertionError('Negative control was accepted: ' + label)
+            after = without_declared_changes(after, FAMILY_REPORT_CHANGES, 'family_report')
         elif name in OWNER_WORDING_CHANGES:
             check_wording_only(name, before, after)
             # Mutation controls through the SAME gate: a declared change that

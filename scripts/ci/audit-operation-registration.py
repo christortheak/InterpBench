@@ -150,6 +150,10 @@ def original_dispatch(text):
         ("module, parsed = config_owner(operation, config)\n        if METHODS[operation].compute",
          "_, parsed = config_owner(operation, config)\n        if METHODS[operation].compute"),
         ("        if operation == 'jlens-fit': module.preflight(parsed, root)\n", ""),
+        # vector-norms (approved by the maintainer 2026-12-21): its review reads the
+        # vector record and the corpus, so a revision that contradicts the
+        # record's, or changed corpus bytes, are refused at validation.
+        ("        if operation == 'vector-norms': module.preflight(parsed, root)\n", ""),
         ("def execute(operation, config, root, log=print, on_run_created=None):",
          "def execute(operation, config, root, log=print):"),
         ("        if 'on_run_created' in parameters: kwargs['on_run_created'] = on_run_created\n", ""),
