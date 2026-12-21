@@ -494,6 +494,12 @@ def test_every_committed_fixture_has_a_staleness_test():
         # test_sweep_answer_rules_promotion_cross_engine.py and
         # SweepGenerationDriftTests.swift.
         "sweep-answer-rules-promotion.json",
+        # Hand-authored contract (ninth review, R5 and N2): what promotion
+        # reads of a deferred sweep's completed judgment, and its note when a
+        # newer sweep is not used. Checked inline in
+        # test_deferred_sweep_promotion_cross_engine.py and
+        # DeferredSweepPromotionTests.swift.
+        "deferred-sweep-promotion.json",
         # Hand-authored contract (2026-10-25): which records of its source run
         # an analysis read, the source's status, and each comparison with the
         # run as it stands, with its sentence. Never regenerated; checked

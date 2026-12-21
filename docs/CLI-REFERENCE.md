@@ -2341,6 +2341,16 @@ as `selectionOutcome`). An override with no sweep at all refuses. `--reason` is
 recommended but optional; omitted, the certificate records "no override reason
 recorded". Promotable from any manifest status.
 
+A **deferred sweep** (judged after it ran) is promoted from the judgment run
+that completed it, once that run's completion record verifies: with no run
+named, and pinned with `--sweep-run`. The certificate then names both runs
+(`sweepRun` and `judgmentRun`). A sweep still awaiting judgment is refused with
+the command that completes it, and one whose completion does not verify is
+refused with the reason. When no run is named and the run used is not the
+concept's most recent sweep, promotion says so in its log and in the envelope's
+`result.notes`: both runs, and why the newer one was not used. It is never a
+refusal.
+
 **`promotion.poleProvenance` — the certificate announces a negated direction.**
 When the promoted cell injects a **mirrored pole** (§3.7's `vectors
 mirror-poles`), the birth certificate says so, because the certificate is the
