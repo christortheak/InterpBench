@@ -2802,13 +2802,17 @@ def _experiment(args: list[str]):
                 "eval.json certifies an optvec vector — surfaced at freeze)\n")
             return 64
         try:
-            experiment_store.attach_artifact(
+            attached = experiment_store.attach_artifact(
                 name, rest[1], artifact,
                 source_concept=_flag(rest, "--source-concept"),
                 eval_run=_flag(rest, "--eval-run"), root=root)
         except experiment_store.ExperimentStoreError as exc:
             sys.stderr.write(f"ERROR: {exc}\n")
             return 1
+        # Non-blocking notes about what was just pinned (never a refusal).
+        for note in experiment_store.pinned_artifact_advisories(
+                attached, rest[1], root):
+            print(f"ADVISORY: {note}")
         violations = Manifest.load(name, root).verify(root)
         for v in violations:
             print(f"VIOLATION: {v}")

@@ -476,6 +476,33 @@ struct StudyAgentCreationTests {
         }
     }
 
+    /// A legacy vector with no extraction revision whose norms were stamped
+    /// from a table measured at another commit: the preview says so in the
+    /// shared sentence and refuses nothing (pre-push review 2026-12-21, H2).
+    /// Python twin: `test_norm_measurement_revision.test_agent_create_preview_says_so`.
+    @Test func normsMeasuredOnAnotherRevisionAreSaidAtPreview() throws {
+        try ExperimentRootOverrideLock.withTempRoot(prefix: "agent-create") { root in
+            let (reference, digest) = try vector(root, revision: nil)
+            let sidecarURL = root.appending(path: reference + ".json")
+            var sidecar = try #require(
+                try JSONSerialization.jsonObject(with: Data(contentsOf: sidecarURL))
+                    as? [String: Any])
+            let measured = String(repeating: "b", count: 40)
+            sidecar["normTable"] = ["identity": ["modelID": Self.model, "revision": measured]]
+            try JSONSerialization.data(withJSONObject: sidecar).write(to: sidecarURL)
+            let preview = try run(root, base() + [
+                "--vector", reference, "--vector-sha256", digest, "--layer", "2",
+                "--strength", "0.1"])
+            guard case .array(let notes)? = preview.payload["advisories"] else {
+                Issue.record("no advisories"); return
+            }
+            let expected = NormMeasurementRevision.advisory(
+                subject: "The vector \(reference)", model: Self.model, measured: measured,
+                pinned: Self.revision, whose: "the agent's") + "."
+            #expect(notes.contains { $0.agentRecordString == expected })
+        }
+    }
+
     @Test func bandWidthCenteringAndNamesFollowTheEditor() throws {
         try ExperimentRootOverrideLock.withTempRoot(prefix: "agent-create") { root in
             let (reference, digest) = try vector(root)

@@ -6591,6 +6591,38 @@ public enum ExperimentStore {
             + "qualification is not a freeze gate"
     }
 
+    /// The closing sentence of every lens-pinned freeze advisory, on both
+    /// engines. Server twin: `experiment_store.JLENS_QUALIFICATION_SCOPE`;
+    /// pinned by `Tests/Fixtures/cross-engine/jlens-attach.json`.
+    public static let jlensQualificationScope =
+        "A lens qualification says the lens reads this model faithfully; it does "
+        + "not validate reading the token direction as a behavior"
+
+    /// The advisory for one pinned concept whose residual norms were measured
+    /// on another revision than the study pins, or nil. The measurement
+    /// revision is read from the pin's own `normTable` stamp, else from
+    /// `normBackfill.measurementRevision` in the pinned sidecar file, read
+    /// only when its SHA-256 is the one the pin records. Best-effort and
+    /// informational. Server twin: `experiment_store.pinned_norm_revision_advisory`.
+    static func pinnedNormRevisionAdvisory(
+        _ manifest: ExperimentManifest, concept ref: ExperimentManifest.ConceptRef
+    ) -> String? {
+        guard let pin = ref.vectorArtifact, !pin.path.isEmpty else { return nil }
+        var measured = NormMeasurementRevision.measurementRevision(
+            normTable: pin.normTable, normBackfill: nil)
+        if measured == nil {
+            let url = workspaceRoot.appending(path: pin.path).appendingPathExtension("json")
+            guard let data = try? Data(contentsOf: url), sha256Hex(data) == pin.sha256SidecarHash,
+                let record = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            else { return nil }
+            measured = NormMeasurementRevision.measurementRevision(record)
+        }
+        return NormMeasurementRevision.note(
+            subject: "concept '\(ref.name)' (vector artifact '\(pin.path)')",
+            measured: measured, model: manifest.modelID, pinned: manifest.modelRevision,
+            whose: "the study's pinned")
+    }
+
     static func freezeAdvisories(
         for manifest: ExperimentManifest,
         runSubstrate: String = ExperimentStore.evidenceSubstrate
@@ -6661,7 +6693,14 @@ public enum ExperimentStore {
                     + ". Whether the lens was qualified on this model is "
                     + "recorded in the server engine's lens library "
                     + "(steerlab-server jlens inspect <lens-id>), which this "
-                    + "engine cannot read")
+                    + "engine cannot read. " + jlensQualificationScope)
+        }
+        // Pinned vectors whose residual norms were measured on another
+        // revision than the study pins. Never a gate.
+        for ref in manifest.concepts {
+            if let note = pinnedNormRevisionAdvisory(manifest, concept: ref) {
+                advisories.append(note)
+            }
         }
         // Forward-referenced conditions are BY DEFINITION sweep-promoted
         // (the server resolves them from a criterion promotion at run

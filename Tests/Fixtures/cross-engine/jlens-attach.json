@@ -97,9 +97,114 @@
       "label": "identity-mismatch",
       "refusal": "vector artifact 'runs/20261221T000000000-jlens-direction/unlike-id7' is a J-lens token direction whose provenance does not match its identity: its lens, token, model, revision, and conventions do not hash to the derivationIdentityHash and jlens: stimulus hash it records. Derive the direction again (steerlab-server jlens derive <lens-id> <model-id> --token-id N --corpus <path>) and attach the new artifact.",
       "sidecarText": "{\n  \"concept\": \"unlike-id7\",\n  \"derivationIdentityHash\": \"c2b88395f9c6e7b938f0a278f05b20c9b3534fc31401cbb6f42713abda5c71d3\",\n  \"directionConvention\": \"J_l^T (g . u_t)\",\n  \"extractionDate\": \"2026-12-21T00:00:00Z\",\n  \"extractionMethod\": \"jlensTokenDirection\",\n  \"hiddenSize\": 2,\n  \"layerCount\": 4,\n  \"modelID\": \"org/lens-model\",\n  \"neutralCorpusHash\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\n  \"neutralProjection\": \"none\",\n  \"normTable\": {\n    \"identitySHA256\": \"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\n    \"measuredInRun\": \"vector-norms-unlike-0123456789ab\",\n    \"table\": {\n      \"fileName\": \"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff.bfloat16_cpu_sdpa.json\",\n      \"store\": \"runRoot\"\n    },\n    \"tableFileSHA256\": \"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\n    \"tableLayerCount\": 4\n  },\n  \"normsPerLayer\": [\n    1.0,\n    2.0,\n    5.0,\n    1.4142135623730951\n  ],\n  \"readoutConvention\": \"softcap(U.RMSNorm(J_l h)); final-norm gain g folded into token row (g=1+w offset RMSNorm, g=w direct RMSNorm; observed per model)\",\n  \"recipeMethod\": \"jlensTokenDirection\",\n  \"residualNormConvention\": \"perTextMean-v1\",\n  \"residualNormPerLayer\": [\n    5.0,\n    6.0,\n    7.0,\n    8.0\n  ],\n  \"residualNormSource\": \"neutral-corpus\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"schemaVersion\": 2,\n  \"source\": \"neuronpedia-jacobian-lens\",\n  \"sourceLensCommit\": null,\n  \"sourceLensConfigSHA256\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n  \"sourceLensID\": \"lens-fixture\",\n  \"sourceLensSHA256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n  \"stimulusSetHash\": \"jlens:c2b88395f9c6e7b938f0a278f05b20c9b3534fc31401cbb6f42713abda5c71d3\",\n  \"substrate\": \"python-hf-transformers\",\n  \"tokenID\": 9,\n  \"tokenPiece\": \" Unlike\"\n}\n"
+    },
+    {
+      "concept": {
+        "name": "unlike",
+        "options": {
+          "method": "pinnedArtifact",
+          "readingPosition": {
+            "lastToken": {}
+          }
+        },
+        "stimulusSetHash": "jlens:c2b88395f9c6e7b938f0a278f05b20c9b3534fc31401cbb6f42713abda5c71d3",
+        "validationHash": null,
+        "vectorArtifact": {
+          "jlensSource": {
+            "derivationIdentityHash": "c2b88395f9c6e7b938f0a278f05b20c9b3534fc31401cbb6f42713abda5c71d3",
+            "directionConvention": "J_l^T (g . u_t)",
+            "lensID": "lens-fixture",
+            "lensSourceSHA256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "modelRevision": "0123456789abcdef0123456789abcdef01234567",
+            "readoutConvention": "softcap(U.RMSNorm(J_l h)); final-norm gain g folded into token row (g=1+w offset RMSNorm, g=w direct RMSNorm; observed per model)",
+            "tokenID": 7,
+            "tokenPiece": " Unlike"
+          },
+          "normCorpusHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "normTable": {
+            "identitySHA256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "measuredInRun": "vector-norms-unlike-0123456789ab",
+            "table": {
+              "fileName": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff.bfloat16_cpu_sdpa.json",
+              "store": "runRoot"
+            },
+            "tableFileSHA256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "tableLayerCount": 4
+          },
+          "path": "runs/20261221T000000000-jlens-direction/unlike-id7",
+          "residualNormSource": "neutral-corpus",
+          "sha256SidecarHash": "a423fbf8703475704ed1f984d8cafe048eb217bfd7d35d40c5929469f661b641",
+          "sha256TensorHash": "1dcc71abf53543bfa8a019157849842d7f76ead2cf11241f5535df518628b7c2",
+          "sourceConcept": "unlike",
+          "sourceMethod": "jlensTokenDirection"
+        }
+      },
+      "label": "token-id-whole-float",
+      "sidecarText": "{\n  \"concept\": \"unlike-id7\",\n  \"derivationIdentityHash\": \"c2b88395f9c6e7b938f0a278f05b20c9b3534fc31401cbb6f42713abda5c71d3\",\n  \"directionConvention\": \"J_l^T (g . u_t)\",\n  \"extractionDate\": \"2026-12-21T00:00:00Z\",\n  \"extractionMethod\": \"jlensTokenDirection\",\n  \"hiddenSize\": 2,\n  \"layerCount\": 4,\n  \"modelID\": \"org/lens-model\",\n  \"neutralCorpusHash\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\n  \"neutralProjection\": \"none\",\n  \"normTable\": {\n    \"identitySHA256\": \"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\n    \"measuredInRun\": \"vector-norms-unlike-0123456789ab\",\n    \"table\": {\n      \"fileName\": \"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff.bfloat16_cpu_sdpa.json\",\n      \"store\": \"runRoot\"\n    },\n    \"tableFileSHA256\": \"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\n    \"tableLayerCount\": 4\n  },\n  \"normsPerLayer\": [\n    1.0,\n    2.0,\n    5.0,\n    1.4142135623730951\n  ],\n  \"readoutConvention\": \"softcap(U.RMSNorm(J_l h)); final-norm gain g folded into token row (g=1+w offset RMSNorm, g=w direct RMSNorm; observed per model)\",\n  \"recipeMethod\": \"jlensTokenDirection\",\n  \"residualNormConvention\": \"perTextMean-v1\",\n  \"residualNormPerLayer\": [\n    5.0,\n    6.0,\n    7.0,\n    8.0\n  ],\n  \"residualNormSource\": \"neutral-corpus\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"schemaVersion\": 2,\n  \"source\": \"neuronpedia-jacobian-lens\",\n  \"sourceLensCommit\": null,\n  \"sourceLensConfigSHA256\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n  \"sourceLensID\": \"lens-fixture\",\n  \"sourceLensSHA256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n  \"stimulusSetHash\": \"jlens:c2b88395f9c6e7b938f0a278f05b20c9b3534fc31401cbb6f42713abda5c71d3\",\n  \"substrate\": \"python-hf-transformers\",\n  \"tokenID\": 7.0,\n  \"tokenPiece\": \" Unlike\"\n}\n"
+    },
+    {
+      "label": "token-id-fraction",
+      "refusal": "vector artifact 'runs/20261221T000000000-jlens-direction/unlike-id7' is a J-lens token direction whose provenance does not match its identity: its lens, token, model, revision, and conventions do not hash to the derivationIdentityHash and jlens: stimulus hash it records. Derive the direction again (steerlab-server jlens derive <lens-id> <model-id> --token-id N --corpus <path>) and attach the new artifact.",
+      "sidecarText": "{\n  \"concept\": \"unlike-id7\",\n  \"derivationIdentityHash\": \"c2b88395f9c6e7b938f0a278f05b20c9b3534fc31401cbb6f42713abda5c71d3\",\n  \"directionConvention\": \"J_l^T (g . u_t)\",\n  \"extractionDate\": \"2026-12-21T00:00:00Z\",\n  \"extractionMethod\": \"jlensTokenDirection\",\n  \"hiddenSize\": 2,\n  \"layerCount\": 4,\n  \"modelID\": \"org/lens-model\",\n  \"neutralCorpusHash\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\n  \"neutralProjection\": \"none\",\n  \"normTable\": {\n    \"identitySHA256\": \"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\n    \"measuredInRun\": \"vector-norms-unlike-0123456789ab\",\n    \"table\": {\n      \"fileName\": \"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff.bfloat16_cpu_sdpa.json\",\n      \"store\": \"runRoot\"\n    },\n    \"tableFileSHA256\": \"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\n    \"tableLayerCount\": 4\n  },\n  \"normsPerLayer\": [\n    1.0,\n    2.0,\n    5.0,\n    1.4142135623730951\n  ],\n  \"readoutConvention\": \"softcap(U.RMSNorm(J_l h)); final-norm gain g folded into token row (g=1+w offset RMSNorm, g=w direct RMSNorm; observed per model)\",\n  \"recipeMethod\": \"jlensTokenDirection\",\n  \"residualNormConvention\": \"perTextMean-v1\",\n  \"residualNormPerLayer\": [\n    5.0,\n    6.0,\n    7.0,\n    8.0\n  ],\n  \"residualNormSource\": \"neutral-corpus\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"schemaVersion\": 2,\n  \"source\": \"neuronpedia-jacobian-lens\",\n  \"sourceLensCommit\": null,\n  \"sourceLensConfigSHA256\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n  \"sourceLensID\": \"lens-fixture\",\n  \"sourceLensSHA256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n  \"stimulusSetHash\": \"jlens:c2b88395f9c6e7b938f0a278f05b20c9b3534fc31401cbb6f42713abda5c71d3\",\n  \"substrate\": \"python-hf-transformers\",\n  \"tokenID\": 7.9,\n  \"tokenPiece\": \" Unlike\"\n}\n"
+    },
+    {
+      "label": "token-id-string",
+      "refusal": "vector artifact 'runs/20261221T000000000-jlens-direction/unlike-id7' is a J-lens token direction whose provenance does not match its identity: its lens, token, model, revision, and conventions do not hash to the derivationIdentityHash and jlens: stimulus hash it records. Derive the direction again (steerlab-server jlens derive <lens-id> <model-id> --token-id N --corpus <path>) and attach the new artifact.",
+      "sidecarText": "{\n  \"concept\": \"unlike-id7\",\n  \"derivationIdentityHash\": \"c2b88395f9c6e7b938f0a278f05b20c9b3534fc31401cbb6f42713abda5c71d3\",\n  \"directionConvention\": \"J_l^T (g . u_t)\",\n  \"extractionDate\": \"2026-12-21T00:00:00Z\",\n  \"extractionMethod\": \"jlensTokenDirection\",\n  \"hiddenSize\": 2,\n  \"layerCount\": 4,\n  \"modelID\": \"org/lens-model\",\n  \"neutralCorpusHash\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\n  \"neutralProjection\": \"none\",\n  \"normTable\": {\n    \"identitySHA256\": \"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\n    \"measuredInRun\": \"vector-norms-unlike-0123456789ab\",\n    \"table\": {\n      \"fileName\": \"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff.bfloat16_cpu_sdpa.json\",\n      \"store\": \"runRoot\"\n    },\n    \"tableFileSHA256\": \"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\n    \"tableLayerCount\": 4\n  },\n  \"normsPerLayer\": [\n    1.0,\n    2.0,\n    5.0,\n    1.4142135623730951\n  ],\n  \"readoutConvention\": \"softcap(U.RMSNorm(J_l h)); final-norm gain g folded into token row (g=1+w offset RMSNorm, g=w direct RMSNorm; observed per model)\",\n  \"recipeMethod\": \"jlensTokenDirection\",\n  \"residualNormConvention\": \"perTextMean-v1\",\n  \"residualNormPerLayer\": [\n    5.0,\n    6.0,\n    7.0,\n    8.0\n  ],\n  \"residualNormSource\": \"neutral-corpus\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"schemaVersion\": 2,\n  \"source\": \"neuronpedia-jacobian-lens\",\n  \"sourceLensCommit\": null,\n  \"sourceLensConfigSHA256\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n  \"sourceLensID\": \"lens-fixture\",\n  \"sourceLensSHA256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n  \"stimulusSetHash\": \"jlens:c2b88395f9c6e7b938f0a278f05b20c9b3534fc31401cbb6f42713abda5c71d3\",\n  \"substrate\": \"python-hf-transformers\",\n  \"tokenID\": \"7\",\n  \"tokenPiece\": \" Unlike\"\n}\n"
+    },
+    {
+      "label": "token-id-boolean",
+      "refusal": "vector artifact 'runs/20261221T000000000-jlens-direction/unlike-id7' is a J-lens token direction whose provenance does not match its identity: its lens, token, model, revision, and conventions do not hash to the derivationIdentityHash and jlens: stimulus hash it records. Derive the direction again (steerlab-server jlens derive <lens-id> <model-id> --token-id N --corpus <path>) and attach the new artifact.",
+      "sidecarText": "{\n  \"concept\": \"unlike-id7\",\n  \"derivationIdentityHash\": \"c3ca433e1f07ddd5b244f8455d8b77d140bdf8296071f8a3923d4e9fd59bc0b8\",\n  \"directionConvention\": \"J_l^T (g . u_t)\",\n  \"extractionDate\": \"2026-12-21T00:00:00Z\",\n  \"extractionMethod\": \"jlensTokenDirection\",\n  \"hiddenSize\": 2,\n  \"layerCount\": 4,\n  \"modelID\": \"org/lens-model\",\n  \"neutralCorpusHash\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\n  \"neutralProjection\": \"none\",\n  \"normTable\": {\n    \"identitySHA256\": \"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\n    \"measuredInRun\": \"vector-norms-unlike-0123456789ab\",\n    \"table\": {\n      \"fileName\": \"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff.bfloat16_cpu_sdpa.json\",\n      \"store\": \"runRoot\"\n    },\n    \"tableFileSHA256\": \"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\n    \"tableLayerCount\": 4\n  },\n  \"normsPerLayer\": [\n    1.0,\n    2.0,\n    5.0,\n    1.4142135623730951\n  ],\n  \"readoutConvention\": \"softcap(U.RMSNorm(J_l h)); final-norm gain g folded into token row (g=1+w offset RMSNorm, g=w direct RMSNorm; observed per model)\",\n  \"recipeMethod\": \"jlensTokenDirection\",\n  \"residualNormConvention\": \"perTextMean-v1\",\n  \"residualNormPerLayer\": [\n    5.0,\n    6.0,\n    7.0,\n    8.0\n  ],\n  \"residualNormSource\": \"neutral-corpus\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"schemaVersion\": 2,\n  \"source\": \"neuronpedia-jacobian-lens\",\n  \"sourceLensCommit\": null,\n  \"sourceLensConfigSHA256\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n  \"sourceLensID\": \"lens-fixture\",\n  \"sourceLensSHA256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n  \"stimulusSetHash\": \"jlens:c3ca433e1f07ddd5b244f8455d8b77d140bdf8296071f8a3923d4e9fd59bc0b8\",\n  \"substrate\": \"python-hf-transformers\",\n  \"tokenID\": true,\n  \"tokenPiece\": \" Unlike\"\n}\n"
+    },
+    {
+      "label": "nested-revision-disagrees",
+      "refusal": "vector artifact 'runs/20261221T000000000-jlens-direction/unlike-id7' is a J-lens token direction whose provenance does not match its identity: its lens, token, model, revision, and conventions do not hash to the derivationIdentityHash and jlens: stimulus hash it records. Derive the direction again (steerlab-server jlens derive <lens-id> <model-id> --token-id N --corpus <path>) and attach the new artifact.",
+      "sidecarText": "{\n  \"concept\": \"unlike-id7\",\n  \"derivationIdentityHash\": \"c2b88395f9c6e7b938f0a278f05b20c9b3534fc31401cbb6f42713abda5c71d3\",\n  \"directionConvention\": \"J_l^T (g . u_t)\",\n  \"extractionDate\": \"2026-12-21T00:00:00Z\",\n  \"extractionMethod\": \"jlensTokenDirection\",\n  \"hiddenSize\": 2,\n  \"jlensSource\": {\n    \"derivationIdentityHash\": \"2b72f6ebea59d58e19c596434978d269370f17e84adb5af7be5ca5c713d35f1c\",\n    \"directionConvention\": \"J_l^T (g . u_t)\",\n    \"lensID\": \"lens-fixture\",\n    \"lensSourceSHA256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n    \"modelRevision\": \"ffffffffffffffffffffffffffffffffffffffff\",\n    \"readoutConvention\": \"softcap(U.RMSNorm(J_l h)); final-norm gain g folded into token row (g=1+w offset RMSNorm, g=w direct RMSNorm; observed per model)\",\n    \"tokenID\": 7,\n    \"tokenPiece\": \" Unlike\"\n  },\n  \"layerCount\": 4,\n  \"modelID\": \"org/lens-model\",\n  \"neutralCorpusHash\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\n  \"neutralProjection\": \"none\",\n  \"normTable\": {\n    \"identitySHA256\": \"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\n    \"measuredInRun\": \"vector-norms-unlike-0123456789ab\",\n    \"table\": {\n      \"fileName\": \"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff.bfloat16_cpu_sdpa.json\",\n      \"store\": \"runRoot\"\n    },\n    \"tableFileSHA256\": \"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\n    \"tableLayerCount\": 4\n  },\n  \"normsPerLayer\": [\n    1.0,\n    2.0,\n    5.0,\n    1.4142135623730951\n  ],\n  \"readoutConvention\": \"softcap(U.RMSNorm(J_l h)); final-norm gain g folded into token row (g=1+w offset RMSNorm, g=w direct RMSNorm; observed per model)\",\n  \"recipeMethod\": \"jlensTokenDirection\",\n  \"residualNormConvention\": \"perTextMean-v1\",\n  \"residualNormPerLayer\": [\n    5.0,\n    6.0,\n    7.0,\n    8.0\n  ],\n  \"residualNormSource\": \"neutral-corpus\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"schemaVersion\": 2,\n  \"source\": \"neuronpedia-jacobian-lens\",\n  \"sourceLensCommit\": null,\n  \"sourceLensConfigSHA256\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n  \"sourceLensID\": \"lens-fixture\",\n  \"sourceLensSHA256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n  \"stimulusSetHash\": \"jlens:2b72f6ebea59d58e19c596434978d269370f17e84adb5af7be5ca5c713d35f1c\",\n  \"substrate\": \"python-hf-transformers\",\n  \"tokenID\": 7,\n  \"tokenPiece\": \" Unlike\"\n}\n"
     }
   ],
   "modelID": "org/lens-model",
+  "normRevisionAdvisories": [
+    {
+      "advisory": "concept 'legacy' (vector artifact 'runs/20261221T000000000-legacy/legacy') has residual norms measured on revision aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa of org/lens-model, not on the study's pinned revision bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb: its residual-norm denominator, and so every strength in norm units, was measured on the other checkpoint. To measure it on revision bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, run steerlab-server vectors backfill-norms on the vector it was made from (the sourceArtifact in its normBackfill block) with --revision bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb --remeasure, or the vector-norms job with revision bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb and remeasure set, then use the new artifact. Nothing is refused, and a run is not changed",
+      "differs": true,
+      "measured": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "modelID": "org/lens-model",
+      "pinned": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "subject": "concept 'legacy' (vector artifact 'runs/20261221T000000000-legacy/legacy')",
+      "whose": "the study's pinned"
+    },
+    {
+      "advisory": "The vector runs/20261221T000000000-legacy/legacy has residual norms measured on revision AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA of org/lens-model, not on the agent's revision bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb: its residual-norm denominator, and so every strength in norm units, was measured on the other checkpoint. To measure it on revision bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, run steerlab-server vectors backfill-norms on the vector it was made from (the sourceArtifact in its normBackfill block) with --revision bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb --remeasure, or the vector-norms job with revision bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb and remeasure set, then use the new artifact. Nothing is refused, and a run is not changed",
+      "differs": true,
+      "measured": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "modelID": "org/lens-model",
+      "pinned": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "subject": "The vector runs/20261221T000000000-legacy/legacy",
+      "whose": "the agent's"
+    },
+    {
+      "differs": false,
+      "measured": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "pinned": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    },
+    {
+      "differs": false,
+      "measured": "main",
+      "pinned": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    {
+      "differs": false,
+      "measured": "aaaaaaaaaaaa",
+      "pinned": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    {
+      "differs": false,
+      "measured": null,
+      "pinned": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  ],
+  "qualificationScope": "A lens qualification says the lens reads this model faithfully; it does not validate reading the token direction as a behavior",
   "revision": "0123456789abcdef0123456789abcdef01234567",
   "tensorBase64": "amxlbnMtZGlyZWN0aW9uLXRlbnNvci1ieXRlcw=="
 }

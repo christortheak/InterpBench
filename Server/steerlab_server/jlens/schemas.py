@@ -260,19 +260,27 @@ class JLensRecord:
                 and q.dtype == dtype
                 and (q.quantization or None) == (quantization or None)):
             return False
+        if not self.binds_lens_bytes(q):
+            return False
+        # The layers it exercised must COVER the layers being armed. A
+        # qualification that tested three mid-stack layers says nothing about
+        # a study arming layer 3.
+        tested = set(int(l) for l in (q.layers or []))
+        return not wanted or wanted <= tested
+
+    def binds_lens_bytes(self, q: "Qualification") -> bool:
+        """The half of :meth:`_binds` that does not depend on the runtime:
+        whether a qualification was measured against THIS record's lens bytes
+        (the upstream tensor and the converted cache, both recorded and both
+        matching) and records the layers it exercised. Fail closed, as there:
+        a record written before the bindings existed matches nothing."""
         # The lens bytes this acceptance was measured against.
         if not q.lensSHA256 or q.lensSHA256 != self.source.tensorSHA256:
             return False
         converted = self.converted.sha256 if self.converted else None
         if not q.convertedSHA256 or q.convertedSHA256 != converted:
             return False
-        # The layers it exercised must COVER the layers being armed. A
-        # qualification that tested three mid-stack layers says nothing about
-        # a study arming layer 3.
-        tested = set(int(l) for l in (q.layers or []))
-        if not tested:
-            return False
-        return not wanted or wanted <= tested
+        return bool([int(l) for l in (q.layers or [])])
 
     def to_dict(self) -> dict:
         return asdict(self)

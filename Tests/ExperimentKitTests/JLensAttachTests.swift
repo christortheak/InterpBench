@@ -55,8 +55,9 @@ import Testing
     @Test func attachMatchesThePythonEngine() throws {
         let fixture = try fixture()
         let cases = try #require(fixture["cases"] as? [[String: Any]])
-        #expect(cases.count == 4)
-        for (index, entry) in cases.enumerated() {
+        #expect(cases.count == 9)
+        let attached: Set = ["derive-stamped", "token-id-whole-float"]
+        for entry in cases {
             let label = entry["label"] as? String ?? "?"
             try ExperimentRootOverrideLock.withTempRoot(prefix: "jlens-attach") { root in
                 try WorkspaceCompute.declare(.cluster, root: root)
@@ -89,7 +90,7 @@ import Testing
                             + "is the lens it was derived from and any "
                             + "qualification recorded for that lens on this "
                             + "model; qualification is not a freeze gate")
-                    #expect(index == 0)
+                    #expect(attached.contains(label), "\(label)")
                 } catch let error as ExperimentError {
                     let expected = try #require(
                         entry["refusal"] as? String, "\(label): \(error.reason)")
@@ -121,6 +122,91 @@ import Testing
             #expect(
                 ExperimentStore.jlensPinnedAdvisory(concept: "unlike", pin: decoded)
                     == entry["advisory"] as? String, "\(piece.unicodeScalars.map(\.value))")
+        }
+    }
+
+    /// The Mac's lens advisory closes with the sentence the Python engine
+    /// closes every lens advisory with (pinned by the fixture).
+    @Test func theMacLensAdvisoryClosesWithTheSharedScope() throws {
+        let fixture = try fixture()
+        let scope = try #require(fixture["qualificationScope"] as? String)
+        #expect(ExperimentStore.jlensQualificationScope == scope)
+        let cases = try #require(fixture["cases"] as? [[String: Any]])
+        try ExperimentRootOverrideLock.withTempRoot(prefix: "jlens-attach") { root in
+            try WorkspaceCompute.declare(.cluster, root: root)
+            try study(fixture, name: "lens-study")
+            let artifact = try plant(
+                try #require(cases[0]["sidecarText"] as? String), fixture: fixture, root: root)
+            let manifest = try ExperimentStore.attachArtifact(
+                "unlike", artifact: artifact, experimentName: "lens-study")
+            let lens = ExperimentStore.freezeAdvisories(for: manifest)
+                .filter { $0.contains(" pins a J-lens token direction ") }
+            #expect(lens.count == 1)
+            #expect(lens.first?.hasSuffix(". " + scope) == true)
+        }
+    }
+
+    /// The residual-norm revision sentence and comparison, as the Python
+    /// engine writes them (pre-push review 2026-12-21, H2).
+    @Test func theNormRevisionSentenceIsThePythonEngines() throws {
+        let fixture = try fixture()
+        let entries = try #require(fixture["normRevisionAdvisories"] as? [[String: Any]])
+        #expect(entries.count >= 6)
+        for entry in entries {
+            let measured = entry["measured"] as? String
+            let pinned = entry["pinned"] as? String
+            #expect(
+                NormMeasurementRevision.differs(measured, pinned) == entry["differs"] as? Bool,
+                "\(measured ?? "nil") \(pinned ?? "nil")")
+            guard let advisory = entry["advisory"] as? String else { continue }
+            #expect(
+                NormMeasurementRevision.advisory(
+                    subject: try #require(entry["subject"] as? String),
+                    model: try #require(entry["modelID"] as? String),
+                    measured: try #require(measured), pinned: try #require(pinned),
+                    whose: try #require(entry["whose"] as? String)) == advisory)
+        }
+    }
+
+    /// A direction whose norms were stamped from a table measured on another
+    /// revision attaches as before, and the Mac's freeze advisories say so
+    /// (attach has no advisory channel on this engine).
+    @Test func normsMeasuredOnAnotherRevisionAreSaidAtFreeze() throws {
+        let fixture = try fixture()
+        let cases = try #require(fixture["cases"] as? [[String: Any]])
+        let text = try #require(cases[0]["sidecarText"] as? String)
+        var sidecar = try #require(
+            try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+        var table = try #require(sidecar["normTable"] as? [String: Any])
+        let measured = String(repeating: "f", count: 40)
+        table["identity"] = ["modelID": try #require(fixture["modelID"] as? String),
+                             "revision": measured]
+        sidecar["normTable"] = table
+        let changed = String(
+            decoding: try JSONSerialization.data(withJSONObject: sidecar), as: UTF8.self)
+        try ExperimentRootOverrideLock.withTempRoot(prefix: "jlens-attach") { root in
+            try WorkspaceCompute.declare(.cluster, root: root)
+            try study(fixture, name: "lens-study")
+            let artifact = try plant(changed, fixture: fixture, root: root)
+            let manifest = try ExperimentStore.attachArtifact(
+                "unlike", artifact: artifact, experimentName: "lens-study")
+            #expect(ExperimentStore.verify(manifest).isEmpty)
+            let expected = NormMeasurementRevision.advisory(
+                subject: "concept 'unlike' (vector artifact '\(artifact)')",
+                model: try #require(fixture["modelID"] as? String), measured: measured,
+                pinned: try #require(fixture["revision"] as? String),
+                whose: "the study's pinned")
+            #expect(ExperimentStore.freezeAdvisories(for: manifest).contains(expected))
+            // The fixture's own record (no measurement revision) says nothing.
+        }
+        try ExperimentRootOverrideLock.withTempRoot(prefix: "jlens-attach") { root in
+            try WorkspaceCompute.declare(.cluster, root: root)
+            try study(fixture, name: "lens-study")
+            let artifact = try plant(text, fixture: fixture, root: root)
+            let manifest = try ExperimentStore.attachArtifact(
+                "unlike", artifact: artifact, experimentName: "lens-study")
+            #expect(!ExperimentStore.freezeAdvisories(for: manifest)
+                .contains { $0.contains("residual norms measured on revision") })
         }
     }
 

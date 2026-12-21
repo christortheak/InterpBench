@@ -219,6 +219,11 @@ def _vector(root: Path, spec: dict, model: str, revision: str, band_width: int,
     _check_revision(f"The vector {reference}", "extracted from", sidecar.get("revision"),
                     model, revision, notes,
                     redo="extract the concept again at this revision")
+    from ..experiment import norm_revision
+    measured_elsewhere = norm_revision.note(f"The vector {reference}", sidecar, model,
+                                            revision, "the agent's")
+    if measured_elsewhere:
+        notes.append(measured_elsewhere + ".")
     count = sidecar.get("layerCount")
     layer = spec["layer"]
     norms = sidecar.get("normsPerLayer")
