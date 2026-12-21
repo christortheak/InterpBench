@@ -7,6 +7,7 @@ sweep on scripted replies and a scripted judge; no model is loaded.
     selection_carry_driver.py build <root> <case>     a swept, validated draft
     selection_carry_driver.py freeze <root> <name>    freeze it, unforced
     selection_carry_driver.py selections <root> <name>
+    selection_carry_driver.py epoch <root> <run>      this engine's epoch guard
 
 ``build`` and ``selections`` print each condition's selection as this engine's
 canonical JSON, whose text tells ``1.0`` from ``1``.
@@ -27,7 +28,8 @@ import pytest  # noqa: E402
 import test_a_held_sweep_recommendation_is_not_used_automatically as held  # noqa: E402
 import test_a_sweep_from_before_the_answer_rules as earlier  # noqa: E402
 from steerlab_server.experiment import experiment_store as es  # noqa: E402
-from steerlab_server.experiment import tasks  # noqa: E402
+from steerlab_server.experiment import run_epoch, tasks  # noqa: E402
+from steerlab_server.experiment.manifest import Manifest  # noqa: E402
 from steerlab_server.experiment.manifest_errors import ExperimentStoreError  # noqa: E402
 
 NAME = "study"
@@ -155,11 +157,22 @@ def freeze(root, name):
             "gate": None}
 
 
+def epoch(root, run):
+    """What ``promote`` asks before it reads ``run``: does it belong to the
+    study as it stands? ``refusal`` is None when it does."""
+    manifest = Manifest.load(NAME, root)
+    refusal, unverified, _ = run_epoch.epoch_refusal(
+        "promote", NAME, manifest.content_hash(), os.path.join(root, "runs", run),
+        allow_unverified=False, live_manifest=manifest)
+    return {"refusal": refusal, "unverified": unverified}
+
+
 if __name__ == "__main__":
     verb, where, what = sys.argv[1:4]
     where = os.path.realpath(where)
     with pytest.MonkeyPatch.context() as patch:
         answer = {"build": lambda: build(where, what, patch),
                   "freeze": lambda: freeze(where, what),
+                  "epoch": lambda: epoch(where, what),
                   "selections": lambda: {"selections": selections(where, what)}}[verb]()
     print("ANSWER " + json.dumps(answer))
