@@ -561,3 +561,73 @@ def test_the_derive_route_takes_a_contained_corpus(lens_env, tmp_path, monkeypat
     assert job["result"]["residualNormsPresent"] is True
     assert client.post("/api/jlens/directions/derive", json={
         **body, "neutralCorpusPath": "prompts/absent.jsonl"}).status_code == 404
+
+
+def test_a_damaged_file_under_the_wanted_name_is_reported_never_replaced(tmp_path):
+    directory = str(tmp_path / "tables")
+    stored = _store(directory, [1.0, 2.0])
+    with open(stored.path, "w", encoding="utf-8") as handle:
+        handle.write("{not json")
+    logged = []
+    again = norm_table.store(_ident(), [1.0, 2.0], measured_on=stored.table["measuredOn"],
+                             provenance={"runDirectory": "runs/later"}, corpus_text_count=4,
+                             directory=directory, log=logged.append)
+    assert again is None
+    assert logged == [norm_table.damaged_message(stored.path)]
+    assert os.path.basename(stored.path) in logged[0] and directory not in logged[0]
+    assert open(stored.path, encoding="utf-8").read() == "{not json"
+
+
+def test_where_hard_links_are_refused_the_first_writer_still_wins(tmp_path, monkeypatch):
+    def no_links(_src, _dst):
+        raise PermissionError(1, "Operation not permitted")
+    monkeypatch.setattr(os, "link", no_links)
+    directory = str(tmp_path / "tables")
+    first = _store(directory, [1.0, 2.0, 3.0])
+    assert first is not None and first.table["residualNormPerLayer"] == [1.0, 2.0, 3.0]
+    before = open(first.path, "rb").read()
+    again = norm_table.store(_ident(), [1.0, 2.0, 9.0], measured_on=first.table["measuredOn"],
+                             provenance={"runDirectory": "runs/later"}, corpus_text_count=4,
+                             directory=directory)
+    assert again.path == first.path and open(first.path, "rb").read() == before
+    assert norm_table.keep(before, str(tmp_path / "other"))[0] == "kept"
+    assert norm_table.keep(before, str(tmp_path / "other"))[0] == "alreadyKept"
+    assert sorted(os.listdir(directory)) == [os.path.basename(first.path)]
+
+
+def test_a_controller_reads_the_table_folder_its_scheduler_jobs_keep_tables_in(tmp_path, monkeypatch):
+    """The Slurm bundle carries the controller's profile spelling of the run
+    root and lens library; the controller's own reads must name the same
+    folders, even when it was started with an unexpanded run root."""
+    from steerlab_server.api.executors import SlurmExecutor, SlurmResources
+    monkeypatch.setenv("SL_TEST_SCRATCH", str(tmp_path / "scratch"))
+    for key, value in [("STEERLAB_ROOT", str(tmp_path / "root")),
+                       ("STEERLAB_RUN_ROOT", "$SL_TEST_SCRATCH/runs"),
+                       ("STEERLAB_LENS_LIBRARY_ROOT", str(tmp_path / "library")),
+                       ("STEERLAB_EXECUTOR", "slurm")]:
+        monkeypatch.setenv(key, value)
+    monkeypatch.delenv("SLURM_JOB_ID", raising=False)
+    controller = norm_table.labelled_directories()
+    bundle = SlurmExecutor().create_bundle(
+        str(tmp_path / "bundle"), ["true"],
+        resources=SlurmResources(walltime="01:00:00", use_srun=False))
+    for key in ("STEERLAB_ROOT", "STEERLAB_RUN_ROOT", "STEERLAB_LENS_LIBRARY_ROOT", "STEERLAB_EXECUTOR"):
+        monkeypatch.delenv(key, raising=False)
+    for key, value in bundle.env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("SLURM_JOB_ID", "1")
+    job = norm_table.labelled_directories()
+    assert job == controller == [
+        ("library", str(tmp_path / "library" / norm_table.DIRECTORY)),
+        ("runRoot", str(tmp_path / "scratch" / "runs" / norm_table.DIRECTORY))]
+
+
+def test_a_lookup_message_names_tables_by_file_name_only(tmp_path):
+    directory = str(tmp_path / "tables")
+    _store(directory, [1.0, 2.0], dtype="bfloat16")
+    hit = norm_table.lookup(_ident(), [directory])
+    assert hit.state == "hit" and os.path.basename(hit.candidate.path) in hit.message
+    _store(directory, [1.0, 3.0], dtype="float32")
+    found = norm_table.lookup(_ident(), [directory])
+    assert found.state == "ambiguous"
+    assert str(tmp_path) not in hit.message and str(tmp_path) not in found.message

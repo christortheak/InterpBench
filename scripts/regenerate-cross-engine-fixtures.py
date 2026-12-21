@@ -531,6 +531,24 @@ def jlens_attach_outcome(sidecar_text: str, root: str) -> dict:
     return {"concept": next(c for c in d["concepts"] if c["name"] == "unlike")}
 
 
+#: Token pieces whose freeze advisory both engines must quote alike: control
+#: characters, a quote, a backslash, DEL, and non-ASCII text.
+JLENS_ADVISORY_PIECES = [" Unlike", "\n", "\t", "\"", "\\", "\x01", "\x7f", "caf\u00e9", "\U0001f642"]
+
+
+def jlens_advisories(concept: dict) -> list[dict]:
+    """The freeze advisory for the attached concept's pin with each of
+    :data:`JLENS_ADVISORY_PIECES` as its token piece."""
+    from steerlab_server.experiment import experiment_store as es
+
+    out = []
+    for piece in JLENS_ADVISORY_PIECES:
+        pin = json.loads(json.dumps(concept["vectorArtifact"]))
+        pin["jlensSource"]["tokenPiece"] = piece
+        out.append({"tokenPiece": piece, "advisory": es.jlens_pinned_advisory("unlike", pin)})
+    return out
+
+
 def jlens_attach() -> None:
     """A J-lens token direction attached as a pinned artifact (2026-12-21).
     Both engines must pin the same concept block for a derive-stamped record
@@ -547,7 +565,7 @@ def jlens_attach() -> None:
         "modelID": JLENS_ATTACH_MODEL, "revision": JLENS_ATTACH_REVISION,
         "artifact": JLENS_ATTACH_ARTIFACT,
         "tensorBase64": base64.b64encode(JLENS_ATTACH_TENSOR).decode("ascii"),
-        "cases": cases})
+        "cases": cases, "advisories": jlens_advisories(cases[0]["concept"])})
 
 
 def agent_reasoning_effort() -> None:

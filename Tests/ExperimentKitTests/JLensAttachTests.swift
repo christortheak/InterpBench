@@ -99,6 +99,31 @@ import Testing
         }
     }
 
+    /// The freeze advisory quotes a token piece as the Python engine does
+    /// (`json.dumps(piece, ensure_ascii=False)`): control characters, a
+    /// quote, a backslash, DEL, and non-ASCII text.
+    @Test func theAdvisoryQuotesEveryPieceAsThePythonEngineDoes() throws {
+        let fixture = try fixture()
+        let cases = try #require(fixture["cases"] as? [[String: Any]])
+        let concept = try #require(cases.first?["concept"] as? [String: Any])
+        let base = try #require(concept["vectorArtifact"] as? [String: Any])
+        let advisories = try #require(fixture["advisories"] as? [[String: Any]])
+        #expect(advisories.count >= 8)
+        for entry in advisories {
+            let piece = try #require(entry["tokenPiece"] as? String)
+            var pin = base
+            var source = try #require(pin["jlensSource"] as? [String: Any])
+            source["tokenPiece"] = piece
+            pin["jlensSource"] = source
+            let decoded = try JSONDecoder().decode(
+                ExperimentManifest.ConceptRef.VectorArtifactPin.self,
+                from: JSONSerialization.data(withJSONObject: pin))
+            #expect(
+                ExperimentStore.jlensPinnedAdvisory(concept: "unlike", pin: decoded)
+                    == entry["advisory"] as? String, "\(piece.unicodeScalars.map(\.value))")
+        }
+    }
+
     /// The method is never a recipe, on either engine.
     @Test func theMethodIsNotARecipe() throws {
         let fixture = try fixture()

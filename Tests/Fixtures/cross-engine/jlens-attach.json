@@ -1,4 +1,42 @@
 {
+  "advisories": [
+    {
+      "advisory": "concept 'unlike' pins a J-lens token direction (lens 'lens-fixture', token 7 \" Unlike\"): it has no stimuli and no held-out validation.jsonl, so validate has nothing to check for it. Its evidence is the lens it was derived from and any qualification recorded for that lens on this model; qualification is not a freeze gate",
+      "tokenPiece": " Unlike"
+    },
+    {
+      "advisory": "concept 'unlike' pins a J-lens token direction (lens 'lens-fixture', token 7 \"\\n\"): it has no stimuli and no held-out validation.jsonl, so validate has nothing to check for it. Its evidence is the lens it was derived from and any qualification recorded for that lens on this model; qualification is not a freeze gate",
+      "tokenPiece": "\n"
+    },
+    {
+      "advisory": "concept 'unlike' pins a J-lens token direction (lens 'lens-fixture', token 7 \"\\t\"): it has no stimuli and no held-out validation.jsonl, so validate has nothing to check for it. Its evidence is the lens it was derived from and any qualification recorded for that lens on this model; qualification is not a freeze gate",
+      "tokenPiece": "\t"
+    },
+    {
+      "advisory": "concept 'unlike' pins a J-lens token direction (lens 'lens-fixture', token 7 \"\\\"\"): it has no stimuli and no held-out validation.jsonl, so validate has nothing to check for it. Its evidence is the lens it was derived from and any qualification recorded for that lens on this model; qualification is not a freeze gate",
+      "tokenPiece": "\""
+    },
+    {
+      "advisory": "concept 'unlike' pins a J-lens token direction (lens 'lens-fixture', token 7 \"\\\\\"): it has no stimuli and no held-out validation.jsonl, so validate has nothing to check for it. Its evidence is the lens it was derived from and any qualification recorded for that lens on this model; qualification is not a freeze gate",
+      "tokenPiece": "\\"
+    },
+    {
+      "advisory": "concept 'unlike' pins a J-lens token direction (lens 'lens-fixture', token 7 \"\\u0001\"): it has no stimuli and no held-out validation.jsonl, so validate has nothing to check for it. Its evidence is the lens it was derived from and any qualification recorded for that lens on this model; qualification is not a freeze gate",
+      "tokenPiece": "\u0001"
+    },
+    {
+      "advisory": "concept 'unlike' pins a J-lens token direction (lens 'lens-fixture', token 7 \"\u007f\"): it has no stimuli and no held-out validation.jsonl, so validate has nothing to check for it. Its evidence is the lens it was derived from and any qualification recorded for that lens on this model; qualification is not a freeze gate",
+      "tokenPiece": "\u007f"
+    },
+    {
+      "advisory": "concept 'unlike' pins a J-lens token direction (lens 'lens-fixture', token 7 \"caf\u00e9\"): it has no stimuli and no held-out validation.jsonl, so validate has nothing to check for it. Its evidence is the lens it was derived from and any qualification recorded for that lens on this model; qualification is not a freeze gate",
+      "tokenPiece": "caf\u00e9"
+    },
+    {
+      "advisory": "concept 'unlike' pins a J-lens token direction (lens 'lens-fixture', token 7 \"\ud83d\ude42\"): it has no stimuli and no held-out validation.jsonl, so validate has nothing to check for it. Its evidence is the lens it was derived from and any qualification recorded for that lens on this model; qualification is not a freeze gate",
+      "tokenPiece": "\ud83d\ude42"
+    }
+  ],
   "artifact": "runs/20261221T000000000-jlens-direction/unlike-id7",
   "cases": [
     {
@@ -47,7 +85,7 @@
     },
     {
       "label": "no-norms",
-      "refusal": "vector artifact 'runs/20261221T000000000-jlens-direction/unlike-id7' records no residualNormSource \u2014 its norm denominator (and so its recipe identity, which promotion matches on) cannot be proved. For a J-lens direction, derive it again with the neutral corpus: steerlab-server jlens derive <lens-id> <model-id> --token-id N --corpus <path>. On a cluster, run the vector-norms scheduler job, which starts with steerlab science interview vector-norms --root <workspace> --json on the Python client or steerlab-cli science interview vector-norms --workspace <workspace> --json on the Mac. Where the model is installed, run vectors backfill-norms <runDir/name> on that machine. The full sequence is in the extraction method guide (science guide extraction), under \"Residual norms for a vector that has none\". Each writes a new vector artifact; use that one.",
+      "refusal": "vector artifact 'runs/20261221T000000000-jlens-direction/unlike-id7' records no residualNormSource \u2014 its norm denominator (and so its recipe identity, which promotion matches on) cannot be proved. For a J-lens direction, derive it again with the neutral corpus: steerlab-server jlens derive <lens-id> <model-id> --token-id N --corpus <path>. On a cluster, run the vector-norms scheduler job, which starts with steerlab science interview vector-norms --root <workspace> --json on the Python client or steerlab-cli science interview vector-norms --workspace <workspace> --json on the Mac. Where the model is installed, run steerlab-cli vectors backfill-norms <runDir/name> on the Mac or steerlab-server vectors backfill-norms <runDir/name> on the engine. The full sequence is in the extraction method guide (science guide extraction), under \"Residual norms for a vector that has none\". Each writes a new vector artifact; use that one.",
       "sidecarText": "{\n  \"concept\": \"unlike-id7\",\n  \"derivationIdentityHash\": \"c2b88395f9c6e7b938f0a278f05b20c9b3534fc31401cbb6f42713abda5c71d3\",\n  \"directionConvention\": \"J_l^T (g . u_t)\",\n  \"extractionDate\": \"2026-12-21T00:00:00Z\",\n  \"extractionMethod\": \"jlensTokenDirection\",\n  \"hiddenSize\": 2,\n  \"layerCount\": 4,\n  \"modelID\": \"org/lens-model\",\n  \"neutralProjection\": \"none\",\n  \"normsPerLayer\": [\n    1.0,\n    2.0,\n    5.0,\n    1.4142135623730951\n  ],\n  \"readoutConvention\": \"softcap(U.RMSNorm(J_l h)); final-norm gain g folded into token row (g=1+w offset RMSNorm, g=w direct RMSNorm; observed per model)\",\n  \"recipeMethod\": \"jlensTokenDirection\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"schemaVersion\": 2,\n  \"source\": \"neuronpedia-jacobian-lens\",\n  \"sourceLensCommit\": null,\n  \"sourceLensConfigSHA256\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n  \"sourceLensID\": \"lens-fixture\",\n  \"sourceLensSHA256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n  \"stimulusSetHash\": \"jlens:c2b88395f9c6e7b938f0a278f05b20c9b3534fc31401cbb6f42713abda5c71d3\",\n  \"substrate\": \"python-hf-transformers\",\n  \"tokenID\": 7,\n  \"tokenPiece\": \" Unlike\"\n}\n"
     },
     {
