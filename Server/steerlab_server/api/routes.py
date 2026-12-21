@@ -2309,7 +2309,22 @@ def build_router(state: ServiceState) -> APIRouter:
         bf_model_id = str(body.get("modelID") or "").strip() or None
         bf_revision = body.get("revision")
         if bf_revision is not None:
-            bf_revision = str(bf_revision)
+            bf_revision = str(bf_revision).strip() or None
+        # The revision is the vector record's own when the request names
+        # none: a measurement is of the weights the vector was read from, and
+        # the job's config.json says which. A request that names another one
+        # is refused here, before any job.
+        record_revision = str(sidecar.get("revision") or "").strip() or None
+        if bf_revision is not None and record_revision is not None \
+                and bf_revision != record_revision:
+            raise HTTPException(
+                status_code=400,
+                detail=f"the request names revision {bf_revision!r}, but the "
+                       f"vector record {vector_ref!r} was made on revision "
+                       f"{record_revision!r}. Leave revision out to measure on "
+                       "the record's own revision")
+        if bf_revision is None:
+            bf_revision = record_revision
         if bf_model_id is None:
             if _delegation_target() is not None:
                 # Delegated backfill: the WORKER's route snapshots ITS active
@@ -2319,7 +2334,8 @@ def build_router(state: ServiceState) -> APIRouter:
                 pass
             else:
                 active = state.require_model()
-                bf_model_id, bf_revision = active.model_id, active.revision
+                bf_model_id = active.model_id
+                bf_revision = bf_revision or active.revision
         # A norm table is a per-model measurement — reject a wrong-model
         # submission synchronously when the pin is known here (the delegated
         # worker re-runs this same check against its own snapshot;
@@ -2332,6 +2348,65 @@ def build_router(state: ServiceState) -> APIRouter:
                        f"not {bf_model_id!r} — a residual-norm table is a "
                        "per-model measurement")
 
+        # A residual-norm table measured once for this identity (model,
+        # revision, corpus, reading position, convention) stamps the record
+        # with NO model: a plain controller-side job like J-lens derive, never
+        # a GPU session. ``remeasure`` forces a fresh measurement.
+        from ..steering import norm_table
+        table_dirs = norm_table.directories()
+        remeasure = bool(body.get("remeasure", False))
+        lookup = None
+        if not remeasure:
+            try:
+                lookup = norm_backfill.lookup_table(
+                    vector_dir, name, corpus_file, table_dirs,
+                    revision=bf_revision)
+            except (OSError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+        hit = lookup is not None and lookup.state == "hit" and (
+            bf_model_id is None
+            or lookup.identity["modelID"] == bf_model_id)
+
+        def result_body(run_dir, result, table_note):
+            return {"runDirectory": run_dir,
+                    "artifact": result.artifact_id,
+                    "residualNormSource": result.residual_norm_source,
+                    "layerCount": result.layer_count,
+                    "normsOrigin": result.norms_origin,
+                    "normTable": result.table_path,
+                    "tableLookup": table_note}
+
+        if hit:
+            table_revision = lookup.identity["revision"]
+            table_model = lookup.identity["modelID"]
+            note = {"state": lookup.state, "message": lookup.message}
+
+            def table_work(job):
+                from ..experiment.run_config import write_run_config
+                run_dir = paths.make_unique_run_directory(
+                    f"api-backfill-norms-{output_name}")
+                write_run_config(run_dir, "norm-backfill", model_id=table_model,
+                                 revision=table_revision,
+                                 notes={"normsFrom": lookup.candidate.path})
+                job.log(lookup.message)
+                result = norm_backfill.stamp_from_table(
+                    vector_dir, name, corpus_file, run_dir, lookup.candidate,
+                    output_name=output_name, redenominate=redenominate)
+                job.log(f"stamped {result.layer_count}-layer residual norms "
+                        f"from the stored table (no model loaded) → {run_dir}")
+                return result_body(run_dir, result, note)
+
+            if server_role() == "gpu-session":
+                logs: list[str] = []
+                try:
+                    out = table_work(SimpleNamespace(log=logs.append,
+                                                     cancelled=False))
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc))
+                return {"ok": True, "sync": True, "result": out, "logs": logs}
+            return {"jobId": state.jobs.submit("vector:backfill-norms",
+                                               table_work).id}
+
         def work(job):
             from ..experiment.run_config import write_run_config
             run_dir = paths.make_unique_run_directory(f"api-backfill-norms-{output_name}")
@@ -2340,16 +2415,20 @@ def build_router(state: ServiceState) -> APIRouter:
             job.log(f"backfilling residual norms for {vector_ref} on "
                     f"{bf_model_id}" + (f"@{bf_revision}" if bf_revision else "")
                     + f" (corpus {corpus_ref})")
+            note = ({"state": "remeasure",
+                     "message": "a fresh measurement was requested"}
+                    if lookup is None else
+                    {"state": lookup.state, "message": lookup.message})
+            job.log(note["message"])
             with state.acquire_model(bf_model_id, bf_revision) as model:
                 result = norm_backfill.backfill_norms(
                     model, vector_dir, name, corpus_file, run_dir,
-                    output_name=output_name, redenominate=redenominate)
+                    output_name=output_name, redenominate=redenominate,
+                    table_directory=table_dirs[0],
+                    table_directories=table_dirs, log=job.log)
             job.log(f"measured {result.layer_count}-layer residual norms "
                     f"({result.residual_norm_source}) → {run_dir}")
-            return {"runDirectory": run_dir,
-                    "artifact": result.artifact_id,
-                    "residualNormSource": result.residual_norm_source,
-                    "layerCount": result.layer_count}
+            return result_body(run_dir, result, note)
 
         # The _run_or_submit seam (2026-08-06 field failure): the plain
         # jobs.submit here sat in NEITHER cluster dispatch class — not
@@ -2614,13 +2693,22 @@ def build_router(state: ServiceState) -> APIRouter:
                 detail="tokenID must be an integer — resolve a word through "
                        "/api/jlens/token-options and send the selected id")
 
+        # Optional: a neutral corpus whose stored residual-norm table stamps
+        # the new record at birth (no model load either way). Contained like
+        # every caller-named file.
+        corpus_ref = str(body.get("neutralCorpusPath") or "").strip()
+        corpus_file = (state.resolver.require_file(corpus_ref,
+                                                   allow_local_absolute=True)
+                       if corpus_ref else None)
+
         def work(job):
             job.log(f"deriving J-lens direction for token {token_id} "
                     f"from {lens_id} on {model_id}")
             result = derive_mod.derive_direction(
                 lens_id, int(token_id), model_id=model_id,
                 revision=body.get("revision"), name=body.get("name"),
-                piece=body.get("piece"), concept=body.get("concept"))
+                piece=body.get("piece"), concept=body.get("concept"),
+                neutral_corpus_path=corpus_file, log=job.log)
             job.log(f"wrote {result['name']} covering "
                     f"{len(result['definedLayers'])} layers → "
                     f"{result['runDirectory']}")

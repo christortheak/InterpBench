@@ -215,9 +215,15 @@ extension ClusterClient {
     /// direction under a stimulus-defined concept of the same label would show
     /// them as two extractions of one thing in every concept-grouped view, and
     /// doing that silently is what the plan's last non-goal forbids.
+    /// ``neutralCorpusPath`` (optional, server-relative like the backfill's):
+    /// when the engine holds a residual-norm table measured once for this
+    /// model, revision, and corpus, the new record is born with its residual
+    /// norms; otherwise the job's result says no table exists and names the
+    /// command that measures one. Derive never loads a model either way.
     public func jlensDerive(
         lensID: String, modelID: String, tokenID: Int,
-        piece: String? = nil, name: String? = nil, concept: String? = nil
+        piece: String? = nil, name: String? = nil, concept: String? = nil,
+        neutralCorpusPath: String? = nil
     ) async throws -> String {
         struct Body: Encodable {
             let lensID: String
@@ -226,12 +232,14 @@ extension ClusterClient {
             let piece: String?
             let name: String?
             let concept: String?
+            let neutralCorpusPath: String?
         }
         struct Reply: Decodable { let jobId: String }
         let reply: Reply = try await post(
             "/api/jlens/directions/derive",
             body: Body(lensID: lensID, modelID: modelID, tokenID: tokenID,
-                       piece: piece, name: name, concept: concept))
+                       piece: piece, name: name, concept: concept,
+                       neutralCorpusPath: neutralCorpusPath))
         return reply.jobId
     }
 

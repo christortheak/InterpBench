@@ -245,7 +245,10 @@ def derive_direction(lens_id: str, token_id: int, *, model_id: str,
                      revision: str | None = None, root: str | None = None,
                      name: str | None = None,
                      piece: str | None = None,
-                     concept: str | None = None) -> dict:
+                     concept: str | None = None,
+                     neutral_corpus_path: str | None = None,
+                     norm_table_directories: list[str] | None = None,
+                     log=None) -> dict:
     """Derive, verify, and persist a model-depth J-lens token direction.
 
     ``concept`` is an OPTIONAL association, and it is deliberately separate from
@@ -261,8 +264,27 @@ def derive_direction(lens_id: str, token_id: int, *, model_id: str,
     the plan's last non-goal ("treating a J-lens token direction as evidence
     that a broad psychological concept has been isolated"), so association is a
     choice a researcher makes explicitly or not at all.
+
+    ``neutral_corpus_path`` (optional): look up a stored residual-norm table
+    (:mod:`steering.norm_table`) for this model, revision, corpus, the current
+    convention, and the reading position a derived direction is measured at
+    (its sidecar names none, so the last token). On a hit the record is BORN
+    with the norms and a ``normTable`` block saying where they came from; on a
+    miss it is written exactly as without a corpus, and the result says so and
+    names the command that measures the table. Never loads a model.
+    ``norm_table_directories`` defaults to :func:`norm_table.directories`.
     """
     import torch
+
+    from ..steering import norm_backfill, norm_table, stimulus_set
+
+    say = log or (lambda _m: None)
+    corpus = None
+    if neutral_corpus_path:
+        try:
+            corpus = stimulus_set.load_texts(neutral_corpus_path)
+        except (OSError, ValueError) as exc:
+            raise JLensError(f"neutral corpus unreadable: {exc}") from exc
 
     record: JLensRecord = lens_store.resolve(lens_id, root)
     if record.fit.modelID and record.fit.modelID != model_id:
@@ -372,10 +394,29 @@ def derive_direction(lens_id: str, token_id: int, *, model_id: str,
         "referencePackage": record.referencePackage,
         "referenceCommit": record.referenceCommit,
     })
+    norms_note = None
+    if corpus is not None:
+        dirs = (norm_table_directories if norm_table_directories is not None
+                else norm_table.directories(root))
+        lookup = norm_table.lookup(
+            norm_backfill.table_identity(sidecar, corpus.hash,
+                                         revision=revision), dirs)
+        norms_note = _norms_note(lookup, corpus, neutral_corpus_path,
+                                 os.path.join(run_dir, artifact_name))
+        if norms_note["state"] == "hit":
+            try:
+                payload.update(norm_backfill.table_fields(lookup.candidate,
+                                                          n_layers))
+            except ValueError as exc:
+                norms_note = {"state": "unusable", "table": lookup.candidate.path,
+                              "message": f"the stored table {lookup.candidate.path} "
+                                         f"cannot be used here: {exc}"}
+        say(norms_note["message"])
     tmp = sidecar_path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as handle:
         json.dump(payload, handle, indent=2, sort_keys=True)
     os.replace(tmp, sidecar_path)
+    stamped = bool(payload.get("residualNormPerLayer"))
 
     return {
         "runDirectory": run_dir,
@@ -390,10 +431,55 @@ def derive_direction(lens_id: str, token_id: int, *, model_id: str,
         "identityTargetLayer": record.targetLayer,
         "derivationIdentityHash": identity,
         # Norm-unit alpha needs a pinned neutral-corpus calibration for this
-        # exact model/revision/dtype. Absent is a normal state, not a failure:
-        # run the ordinary backfill before using alphaInNormUnits (§6.2).
-        "residualNormsPresent": False,
+        # exact model/revision. Absent is a normal state, not a failure: run
+        # the ordinary backfill before using alphaInNormUnits (§6.2), or name
+        # a neutral corpus whose table is already stored.
+        "residualNormsPresent": stamped,
+        **({"residualNorms": norms_note} if norms_note is not None else {}),
     }
+
+
+#: The one command that measures a missing table today (it stores the table
+#: it measures, so the next derivation on the same identity is stamped).
+MEASURE_COMMAND = ("steerlab-server vectors backfill-norms {artifact} "
+                   "--corpus {corpus}")
+
+
+def _norms_note(lookup, corpus, corpus_path: str, artifact: str) -> dict:
+    """What derive says about residual norms when a corpus was named."""
+    from ..steering import norm_backfill
+
+    note = {"state": lookup.state, "identitySHA256": lookup.identity_sha256,
+            "neutralCorpusHash": corpus.hash}
+    if len(corpus.texts) < norm_backfill.MINIMUM_CORPUS_TEXTS:
+        note.update({"state": "corpusTooSmall",
+                     "message": f"the neutral corpus has {len(corpus.texts)} "
+                                f"texts; a norm denominator needs at least "
+                                f"{norm_backfill.MINIMUM_CORPUS_TEXTS}, so the "
+                                "direction is written without residual norms"})
+        return note
+    if lookup.state == "hit":
+        note.update({"table": lookup.candidate.path,
+                     "measuredInRun": lookup.candidate.describe()["measuredInRun"],
+                     "message": "residual norms stamped at derive time: "
+                                + lookup.message})
+        return note
+    command = MEASURE_COMMAND.format(artifact=artifact, corpus=corpus_path)
+    note["candidates"] = [c.describe() for c in lookup.candidates]
+    note["measureCommand"] = command
+    if lookup.state in ("ambiguous", "unpinned"):
+        note["message"] = (
+            f"{lookup.message}. The direction is written without residual "
+            f"norms; `{command}` measures this direction's own (the route is "
+            "POST /api/vectors/backfill-norms)")
+        return note
+    note["message"] = (
+        f"{lookup.message}, so the direction is written without residual "
+        f"norms. Measure them once with `{command}` (the route is POST "
+        "/api/vectors/backfill-norms): it stores the table, and later "
+        "derivations on this model, revision, and corpus are stamped at "
+        "derive time without a model load")
+    return note
 
 
 #: Files that define tokenizer identity. A readout is indexed by token ID, so a

@@ -211,6 +211,13 @@ class SteeringVectorSidecar:
     # a NEW artifact whose norms were measured after the fact on a neutral
     # corpus. Swift decodes this exact shape — do not rename keys.
     normBackfill: dict | None = None
+    # Present when the residual norms were TAKEN from a stored residual-norm
+    # table (steering.norm_table) measured once, in another run, for the same
+    # model, revision, corpus, reading position, and convention, rather than
+    # measured for this record: the table's path, file hash, identity, and the
+    # run that measured it. Absent = measured for this record (or no norms).
+    # Swift has no twin field yet, so a Swift decode→re-encode drops it.
+    normTable: dict | None = None
     # Gemma Scope import convention (pinned cross-engine contract, WS7.2).
     # Both engines now import an SAE feature the way the Swift app always
     # has ("analyzed-vector-norm-match": decoder row rescaled at import to

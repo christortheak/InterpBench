@@ -7017,8 +7017,17 @@ release, with a deprecation warning. `backfill-norms` is not on the agent path:
 
 ```
 steerlab-server vectors backfill-norms <runDir/name> [--corpus <path>] [--output-name N]
-    [--redenominate] [--model <id>] [--revision R] [--device D] [--dtype T]
+    [--redenominate] [--remeasure] [--model <id>] [--revision R] [--device D] [--dtype T]
 ```
+
+The revision defaults to the vector record's own, and a `--revision` that
+contradicts it is refused. A measurement is also stored once as a
+residual-norm table for its model, revision, corpus, reading position, and
+convention (`<lens library>/norm-tables`, else `runs/norm-tables`). When such a
+table exists, the verb stamps the new artifact from it with no model load, and
+the sidecar's `normTable` block names the table and the run that measured it.
+`--remeasure` measures afresh; a fresh measurement that disagrees with the
+stored table leaves the table unchanged and says so on stderr.
 
 **`compare`** — cross-engine parity harness; JSON key-identical to the Swift
 twin, and since 2026-08-18 exit-code-identical too (§3.7's table):
@@ -7102,6 +7111,7 @@ steerlab-server jlens inspect <lens-id>
 steerlab-server jlens support <lens-id> <runDir>/<vectorName> [--layers 5,17,29] [--k 25] [--json]
 steerlab-server jlens token-options <model-id> <text> [--case-variants]
 steerlab-server jlens derive <lens-id> <model-id> --token-id N [--piece P] [--name N] [--revision R]
+                             [--corpus <neutral corpus>]   # stamps a stored residual-norm table, if one exists
 steerlab-server jlens qualify <lens-id> <model-id> [--revision R] [--layers 20,26,32]
                               [--alpha-range 0.04:0.12 | 0.04,0.08,0.12] [--token-id N]
                               [--watchlist id,id] [--prompts P] [--battery P] [--dtype D] [--device D]

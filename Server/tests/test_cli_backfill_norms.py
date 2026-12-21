@@ -89,7 +89,12 @@ def test_backfill_happy_path(tmp_path, monkeypatch, capsys):
     assert result == {"runDirectory": run_dir,
                       "artifact": os.path.join(run_dir, "fear"),
                       "residualNormSource": "neutral-corpus",
-                      "layerCount": 2}
+                      "layerCount": 2,
+                      "normsOrigin": "measured",
+                      # "abc" is not a full commit hash: no table is kept.
+                      "normTable": None,
+                      "tableLookup": {"state": "unpinned",
+                                      "message": result["tableLookup"]["message"]}}
     assert "source artifact untouched" in captured.err
 
     # Canonical closed-key config.json, run type norm-backfill (same as the

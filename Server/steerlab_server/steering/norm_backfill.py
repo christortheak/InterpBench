@@ -32,7 +32,7 @@ import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from . import extractor, stimulus_set, vector_store
+from . import extractor, norm_table, stimulus_set, vector_store
 from .reading_position import from_label
 from .residual_norm_convention import PER_TEXT_MEAN as RESIDUAL_NORM_CONVENTION
 
@@ -60,83 +60,114 @@ class BackfillResult:
     neutral_corpus_hash: str
 
 
-def backfill_norms(model, vector_dir: str, name: str, corpus_path: str,
-                   run_directory: str, *, output_name: str | None = None,
-                   redenominate: bool = False) -> BackfillResult:
-    """Measure per-layer residual norms for an existing vector artifact on a
-    pinned neutral corpus and write a NEW artifact into ``run_directory``.
+    #: ``"measured"`` (this run measured the norms for this artifact) or
+    #: ``"stored-table"`` (taken from a table measured once, see
+    #: :mod:`norm_table`; the sidecar then carries a ``normTable`` block).
+    norms_origin: str = "measured"
+    #: The table the norms were taken from, or the table this measurement
+    #: was stored as (None when no table was used or stored).
+    table_path: str | None = None
 
-    The vectors bytes are copied verbatim; the sidecar is copied with only
-    ``residualNormPerLayer`` / ``residualNormSource`` /
-    ``residualNormConvention`` / ``neutralCorpusHash`` updated plus a
-    ``normBackfill`` provenance stamp — every other field
-    (extraction method, stimulus hashes, reader provenance, …) is preserved
-    byte-for-byte, including fields this engine does not know about.
 
-    ``redenominate`` (loud, never silent — the same override pattern as
-    ``freeze --force``): re-measures an artifact whose EXISTING norms were
-    taken on a non-neutral distribution (``extraction-stimuli``, the legacy
-    concept-dependent denominator, under which "α = 1 norm units" does not
-    mean what the methods policy promises). Refused when the artifact is
-    already neutral-corpus denominated; the provenance stamp records the
-    replaced source. The original artifact is never mutated either way.
-    """
-    vectors, sidecar = vector_store.load(vector_dir, name)
+def _replaced_norm_source(sidecar, redenominate: bool) -> str | None:
+    if not sidecar.residualNormPerLayer:
+        return None
+    source = sidecar.residualNormSource or "unrecorded"
+    if not redenominate:
+        raise ValueError(
+            f"artifact already has residual norms (source: {source}) — "
+            "backfill never overwrites; pass redenominate to write a NEW "
+            "artifact denominated on the neutral corpus")
+    if source.startswith("neutral-corpus"):
+        raise ValueError(
+            f"artifact is already neutral-corpus denominated ({source}) — "
+            "nothing to redenominate")
+    return source
 
-    replaced_norm_source: str | None = None
-    if sidecar.residualNormPerLayer:
-        source = sidecar.residualNormSource or "unrecorded"
-        if not redenominate:
-            raise ValueError(
-                f"artifact already has residual norms (source: {source}) — "
-                "backfill never overwrites; pass redenominate to write a NEW "
-                "artifact denominated on the neutral corpus")
-        if source.startswith("neutral-corpus"):
-            raise ValueError(
-                f"artifact is already neutral-corpus denominated ({source}) — "
-                "nothing to redenominate")
-        replaced_norm_source = source
 
+def _require_model(sidecar, model_id: str, what: str) -> None:
     # HARD guard: a norm table is a per-model measurement (same contract as
     # the reader model guard).
-    if sidecar.modelID != model.model_id:
+    if sidecar.modelID != model_id:
         raise ValueError(
-            f"vectors were extracted on model {sidecar.modelID!r}; the loaded model is "
-            f"{model.model_id!r} — a residual-norm table is a per-model measurement, "
+            f"vectors were extracted on model {sidecar.modelID!r}; {what} is "
+            f"{model_id!r} — a residual-norm table is a per-model measurement, "
             "backfill it on the artifact's own model")
 
+
+def _load_corpus(corpus_path: str):
     corpus = stimulus_set.load_texts(corpus_path)
     if len(corpus.texts) < MINIMUM_CORPUS_TEXTS:
         raise ValueError(
             f"neutral corpus has {len(corpus.texts)} texts; extraction requires at "
             f"least {MINIMUM_CORPUS_TEXTS} for a norm denominator")
+    return corpus
 
-    # Same reading-position semantics as extraction: the position stamped in
-    # the sidecar, resolved by the same ``from_label`` helper routes use.
-    position = from_label(sidecar.readingPosition or "")
-    measured = extractor.activations(model, corpus.texts, position)
-    # A non-finite norm ANYWHERE in the measurement means the forward pass
-    # overflowed (fp16 activation blow-up, the Gemma-3 failure mode) — the
-    # whole measurement is untrustworthy as a denominator, even at layers
-    # before the overflow. Same rule as the Swift twin's alignedNorms.
-    if not all(math.isfinite(n) for n in measured.residual_norm_per_layer):
+
+def aligned_norms(norms, layer_count: int, *, measured: bool = True) -> list[float]:
+    """The denominator for an artifact of ``layer_count`` layers.
+
+    A non-finite norm ANYWHERE means the forward pass overflowed (fp16
+    activation blow-up, the Gemma-3 failure mode) — the whole measurement is
+    untrustworthy as a denominator, even at layers before the overflow. Same
+    rule as the Swift twin's alignedNorms.
+
+    Equality-or-prefix alignment (mirrors the Swift twin's alignedNorms):
+    reader-/SAE-derived artifacts deliberately carry vectors only up to their
+    injection layer (zeros-below convention), so the measurement may
+    legitimately cover MORE layers than the artifact — take the block-index
+    prefix. Fewer measured layers than vectors means the wrong model."""
+    norms = list(norms)
+    if not all(math.isfinite(n) for n in norms):
         raise ValueError(
             "measured residual norms contain non-finite values — activation "
             "overflow; re-measure with a float32-capable dtype (Gemma 3 needs "
             "float32 on MPS)")
-
-    # Equality-or-prefix alignment (mirrors the Swift twin's alignedNorms):
-    # reader-/SAE-derived artifacts deliberately carry vectors only up to
-    # their injection layer (zeros-below convention), so the measurement may
-    # legitimately cover MORE layers than the artifact — take the block-index
-    # prefix. Fewer measured layers than vectors means the wrong model.
-    norms = measured.residual_norm_per_layer
-    if len(norms) < vectors.layer_count:
+    if len(norms) < layer_count:
         raise ValueError(
-            f"measured {len(norms)} per-layer norms but the artifact has "
-            f"{vectors.layer_count} layers — wrong model family for this artifact")
-    norms = norms[: vectors.layer_count]
+            f"{'measured' if measured else 'the stored table has'} {len(norms)} "
+            f"per-layer norms but the artifact has {layer_count} layers — "
+            "wrong model family for this artifact")
+    return norms[:layer_count]
 
+
+def table_identity(sidecar, corpus_hash: str, *, revision: str | None = None,
+                   model_id: str | None = None) -> dict:
+    """The :mod:`norm_table` identity a measurement for ``sidecar`` has:
+    its model, the revision (the given one, else the sidecar's), the corpus,
+    and the reading position backfill measures it at."""
+    return norm_table.identity(
+        model_id=model_id or sidecar.modelID,
+        revision=revision if revision is not None else sidecar.revision,
+        corpus_sha256=corpus_hash,
+        reading_position=norm_table.reading_position_label(
+            sidecar.readingPosition),
+        substrate=vector_store.SUBSTRATE,
+        convention=RESIDUAL_NORM_CONVENTION)
+
+
+def table_fields(candidate, layer_count: int) -> dict:
+    """The sidecar fields a record stamped from a stored table carries: the
+    same four a measurement writes, plus the ``normTable`` provenance block
+    that says the norms were taken from a table measured once, in another
+    run, rather than measured for this record."""
+    table = candidate.table
+    ident = table["identity"]
+    return {
+        "residualNormPerLayer": aligned_norms(
+            table["residualNormPerLayer"], layer_count, measured=False),
+        "residualNormSource": RESIDUAL_NORM_SOURCE_NEUTRAL_CORPUS,
+        "residualNormConvention": ident["residualNormConvention"],
+        "neutralCorpusHash": ident["neutralCorpusSHA256"],
+        norm_table.STAMP_KEY: norm_table.stamp(candidate),
+    }
+
+
+def _write_artifact(vector_dir: str, name: str, run_directory: str, *,
+                    fields: dict, replaced_norm_source: str | None,
+                    output_name: str | None, layer_count: int,
+                    norms_origin: str, table_path: str | None
+                    ) -> BackfillResult:
     # Copy the artifact as raw bytes/raw JSON, not through the dataclass, so
     # sidecar fields this engine does not model survive untouched.
     source_vectors_path = os.path.join(vector_dir, f"{name}.safetensors")
@@ -146,17 +177,14 @@ def backfill_norms(model, vector_dir: str, name: str, corpus_path: str,
     with open(source_sidecar_path, encoding="utf-8") as handle:
         sidecar_dict = json.load(handle)
 
-    sidecar_dict["residualNormPerLayer"] = list(norms)
-    sidecar_dict["residualNormSource"] = RESIDUAL_NORM_SOURCE_NEUTRAL_CORPUS
     # Backfill IS the opt-in migration to the current denominator convention:
-    # these norms were measured just now, by this code, through
-    # ``extractor.activations`` — one window-mean per text, averaged with equal
-    # weight per text — so the stamp is ``residual_norm_convention.
-    # PER_TEXT_MEAN``, the rule that was actually applied. Legacy artifacts are
-    # never stamped in place — running backfill is how a researcher chooses to
-    # move one onto the stamped convention.
-    sidecar_dict["residualNormConvention"] = RESIDUAL_NORM_CONVENTION
-    sidecar_dict["neutralCorpusHash"] = corpus.hash
+    # the norms were measured by this code, through ``extractor.activations``
+    # (now, or once for a stored table of the same identity) — one window-mean
+    # per text, averaged with equal weight per text — so the stamp is
+    # ``residual_norm_convention.PER_TEXT_MEAN``, the rule that was actually
+    # applied. Legacy artifacts are never stamped in place — running backfill
+    # is how a researcher chooses to move one onto the stamped convention.
+    sidecar_dict.update(fields)
     # Pinned provenance contract (Swift decodes this exact shape;
     # replacedNormSource is optional and present only on redenomination).
     sidecar_dict["normBackfill"] = {
@@ -180,8 +208,146 @@ def backfill_norms(model, vector_dir: str, name: str, corpus_path: str,
         run_directory=run_directory,
         artifact_id=os.path.join(run_directory, out_name),
         vectors_path=vectors_path, sidecar_path=sidecar_path,
-        residual_norm_per_layer=list(norms),
+        residual_norm_per_layer=list(fields["residualNormPerLayer"]),
         residual_norm_source=RESIDUAL_NORM_SOURCE_NEUTRAL_CORPUS,
-        residual_norm_convention=RESIDUAL_NORM_CONVENTION,
-        layer_count=vectors.layer_count,
-        neutral_corpus_hash=corpus.hash)
+        residual_norm_convention=fields["residualNormConvention"],
+        layer_count=layer_count,
+        neutral_corpus_hash=fields["neutralCorpusHash"],
+        norms_origin=norms_origin, table_path=table_path)
+
+
+def backfill_norms(model, vector_dir: str, name: str, corpus_path: str,
+                   run_directory: str, *, output_name: str | None = None,
+                   redenominate: bool = False,
+                   table_directory: str | None = None,
+                   table_directories: list[str] | None = None,
+                   log=None) -> BackfillResult:
+    """Measure per-layer residual norms for an existing vector artifact on a
+    pinned neutral corpus and write a NEW artifact into ``run_directory``.
+
+    The vectors bytes are copied verbatim; the sidecar is copied with only
+    ``residualNormPerLayer`` / ``residualNormSource`` /
+    ``residualNormConvention`` / ``neutralCorpusHash`` updated plus a
+    ``normBackfill`` provenance stamp — every other field
+    (extraction method, stimulus hashes, reader provenance, …) is preserved
+    byte-for-byte, including fields this engine does not know about.
+
+    ``redenominate`` (loud, never silent — the same override pattern as
+    ``freeze --force``): re-measures an artifact whose EXISTING norms were
+    taken on a non-neutral distribution (``extraction-stimuli``, the legacy
+    concept-dependent denominator, under which "α = 1 norm units" does not
+    mean what the methods policy promises). Refused when the artifact is
+    already neutral-corpus denominated; the provenance stamp records the
+    replaced source. The original artifact is never mutated either way.
+
+    ``table_directory``: when given, the FULL measured table (before the
+    prefix is taken) is stored there once, under its :mod:`norm_table`
+    identity, if the model has a pinned revision. ``table_directories`` are
+    read first: a stored table this measurement disagrees with is kept
+    unchanged, and the disagreement is logged with both provenances. Without
+    either, nothing is stored or compared (the historical behavior).
+    """
+    say = log or (lambda _m: None)
+    vectors, sidecar = vector_store.load(vector_dir, name)
+    replaced_norm_source = _replaced_norm_source(sidecar, redenominate)
+    _require_model(sidecar, model.model_id, "the loaded model")
+    corpus = _load_corpus(corpus_path)
+
+    # Same reading-position semantics as extraction: the position stamped in
+    # the sidecar, resolved by the same ``from_label`` helper routes use.
+    position = from_label(sidecar.readingPosition or "")
+    measured = extractor.activations(model, corpus.texts, position)
+    full = list(measured.residual_norm_per_layer)
+    norms = aligned_norms(full, vectors.layer_count)
+
+    table_path = None
+    if table_directory is not None:
+        ident = table_identity(sidecar, corpus.hash,
+                               revision=getattr(model, "revision", None),
+                               model_id=model.model_id)
+        on = norm_table.measured_on(model)
+        prior = norm_table.lookup(ident, list(table_directories or [])
+                                  + [table_directory])
+        for candidate in prior.candidates:
+            if candidate.table["residualNormPerLayer"] != full:
+                say("RESIDUAL-NORM TABLE DISAGREEMENT: this measurement "
+                    f"(run {run_directory}, measured on {on}) differs from the "
+                    f"stored table {candidate.path} (measured in "
+                    f"{candidate.describe()['measuredInRun']} on "
+                    f"{candidate.table.get('measuredOn')}). The stored table is "
+                    "kept unchanged; this artifact carries its own measurement")
+        stored = norm_table.store(
+            ident, full, measured_on=on, corpus_text_count=len(corpus.texts),
+            provenance={"runDirectory": run_directory, "date": norm_table.now(),
+                        "engineVersion": _engine_version(),
+                        "sourceArtifact": os.path.join(vector_dir, name)},
+            directory=table_directory, log=say)
+        table_path = stored.path if stored is not None else None
+
+    fields = {"residualNormPerLayer": list(norms),
+              "residualNormSource": RESIDUAL_NORM_SOURCE_NEUTRAL_CORPUS,
+              "residualNormConvention": RESIDUAL_NORM_CONVENTION,
+              "neutralCorpusHash": corpus.hash}
+    return _write_artifact(vector_dir, name, run_directory, fields=fields,
+                           replaced_norm_source=replaced_norm_source,
+                           output_name=output_name,
+                           layer_count=vectors.layer_count,
+                           norms_origin="measured", table_path=table_path)
+
+
+def lookup_table(vector_dir: str, name: str, corpus_path: str,
+                 table_directories: list[str], *,
+                 revision: str | None = None):
+    """The stored-table lookup for an artifact: no model, no forward pass.
+    ``revision`` is the revision the caller pinned (else the sidecar's)."""
+    _vectors, sidecar = vector_store.load(vector_dir, name)
+    corpus = stimulus_set.load_texts(corpus_path)
+    return norm_table.lookup(
+        table_identity(sidecar, corpus.hash, revision=revision),
+        table_directories)
+
+
+def stamp_from_table(vector_dir: str, name: str, corpus_path: str,
+                     run_directory: str, candidate, *,
+                     output_name: str | None = None,
+                     redenominate: bool = False) -> BackfillResult:
+    """:func:`backfill_norms` with NO model: the norms come from a stored
+    table (:mod:`norm_table`) of the artifact's own measurement identity.
+
+    Same output as a measurement (a NEW artifact, the same four fields, the
+    same ``normBackfill`` block, the same prefix alignment) and the same
+    refusals (norms already present, wrong model, too few corpus texts,
+    non-finite values), plus a ``normTable`` block naming the table, its file
+    hash, its identity, and the run that measured it."""
+    vectors, sidecar = vector_store.load(vector_dir, name)
+    replaced_norm_source = _replaced_norm_source(sidecar, redenominate)
+    ident = candidate.table["identity"]
+    _require_model(sidecar, ident["modelID"], "the stored table's model")
+    if sidecar.revision and sidecar.revision != ident["revision"]:
+        raise ValueError(
+            f"the artifact records revision {sidecar.revision!r}; the stored "
+            f"table was measured on {ident['revision']!r}")
+    if norm_table.reading_position_label(sidecar.readingPosition) \
+            != ident["readingPosition"]:
+        raise ValueError(
+            "the stored table was measured at reading position "
+            f"{ident['readingPosition']!r}, not the artifact's")
+    corpus = _load_corpus(corpus_path)
+    if corpus.hash != ident["neutralCorpusSHA256"]:
+        raise ValueError("the neutral corpus is not the one the stored table "
+                         "was measured on")
+    fields = table_fields(candidate, vectors.layer_count)
+    return _write_artifact(vector_dir, name, run_directory, fields=fields,
+                           replaced_norm_source=replaced_norm_source,
+                           output_name=output_name,
+                           layer_count=vectors.layer_count,
+                           norms_origin="stored-table",
+                           table_path=candidate.path)
+
+
+def _engine_version() -> str | None:
+    try:
+        from ..build_identity import engine_version
+        return engine_version()
+    except Exception:  # noqa: BLE001 - provenance only
+        return None

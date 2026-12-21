@@ -2527,6 +2527,34 @@ import Testing
         #expect(jobID == "job-14")
     }
 
+    @Test func jlensDeriveSendsANeutralCorpusOnlyWhenNamed() async throws {
+        // The optional corpus is what lets the engine stamp a stored
+        // residual-norm table onto the new record; unnamed, the wire body is
+        // exactly what it was before the argument existed.
+        let bodies = RecordedBodies()
+        let client = ClusterClient(
+            profile: ClusterConnectionProfile(baseURL: URL(string: "http://server.test")!),
+            session: Self.session { request in
+                #expect(request.url?.path == "/api/jlens/directions/derive")
+                let body = try #require(Self.bodyData(from: request))
+                bodies.append(try JSONDecoder().decode(JSONValue.self, from: body))
+                return (Data(#"{"jobId": "job-21"}"#.utf8), 200)
+            })
+
+        _ = try await client.jlensDerive(
+            lensID: "lens", modelID: "org/m", tokenID: 7,
+            neutralCorpusPath: "prompts/neutral/corpus.jsonl")
+        _ = try await client.jlensDerive(lensID: "lens", modelID: "org/m", tokenID: 7)
+
+        let sent = bodies.values
+        #expect(sent.count == 2)
+        guard case .object(let named)? = sent.first, case .object(let plain)? = sent.last
+        else { Issue.record("expected two JSON object bodies"); return }
+        #expect(named["neutralCorpusPath"] == .string("prompts/neutral/corpus.jsonl"))
+        #expect(plain["neutralCorpusPath"] == nil)
+        #expect(plain["lensID"] == .string("lens"))
+    }
+
     @Test func variantDetailDecodesSpecAndHash() async throws {
         // Canned JSON matching the server's GET /api/variant/detail response:
         // {"variant": <upload-payload spec dict>, "hash": "<sha256>"}. The

@@ -123,7 +123,7 @@ def _usage_text() -> str:
         "| housekeeping status [--refresh] | housekeeping maintenance set --file <json> "
         "| vectors compare <a.safetensors> <b.safetensors> [--json OUT] [--threshold T] "
         "| vectors backfill-norms <runDir/name> [--corpus <path>] "
-        "[--output-name N] [--redenominate] "
+        "[--output-name N] [--redenominate] [--remeasure] "
         "| site qualify [--json OUT] [--skip-model-fixtures] "
         "| site node-scratch-wrapper [--metadata-root DIR] [--print] "
         "| model capabilities <modelID> [--revision R] [--probe] "
@@ -851,7 +851,7 @@ _JLENS_USAGE = (
     "this vector made of\n"
     "       steerlab-server jlens token-options <model-id> <text> [--case-variants]\n"
     "       steerlab-server jlens derive <lens-id> <model-id> --token-id N "
-    "[--piece P] [--name N] [--revision R]\n"
+    "[--piece P] [--name N] [--revision R] [--corpus <neutral corpus>]\n"
     "       steerlab-server jlens qualify <lens-id> <model-id> "
     "[--revision R] [--layers 20,26,32]\n"
     "                                                  [--alpha-range "
@@ -1124,11 +1124,23 @@ def _jlens(args: list[str]) -> int:
                     "the token-options verb exists to prevent.\n")
                 return 64
             model_id = args[2]
+            corpus = _flag(args, "--corpus")
+            if corpus is not None:
+                from .experiment import paths as corpus_paths
+                corpus = corpus_paths.resolve(corpus)
+                if not os.path.isfile(corpus):
+                    sys.stderr.write(
+                        f"steerlab-server jlens derive: neutral corpus not "
+                        f"found: {corpus}\n")
+                    return 2
             print(json.dumps(derive.derive_direction(
                 lens_id, int(token), model_id=model_id,
                 revision=_flag(args, "--revision"),
                 name=_flag(args, "--name"),
-                piece=_flag(args, "--piece")), indent=2))
+                piece=_flag(args, "--piece"),
+                neutral_corpus_path=corpus,
+                log=lambda m: print(m, file=sys.stderr, flush=True)),
+                indent=2))
             return 0
     except JLensError as exc:
         sys.stderr.write(f"steerlab-server jlens: {exc}\n")
@@ -3388,8 +3400,8 @@ _VECTORS_USAGE = (
     "<b.safetensors> [--json OUT] [--threshold T]\n"
     "       steerlab-server vectors backfill-norms <runDir/name> "
     "[--corpus prompts/neutral/corpus.jsonl] [--output-name N] "
-    "[--redenominate] [--model <id>] [--revision R] [--device D] "
-    "[--dtype T]\n"
+    "[--redenominate] [--remeasure] [--model <id>] [--revision R] "
+    "[--device D] [--dtype T]\n"
     "       steerlab-server vectors mirror-poles <runDir/name> "
     "--concept <newName> [--output-name N]\n")
 
@@ -3765,10 +3777,50 @@ def _vectors_backfill_norms(args: list[str]) -> int:
             "table is a per-model measurement\n")
         return 2
     revision = _flag(args, "--revision")
-    if revision is None and sidecar.get("revision"):
-        revision = str(sidecar["revision"])
+    record_revision = str(sidecar.get("revision") or "").strip() or None
+    if revision is not None and record_revision is not None \
+            and revision != record_revision:
+        sys.stderr.write(
+            f"vectors backfill-norms: --revision {revision!r} is not the "
+            f"revision the vector record was made on ({record_revision!r}); "
+            "leave --revision out to measure on the record's own revision\n")
+        return 2
+    if revision is None:
+        revision = record_revision
 
-    from .steering import model_loader, norm_backfill
+    from .steering import model_loader, norm_backfill, norm_table
+    # A residual-norm table already measured for this identity stamps the new
+    # artifact with no model load; --remeasure measures afresh regardless.
+    table_dirs = norm_table.directories()
+    note = {"state": "remeasure", "message": "a fresh measurement was requested"}
+    if "--remeasure" not in args:
+        try:
+            lookup = norm_backfill.lookup_table(vector_dir, name, corpus_path,
+                                                table_dirs, revision=revision)
+        except (OSError, ValueError) as exc:
+            sys.stderr.write(f"vectors backfill-norms: {exc}\n")
+            return 2
+        print(lookup.message, file=sys.stderr, flush=True)
+        note = {"state": lookup.state, "message": lookup.message}
+        if lookup.state == "hit" and lookup.identity["modelID"] == model_id:
+            run_dir = paths.make_unique_run_directory(
+                f"backfill-norms-{output_name}")
+            run_config.write_run_config(
+                run_dir, "norm-backfill", model_id=model_id,
+                revision=lookup.identity["revision"],
+                notes={"normsFrom": lookup.candidate.path})
+            try:
+                result = norm_backfill.stamp_from_table(
+                    vector_dir, name, corpus_path, run_dir, lookup.candidate,
+                    output_name=output_name, redenominate=redenominate)
+            except (OSError, ValueError) as exc:
+                sys.stderr.write(f"vectors backfill-norms: {exc}\n")
+                return 2
+            print(json.dumps(_backfill_result(result, note), indent=2,
+                             sort_keys=True))
+            print(f"source artifact untouched: {base}", file=sys.stderr)
+            return 0
+
     try:
         device = model_loader.resolve_device(_flag(args, "--device"))
         print(f"loading {model_id}"
@@ -3787,17 +3839,26 @@ def _vectors_backfill_norms(args: list[str]) -> int:
     try:
         result = norm_backfill.backfill_norms(
             model, vector_dir, name, corpus_path, run_dir,
-            output_name=output_name, redenominate=redenominate)
+            output_name=output_name, redenominate=redenominate,
+            table_directory=table_dirs[0], table_directories=table_dirs,
+            log=lambda m: print(m, file=sys.stderr, flush=True))
     except (OSError, ValueError) as exc:
         sys.stderr.write(f"vectors backfill-norms: {exc}\n")
         return 2
-    print(json.dumps({"runDirectory": result.run_directory,
-                      "artifact": result.artifact_id,
-                      "residualNormSource": result.residual_norm_source,
-                      "layerCount": result.layer_count},
-                     indent=2, sort_keys=True))
+    print(json.dumps(_backfill_result(result, note), indent=2, sort_keys=True))
     print(f"source artifact untouched: {base}", file=sys.stderr)
     return 0
+
+
+def _backfill_result(result, note: dict) -> dict:
+    """Key-identical to the route's result."""
+    return {"runDirectory": result.run_directory,
+            "artifact": result.artifact_id,
+            "residualNormSource": result.residual_norm_source,
+            "layerCount": result.layer_count,
+            "normsOrigin": result.norms_origin,
+            "normTable": result.table_path,
+            "tableLookup": note}
 
 
 #: Envelope state and machine code per mirroring refusal. Non-gate codes on

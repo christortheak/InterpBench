@@ -5326,10 +5326,13 @@ public final class ConceptBuilder {
 
         do {
             try await ensureSelectedServerModelLoaded(host: host, client: client)
+            // The revision is the record's own, so the measurement (and the
+            // job's config.json) names the weights the vector was read from.
             let jobID = try await client.backfillNorms(
                 vectorID: record.id,
                 neutralCorpusPath: "prompts/neutral/corpus.jsonl",
-                modelID: host.selectedRemoteModelID)
+                modelID: host.selectedRemoteModelID,
+                revision: record.revision)
             status = "server norm backfill queued as job \(jobID)…"
             guard
                 let job = await pollServerJob(
