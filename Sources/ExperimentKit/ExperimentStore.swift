@@ -6564,8 +6564,23 @@ public enum ExperimentStore {
         }
         var token = "token \(text("tokenID"))"
         if case .string(let piece)? = source["tokenPiece"], !piece.isEmpty {
-            let escaped = piece.replacingOccurrences(of: "\\", with: "\\\\")
-                .replacingOccurrences(of: "\"", with: "\\\"")
+            // Quoted as Python's json.dumps(piece, ensure_ascii=False): the
+            // quote, the backslash, and every character below 0x20 escaped,
+            // everything else (DEL and non-ASCII included) as it is.
+            var escaped = ""
+            for scalar in piece.unicodeScalars {
+                switch scalar.value {
+                case 0x22: escaped += "\\\""
+                case 0x5C: escaped += "\\\\"
+                case 0x0A: escaped += "\\n"
+                case 0x0D: escaped += "\\r"
+                case 0x09: escaped += "\\t"
+                case 0x08: escaped += "\\b"
+                case 0x0C: escaped += "\\f"
+                case 0x00..<0x20: escaped += String(format: "\\u%04x", scalar.value)
+                default: escaped.unicodeScalars.append(scalar)
+                }
+            }
             token += " \"\(escaped)\""
         }
         return "concept '\(concept)' pins a J-lens token direction (lens "

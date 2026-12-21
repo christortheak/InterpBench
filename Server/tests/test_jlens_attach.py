@@ -593,3 +593,7 @@ def test_the_shared_fixture_is_what_this_engine_does(tmp_path):
         assert outcome == expected, case["label"]
     assert "concept" in fixture["cases"][0]
     assert all("refusal" in case for case in fixture["cases"][1:])
+    # The freeze advisory quotes each token piece as this engine does; Swift
+    # reads the same list.
+    assert fixture["advisories"] == regenerate.jlens_advisories(fixture["cases"][0]["concept"])
+    assert {"\n", "\t", '"', "\\", "\x7f", "caf\u00e9"} <= {a["tokenPiece"] for a in fixture["advisories"]}

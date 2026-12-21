@@ -1,4 +1,42 @@
 {
+  "advisories": [
+    {
+      "advisory": "concept 'unlike' pins a J-lens token direction (lens 'lens-fixture', token 7 \" Unlike\"): it has no stimuli and no held-out validation.jsonl, so validate has nothing to check for it. Its evidence is the lens it was derived from and any qualification recorded for that lens on this model; qualification is not a freeze gate",
+      "tokenPiece": " Unlike"
+    },
+    {
+      "advisory": "concept 'unlike' pins a J-lens token direction (lens 'lens-fixture', token 7 \"\\n\"): it has no stimuli and no held-out validation.jsonl, so validate has nothing to check for it. Its evidence is the lens it was derived from and any qualification recorded for that lens on this model; qualification is not a freeze gate",
+      "tokenPiece": "\n"
+    },
+    {
+      "advisory": "concept 'unlike' pins a J-lens token direction (lens 'lens-fixture', token 7 \"\\t\"): it has no stimuli and no held-out validation.jsonl, so validate has nothing to check for it. Its evidence is the lens it was derived from and any qualification recorded for that lens on this model; qualification is not a freeze gate",
+      "tokenPiece": "\t"
+    },
+    {
+      "advisory": "concept 'unlike' pins a J-lens token direction (lens 'lens-fixture', token 7 \"\\\"\"): it has no stimuli and no held-out validation.jsonl, so validate has nothing to check for it. Its evidence is the lens it was derived from and any qualification recorded for that lens on this model; qualification is not a freeze gate",
+      "tokenPiece": "\""
+    },
+    {
+      "advisory": "concept 'unlike' pins a J-lens token direction (lens 'lens-fixture', token 7 \"\\\\\"): it has no stimuli and no held-out validation.jsonl, so validate has nothing to check for it. Its evidence is the lens it was derived from and any qualification recorded for that lens on this model; qualification is not a freeze gate",
+      "tokenPiece": "\\"
+    },
+    {
+      "advisory": "concept 'unlike' pins a J-lens token direction (lens 'lens-fixture', token 7 \"\\u0001\"): it has no stimuli and no held-out validation.jsonl, so validate has nothing to check for it. Its evidence is the lens it was derived from and any qualification recorded for that lens on this model; qualification is not a freeze gate",
+      "tokenPiece": "\u0001"
+    },
+    {
+      "advisory": "concept 'unlike' pins a J-lens token direction (lens 'lens-fixture', token 7 \"\u007f\"): it has no stimuli and no held-out validation.jsonl, so validate has nothing to check for it. Its evidence is the lens it was derived from and any qualification recorded for that lens on this model; qualification is not a freeze gate",
+      "tokenPiece": "\u007f"
+    },
+    {
+      "advisory": "concept 'unlike' pins a J-lens token direction (lens 'lens-fixture', token 7 \"caf\u00e9\"): it has no stimuli and no held-out validation.jsonl, so validate has nothing to check for it. Its evidence is the lens it was derived from and any qualification recorded for that lens on this model; qualification is not a freeze gate",
+      "tokenPiece": "caf\u00e9"
+    },
+    {
+      "advisory": "concept 'unlike' pins a J-lens token direction (lens 'lens-fixture', token 7 \"\ud83d\ude42\"): it has no stimuli and no held-out validation.jsonl, so validate has nothing to check for it. Its evidence is the lens it was derived from and any qualification recorded for that lens on this model; qualification is not a freeze gate",
+      "tokenPiece": "\ud83d\ude42"
+    }
+  ],
   "artifact": "runs/20261221T000000000-jlens-direction/unlike-id7",
   "cases": [
     {
