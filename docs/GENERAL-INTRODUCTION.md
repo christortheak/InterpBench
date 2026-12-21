@@ -341,8 +341,9 @@ evidence gates apply:
 | `batteryEvidence` | baseline and each agent condition have scope-matched capability-battery evidence; a condition whose agent uses an intervention policy is exempt, and the frozen study records the exemption |
 | `judgeValidity` | a rubric *file* and at least one judge (a panel of two or more must be genuinely distinct) |
 | `gitClean` | every pinned input is committed in the workspace repository |
+| `selectionEvidence` | no condition the study runs is a sweep's recommendation whose grid was scored, in whole or in part, before the answer rules |
 
-A refusal is typed and names its repair. `--force` skips the seven gates — never
+A refusal is typed and names its repair. `--force` skips the eight gates — never
 pin verification — and is **loud and permanent**: every skipped-and-failing gate
 is stamped into the frozen manifest by name, so a forced freeze stays
 visible by stamp rather than by memory.

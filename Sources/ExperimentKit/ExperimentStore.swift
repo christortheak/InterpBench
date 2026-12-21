@@ -6449,6 +6449,11 @@ public enum ExperimentStore {
         // Judge validity applies to every kind: a panel's turns are flattened
         // into generations and judged like any other study's output.
         gate(checkJudgeEvaluationValidity)
+        // A condition the study runs that rests on a sweep recommendation
+        // the answer rules hold back: the same gate freeze asks.
+        if let held = HeldSweepConditions.freezeOutcome(probe, name: probe.name) {
+            gates.append(held.forced)
+        }
         // Where freeze would auto-commit the workspace (shipped-app
         // semantics), dirty pins are self-healing — reporting them as an
         // unmet gate would contradict "would freeze succeed right now?".
@@ -6607,6 +6612,13 @@ public enum ExperimentStore {
         // for two) — and says what it costs, at the moment of freezing.
         if let singleCoder = singleJudgePanelAdvisory(manifest) {
             advisories.append(singleCoder)
+        }
+        // A draft condition from a sweep whose run is not in this workspace:
+        // the selection gate could not check how its grid was scored, and
+        // says so rather than guess. Server twin: `freeze_advisories`.
+        for finding in HeldSweepConditions.draftFindings(for: manifest)
+        where finding.outcome == .unchecked {
+            advisories.append(HeldSweepConditions.uncheckedAdvisory(manifest.name, finding))
         }
         // OptVec-pinned concepts: name the evidence run that stands in for
         // validate (plan §6 — eval.json on the test split is the
@@ -7438,6 +7450,15 @@ public enum ExperimentStore {
         table.append(
             FreezeGateEntry(gate: .measurementPins) { manifest in
                 FreezePolicy.dtype(manifest, name: name)
+            })
+        // "selectionEvidence": a condition the study runs rests on a sweep
+        // recommendation the answer rules hold back. Before the validation
+        // gate, whose evidence the repair (a change to the conditions) would
+        // otherwise make the researcher gather twice. Server twin:
+        // `freeze_policy.evaluate`.
+        table.append(
+            FreezeGateEntry(gate: .selectionEvidence) { manifest in
+                HeldSweepConditions.freezeOutcome(manifest, name: name)
             })
         // Model-output surfaces: gated on the study kind that USES them. A
         // panel carrying these from a kind switch executes none of them, and

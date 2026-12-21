@@ -1487,6 +1487,7 @@ _GATES = {
     "variantValidity": "the check on the study's agents",
     "gitClean": "the check that the pinned inputs are committed",
     "measurementPins": "the check on the measurement settings",
+    "selectionEvidence": "the check on how a sweep recommendation was scored",
 }
 _OUTCOMES = {
     "wordCount": "the number of words in the response",

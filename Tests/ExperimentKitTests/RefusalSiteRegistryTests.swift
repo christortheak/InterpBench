@@ -141,11 +141,13 @@ import Testing
         #expect(!LifecycleGate.collidesWithFreezeVocabulary)
         #expect(LifecycleGate.vocabulary.count == LifecycleGate.allCases.count)
         #expect(Set(LifecycleGate.vocabulary).count == LifecycleGate.vocabulary.count)
-        // The freeze seven are untouched by this step.
+        // The freeze seven are untouched by this step (an eighth,
+        // `selectionEvidence`, came later, at the end).
         #expect(
             FreezeGate.vocabulary == [
                 "revision", "validateEvidence", "batteryEvidence",
                 "judgeValidity", "variantValidity", "gitClean", "measurementPins",
+                "selectionEvidence",
             ])
     }
 
