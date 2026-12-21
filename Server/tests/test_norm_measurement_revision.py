@@ -30,7 +30,8 @@ CONCEPT = "legacy"
 REFERENCE = "runs/20261221T000000000-legacy/legacy"
 
 
-def _vector(root, *, table_revision=None, measured_revision=None, revision=None):
+def _vector(root, *, table_revision=None, measured_revision=None, revision=None,
+            backfill=True):
     """A legacy OptVec record (no extraction revision unless given) whose
     norms were stamped from a table measured at ``table_revision`` or measured
     for it at ``measured_revision``."""
@@ -53,9 +54,10 @@ def _vector(root, *, table_revision=None, measured_revision=None, revision=None)
             "tableFileSHA256": "d" * 64, "identitySHA256": "f" * 64,
             "identity": {"modelID": MODEL, "revision": table_revision},
             "tableLayerCount": 4, "measuredInRun": "vector-norms-legacy"}
-    record["normBackfill"] = {"sourceArtifact": "runs/source/legacy",
-                              "sourceVectorsHash": "c" * 64,
-                              "date": "2026-12-21T00:00:00Z"}
+    if backfill:
+        record["normBackfill"] = {"sourceArtifact": "runs/source/legacy",
+                                  "sourceVectorsHash": "c" * 64,
+                                  "date": "2026-12-21T00:00:00Z"}
     if measured_revision is not None:
         record["normBackfill"]["measurementRevision"] = measured_revision
     with open(path, "w", encoding="utf-8") as handle:
@@ -197,3 +199,22 @@ def test_the_shared_sentence_reads_both_keys_and_prefers_the_table():
                                                "normBackfill": {"measurementRevision": B}}) == A
     assert norm_revision.measurement_revision({"normBackfill": {"measurementRevision": B}}) == B
     assert norm_revision.measurement_revision({"normTable": "odd", "normBackfill": []}) is None
+
+
+def test_a_record_with_neither_block_names_the_vector_norms_job_only(tmp_path):
+    """A record stamped from a table with no normBackfill block and not a lens
+    direction: the backfill repair would name a block it does not have, so
+    only the vector-norms job is named."""
+    root = str(tmp_path)
+    reference = _vector(root, table_revision=A, backfill=False)
+    _study(root)
+    d = es.attach_artifact(STUDY, CONCEPT, reference, root=root)
+    expected = (
+        f"{SUBJECT} has residual norms measured on revision {A} of {MODEL}, not on "
+        f"the study's pinned revision {B}: its residual-norm denominator, and so every "
+        f"strength in norm units, was measured on the other checkpoint. To measure it "
+        f"on revision {B}, run the vector-norms job on the vector it came from, before "
+        f"its norms were added, with revision {B} and remeasure set, then use the new "
+        "artifact. Nothing is refused, and a run is not changed")
+    assert es.pinned_artifact_advisories(d, CONCEPT, root) == [expected]
+    assert expected in es.freeze_advisories(d, root)

@@ -498,7 +498,7 @@ struct StudyAgentCreationTests {
             }
             let expected = NormMeasurementRevision.advisory(
                 subject: "The vector \(reference)", model: Self.model, measured: measured,
-                pinned: Self.revision, whose: "the agent's") + "."
+                pinned: Self.revision, whose: "the agent's", kind: .other) + "."
             #expect(notes.contains { $0.agentRecordString == expected })
         }
     }

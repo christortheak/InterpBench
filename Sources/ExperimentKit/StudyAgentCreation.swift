@@ -505,7 +505,8 @@ public enum StudyAgentCreation {
         if let measuredElsewhere = NormMeasurementRevision.note(
             subject: "The vector \(reference)",
             measured: NormMeasurementRevision.measurementRevision(sidecar), model: model,
-            pinned: revision, whose: "the agent's")
+            pinned: revision, whose: "the agent's",
+            kind: NormMeasurementRevision.repairKind(sidecar))
         {
             notes.append(measuredElsewhere + ".")
         }

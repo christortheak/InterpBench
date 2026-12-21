@@ -3064,7 +3064,8 @@ def _jlens_qualification_sentence(record, source: dict, d: dict) -> str:
                 "records one that is")
     return (". No passing qualification of the lens on this model and "
             "revision is recorded (steerlab-server jlens qualify "
-            f"{lens_id} {model} records one)")
+            f"{lens_id} {model}" + (f" --revision {revision}" if revision else "")
+            + " records one)")
 
 
 def _jlens_pinned_advisories(d: dict, root: str | None = None) -> list[str]:
@@ -3121,19 +3122,21 @@ def pinned_norm_revision_advisory(d: dict, concept: dict,
     block = concept.get("vectorArtifact")
     if not isinstance(block, dict):
         return None
-    record: dict = block
-    if norm_revision.measurement_revision(block) is None:
-        try:
-            base = paths.project_root() if root is None else root
-            sidecar_path = os.path.join(base, str(block.get("path")) + ".json")
-            if _sha256_path(sidecar_path) != block.get("sha256SidecarHash"):
-                return None
+    sidecar: dict = {}
+    try:
+        base = paths.project_root() if root is None else root
+        sidecar_path = os.path.join(base, str(block.get("path")) + ".json")
+        if _sha256_path(sidecar_path) == block.get("sha256SidecarHash"):
             with open(sidecar_path, encoding="utf-8") as handle:
-                record = json.load(handle)
-        except Exception:  # noqa: BLE001 - advisories never block a freeze
-            return None
-        if not isinstance(record, dict):
-            return None
+                read = json.load(handle)
+            sidecar = read if isinstance(read, dict) else {}
+    except Exception:  # noqa: BLE001 - advisories never block a freeze
+        sidecar = {}
+    # The pin's own normTable stamp (in the manifest) first; the sidecar
+    # supplies normBackfill and what the repair depends on.
+    record = {**sidecar, "sourceMethod": block.get("sourceMethod")}
+    if isinstance(block.get("normTable"), dict):
+        record["normTable"] = block["normTable"]
     return norm_revision.note(
         f"concept '{concept.get('name')}' (vector artifact "
         f"'{block.get('path')}')", record, str(d.get("modelID")),

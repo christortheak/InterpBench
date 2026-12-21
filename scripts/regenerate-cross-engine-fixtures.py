@@ -615,28 +615,35 @@ def jlens_attach() -> None:
 
 
 #: The measured, pinned pairs the shared residual-norm revision sentence is
-#: pinned for, as (subject, measured, pinned, whose).
+#: pinned for, as (subject, measured, pinned, whose, repair kind): one per
+#: repair, since the repair depends on what the record carries.
 NORM_REVISION_CASES = [
     ("concept 'legacy' (vector artifact 'runs/20261221T000000000-legacy/legacy')",
-     "a" * 40, "b" * 40, "the study's pinned"),
-    ("The vector runs/20261221T000000000-legacy/legacy", "A" * 40, "b" * 40, "the agent's"),
+     "a" * 40, "b" * 40, "the study's pinned", "backfilled"),
+    ("The vector runs/20261221T000000000-legacy/legacy", "A" * 40, "b" * 40,
+     "the agent's", "backfilled"),
+    ("concept 'unlike' (vector artifact '" + JLENS_ATTACH_ARTIFACT + "')",
+     "f" * 40, JLENS_ATTACH_REVISION, "the study's pinned", "jlensDirection"),
+    ("concept 'other' (vector artifact 'runs/20261221T000000000-other/other')",
+     "a" * 40, "b" * 40, "the study's pinned", "other"),
 ]
 
 
 def norm_revision_advisories() -> list[dict]:
     """The shared sentence for a vector whose residual norms were measured on
     another revision than the study or agent pins (pre-push review of
-    2026-12-21, H2). Swift's ``NormMeasurementRevision.advisory`` must give
-    each one; ``differs`` is the comparison both engines make."""
+    2026-12-21, H2), for each repair. Swift's ``NormMeasurementRevision``
+    must give each one; ``differs`` is the comparison both engines make."""
     from steerlab_server.experiment import norm_revision
 
     out = []
-    for subject, measured, pinned, whose in NORM_REVISION_CASES:
+    for subject, measured, pinned, whose, kind in NORM_REVISION_CASES:
         out.append({"subject": subject, "modelID": JLENS_ATTACH_MODEL,
                     "measured": measured, "pinned": pinned, "whose": whose,
+                    "kind": kind,
                     "differs": norm_revision.differs(measured, pinned),
                     "advisory": norm_revision.advisory(
-                        subject, JLENS_ATTACH_MODEL, measured, pinned, whose)})
+                        subject, JLENS_ATTACH_MODEL, measured, pinned, whose, kind)})
     for measured, pinned in (("a" * 40, "A" * 40), ("main", "b" * 40),
                              ("a" * 12, "b" * 40), (None, "b" * 40)):
         out.append({"measured": measured, "pinned": pinned,
