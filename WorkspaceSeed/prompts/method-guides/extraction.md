@@ -110,9 +110,12 @@ which is the supported route for a J-lens direction: `experiment
 attach-artifact` refuses a J-lens direction by its method.
 
 On a controller with no GPU session, `POST /api/vectors/backfill-norms`
-(`runner science-call vector-norms --action post-vectors-backfill-norms`, or
-`remote science-call` on the Mac) stamps from a stored table when there is
-one, and otherwise refuses and names `vector-norms`.
+(`steerlab runner science-call vector-norms --action
+post-vectors-backfill-norms --request <body.json> --runner <url>`, or
+`steerlab-cli remote science-call` with the same operation, action, and
+request and `--site <id>`) stamps from a stored table when there is one, and
+otherwise refuses and names `vector-norms`. The body names `vectorID`
+(`runs/<run>/<name>`), `neutralCorpusPath`, and `modelID`.
 
 ## Coworker author prompt
 
