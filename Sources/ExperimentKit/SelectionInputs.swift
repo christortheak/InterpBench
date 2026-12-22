@@ -34,6 +34,9 @@ enum SelectionInputs {
         /// putting the original bytes back is not enough (another path, or a
         /// hash the draft pins).
         var flag: String?
+        /// The same for choice prompts, which the sweep's selection names: the
+        /// step that names the original again.
+        var selectionStep: String?
     }
 
     enum Comparison: Equatable, Sendable {
@@ -254,7 +257,7 @@ enum SelectionInputs {
             changes.append(
                 Change(
                     words: input.words, file: file, now: now, fileThen: fileThen, then: then,
-                    flag: fileThen != nil && (pin != nil || file != fileThen) ? input.flag : nil))
+                    flag: pin != nil || (fileThen != nil && file != fileThen) ? input.flag : nil))
         }
         if case .object(let concepts)? = recorded["scoring"],
             case .object(let scored)? = concepts[concept]
@@ -265,14 +268,40 @@ enum SelectionInputs {
                 let fileKey = key.dropLast("Hash".count) + "File"
                 let (then, now) = (text(scored[key]), text(present))
                 guard then != now else { continue }
-                changes.append(
-                    Change(
-                        words: scoringWords, file: text(live[String(fileKey)]), now: now,
-                        fileThen: text(scored[String(fileKey)]), then: then))
+                let file = text(live[String(fileKey)])
+                var change = Change(
+                    words: scoringWords, file: file, now: now,
+                    fileThen: text(scored[String(fileKey)]), then: then)
+                if fileKey == "choicePromptsFile", then != nil, let original = change.fileThen,
+                    file != original
+                {
+                    change.selectionStep = nameChoicesAgain(
+                        manifest.name, concept, recorded, original)
+                }
+                changes.append(change)
             }
         }
         if !changes.isEmpty { return .different(changes) }
         return unrecorded.isEmpty ? .same : .notRecorded(unrecorded)
+    }
+
+    /// How the draft comes to name choice prompts `file` again, as the swept
+    /// study did: one file for the whole study, or one for each concept, which
+    /// no flag writes. Server twin: `selection_inputs._name_choices_again`.
+    private static func nameChoicesAgain(
+        _ name: String, _ concept: String, _ recorded: [String: JSONValue], _ file: String
+    ) -> String {
+        if case .object(let selection)? = recorded["selection"],
+            case .object(let objective)? = selection["objective"],
+            case .object(let files)? = objective["choicePromptsFiles"],
+            text(files[concept]) != nil
+        {
+            return "name \(file) for '\(concept)' again under choicePromptsFiles in the "
+                + "study's sweep selection"
+        }
+        return "name it in the sweep's selection again: steerlab-cli experiment "
+            + "set-sweep-selection \(name) --objective logprobShift --choice-prompts "
+            + ModelVariantArtifact.shellQuoted(file)
     }
 
     // MARK: - What is said (server twin: the same sentences, with this
@@ -312,7 +341,7 @@ enum SelectionInputs {
             } else {
                 gone.append(change.file ?? "")
             }
-            if let flag = change.flag, let file = change.fileThen {
+            if let flag = change.flag, let file = change.fileThen ?? change.file {
                 flags.append("\(flag) \(ModelVariantArtifact.shellQuoted(file))")
             }
         }
@@ -327,6 +356,7 @@ enum SelectionInputs {
                 "name it in the study again: steerlab-cli experiment set-sweep-grid \(name) "
                     + flags.joined(separator: " "))
         }
+        steps += changes.compactMap(\.selectionStep)
         return steps.joined(separator: ", and ")
     }
 

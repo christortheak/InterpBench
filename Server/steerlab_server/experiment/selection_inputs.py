@@ -60,9 +60,13 @@ class Change:
     now: str | None
     file_then: str | None
     then: str | None
-    #: The flag that names the study's file again, where putting the original
-    #: bytes back is not enough (another path, or a hash the draft pins).
+    #: The ``set-sweep-grid`` flag that names the study's file again, where
+    #: putting the original bytes back is not enough (another path, or a hash
+    #: the draft pins).
     flag: str | None = None
+    #: The same for choice prompts, which the sweep's selection names: the
+    #: ``(mac, client)`` command, or words where neither has one.
+    selection_step: tuple[str, str] | str | None = None
 
 
 @dataclass(frozen=True)
@@ -153,6 +157,33 @@ def _scored_on(sweep_run, selection: dict, root, concept: str) -> dict:
     return {**record, "devPromptsHash": own} if own else record
 
 
+def _name_choices_again(d: dict, concept: str, recorded: dict, file: str,
+                        changes: list[Change]) -> tuple[str, str] | str:
+    """How the draft ``d`` comes to name choice prompts ``file`` again, as the
+    swept study did: one file for the whole study, or one for each concept,
+    which no flag writes. The cross-platform client has no verb for the rule:
+    it writes the sweep block whole, so the block holds what the
+    ``set-sweep-grid`` step printed before it (``changes``) will have set."""
+    from .manifest import sweep_choice_pin_entries
+    if any(owner == concept for owner, *_ in sweep_choice_pin_entries(recorded)):
+        return (f"name {file} for '{concept}' again under choicePromptsFiles in the "
+                "study's sweep selection")
+    name, block = d.get("name"), dict(d["sweep"])
+    for change in changes:
+        for hash_key, flag in FLAGS.items():
+            if change.flag == flag:
+                block.pop(hash_key, None)
+                block[hash_key[:-len("Hash")] + "File"] = change.file_then or change.file
+    objective = {k: v for k, v in block["selection"]["objective"].items()
+                 if not k.startswith("choicePrompts")}
+    sweep = {**block, "selection": {
+        **block["selection"], "objective": {**objective, "choicePromptsFile": file}}}
+    return vocabulary.protocol_field(
+        name, f"experiment set-sweep-selection {name} --objective logprobShift "
+              f"--choice-prompts {shlex.quote(file)}",
+        shlex.quote("sweep=" + json.dumps(sweep, ensure_ascii=False)))
+
+
 def as_saved(name: str, d: dict, root) -> dict:
     """``d`` with the sweep block its saved draft has. Freeze pins the files
     before its gates run, and that pin is not the researcher's: it is gone when
@@ -191,7 +222,7 @@ def compare(d: dict, concept: str, selection, root, scoring: dict | None = None
         elif now is not None and now != then:
             changes.append(Change(
                 names[hash_key], file, now, file_then, then,
-                FLAGS[hash_key] if file_then and (pin or file != file_then) else None))
+                FLAGS[hash_key] if pin or (file_then and file != file_then) else None))
     scored = recorded.get("scoring")
     scored = scored.get(concept) if isinstance(scored, dict) else None
     live = live_scoring(d, concept, root) if scoring is None else scoring
@@ -200,9 +231,14 @@ def compare(d: dict, concept: str, selection, root, scoring: dict | None = None
             continue
         file_key = hash_key[:-len("Hash")] + "File"
         then, now = _text(scored[hash_key]), _text(live[hash_key])
+        file, file_then = _text(live.get(file_key)), _text(scored.get(file_key))
         if then != now:
-            changes.append(Change(SCORING_WORDS, _text(live.get(file_key)), now,
-                                  _text(scored.get(file_key)), then))
+            changes.append(Change(
+                SCORING_WORDS, file, now, file_then, then,
+                selection_step=_name_choices_again(
+                    d, concept, recorded, file_then, changes)
+                if file_key == "choicePromptsFile" and then and file_then
+                and file != file_then else None))
     if changes:
         return Comparison(DIFFERENT, tuple(changes), tuple(unrecorded))
     return Comparison(NOT_RECORDED, (), tuple(unrecorded)) if unrecorded \
@@ -244,12 +280,19 @@ def restore_step(name: str, comparison: Comparison) -> str:
             back.append(f"the original {change.file_then or change.file} "
                         f"(sha256 {change.then})")
         if change.flag is not None:
-            flags.append(f"{change.flag} {shlex.quote(str(change.file_then))}")
+            flags.append(f"{change.flag} "
+                         f"{shlex.quote(str(change.file_then or change.file))}")
     steps = (["restore " + " and ".join(back)] if back else []) + (
         ["remove " + " and ".join(gone) + ", which the sweep did not have"] if gone else [])
     if flags:
         steps.append("name it in the study again: " + vocabulary.authoring(
             f"experiment set-sweep-grid {name} " + " ".join(flags)))
+    for step in (change.selection_step for change in comparison.changes):
+        if isinstance(step, str):
+            steps.append(step)
+        elif step is not None:
+            steps.append("name it in the sweep's selection again: "
+                         + vocabulary.authoring(step))
     return ", and ".join(steps)
 
 

@@ -20,6 +20,7 @@ import pytest
 
 import recipe_sweep_workspace as w
 from steerlab_server import cli, client_cli
+from steerlab_server.experiment import choice_scoring
 from steerlab_server.experiment import command_vocabulary as vocabulary
 from steerlab_server.experiment import experiment_store as es
 from steerlab_server.experiment import model_variant, resume, selection_inputs, tasks
@@ -308,6 +309,133 @@ def test_a_study_that_names_or_pins_another_file_is_told_how_to_go_back(
     assert _promote(root)["variant"]["promotion"]["promotedBy"] == "criterion"
     _validated(root, "s", stamp="20990102T000000000")
     assert "freezeForced" not in es.freeze("s", root=root)
+
+
+def test_a_pin_is_cleared_where_the_sweep_run_is_not_here(tmp_path, monkeypatch):
+    """The path the sweep read is not known then. The draft's pin is what is
+    compared, so the original bytes alone would never clear the refusal."""
+    root, run = _swept(tmp_path, monkeypatch)
+    then = _digest(root, FILES["devPrompts"])
+    original = _edit(root, "devPrompts")
+    d = es.load_raw("s", root)
+    d["sweep"]["devPromptsHash"] = _digest(root, FILES["devPrompts"])
+    es.save_raw(d, root)
+    os.rename(os.path.join(root, "runs", run), os.path.join(root, "elsewhere"))
+    repair = _freeze_refusal(root).repair_action
+    assert (f"(a) restore the development prompts the sweep read (sha256 {then}), and name "
+            "it in the study again: on your authoring client: steerlab-cli experiment "
+            f"set-sweep-grid s --dev-prompts {FILES['devPrompts']}  (Mac command line)"
+            ) in repair
+    _put(root, "devPrompts", original)
+    with pytest.raises(ExperimentStoreError):
+        es.freeze("s", root=root)
+    _client(repair, "set-sweep-grid")
+    frozen = es.freeze("s", root=root)
+    assert frozen["sweep"]["devPromptsHash"] == then and "freezeForced" not in frozen
+
+
+CHOICES = "prompts/choices/the first.jsonl"
+OTHER_CHOICES = "prompts/choices/other.jsonl"
+
+
+def _swept_by_choices(tmp_path, monkeypatch, **objective):
+    """A sweep that selects by choice prompts, with a scripted logprob."""
+    root = str(tmp_path)
+    monkeypatch.setattr(
+        choice_scoring, "choice_target_logprobs",
+        lambda model, manifest, rows, injections, **_: {
+            row.id: -1.0 if injections else -2.0 for row in rows})
+    for file, prompt in ((CHOICES, "I feel"), (OTHER_CHOICES, "I dread")):
+        path = os.path.join(root, file)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps({"prompt": prompt, "options": ["dread", "calm"],
+                                     "target": "dread"}) + "\n")
+    w.patched(monkeypatch)
+    w.study(root, "s")
+    _name_choices(root, constraints={"capabilityTolerance": 0.2}, **objective)
+    _pin_task_prompts(root, "s")
+    run = w.sweep(root, "s")
+    _validated(root, "s")
+    monkeypatch.setenv("STEERLAB_ROOT", root)
+    monkeypatch.setenv(client_cli.WORKSPACE_ENV, root)
+    return root, run
+
+
+def _name_choices(root, constraints=None, **objective):
+    d = es.load_raw("s", root)
+    selection = d["sweep"].setdefault("selection", {})
+    selection["objective"] = {"metric": "logprobShift", **objective}
+    if constraints:
+        selection["constraints"] = constraints
+    es.save_raw(d, root)
+
+
+@pytest.mark.parametrize("now", [
+    {"choicePromptsFile": OTHER_CHOICES}, {"choicePromptsFiles": {"fear": OTHER_CHOICES}}],
+    ids=["another file", "one for each concept"])
+def test_a_study_that_names_other_choice_prompts_is_told_how_to_name_them_again(
+        tmp_path, monkeypatch, now):
+    """The original file was never edited, so restoring it changes nothing."""
+    root, run = _swept_by_choices(tmp_path, monkeypatch, choicePromptsFile=CHOICES)
+    swept = es.load_raw("s", root)["sweep"]
+    then, present = _digest(root, CHOICES), _digest(root, OTHER_CHOICES)
+    _name_choices(root, **now)
+    repairs = [_refused(root).repair_action, _freeze_refusal(root).repair_action]
+    assert (f"scoring file (now {OTHER_CHOICES}, sha256 {present[:12]}…; in the sweep "
+            f"{CHOICES}, sha256 {then[:12]}…)") in str(_refused(root))
+    for repair in repairs:
+        assert (f"(a) restore the original {CHOICES} (sha256 {then}), and name it in the "
+                "sweep's selection again: on your authoring client: steerlab-cli experiment "
+                f"set-sweep-selection s --objective logprobShift --choice-prompts '{CHOICES}'"
+                "  (Mac command line), or steerlab experiment set-protocol s --set ") in repair
+    _client(repairs[0], "set-protocol")
+    assert es.load_raw("s", root)["sweep"] == swept
+    promotion = _promote(root)["variant"]["promotion"]
+    assert promotion["promotedBy"] == "criterion" and KEY not in promotion
+    assert "freezeForced" not in es.freeze("s", root=root)
+
+
+def test_the_battery_and_the_choice_prompts_are_both_named_again(tmp_path, monkeypatch):
+    """The client's second command writes the whole sweep block: it keeps what
+    the first one set."""
+    root, _ = _swept_by_choices(tmp_path, monkeypatch, choicePromptsFile=CHOICES)
+    swept = es.load_raw("s", root)["sweep"]
+    other = "prompts/batteries/other.jsonl"
+    with open(os.path.join(root, other), "w", encoding="utf-8") as handle:
+        handle.write('{"prompt": "What is 5-3?", "answer": "2"}\n')
+    es.set_sweep_grid("s", battery_file=other, root=root)
+    _name_choices(root, choicePromptsFile=OTHER_CHOICES)
+    d = es.load_raw("s", root)
+    d["sweep"]["batteryHash"] = _digest(root, other)
+    es.save_raw(d, root)
+    repair = _refused(root).repair_action
+    assert repair.index("set-sweep-grid s --battery ") < repair.index("set-protocol s --set ")
+    _client(repair, "set-sweep-grid")
+    _client(repair, "set-protocol")
+    assert es.load_raw("s", root)["sweep"] == swept
+    assert _promote(root)["variant"]["promotion"]["promotedBy"] == "criterion"
+
+
+def test_a_choice_file_of_one_concept_is_named_again_in_words(tmp_path, monkeypatch):
+    root, _ = _swept_by_choices(
+        tmp_path, monkeypatch, choicePromptsFiles={"fear": CHOICES})
+    then = _digest(root, CHOICES)
+    _name_choices(root, choicePromptsFiles={"fear": OTHER_CHOICES})
+    said = (f"(a) restore the original {CHOICES} (sha256 {then}), and name {CHOICES} for "
+            "'fear' again under choicePromptsFiles in the study's sweep selection")
+    assert said + ", then promote again: " in _refused(root).repair_action
+    assert said + "; (b) " in _freeze_refusal(root).repair_action
+    _name_choices(root, choicePromptsFiles={"fear": CHOICES})
+    assert _promote(root)["variant"]["promotion"]["promotedBy"] == "criterion"
+
+
+def test_choice_prompts_edited_in_place_are_only_restored(tmp_path, monkeypatch):
+    root, _ = _swept_by_choices(tmp_path, monkeypatch, choicePromptsFile=CHOICES)
+    then = _digest(root, CHOICES)
+    os.replace(os.path.join(root, OTHER_CHOICES), os.path.join(root, CHOICES))
+    assert (f"(a) restore the original {CHOICES} (sha256 {then}), then promote again: "
+            ) in _refused(root).repair_action
 
 
 def test_a_promotion_that_names_its_run_is_told_so_in_each_command(tmp_path, monkeypatch):

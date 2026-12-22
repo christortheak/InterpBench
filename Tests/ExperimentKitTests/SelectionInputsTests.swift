@@ -42,7 +42,7 @@ import Testing
             from: Data(
                 contentsOf: CodeResources.compiledCheckoutPath.appending(
                     components: "Tests", "Fixtures", "cross-engine", "selection-inputs.json")))
-        #expect(contract.cases.count >= 26)
+        #expect(contract.cases.count >= 30)
         for entry in contract.cases {
             try ExperimentRootOverrideLock.withTempRoot(prefix: "selection-inputs") { root in
                 func write(_ data: Data, _ path: String) throws {
@@ -288,6 +288,103 @@ import Testing
             #expect(agents().first?.promotion?.metrics != nil)
             let done = await mac(Self.freeze)
             #expect(done.exit == 0, "\(done.text)")
+        }
+    }
+
+    /// `text`'s one command that starts with `verb`, as printed, run here.
+    private func runPrinted(_ verb: String, in text: String) async throws {
+        let start = try #require(text.range(of: "steerlab-cli experiment \(verb) "))
+        let rest = text[start.lowerBound...].dropFirst("steerlab-cli experiment ".count)
+        let command = rest.prefix { $0 != ";" && $0 != "," }
+        let ran = await mac(command.split(separator: " ").map(String.init))
+        #expect(ran.exit == 0, "\(command): \(ran.text)")
+    }
+
+    /// The original choice prompts are intact, and the draft names another
+    /// file: restoring bytes clears nothing, and the printed command does. The
+    /// record is given, since the Mac's own sweep needs a model.
+    @Test func aStudyThatNamesOtherChoicePromptsIsToldHowToNameThemAgain() async throws {
+        try await RecipeSinceSweepCrossEngineTests().withWorkspace("ready") { root, built in
+            try validated()
+            let (first, other) = ("prompts/choices/first.jsonl", "prompts/choices/other.jsonl")
+            for (file, prompt) in [(first, "I feel"), (other, "I dread")] {
+                let url = root.appending(path: file)
+                try FileManager.default.createDirectory(
+                    at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data(
+                    "{\"prompt\": \"\(prompt)\", \"options\": [\"dread\", \"calm\"]}\n".utf8
+                ).write(to: url)
+            }
+            let then = ExperimentStore.sha256Hex(
+                try Data(contentsOf: root.appending(path: first)))
+            let url = root.appending(path: "runs/\(built.sweepRun)/config.json")
+            var config = try #require(
+                JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+            var notes = try #require(config["notes"] as? [String: Any])
+            var record = try #require(notes[SelectionInputs.recordKey] as? [String: Any])
+            record["scoring"] = [
+                "fear": ["choicePromptsFile": first, "choicePromptsHash": then]
+            ]
+            notes[SelectionInputs.recordKey] = record
+            config["notes"] = notes
+            try JSONSerialization.data(withJSONObject: config).write(to: url)
+            let named = await mac([
+                "set-sweep-selection", "s", "--objective", "logprobShift",
+                "--choice-prompts", other,
+            ])
+            #expect(named.exit == 0, "\(named.text)")
+
+            let step =
+                "(a) restore the original \(first) (sha256 \(then)), and name it in the sweep's "
+                + "selection again: steerlab-cli experiment set-sweep-selection s --objective "
+                + "logprobShift --choice-prompts \(first)"
+            let refused = await mac(["promote", "s", "fear"])
+            #expect(refused.exit == 65, "\(refused.text)")
+            #expect(refused.text.contains(step + ", then promote again: "), "\(refused.text)")
+            let held = await mac(Self.freeze)
+            #expect(held.exit == 65 && held.text.contains(step + "; (b) "), "\(held.text)")
+
+            try await runPrinted("set-sweep-selection", in: refused.text)
+            #expect(
+                try ExperimentStore.load(name: "s").sweep?.selection?.objective?
+                    .choicePromptsFile == first)
+            let promoted = await mac(["promote", "s", "fear"])
+            #expect(promoted.exit == 0, "\(promoted.text)")
+            let promotion = try #require(agents().first?.promotion)
+            #expect(promotion.promotedBy == "criterion")
+            #expect(promotion.inputsChangedSinceSweep == nil)
+            let done = await mac(Self.freeze)
+            #expect(done.exit == 0, "\(done.text)")
+        }
+    }
+
+    /// The sweep's run is not here, so the path it read is not known, and the
+    /// draft pins the edited file: the pin is what is compared.
+    @Test func aPinIsClearedWhereTheSweepRunIsNotHere() async throws {
+        try await RecipeSinceSweepCrossEngineTests().withWorkspace("ready") { root, built in
+            try validated()
+            let original = try edit(root, Self.devPrompts)
+            let then = ExperimentStore.sha256Hex(original)
+            let now = ExperimentStore.sha256Hex(
+                try Data(contentsOf: root.appending(path: Self.devPrompts)))
+            try ExperimentStore.updateDraft(name: "s") { $0.sweep?.devPromptsHash = now }
+            try FileManager.default.moveItem(
+                at: root.appending(path: "runs/\(built.sweepRun)"),
+                to: root.appending(path: "elsewhere"))
+            let refused = await mac(Self.freeze)
+            #expect(refused.exit == 65, "\(refused.text)")
+            #expect(
+                refused.text.contains(
+                    "(a) restore the development prompts the sweep read (sha256 \(then)), and "
+                        + "name it in the study again: steerlab-cli experiment set-sweep-grid s "
+                        + "--dev-prompts \(Self.devPrompts); (b) "), "\(refused.text)")
+            try original.write(to: root.appending(path: Self.devPrompts))
+            let restoredAlone = await mac(Self.freeze)
+            #expect(restoredAlone.exit == 65)
+            try await runPrinted("set-sweep-grid", in: refused.text)
+            let done = await mac(Self.freeze)
+            #expect(done.exit == 0, "\(done.text)")
+            #expect(try ExperimentStore.load(name: "s").sweep?.devPromptsHash == then)
         }
     }
 
