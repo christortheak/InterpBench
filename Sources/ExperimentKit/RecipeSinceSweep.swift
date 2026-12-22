@@ -300,35 +300,36 @@ enum RecipeSinceSweep {
         }
     }
 
-    /// A promotion whose recipe is the sweep's and that would carry
-    /// `artifact`: the comparison once its numbers are held to those of the
-    /// vector the sweep kept, and a note where one of the two cannot be read.
+    /// A promotion whose recipe is not known to be another than the sweep's
+    /// (`since`: `.same` or `.cannotTell`) and that would carry `artifact`:
+    /// the comparison once its numbers are held to those of the vector the
+    /// sweep kept, and a note where one of the two cannot be read.
     /// Server twin: `recipe_since_sweep.held_to_the_scored`.
     static func heldToTheScored(
-        _ concept: String, sweepRun: String, artifact: VectorArtifact
+        _ since: Comparison, _ concept: String, sweepRun: String, artifact: VectorArtifact
     ) -> (Comparison, String?) {
         let directory = ExperimentStore.runsDirectory.appending(component: sweepRun)
         let shown = ArtifactIdentity.workspaceRelative(artifact.id)
         guard let scored = keptVector(directory, concept) else {
             return (
-                .same,
+                since,
                 "sweep run '\(sweepRun)' holds no vector of '\(concept)' that can be read, so "
                     + "the vector it scored could not be checked against the one this agent "
                     + "carries, '\(shown)'"
             )
         }
         if artifact.directory.standardizedFileURL.path == directory.standardizedFileURL.path {
-            return (.same, nil)
+            return (since, nil)
         }
         guard let carried = keptVector(artifact.directory, artifact.name) else {
             return (
-                .same,
+                since,
                 "the vector this agent carries, '\(shown)', cannot be read, so it could not be "
                     + "checked against the one sweep run '\(sweepRun)' scored"
             )
         }
         let differences = tensorDifferences(scored, carried)
-        return (differences.isEmpty ? .same : .different(differences), nil)
+        return (differences.isEmpty ? since : .different(differences), nil)
     }
 
     /// The commit to pin the study to, where that alone makes its recipe the

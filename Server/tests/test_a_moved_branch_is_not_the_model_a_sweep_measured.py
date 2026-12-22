@@ -430,14 +430,16 @@ def test_a_run_that_kept_no_vector_is_said(study, revision):
     for suffix in ("json", "safetensors"):
         os.remove(os.path.join(branch.root, "runs", run, f"fear.{suffix}"))
     out = _promote(branch)
-    [note] = out["notes"]
+    *unknown, note = out["notes"]
+    assert note == (f"sweep run '{run}' holds no vector of 'fear' that can be read, so "
+                    "the vector it scored could not be checked against the one this agent carries, "
+                    f"'runs/{new}/fear'")
     if revision == A:
-        assert note == (f"sweep run '{run}' holds no vector of 'fear' that can be read, so "
-                        "the vector it scored could not be checked against the one this agent carries, "
-                        f"'runs/{new}/fear'")
+        assert not unknown
     else:
-        assert note.endswith(EITHER.format(run=run)
-                             + "; the run holds no vector of 'fear' to check")
+        [first] = unknown
+        assert first.endswith(EITHER.format(run=run)
+                              + "; the run holds no vector of 'fear' to check")
     assert _injected(branch, out) == _direction(branch, new)
 
 
@@ -565,6 +567,90 @@ def test_a_carried_copy_that_cannot_be_read_is_said_as_that(study):
     [note] = _promote(branch)["notes"]
     assert note == (f"the vector this agent carries, 'runs/{new}/fear', cannot be read, so it "
                     f"could not be checked against the one sweep run '{run}' scored")
+
+
+# --- the same, where the sweep's vector does not record its commit either --------------
+# (review of 4ea86c11, R3)
+
+
+def _unknown_commit(study, why, today):
+    """A sweep from before commits were recorded, whose own vector is not
+    usable here, and a newer copy built on ``today``."""
+    branch = study()
+    run = branch.sweep()
+    branch.point(today)
+    new = branch.extract()
+    _edit_card(branch, run, resolvedRevision=None, **UNUSABLE[why])
+    return branch, run, new
+
+
+@pytest.mark.parametrize("why", UNUSABLE)
+def test_a_known_difference_outranks_an_unknown_commit(study, why, capsys, monkeypatch):
+    branch, run, new = _unknown_commit(study, why, B)
+    assert _direction(branch, new) != _direction(branch, run)
+    refusal = _refused(branch)
+    assert (f"the recipe of 'fear' changed after sweep run '{run}', whose scores were earned "
+            "by a different vector: vector tensors (now: ") in str(refusal)
+    by_hand = ("steerlab-server experiment promote s fear --cell 2:0.4 --reason "
+               '"<why this strength, given the recipe changed>"')
+    assert refusal.repair_action == (
+        "choose one: (a) sweep again, so the scores are the new vector's: "
+        "steerlab-server experiment sweep s; or (b) promote the cell by hand, with your "
+        f"reason, and the agent carries none of the old scores: {by_hand}")
+
+    # The transfer by hand, as printed.
+    monkeypatch.setenv("STEERLAB_ROOT", branch.root)
+    assert cli.main(shlex.split(by_hand)[1:] + ["--root", branch.root]) == 0
+    capsys.readouterr()
+    [made] = _agents(branch)
+    path = os.path.join(branch.root, "runs", made, "s-fear-agent.json")
+    with open(path, encoding="utf-8") as handle:
+        promotion = json.load(handle)["promotion"]
+    assert promotion["promotedBy"] == "manualOverride"
+    assert "metrics" not in promotion and "control" not in promotion
+    assert "vector tensors (now: " in promotion["recipeChangedSinceSweep"]
+    assert w.injected(branch.root, path) == _direction(branch, new)
+
+    # Another sweep, the other way printed, earns the criterion's agent.
+    again = branch.sweep()
+    _carries_the_scored_vector(branch, _promote(branch, agent_name="again"), again)
+
+
+@pytest.mark.parametrize("why", UNUSABLE)
+def test_equal_numbers_keep_the_note_that_the_commit_is_unknown(study, why):
+    branch, run, new = _unknown_commit(study, why, A)
+    out = _promote(branch)
+    [note] = out["notes"]
+    assert note.endswith("is not known: " + EITHER.format(run=run))
+    promotion = out["variant"]["promotion"]
+    assert promotion["promotedBy"] == "criterion" and promotion["metrics"]
+    assert "recipeChangedSinceSweep" not in promotion
+    assert out["variant"]["injections"][0]["vectorArtifactID"] == f"runs/{new}/fear"
+    assert _injected(branch, out) == _direction(branch, run)
+
+
+@pytest.mark.parametrize("unread", ["scored", "carried"])
+def test_an_unknown_commit_and_numbers_that_cannot_be_compared(study, unread):
+    branch, run, new = _unknown_commit(study, "another substrate", B)
+    _damage(branch, run if unread == "scored" else new)
+    first, second = _promote(branch)["notes"]
+    assert first.endswith("is not known: " + EITHER.format(run=run))
+    assert second == {
+        "scored": f"sweep run '{run}' holds no vector of 'fear' that can be read, so the "
+                  "vector it scored could not be checked against the one this agent carries, "
+                  f"'runs/{new}/fear'",
+        "carried": f"the vector this agent carries, 'runs/{new}/fear', cannot be read, so it "
+                   f"could not be checked against the one sweep run '{run}' scored"}[unread]
+
+
+def test_a_named_copy_is_not_sent_to_another_that_would_be_refused(study):
+    """With the sweep's own vector unusable, promoting without a name would
+    take the same copy: that is not offered."""
+    branch, run, new = _unknown_commit(study, "another substrate", B)
+    refusal = _refused(branch, pins=_pins(run, f"runs/{new}/fear"))
+    assert "vector tensors (now: " in str(refusal)
+    assert refusal.repair_action.startswith("choose one: (a) sweep again")
+    assert "without naming a copy" not in refusal.repair_action
 
 
 # --- what verify and freeze say where they cannot tell --------------------------------

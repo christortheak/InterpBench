@@ -172,6 +172,12 @@ def _at(name: str, commit: str) -> str:
     return commit if _commit(name, 40) else f"{recipe_identity._display(name)} at {commit}"
 
 
+def names_a_run(sweep_run) -> bool:
+    """Whether ``sweep_run`` is the plain name of a folder in ``runs/``."""
+    return isinstance(sweep_run, str) and sweep_run not in ("", ".", "..") \
+        and os.path.basename(sweep_run) == sweep_run
+
+
 def kept_vector(run_dir: str, concept: str):
     """The vector of ``concept`` the sweep in ``run_dir`` kept, loaded with its
     sidecar, or None where the run holds none that can be read."""
@@ -213,8 +219,7 @@ def compare(manifest, concept: str, sweep_run, root, pins=None) -> Comparison:
     the sweep's own must hold the same numbers."""
     from . import paths
     from .manifest import Manifest
-    if not isinstance(sweep_run, str) or not sweep_run \
-            or os.path.basename(sweep_run) != sweep_run or sweep_run in (".", ".."):
+    if not names_a_run(sweep_run):
         return _cannot_tell("the recommendation names no sweep run")
     run_dir = os.path.join(paths.runs_directory(root), sweep_run)
     raw = _read_object(os.path.join(run_dir, "experiment.json"))
@@ -320,9 +325,10 @@ def _current_vector(manifest, ref, root, pins):
         return None
 
 
-def held_to_the_scored(same: Comparison, concept: str, sweep_run: str, artifact,
+def held_to_the_scored(since: Comparison, concept: str, sweep_run: str, artifact,
                        root) -> tuple[Comparison, str | None]:
-    """A promotion whose recipe is the sweep's (``same``) and that would carry
+    """A promotion whose recipe is not known to be another than the sweep's
+    (``since``: :data:`SAME` or :data:`CANNOT_TELL`) and that would carry
     ``artifact``: the comparison once its numbers are held to those of the
     vector the sweep kept, and a note where one of the two cannot be read."""
     from . import paths
@@ -330,20 +336,20 @@ def held_to_the_scored(same: Comparison, concept: str, sweep_run: str, artifact,
     shown = os.path.relpath(artifact.id, paths.project_root() if root is None else root)
     scored = kept_vector(run_dir, concept)
     if scored is None:
-        return same, (
+        return since, (
             f"sweep run '{sweep_run}' holds no vector of '{concept}' that can be read, so "
             "the vector it scored could not be checked against the one this agent "
             f"carries, '{shown}'")
     if os.path.normpath(artifact.runDirectory) == os.path.normpath(run_dir):
-        return same, None
+        return since, None
     carried = kept_vector(artifact.runDirectory, artifact.name)
     if carried is None:
-        return same, (
+        return since, (
             f"the vector this agent carries, '{shown}', cannot be read, so it could not be "
             f"checked against the one sweep run '{sweep_run}' scored")
     differences = _tensor_differences(scored, carried)
     return (Comparison(DIFFERENT, differences=tuple(differences)) if differences
-            else same), None
+            else since), None
 
 
 def settling_commit(manifest, concept: str, sweep_run, comparison: Comparison,

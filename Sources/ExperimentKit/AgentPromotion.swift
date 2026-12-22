@@ -357,24 +357,20 @@ public enum AgentPromotion {
         var since = RecipeSinceSweep.compare(
             manifest: manifest, concept: concept, sweepRun: restsOn,
             named: pins?.vectorArtifactID)
-        // The recipe can be the sweep's and the vector another copy, where
-        // the sweep's own is not usable here: its numbers decide. No match is
-        // reported where the promotion itself asks.
         var uncheckedVector: String?
-        if since == .same, let restsOn, ref.options.method != .pinnedArtifact,
-            let chosen = try? matchingVectorArtifact(
-                manifest: manifest, ref: ref, experimentName: experimentName,
-                pinnedArtifactID: pins?.vectorArtifactID, sweepRun: restsOn, since: since)
-        {
-            (since, uncheckedVector) = RecipeSinceSweep.heldToTheScored(
-                concept, sweepRun: restsOn, artifact: chosen.artifact)
-        }
+        (since, uncheckedVector) = checkedAgainstTheScored(
+            since, manifest: manifest, ref: ref, experimentName: experimentName,
+            named: pins?.vectorArtifactID, sweepRun: restsOn)
         switch since {
         case .same: break
         case .different(let differences):
             guard cell != nil else {
-                let unnamed = RecipeSinceSweep.compare(
-                    manifest: manifest, concept: concept, sweepRun: restsOn)
+                let unnamed = checkedAgainstTheScored(
+                    RecipeSinceSweep.compare(
+                        manifest: manifest, concept: concept, sweepRun: restsOn),
+                    manifest: manifest, ref: ref, experimentName: experimentName,
+                    named: nil, sweepRun: restsOn
+                ).0
                 throw ExperimentError.refusing(
                     .promotionEvidence,
                     RecipeSinceSweep.promotionRefusal(concept, restsOn ?? "", differences),
@@ -1704,6 +1700,34 @@ public enum AgentPromotion {
                 == (copy.sidecar.residualNormPerLayer ?? [])
         else { return "its residual norms are not the pinned source's" }
         return nil
+    }
+
+    /// `since`, once the vector this promotion would carry has been held to the
+    /// one the sweep scored, and the note where it could not be.
+    ///
+    /// The recipe can be the sweep's, or not known to be another, and the
+    /// vector another copy, where the sweep's own is not usable here. Its
+    /// numbers decide: a difference between two vectors that can be read
+    /// outranks a model revision that cannot be told. Where it cannot be told
+    /// and the sweep's own vector is taken, there is nothing to add. That
+    /// nothing matches is reported where the promotion itself asks. Server
+    /// twin: `promote._checked_against_the_scored`.
+    private static func checkedAgainstTheScored(
+        _ since: RecipeSinceSweep.Comparison, manifest: ExperimentManifest,
+        ref: ExperimentManifest.ConceptRef, experimentName: String,
+        named: String?, sweepRun: String?
+    ) -> (RecipeSinceSweep.Comparison, String?) {
+        if case .different = since { return (since, nil) }
+        guard let sweepRun, isPlainRunName(sweepRun), ref.options.method != .pinnedArtifact,
+            let chosen = try? matchingVectorArtifact(
+                manifest: manifest, ref: ref, experimentName: experimentName,
+                pinnedArtifactID: named, sweepRun: sweepRun, since: since).artifact
+        else { return (since, nil) }
+        if case .cannotTell = since, chosen.directory.lastPathComponent == sweepRun {
+            return (since, nil)
+        }
+        return RecipeSinceSweep.heldToTheScored(
+            since, ref.name, sweepRun: sweepRun, artifact: chosen)
     }
 
     /// The vector the sweep run `sweepRun` scored, and the identity it

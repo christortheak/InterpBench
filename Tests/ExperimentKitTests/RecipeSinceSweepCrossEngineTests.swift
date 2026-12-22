@@ -713,6 +713,110 @@ import Testing
         }
     }
 
+    /// A sweep from before commits were recorded, whose own vector is not
+    /// usable here either (review of 4ea86c11, R3): a copy with other numbers
+    /// is refused, by hand it carries none of the old scores, and one with the
+    /// same numbers keeps the note that the commit is not known.
+    @Test(arguments: ["moved", "still"], ["substrate", "identity"])
+    func aKnownDifferenceOutranksAnUnknownCommit(_ kind: String, _ why: String) async throws {
+        try await withWorkspace(kind) { root, built in
+            var changes: [String: JSONValue?] =
+                why == "substrate" ? ["substrate": .string("another-engine")]
+                : ["recipeIdentityHash": nil, "readingPosition": nil]
+            changes.updateValue(nil, forKey: "resolvedRevision")
+            try editCard(root, built.sweepRun, changes)
+            let folder = root.appending(path: built.other).deletingLastPathComponent()
+            let unknown =
+                "whether the recipe of 'fear' is still the one the sweep measured is not known: "
+                + "the study and sweep run '\(built.sweepRun)' both name model revision 'main', "
+                + "and a branch name, a tag, or a shortened commit cannot show which commit "
+                + "either vector was built on"
+            var notes: [String] = []
+            guard kind == "moved" else {
+                let record = try AgentPromotion.promote(
+                    experimentName: "s", concept: "fear", note: { notes.append($0) },
+                    log: { _ in })
+                #expect(notes == [unknown])
+                #expect(record.artifact.injections[0].vectorArtifactID == built.other)
+                #expect(record.artifact.promotion?.promotedBy == "criterion")
+                #expect(record.artifact.promotion?.metrics != nil)
+                #expect(record.artifact.promotion?.recipeChangedSinceSweep == nil)
+                #expect(try injected(record.artifact) == sweptDirection(built.sweepRun))
+                return
+            }
+            let error = try #require(throws: ExperimentError.self) {
+                try AgentPromotion.promote(experimentName: "s", concept: "fear", log: { _ in })
+            }
+            #expect(agents().isEmpty)
+            #expect(error.lifecycleRefusal?.gate == .promotionEvidence)
+            #expect(
+                error.reason.contains(
+                    "the recipe of 'fear' changed after sweep run '\(built.sweepRun)', whose "
+                        + "scores were earned by a different vector: vector tensors (now: "))
+            #expect(
+                error.lifecycleRefusal?.repairAction
+                    == RecipeSinceSweep.promotionRepair(
+                        try ExperimentStore.load(name: "s"), "fear", layer: 2, alpha: 0.4))
+
+            // Naming that copy: promoting without the name would take it too.
+            let named = try #require(throws: ExperimentError.self) {
+                try AgentPromotion.promote(
+                    experimentName: "s", concept: "fear",
+                    pins: .init(sweepRun: built.sweepRun, vectorArtifactID: built.other),
+                    log: { _ in })
+            }
+            #expect(
+                named.lifecycleRefusal?.repairAction
+                    == "sweep again, so the scores are the new vector's: "
+                    + "steerlab-cli experiment sweep s")
+
+            // By hand, as the first refusal prints it.
+            let byHand = await mac([
+                "promote", "s", "fear", "--cell", "2:0.4", "--reason",
+                RecipeSinceSweep.reasonPlaceholder,
+            ])
+            #expect(byHand.exit == 0, "\(byHand.text)")
+            let agent = try #require(agents().first)
+            #expect(agent.promotion?.promotedBy == "manualOverride")
+            #expect(agent.promotion?.metrics == nil && agent.promotion?.control == nil)
+            #expect(
+                agent.promotion?.recipeChangedSinceSweep?.contains("vector tensors (now: ")
+                    == true)
+            let (carried, _) = try SteeringVectorStore.load(from: folder, name: "fear")
+            #expect(try injected(agent) == unit(carried.perLayer[2]))
+            #expect(try injected(agent) != sweptDirection(built.sweepRun))
+
+            // Neither equal nor different: both notes.
+            try Data("not tensors".utf8).write(to: folder.appending(component: "fear.safetensors"))
+            _ = try AgentPromotion.promote(
+                experimentName: "s", concept: "fear", agentName: "unread",
+                note: { notes.append($0) }, log: { _ in })
+            #expect(
+                notes == [
+                    unknown,
+                    "the vector this agent carries, '\(built.other)', cannot be read, "
+                        + "so it could not be checked against the one sweep run "
+                        + "'\(built.sweepRun)' scored",
+                ])
+        }
+    }
+
+    /// The sweep's own vector is usable and records no commit: carried, with
+    /// the one note, whatever was extracted since.
+    @Test func theSweepsOwnVectorWithAnUnknownCommitIsCarried() async throws {
+        try await withWorkspace("moved") { root, built in
+            try editCard(root, built.sweepRun, ["resolvedRevision": nil])
+            var notes: [String] = []
+            let record = try AgentPromotion.promote(
+                experimentName: "s", concept: "fear", note: { notes.append($0) }, log: { _ in })
+            #expect(notes.count == 1 && notes[0].contains("is not known: "))
+            #expect(
+                record.artifact.injections[0].vectorArtifactID == "runs/\(built.sweepRun)/fear")
+            #expect(try injected(record.artifact) == sweptDirection(built.sweepRun))
+            #expect(record.artifact.promotion?.metrics != nil)
+        }
+    }
+
     /// What verify and freeze advise where they cannot tell: another sweep
     /// where the vector is here and records no commit, and the results where
     /// they are not here.
