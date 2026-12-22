@@ -34,6 +34,7 @@ from . import study_admission
 from . import truncation_gate
 from . import sweep_baseline
 from . import sweep_evidence
+from . import sweep_inputs
 from . import sweep_judging
 from . import vector_materialization
 
@@ -340,6 +341,11 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
              "complete-judgment computes the selection")
 
     bundles = vector_materialization.extract_all(model, manifest, root)
+    # What every row of this sweep is scored on (``sweep_inputs``): a draft
+    # pins neither file, so a resume compares them with what was recorded.
+    live_inputs = sweep_inputs.record(dev_prompts_file, dev.hash,
+                                      battery_file, battery_hash)
+    inputs: sweep_inputs.History | None = None
     resumed_rows: list[dict] = []
     resumed_recommendations: dict = {}
     # Rows of this grid scored before the answer rules (by an engine that did
@@ -375,6 +381,17 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
         run_directory = resume_directory
         resumed_rows, resumed_recommendations = sweep_evidence.load_sweep_progress(
             run_directory)
+        inputs = sweep_inputs.history(run_directory, spec, live_inputs,
+                                      len(resumed_rows))
+        if inputs.changed:
+            _log("⚠︎ INPUTS CHANGED SINCE THE CHECKPOINT: "
+                 + ", ".join(f"{c['file']} (sha256 {c['then'][:12]}… → "
+                             f"{c['now'][:12]}…)" for c in inputs.changed)
+                 + ". The remaining cells are scored and every row is kept, but "
+                 "the sweep will choose no winner, since its cells were not all "
+                 f"scored on one version; the run is marked {sweep_inputs.CHANGED_KEY}")
+        elif (unrecorded := sweep_inputs.not_recorded_note(inputs)) is not None:
+            _log(f"⚠︎ resume: {unrecorded}")
         if judged:
             try:
                 reference, reference_journaled = sweep_baseline.recover(
@@ -421,7 +438,8 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
             f"exp-{name}-sweep", root)
         run_artifacts.write_config_snapshot(
             manifest, run_directory, "sweep", model=model, root=root, log=_log,
-            notes=_sweep_notes(model, generation_settings))
+            notes={**_sweep_notes(model, generation_settings),
+                   sweep_inputs.RECORD_KEY: live_inputs})
         # Persist the sweep's re-derived vectors as first-class extraction
         # artifacts (same helper as extract/validate — never a parallel
         # writer): the sweep run itself then carries recipe-matching
@@ -455,6 +473,8 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
         # One read from an earlier engine's log is kept before any cell is
         # scored against it, so later rows can say which baseline they used.
         _keep_reference()
+        if inputs.record_now:
+            _append_progress({"kind": sweep_inputs.RECORD_KEY, **live_inputs})
 
     def _checkpoint_if_requested(where: str) -> None:
         """Exit-85 checkpoint between units of work (deferred-judging sweeps
@@ -606,6 +626,11 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
             controlled=(criterion.matched_norm_random_margin is not None
                         and concept not in finished_earlier))
 
+    def _no_winner(concept):
+        """The mark and the reason of a concept whose sweep changed files."""
+        mark = sweep_inputs.changed_mark(inputs, rows, concept)
+        return mark, sweep_inputs.reason(mark, packets_withheld=deferred_judging)
+
     for concept_name, bundle in bundles.items():
         if concept_name in recommendations:
             _log(f"{concept_name}: already selected before the checkpoint — "
@@ -671,7 +696,8 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                             # baseline this one replaces.
                             {c: sweep_baseline.scored_cells(resumed_rows, c)
                              for c in bundles if c not in recommendations
-                             and any(r.get("concept") == c for r in resumed_rows)})
+                             and any(r.get("concept") == c for r in resumed_rows)},
+                            battery_hash=battery_hash)
                         if resume_directory is not None:
                             _keep_reference()
             except cancellation.TaskCancelled:
@@ -873,6 +899,13 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                 break
         if cancelled:
             break  # partial grid — never select from incomplete evidence
+
+        if inputs is not None and inputs.changed:
+            # No ranking across the change, so no control and no packet: they
+            # would only spend judging on a comparison nobody can use. The
+            # same is said of every concept below.
+            recommendations[concept_name] = _no_winner(concept_name)[1]
+            continue
 
         if deferred_judging and baseline.unanswered:
             # No reference to judge against: no packet was emitted for this
@@ -1104,17 +1137,33 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
         _append_progress({"kind": "recommendation", "concept": concept_name,
                           "block": selection_block})
 
-    # A continuation's drift record reaches every recommendation (a selection
-    # block and a reason string alike), so a reader of the recommendation
-    # sees what the cells actually ran under.
-    _stamp_recommendations(recommendations,
-                           _read_notes(run_directory).get(GENERATION_DRIFT_KEY))
-    # So does a baseline that had to be generated again under a judged grid.
+    # A baseline that had to be generated again under a judged grid is said on
+    # every recommendation that rests on it.
     regenerated = {c: block[sweep_baseline.REGENERATED_KEY]
                    for c, block in recommendations.items() if isinstance(block, dict)
                    and sweep_baseline.REGENERATED_KEY in block}
     regenerated.update({c: mark for c in recommendations if c not in regenerated
                         and (mark := _regenerated_mark(c)) is not None})
+    # Where an input changed at a resume, no concept has a winner: one chosen
+    # before the pause was chosen on files a freeze would no longer pin.
+    inputs_changed: dict = {}
+    if inputs is not None and inputs.changed and not cancelled:
+        for concept_name in bundles:
+            mark, said = _no_winner(concept_name)
+            inputs_changed[concept_name] = {**mark, "note": said}
+            recommendations[concept_name] = said
+            _log(f"{concept_name}: {said}")
+        deferred_packets.clear()
+    inputs_note = sweep_inputs.not_recorded_note(inputs)
+    if inputs_note is not None:
+        for concept_name, block in recommendations.items():
+            recommendations[concept_name] = sweep_inputs.with_note(block, inputs_note)
+    sweep_inputs.stamp_notes(run_directory, inputs_changed, inputs_note)
+    # A continuation's drift record reaches every recommendation (a selection
+    # block and a reason string alike), so a reader of the recommendation
+    # sees what the cells actually ran under.
+    _stamp_recommendations(recommendations,
+                           _read_notes(run_directory).get(GENERATION_DRIFT_KEY))
     for concept_name, mark in regenerated.items():
         recommendations[concept_name] = sweep_baseline.with_mark(
             recommendations[concept_name], mark)

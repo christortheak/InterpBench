@@ -302,6 +302,16 @@ public enum AgentPromotion {
                 alphaInNormUnits = true
                 promotedBy = "criterion"
             case .failure(let message):
+                if let changed = SweepInputsChanged.read(
+                    sweepRun: evidence.runName, concept: concept)
+                {
+                    throw ExperimentError.refusing(
+                        .promotionEvidence,
+                        SweepInputsChanged.refusal(concept, evidence.runName, changed),
+                        repair: SweepInputsChanged.repair(
+                            experimentName, concept, sweepRun: evidence.runName, changed,
+                            pinned: pins != nil))
+                }
                 throw ExperimentError.refusing(
                     .promotionEvidence,
                     "the sweep selected no cell for '\(concept)': "
@@ -374,6 +384,20 @@ public enum AgentPromotion {
             regeneratedNote = line
             log("⚠︎ \(line)")
             note(line)
+        }
+        // So does one resumed on files its checkpoint did not record, and one
+        // whose files changed at a resume (which chose no winner, so only a
+        // person's own cell reaches here from it).
+        var inputsNotRecorded: String?
+        if case .string(let line)? = selection?.carried.fields[SweepInputsChanged.notRecordedKey] {
+            inputsNotRecorded = line
+            log("⚠︎ \(line)")
+            note(line)
+        }
+        let inputsChanged = SweepInputsChanged.read(sweepRun: restsOn, concept: concept)
+        if let inputsChanged {
+            log("⚠︎ \(inputsChanged.note)")
+            note(inputsChanged.note)
         }
 
         let match = try matchingVectorArtifact(
@@ -557,6 +581,9 @@ public enum AgentPromotion {
         promotion.recipeChangedSinceSweep = recipeChanged
         promotion.baselineRegeneratedAtResume = regenerated
         promotion.baselineRegeneratedAtResumeNote = regeneratedNote
+        promotion.inputsNotRecordedBeforeResume = inputsNotRecorded
+        promotion.inputsChangedAtResume = inputsChanged?.mark
+        promotion.inputsChangedAtResumeNote = inputsChanged?.note
         // A deferred sweep's certificate names the run that judged it too.
         promotion.judgmentRun = judged?.judgmentRun
             ?? (recommended == nil ? nil : selection.flatMap {

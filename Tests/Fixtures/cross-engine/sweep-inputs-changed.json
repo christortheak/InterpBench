@@ -1,0 +1,444 @@
+{
+  "about": "A sweep parked and resumed after its development prompts or capability battery changed (eleventh review, B2): what its config.json notes hold under inputsChangedAtResume (marks; null: no such key), and what promotion reads from it for concept fear: the mark and sentence an agent promoted by hand carries, why the criterion promotes nothing, and how to restore the originals. A mark not of the shape the engine writes is read as none. Python: sweep_inputs.run_mark, promotion_refusal, restore_step; Swift: SweepInputsChanged. Checked by test_a_resumed_sweep_checks_what_it_was_scored_on.py and SweepInputsChangedTests.swift.",
+  "cases": [
+    {
+      "expect": {
+        "mark": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "file": "prompts/batteries/b.jsonl",
+              "input": "battery",
+              "now": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "then": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ]
+        },
+        "note": "said",
+        "refusal": "sweep run '20261222T000000000-exp-s-sweep' has no winner for 'fear' that the criterion could promote: said",
+        "restore": "to score every cell on the original, first restore prompts/batteries/b.jsonl (sha256 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)"
+      },
+      "label": "the battery changed",
+      "marks": {
+        "fear": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "file": "prompts/batteries/b.jsonl",
+              "input": "battery",
+              "now": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "then": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ],
+          "note": "said"
+        }
+      }
+    },
+    {
+      "expect": {
+        "mark": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "file": "prompts/dev/dev.jsonl",
+              "input": "devPrompts",
+              "now": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "then": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            },
+            {
+              "file": "prompts/batteries/b.jsonl",
+              "input": "battery",
+              "now": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "then": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ]
+        },
+        "note": "said",
+        "refusal": "sweep run '20261222T000000000-exp-s-sweep' has no winner for 'fear' that the criterion could promote: said",
+        "restore": "to score every cell on the original, first restore prompts/dev/dev.jsonl (sha256 cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc) and prompts/batteries/b.jsonl (sha256 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)"
+      },
+      "label": "both files changed",
+      "marks": {
+        "fear": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "file": "prompts/dev/dev.jsonl",
+              "input": "devPrompts",
+              "now": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "then": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            },
+            {
+              "file": "prompts/batteries/b.jsonl",
+              "input": "battery",
+              "now": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "then": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ],
+          "note": "said"
+        }
+      }
+    },
+    {
+      "expect": {
+        "mark": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "file": "prompts/batteries/b.jsonl",
+              "input": "battery",
+              "now": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "then": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            {
+              "file": "prompts/batteries/b.jsonl",
+              "input": "battery",
+              "now": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "then": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ]
+        },
+        "note": "said",
+        "refusal": "sweep run '20261222T000000000-exp-s-sweep' has no winner for 'fear' that the criterion could promote: said",
+        "restore": "to score every cell on the original, first restore prompts/batteries/b.jsonl (sha256 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)"
+      },
+      "label": "the battery changed twice, one original",
+      "marks": {
+        "fear": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "file": "prompts/batteries/b.jsonl",
+              "input": "battery",
+              "now": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "then": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            {
+              "file": "prompts/batteries/b.jsonl",
+              "input": "battery",
+              "now": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "then": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ],
+          "note": "said"
+        }
+      }
+    },
+    {
+      "expect": {
+        "mark": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "file": "prompts/batteries/b.jsonl",
+              "input": "battery",
+              "now": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "then": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ],
+          "later": {
+            "x": [
+              1,
+              2.5,
+              null,
+              true
+            ]
+          }
+        },
+        "note": "said",
+        "refusal": "sweep run '20261222T000000000-exp-s-sweep' has no winner for 'fear' that the criterion could promote: said",
+        "restore": "to score every cell on the original, first restore prompts/batteries/b.jsonl (sha256 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)"
+      },
+      "label": "a key this version does not know is carried",
+      "marks": {
+        "fear": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "file": "prompts/batteries/b.jsonl",
+              "input": "battery",
+              "now": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "then": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ],
+          "later": {
+            "x": [
+              1,
+              2.5,
+              null,
+              true
+            ]
+          },
+          "note": "said"
+        }
+      }
+    },
+    {
+      "expect": null,
+      "label": "another concept only",
+      "marks": {
+        "calm": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "file": "prompts/batteries/b.jsonl",
+              "input": "battery",
+              "now": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "then": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ],
+          "note": "said"
+        }
+      }
+    },
+    {
+      "expect": null,
+      "label": "no sentence",
+      "marks": {
+        "fear": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "file": "prompts/batteries/b.jsonl",
+              "input": "battery",
+              "now": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "then": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "expect": null,
+      "label": "an empty sentence",
+      "marks": {
+        "fear": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "file": "prompts/batteries/b.jsonl",
+              "input": "battery",
+              "now": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "then": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ],
+          "note": ""
+        }
+      }
+    },
+    {
+      "expect": null,
+      "label": "nothing changed",
+      "marks": {
+        "fear": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [],
+          "note": "said"
+        }
+      }
+    },
+    {
+      "expect": null,
+      "label": "a change with no earlier digest",
+      "marks": {
+        "fear": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "file": "prompts/batteries/b.jsonl",
+              "input": "battery",
+              "now": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            }
+          ],
+          "note": "said"
+        }
+      }
+    },
+    {
+      "expect": null,
+      "label": "changes that are not a list",
+      "marks": {
+        "fear": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": "battery",
+          "note": "said"
+        }
+      }
+    },
+    {
+      "expect": null,
+      "label": "a mark that is not an object",
+      "marks": {
+        "fear": "said"
+      }
+    },
+    {
+      "expect": null,
+      "label": "marks that are not an object",
+      "marks": [
+        "said"
+      ]
+    },
+    {
+      "expect": null,
+      "label": "no mark",
+      "marks": null
+    }
+  ],
+  "concept": "fear",
+  "sweepRun": "20261222T000000000-exp-s-sweep"
+}

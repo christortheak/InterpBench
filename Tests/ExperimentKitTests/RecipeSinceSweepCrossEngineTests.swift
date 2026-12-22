@@ -167,7 +167,8 @@ import Testing
             Built.self, from: Data(line.dropFirst("ANSWER ".count).utf8))
     }
 
-    private func withWorkspace(
+    /// Also used by `SweepInputsChangedTests`.
+    func withWorkspace(
         _ kind: String, _ body: (URL, Built) async throws -> Void
     ) async throws {
         let base = FileManager.default.temporaryDirectory

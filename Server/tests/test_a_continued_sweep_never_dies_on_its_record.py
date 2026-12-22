@@ -496,7 +496,8 @@ def _check_against_e217907a(tag, run_dir):
     with open(os.path.join(run_dir, "config.json"), encoding="utf-8") as handle:
         config = json.load(handle)
     assert sorted(config) == CONFIG_KEYS
-    assert sorted(config["notes"]) == ["promptReading", "sweepGeneration"]
+    # ``sweepInputs``: what every sweep is scored on, since the eleventh review.
+    assert sorted(config["notes"]) == ["promptReading", "sweepGeneration", "sweepInputs"]
 
 
 def test_an_inline_sweep_that_does_not_reason_writes_what_it_wrote(
