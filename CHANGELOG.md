@@ -1256,8 +1256,10 @@ migration that rewrites frozen bytes.
     throughout is compared as before, with no file read.
   - The refusal for a moved branch offers, first, the repair that keeps the
     finished sweep: `experiment pin-revision <name> <commit>` with the whole
-    commit the sweep ran on. Sweeping again and promoting a cell by hand
-    remain.
+    commit the sweep ran on, then promoting without naming the sweep run. It
+    is offered on a draft where the revision is the only difference and the
+    pin would settle it. Sweeping again and promoting a cell by hand remain.
+    Freeze's refusal for such a condition offers the same pin.
   - **Changed:** a promoted agent carries the vector its sweep scored, for
     every extraction method. It used to take the newest extraction of the same
     recipe. A copy named with `--expect-artifact` is accepted where its
@@ -1265,11 +1267,22 @@ migration that rewrites frozen bytes.
     Promoting again after a later extraction can therefore save a second
     agent, once.
   - Where the sweep run holds no readable vector, promotion takes the newest
-    copy as before and says that the scored vector could not be checked. Where
-    it takes a copy that is not the sweep's own and the two cannot be
-    compared, it says so and names the copy.
+    copy as before and says that the scored vector could not be checked.
+  - **Changed:** where promotion takes a copy that is not the sweep's own (the
+    sweep's vector came from the other engine, or cannot prove its recipe),
+    the two are compared by their tensors and residual norms. Equal says
+    nothing. Different is a changed recipe, so a sweep made on the Mac is no
+    longer promoted by the criterion onto a vector the Python engine extracted
+    later, or the reverse. Where they cannot be compared, promotion says so
+    and names the copy.
+  - Where `verify` and the freeze review cannot tell whether a recipe changed,
+    they say what would settle it: bringing the sweep's results into `runs/`
+    only where the run or its vector is missing, and sweeping again where the
+    vector was written before commits were recorded.
   - An empty revision pin is filled with the commit the load read, where the
-    load can say, in place of whatever the branch names a moment later.
+    load can say, in place of whatever the branch names a moment later. A
+    revision the study names is never replaced. The app's Concept Builder
+    still fills an empty pin from the cache's current head.
   - Shards of one run that read two snapshots and built the same tensors still
     merge. The merged vector then records no commit.
   - Limits: a sweep made before this change on a named revision gets the
