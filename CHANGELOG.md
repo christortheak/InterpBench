@@ -1409,9 +1409,13 @@ migration that rewrites frozen bytes.
   what a sweep was scored on now holds, for each concept, the marker file and,
   for a `logprobShift` sweep, the choice prompts.
   - At a resume, a file that decides the selection and changed during the
-    pause marks its own concept: no winner for that concept, and the others
-    keep theirs. A changed development file, battery, model, tokenizer, or
-    precision still marks the whole sweep.
+    pause marks its own concept where that concept has cells on both sides of
+    the change: no winner for that concept, and the others keep theirs. A
+    concept first scored after the resume is held to the file that scored it.
+    A concept whose winner was chosen before the pause keeps it, and the edit
+    is found at promotion and freeze, as it is after the sweep's end. A
+    changed development file, battery, model, tokenizer, or precision still
+    marks the whole sweep.
   - After the sweep, if the development prompts, the capability battery, or a
     file that decides the objective changes, promotion by the criterion and
     freeze refuse, and `verify` says so first. Before this, freeze pinned the
@@ -1425,12 +1429,18 @@ migration that rewrites frozen bytes.
   - A sweep of an earlier build records its development prompts and not its
     battery. Its development prompts are checked; nothing is refused for the
     battery, and no note is added for it.
-  - The Mac's sweep now records these files too.
+  - The Mac's sweep now records these files too, from the bytes it scores
+    with, read once before the grid.
+  - Where putting the original bytes back is not enough (the study names
+    other choice prompts than its sweep did, or pins a hash), the printed
+    repair also names the original file in the study again.
   - Limits: where another sweep finds no winner, the earlier condition stays
     and freeze still refuses it until the file is restored or the strength is
     declared. On a judged or `logprobShift` sweep, a marker file edited during
     a pause leaves mixed marker densities in `sweep.csv`; the journal records
-    both hashes.
+    both hashes. A draft whose objective was changed after its sweep is held
+    by the objective it has now. The call that writes the Mac sweep's record
+    needs a model and is not exercised by a test.
 - **A difference between two vectors outranks an unknown commit** (R3). Where
   a promotion cannot use the sweep's own vector and takes another copy, the
   copy's numbers are now compared with the scored ones even when the model
