@@ -2592,7 +2592,11 @@ def _load_judgments(path: str) -> tuple[list, str | None]:
     a JSON list, an object carrying a ``judgments`` list (the HTTP body
     shape — its optional ``instructionsSha256`` is the campaign's claim of
     which judging-instructions.md it judged under), or JSONL — anything
-    else refuses loudly before a single pin is checked."""
+    else refuses loudly before a single pin is checked.
+
+    A JSONL file of one row is one JSON object, as a wrapper is. It is a row
+    when it has what every row has (``packetID``, ``judge``, ``winner``) and
+    neither of the wrapper's own keys."""
     with open(path, encoding="utf-8") as handle:
         text = handle.read()
     try:
@@ -2606,6 +2610,9 @@ def _load_judgments(path: str) -> tuple[list, str | None]:
                 f"judgments file {path!r} is neither JSON nor JSONL: {exc}") \
                 from None
     instructions_sha = None
+    if (isinstance(data, dict) and {"packetID", "judge", "winner"} <= data.keys()
+            and not {"judgments", "instructionsSha256"} & data.keys()):
+        data = [data]
     if isinstance(data, dict):
         raw_sha = data.get("instructionsSha256")
         instructions_sha = str(raw_sha) if raw_sha else None

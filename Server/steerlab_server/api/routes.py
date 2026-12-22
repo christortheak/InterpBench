@@ -1447,8 +1447,12 @@ def build_router(state: ServiceState) -> APIRouter:
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
         except sweep_evidence.SweepCompletionConflict as exc:
-            raise HTTPException(status_code=409,
-                                detail=f"{exc}. {exc.repair_action}")
+            # The Mac reads the code and the run, and says it in its own words
+            # (`SweepAlreadyJudged`).
+            return JSONResponse(status_code=409, content={
+                "detail": f"{exc}. {exc.repair_action}",
+                **({"code": "sweepAlreadyJudged", "judgmentRun": exc.accepted_run}
+                   if exc.accepted_run else {})})
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         notes = sweep_evidence.judgment_draft_notes(name, run_dir, sweep_run, None)

@@ -33,7 +33,8 @@ from steerlab_server.experiment import promote as promote_mod
 from steerlab_server.experiment import sweep_evidence, tasks
 from steerlab_server.experiment.manifest import Manifest, effective_conditions
 
-from test_a_judged_deferred_sweep_is_promoted import _emitted, _parses
+from test_a_judged_deferred_sweep_is_promoted import (
+    _deferred_study, _emit, _parses)
 from test_a_sweep_from_before_the_answer_rules import _fresh_memo, _json  # noqa: F401
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -120,7 +121,7 @@ class Completion:
 
 
 class Bench:
-    def __init__(self, tmp_path, monkeypatch):
+    def __init__(self, tmp_path, monkeypatch, alphas=None):
         self.root = str(tmp_path / "workspace")
         self.aside = str(tmp_path / "aside")
         os.makedirs(self.root)
@@ -128,7 +129,12 @@ class Bench:
         self.driver = os.path.join(self.aside, "driver.py")
         with open(self.driver, "w", encoding="utf-8") as handle:
             handle.write(DRIVER)
-        self.sweep_dir = _emitted(self.root, NAME, monkeypatch)
+        _deferred_study(self.root, NAME, monkeypatch)
+        if alphas is not None:
+            study = es.load_raw(NAME, self.root)
+            study["sweep"]["alphas"] = alphas
+            es.save_raw(study, self.root)
+        self.sweep_dir = _emit(self.root, NAME, monkeypatch)
         self.sweep = os.path.basename(self.sweep_dir)
 
     def answers(self, which):
@@ -529,3 +535,90 @@ def test_a_repeat_with_other_reasons_is_the_same_judgment_and_says_so(bench):
                                          log=logs.append) == first
     assert len([line for line in logs if "were not recorded" in line]) == 1
     assert bench.files() == before
+
+
+# --- a sweep with one packet and one judge ----------------------------------------
+
+
+def test_the_printed_command_reads_an_accepted_judgment_of_one_row(tmp_path, monkeypatch):
+    """One packet and one judge: the accepted run's ``judgments.jsonl`` is one
+    line, which is one JSON object. Sealed, then stopped before the draft; the
+    command the refusal prints, run as printed, writes the draft."""
+    bench = Bench(tmp_path, monkeypatch, alphas=[0.4])
+    assert len(bench.answers("wins")) == 1
+    Completion(bench, "first", "wins", "stop before the draft").process.wait(timeout=90)
+    [judged] = bench.judged()
+    folder = {path: data for path, data in bench.files().items() if judged in path}
+    code, refused = Completion(bench, "second", "ties").result()
+    assert code == 65
+    printed = re.search(r"steerlab-server (experiment complete-sweep-judgment .*?jsonl)",
+                        refused["error"]["repairAction"]).group(1)
+    assert not es.load_raw(NAME, bench.root).get("conditions")
+    done = subprocess.run([sys.executable, "-m", "steerlab_server.cli", *shlex.split(printed)],
+                          env={**os.environ, "STEERLAB_ROOT": bench.root},
+                          cwd=os.path.join(REPO, "Server"), capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert bench.agrees_on("wins") == judged
+    assert {path: data for path, data in bench.files().items() if judged in path} == folder
+
+
+ROW = {"packetID": "p", "judge": "j", "winner": "A"}
+OTHER = {**ROW, "packetID": "q"}
+
+
+@pytest.mark.parametrize("text, rows, instructions", [
+    (json.dumps([ROW]), [ROW], None),
+    (json.dumps([ROW, OTHER]), [ROW, OTHER], None),
+    (json.dumps(ROW) + "\n" + json.dumps(OTHER) + "\n", [ROW, OTHER], None),
+    (json.dumps({"judgments": [ROW]}), [ROW], None),
+    (json.dumps({"judgments": [ROW], "instructionsSha256": "ab"}), [ROW], "ab"),
+    (json.dumps({"judgments": [ROW], **OTHER}), [ROW], None),
+])
+def test_every_judgments_file_read_before_is_read_the_same(
+        tmp_path, text, rows, instructions):
+    """A guard."""
+    path = tmp_path / "judgments"
+    path.write_text(text, encoding="utf-8")
+    assert cli._load_judgments(str(path)) == (rows, instructions)
+
+
+@pytest.mark.parametrize("text", [
+    "", "[]", "{}", "3", "[3]", "{", '{"judgments": []}', '{"judgments": 3}',
+    json.dumps({"packetID": "p", "judge": "j"}),
+    json.dumps({"instructionsSha256": "ab"}),
+    json.dumps({**ROW, "judgments": None}),
+    json.dumps({**ROW, "instructionsSha256": "ab"}),
+])
+def test_every_judgments_file_refused_before_is_still_refused(tmp_path, text):
+    """A guard."""
+    path = tmp_path / "judgments"
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match="judgments file"):
+        cli._load_judgments(str(path))
+
+
+def test_the_routes_refusal_names_the_accepted_run_for_the_mac(bench, monkeypatch):
+    """The shape the Mac reads (``SweepAlreadyJudged``)."""
+    with open(os.path.join(REPO, "Tests", "Fixtures", "cross-engine",
+                           "sweep-already-judged.json"), encoding="utf-8") as handle:
+        shared = json.load(handle)
+    judged = os.path.basename(_complete_here(bench, "wins"))
+    response = _client(bench, monkeypatch).post(
+        f"/api/experiment/{NAME}/sweep/complete-judgment",
+        json={"sweepRun": bench.sweep, "judgments": bench.answers("ties")})
+    assert response.status_code == shared["status"]
+    body = response.json()
+    assert sorted(body) == sorted(shared["body"])
+    assert (body["code"], body["judgmentRun"]) == (shared["body"]["code"], judged)
+    assert f"already has an accepted judgment, run '{judged}'" in body["detail"]
+
+
+def test_a_completion_still_in_progress_is_not_called_already_judged(bench, monkeypatch):
+    """A guard: the route's other 409 carries no accepted run."""
+    from steerlab_server.experiment import completion_claims as claims
+    monkeypatch.setattr(claims, "WAIT_SECONDS", 0.2)
+    _claimed_elsewhere(bench, age=5)
+    response = _client(bench, monkeypatch).post(
+        f"/api/experiment/{NAME}/sweep/complete-judgment",
+        json={"sweepRun": bench.sweep, "judgments": bench.answers("wins")})
+    assert response.status_code == 409 and list(response.json()) == ["detail"]
