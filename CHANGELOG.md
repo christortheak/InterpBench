@@ -1108,6 +1108,8 @@ migration that rewrites frozen bytes.
     on a shortened commit, and then pinned to the commit the sweep ran on has
     not changed: the vector the sweep kept records that commit and decides.
     Where no vector in the run can say, the answer is that it is not known.
+    Two equal names no longer settle it on their own; see the entry on the
+    commit a vector records, below.
   - Promotion by the criterion is refused where the recipe changed, by every
     route. The repair offers both choices: sweep again, or promote the cell by
     hand with a reason. Where the new vector has not been extracted yet, the
@@ -1152,9 +1154,10 @@ migration that rewrites frozen bytes.
     offers Judge and the judge is not paid twice. A refusal for an accepted
     judgment names it. The completion request waits five minutes, where the
     default gave up just before the server answered.
-  - Limits: an engine from before this change takes no claim. A workspace
-    that already holds two completed judgments of one sweep is read as
-    before, by the first in name order. A wait that ends exits 65, not 13.
+  - Limits: an engine from before this change takes no claim. A wait that
+    ends exits 65, not 13. A workspace that already holds two completed
+    judgments of one sweep is read by the rule for disagreeing judgments,
+    below.
     On the Mac, a completion whose answer was lost still reads as a failure,
     though the sweep is no longer offered.
 - **A resumed judged sweep keeps one baseline** (seventh review, R6). A sweep
@@ -1231,6 +1234,139 @@ migration that rewrites frozen bytes.
     other authoring verbs. The engine executes and does not author.
   - Limit: evidence made at the earlier revision does not carry over, so
     validate and extract again after changing it.
+- **A vector records the commit its model was read from** (review of
+  `e69ed1e2`, B1). A draft may name a branch, a tag, or a shortened commit.
+  The vector a sweep kept then recorded that name, and the comparison between
+  a sweep and a later extraction treated equal names as one model. After the
+  branch moved, promotion saved an agent with the old sweep's scores and a
+  direction extracted from the new weights, marked as chosen by the criterion,
+  and the study froze and ran. This was so in 0.9.26 as well.
+  - A vector's sidecar now carries `resolvedRevision`, the commit the load
+    actually read, beside the `revision` the study named, on both engines.
+    `resolvedTokenizerRevision` is written only where the tokenizer came from
+    another commit. Neither enters any identity or hash, and `revision` keeps
+    its meaning. A vector written before this change records neither and
+    reads as not recorded.
+  - A branch, a tag, or a shortened commit is now settled only by the commits
+    the two vectors record. Both recorded and equal is the same model. Both
+    recorded and different is a changed recipe: promotion by the criterion and
+    freeze refuse, and the refusal names both commits, as in
+    `revision (now: main at b2b2…, in the sweep: main at a1a1…)`. Either one
+    not recorded is not known, and says so. A study that pins a full commit
+    throughout is compared as before, with no file read.
+  - The refusal for a moved branch offers, first, the repair that keeps the
+    finished sweep: `experiment pin-revision <name> <commit>` with the whole
+    commit the sweep ran on. Sweeping again and promoting a cell by hand
+    remain.
+  - **Changed:** a promoted agent carries the vector its sweep scored, for
+    every extraction method. It used to take the newest extraction of the same
+    recipe. A copy named with `--expect-artifact` is accepted where its
+    tensors and residual norms equal the sweep's own, whatever its labels.
+    Promoting again after a later extraction can therefore save a second
+    agent, once.
+  - Where the sweep run holds no readable vector, promotion takes the newest
+    copy as before and says that the scored vector could not be checked. Where
+    it takes a copy that is not the sweep's own and the two cannot be
+    compared, it says so and names the copy.
+  - An empty revision pin is filled with the commit the load read, where the
+    load can say, in place of whatever the branch names a moment later.
+  - Shards of one run that read two snapshots and built the same tensors still
+    merge. The merged vector then records no commit.
+  - Limits: a sweep made before this change on a named revision gets the
+    "not known" note at promotion, and `verify` and the freeze review say that
+    its vector was written before commits were recorded. A move is seen only
+    once a later vector exists, or at a resume (below); nothing compares a
+    vector's commit with the model at injection. Shards of a draft run that
+    read two snapshots leave no mark when their tensors agree. OptVec, J-lens,
+    Gemma Scope, and imported artifacts do not record the commit.
+- **A resumed sweep checks what its earlier rows were scored on** (same
+  review, B2). A draft's development prompts and capability battery are not
+  pinned until freeze. A sweep paused, had its battery edited, and resumed
+  compared the earlier cells and the reused baseline, scored on one battery,
+  with later cells scored on another, and picked a winner with no mark. Part
+  of this came with the baseline reuse added on 21 December.
+  - Every sweep now records the path and SHA-256 of both files when it starts,
+    and the commit its model was loaded from, where the load can say
+    (`sweepInputs` in the run's notes, and `batteryHash` on the baseline's
+    journal line).
+  - A resume compares them with its own before it reuses any score. Where
+    they match, nothing changes.
+  - Where one differs, the job still completes and keeps every row. The run
+    is marked `inputsChangedAtResume` with what changed, the value before and
+    after, and the cells scored on each side. No concept gets a winner,
+    nothing is written into the draft, and no judging packets are issued.
+    Promotion by the criterion is refused on both engines. The repair offers
+    restoring the original and sweeping again, or promoting a cell by hand
+    with a reason; an agent promoted by hand carries the mark.
+  - The same route covers a model whose branch, tag, or shortened commit came
+    to name another commit during the pause. The repair then names
+    `experiment pin-revision` with the commit the sweep began on.
+  - A hash the study itself pins still refuses a mismatch before anything
+    runs (`sweepInputDrift`), as before.
+  - A checkpoint from an earlier build records none of this. Its resume
+    proceeds and selects, and each recommendation says that the inputs behind
+    its earlier rows were not recorded (`inputsNotRecordedBeforeResume`). A
+    study that pins a full commit gets no such note for its model.
+  - Limits: choice-prompt files and marker rubrics edited during a pause are
+    not checked. A battery edited after a sweep finishes and before freeze is
+    not covered here. The mark covers the whole run, so a concept selected
+    before the pause loses its winner as well.
+- **A judged sweep resumed without its judge credential can be completed**
+  (same review, B3). A sweep that scored some cells with an inline judge and
+  then resumed with no credential switched to judging afterwards. It issued
+  packets only for the cells not yet scored, and completion then refused for
+  want of judgments for the cells scored before the pause, which no packet
+  covered. This was so in 0.9.26 as well.
+  - A sweep that parks now records which judges and rubric scored its rows.
+    On a resume without a credential, a cell scored before the pause keeps its
+    score where that record matches the pinned panel; otherwise its packets
+    are built again from its saved replies; and where neither is possible the
+    concept gets no packets and says which cells and why, before anyone is
+    asked to judge.
+  - Completing such a sweep gives the winner a sweep that never paused gives.
+    A missing score is never counted as a tie, and completion still writes
+    nothing until every concept has an answer.
+  - A concept selected before the pause is written into the draft when the
+    judging completes, with the rest. Writing it earlier changed the draft the
+    packets were issued for, and completion refused them. The Mac follows the
+    same rule: opening such a run in Optimizations changes nothing in the
+    draft until a judgment is accepted, and says so.
+  - Where nothing is left to judge after the resume, the winner is chosen at
+    once.
+  - Limits: a resume without a credential still stops at its start for a
+    study whose control is applied to the top cells (`applyTo: topK`); the
+    checkpoint is kept. `sweep.csv` keeps the inline score of a cell that was
+    judged again. A checkpoint from an earlier build recorded no panel, so its
+    inline cells are judged a second time.
+- **Two accepted judgments that disagree are used by nothing automatically**
+  (same review, B4). The claim that serializes completions lapses after 15
+  minutes, so a writer stalled for longer can still publish beside the one
+  that took over. Readers then took the first judgment in name order while
+  the draft could name the other.
+  - Every reader of a sweep's judgments now uses one rule, on both engines.
+    One judgment reads as before. Several that agree on every concept count as
+    the earliest, and promotion and completion say so. Several that disagree
+    are used by nothing: promotion by the criterion and freeze refuse, name
+    each judgment run and what it found, and list the choices, which are
+    promoting a cell by hand with a reason, declaring the cell as your own
+    condition, or sweeping again. Every judgment folder is kept as it is.
+  - An agent promoted by hand from such a sweep records the conflict and cites
+    no score. A draft run of a study with such a condition goes ahead and says
+    so. A second completion that finds a disagreement leaves the draft alone
+    and says so, and a retry adds no third judgment.
+  - The route the app promotes through now sends a refusal's choices with its
+    reason. It sent the reason alone.
+  - Limits: how a judgment is published is unchanged, so the narrow window
+    remains and is now detected, not closed. An agent promoted by the
+    criterion before the second judgment appeared keeps its scores. A frozen
+    study is never decided again. One concept that differs marks the whole
+    sweep.
+- **`experiment promote` checks or refuses every expectation** (same review,
+  N1). On the engine's command line, `--expect-artifact`,
+  `--expect-artifact-hash`, and `--expect-epoch` without `--sweep-run` were
+  ignored and the agent was made. Each is now a usage refusal (exit 64) that
+  prints the command with `--sweep-run`, as `--expect-cell` already was. A
+  flag typed last with no value after it is refused as well.
 
 ## [0.9.26] — 2026-12-10
 

@@ -14,6 +14,19 @@ stays too, and is still the choice a freeze would use. Read `draftNotes` in the
 sweep's result: it says when either happened. Tell the researcher which run the
 standing condition came from before you freeze.
 
+**What a sweep's scores belong to.** They belong to the vector the sweep kept
+and the files it was scored on, and SteerLab checks both before it uses them.
+Pin the model revision to a full commit before you sweep: a branch, a tag, or
+a shortened commit is a name, and where that name has come to mean another
+commit since the sweep, promotion and freeze refuse and say how to pin the
+commit the sweep ran on. A promoted agent carries the vector its sweep scored,
+not a later extraction. Leave the development prompts and the capability
+battery unchanged while a sweep is paused: a resumed sweep that finds either
+changed, or its model on another commit, still finishes and keeps every row,
+but names no winner (`inputsChangedAtResume`). A sweep with two accepted
+judgments that disagree is used by nothing automatically; choose the cell
+yourself, and the agent's record carries the conflict.
+
 <!-- client: mac -->
 
 **`sweep <name>`** — walks layer × α on a dev split and records a

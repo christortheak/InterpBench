@@ -381,6 +381,7 @@ identity.
 | **The neutral MEAN** (the carrier estimate) | persisted with the artifact, used by ablation; it is not a recipe axis because it does not change the extracted vector |
 | **Reading-position RESOLUTION** (the concrete index) | stamped in the artifact (`extractor.resolution_report`, `extractor.py:537`) but not hashed — the identity records what was **declared**, the artifact records what was **resolved** |
 | **The stability diagnostic** (§9.2) | a separate document under `diagnostics/`; it observes a recipe and is not part of one |
+| **The commit a load actually read** (`resolvedRevision`, and `resolvedTokenizerRevision` when the tokenizer came from another commit) | the vector's sidecar, beside `revision`. `revision` is the name the study gave, which may be a branch that later moves; this is the commit that name stood for at the load. It is what tells a sweep's vector from a later extraction when both name the same branch. Absent means not recorded |
 
 ---
 
