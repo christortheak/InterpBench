@@ -54,7 +54,25 @@ def _touched(directory):
             for relative, payload in _tree(directory).items()}
 
 
+def _with_an_advisory(monkeypatch):
+    """Every part of the study carries an advisory, on any machine.
+
+    A merge writes ``advisories.txt`` only where a part recorded one, and the
+    only advisory this study can raise is the one about packages that differ
+    from the committed lock. Left to the machine, the file exists where the
+    installed packages have drifted and is absent where they match the lock,
+    so the tests below that lose the file and expect it back would pass on
+    one machine and fail on the next. The difference is stated here instead.
+    """
+    from steerlab_server import python_environment
+    monkeypatch.setattr(
+        python_environment, "lock_drift",
+        lambda _platform: ["transformers: installed 0.0.1, lock pins 0.0.0 "
+                           "(a lock stated by this test)"])
+
+
 def _study(tmp_path, monkeypatch, count=2):
+    _with_an_advisory(monkeypatch)
     root = str(tmp_path)
     prompts = fanout._study_fixture(root, NAME)
     shards = fanout._run_shards(root, NAME, prompts, monkeypatch, count=count)
