@@ -42,7 +42,7 @@ import Testing
             from: Data(
                 contentsOf: CodeResources.compiledCheckoutPath.appending(
                     components: "Tests", "Fixtures", "cross-engine", "selection-inputs.json")))
-        #expect(contract.cases.count >= 23)
+        #expect(contract.cases.count >= 26)
         for entry in contract.cases {
             try ExperimentRootOverrideLock.withTempRoot(prefix: "selection-inputs") { root in
                 func write(_ data: Data, _ path: String) throws {

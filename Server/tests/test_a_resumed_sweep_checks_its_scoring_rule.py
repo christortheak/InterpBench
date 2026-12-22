@@ -24,10 +24,14 @@ import pytest
 import moving_branch_workspace as moving
 import recipe_sweep_workspace as w
 from moving_branch_workspace import A, B
+from steerlab_server.experiment import choice_scoring
 from steerlab_server.experiment import experiment_store as es
 from steerlab_server.experiment import promote as promote_mod
-from steerlab_server.experiment import resume, sweep_inputs
+from steerlab_server.experiment import resume, selection_inputs, sweep_inputs
 from steerlab_server.experiment.manifest import Manifest
+from steerlab_server.experiment.manifest_errors import ExperimentStoreError
+from test_a_held_sweep_recommendation_is_not_used_automatically import (
+    _pin_task_prompts, _validated)
 from test_a_resumed_judged_sweep_keeps_its_baseline import _json, _lines
 from test_a_resumed_sweep_keeps_its_vectors import Attempts, _study
 
@@ -293,6 +297,100 @@ def test_restoring_the_file_undoes_only_a_change_nothing_was_scored_on(
     assert (KEY in notes) is bool(scored)
     if not scored:
         assert said["fear"]["winningCell"] == {"layer": 2, "alpha": 0.2}
+
+
+# --- a finished sweep's winner, and the file that chose it ------------------------------------------
+
+
+class ByChoices(Attempts):
+    """Attempts at a sweep that selects by choice prompts, with a scripted
+    logprob: a steered cell scores higher than the baseline."""
+
+    def run(self, *args, **kwargs):
+        self.patch.setattr(
+            choice_scoring, "choice_target_logprobs",
+            lambda model, manifest, rows, injections, **_: {
+                row.id: -1.0 if injections else -2.0 for row in rows})
+        return super().run(*args, **kwargs)
+
+
+def _edit(root, concept, kind, which):
+    """Write ``concept``'s scoring file: every reply of a steered cell holds
+    either marker word. Returns the file's path."""
+    if kind == "markers":
+        _markers(root, ["dread", "fell"][which], concept)
+        return f"prompts/concepts/{concept}/markers.json"
+    file = f"prompts/choices/{concept}.jsonl"
+    _choices(root, ["I feel", "I dread"][which], file)
+    return file
+
+
+def _two_concepts(root, monkeypatch, kind):
+    """``fear`` and ``calm``, each scored by its own file of ``kind``."""
+    _study(root, ("fear", "calm"))
+    files = {c: _edit(root, c, kind, 0) for c in ("fear", "calm")}
+    if kind == "choices":
+        _select_by_choices(root, choicePromptsFiles=files)
+    _pin_task_prompts(root, "s")
+    return (ByChoices if kind == "choices" else Attempts)(root, monkeypatch), files
+
+
+def _refusals(root, concept):
+    """Promotion by the criterion, then freeze, each refused; their errors."""
+    with pytest.raises(promote_mod.PromoteError) as promoting:
+        promote_mod.promote("s", concept, root=root, log=w.quiet)
+    assert promoting.value.gate == "promotionEvidence"
+    with pytest.raises(ExperimentStoreError) as freezing:
+        es.freeze("s", root=root)
+    assert freezing.value.gates == ("selectionEvidence",)
+    return promoting.value, freezing.value
+
+
+def _promotes_and_freezes(root, concept):
+    promotion = promote_mod.promote("s", concept, root=root, log=w.quiet)["variant"][
+        "promotion"]
+    assert promotion["promotedBy"] == "criterion" and promotion["metrics"]
+    assert selection_inputs.CERTIFICATE_KEY not in promotion
+    frozen = es.freeze("s", root=root)
+    assert frozen["status"] == "frozen" and "freezeForced" not in frozen
+
+
+@pytest.mark.parametrize("kind", ["markers", "choices"])
+@pytest.mark.parametrize("put_back", [False, True], ids=["as scored", "old file put back"])
+def test_a_concept_first_scored_after_the_pause_is_held_to_the_file_that_scored_it(
+        tmp_path, monkeypatch, kind, put_back):
+    """``fear`` was finished before the pause and ``calm`` had no row, so
+    ``calm`` was scored throughout by the file the resume found."""
+    root = str(tmp_path)
+    attempts, files = _two_concepts(root, monkeypatch, kind)
+    run_dir = attempts.run(park_after=8)
+    before = _lines(run_dir, "sweep-progress.jsonl")
+    assert {e["row"]["concept"] for e in before if e["kind"] == "row"} == {"fear"}
+    then = _digest(root, files["calm"])
+    _edit(root, "calm", kind, 1)
+    scored_on = _digest(root, files["calm"])
+    attempts.run(run_dir)
+    _, said, notes = _found(root, run_dir)
+    assert KEY not in notes
+    assert said["calm"]["winningCell"] == {"layer": 2, "alpha": 0.2}
+    _validated(root, "s", concepts=("fear", "calm"))
+    d = es.load_raw("s", root)
+    if not put_back:
+        assert selection_inputs.draft_findings(d, root) == []
+        _promotes_and_freezes(root, "calm")
+        return
+    _edit(root, "calm", kind, 0)
+    [finding] = selection_inputs.draft_findings(d, root)
+    assert finding.concept == "calm"
+    changed = (f"scoring file {files['calm']} (now sha256 {then[:12]}…, in the sweep "
+               f"sha256 {scored_on[:12]}…)")
+    for refused in _refusals(root, "calm"):
+        assert changed in str(refused)
+        assert f"restore the original {files['calm']} (sha256 {scored_on})" \
+            in refused.repair_action
+    # The step as printed: the file that scored it.
+    _edit(root, "calm", kind, 1)
+    _promotes_and_freezes(root, "calm")
 
 
 # --- a checkpoint from before the record ----------------------------------------------------------

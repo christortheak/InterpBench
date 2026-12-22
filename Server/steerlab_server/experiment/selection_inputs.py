@@ -112,25 +112,33 @@ def live_scoring(d: dict, concept: str, root) -> dict:
     return {key: value for key, value in found.items() if key in deciding}
 
 
-def _record(run_directory: str, spec: dict) -> dict:
-    """The ``sweepInputs`` record the run's rows were scored under: the one
-    written when it started, replaced by any a resume journaled before the
-    first row. A hash the sweep's own study pinned was enforced, and so is a
-    record too."""
+def _record(run_directory: str, spec: dict, concept: str) -> dict:
+    """The ``sweepInputs`` record ``concept``'s rows were scored under: the one
+    written when the run started, replaced by any a resume journaled before
+    the first row. Every cell shares the baseline of the development prompts
+    and the battery, so for those it is the first row of any concept; for the
+    concept's own scoring files it is the concept's own first row, its
+    baseline included, as ``sweep_inputs.history`` counts them. A hash the
+    sweep's own study pinned was enforced, and so is a record too."""
     from . import sweep_baseline, sweep_evidence, sweep_inputs
     notes = sweep_baseline._object(os.path.join(run_directory, "config.json")).get("notes")
     found = notes.get(sweep_inputs.RECORD_KEY) if isinstance(notes, dict) else None
     record = {**spec, **{k: v for k, v in found.items() if v is not None}} \
         if isinstance(found, dict) else dict(spec)
+    scored = False
     for entry in sweep_baseline._lines(sweep_evidence.sweep_progress_path(run_directory)):
         if entry.get("kind") == "row":
-            break
-        if entry.get("kind") == sweep_inputs.RECORD_KEY:
-            record.update({k: v for k, v in entry.items() if v is not None})
+            scored, row = True, entry.get("row")
+            if isinstance(row, dict) and row.get("concept") == concept:
+                break
+        elif entry.get("kind") == sweep_inputs.RECORD_KEY:
+            if not scored:
+                record.update({k: v for k, v in entry.items() if v is not None})
+            record[sweep_inputs.SCORING_KEY] = entry.get(sweep_inputs.SCORING_KEY)
     return record
 
 
-def _scored_on(sweep_run, selection: dict, root) -> dict:
+def _scored_on(sweep_run, selection: dict, root, concept: str) -> dict:
     """What the selection was scored on. The development prompts are on the
     selection block itself, wherever the run is."""
     from . import paths, sweep_baseline
@@ -140,7 +148,7 @@ def _scored_on(sweep_run, selection: dict, root) -> dict:
         run_directory = os.path.join(paths.runs_directory(root), sweep_run)
         snapshot = sweep_baseline._object(os.path.join(run_directory, "experiment.json"))
         spec = snapshot.get("sweep")
-        record = _record(run_directory, spec if isinstance(spec, dict) else {})
+        record = _record(run_directory, spec if isinstance(spec, dict) else {}, concept)
     own = _text(selection.get("devPromptsHash"))
     return {**record, "devPromptsHash": own} if own else record
 
@@ -170,7 +178,7 @@ def compare(d: dict, concept: str, selection, root, scoring: dict | None = None
     if (d.get("status") or "draft") != "draft" or not isinstance(block, dict) \
             or not isinstance(selection, dict) or not concept_machinery_operative(d):
         return Comparison(SAME)
-    recorded = _scored_on(selection.get("sweepRun"), selection, root)
+    recorded = _scored_on(selection.get("sweepRun"), selection, root, concept)
     names = {key: words for _, key, _, words in INPUTS}
     changes: list[Change] = []
     unrecorded: list[str] = []

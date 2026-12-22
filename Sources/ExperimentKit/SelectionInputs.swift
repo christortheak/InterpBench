@@ -145,12 +145,16 @@ enum SelectionInputs {
     }
 
     /// What the selection was scored on: the record written when the sweep
-    /// started, replaced by any a resume journaled before the first row. A
-    /// hash the sweep's own study pinned was enforced, and so is a record too.
+    /// started, replaced by any a resume journaled before the first row. Every
+    /// cell shares the baseline of the development prompts and the battery, so
+    /// for those it is the first row of any concept; for the concept's own
+    /// scoring files it is the concept's own first row, its baseline included,
+    /// as the server's `sweep_inputs.history` counts them. A hash the sweep's
+    /// own study pinned was enforced, and so is a record too.
     /// The development prompts are on the selection block itself, wherever
     /// the run is.
     private static func scoredOn(
-        _ selection: ExperimentManifest.SelectionProvenance
+        _ selection: ExperimentManifest.SelectionProvenance, _ concept: String
     ) -> [String: JSONValue] {
         var record: [String: JSONValue] = [:]
         func add(_ found: [String: JSONValue]) {
@@ -167,10 +171,18 @@ enum SelectionInputs {
             {
                 add(found)
             }
+            var scored = false
             for line in (read("sweep-progress.jsonl") ?? Data()).split(separator: UInt8(ascii: "\n")) {
                 guard let entry = object(Data(line)) else { continue }
-                if entry["kind"] == .string("row") { break }
-                if entry["kind"] == .string(recordKey) { add(entry) }
+                if entry["kind"] == .string("row") {
+                    scored = true
+                    if case .object(let row)? = entry["row"], row["concept"] == .string(concept) {
+                        break
+                    }
+                } else if entry["kind"] == .string(recordKey) {
+                    if !scored { add(entry) }
+                    record["scoring"] = entry["scoring"]
+                }
             }
         }
         if !selection.devPromptsHash.isEmpty {
@@ -202,7 +214,7 @@ enum SelectionInputs {
         guard manifest.status == .draft, let spec = manifest.sweep, let selection,
             ExperimentStore.conceptMachineryOperative(manifest)
         else { return .same }
-        let recorded = scoredOn(selection)
+        let recorded = scoredOn(selection, concept)
         var changes: [Change] = []
         var unrecorded: [String] = []
         for input in inputs {

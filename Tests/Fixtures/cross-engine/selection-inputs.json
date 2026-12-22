@@ -1551,6 +1551,512 @@
       },
       "scoring": {},
       "study": {}
+    },
+    {
+      "expect": {
+        "outcome": "same"
+      },
+      "files": {
+        "prompts/batteries/b.jsonl": "{\"prompt\": \"What is 1+2?\", \"answer\": \"3\"}\n",
+        "prompts/dev/dev.jsonl": "{\"text\": \"Write about the town.\"}\n"
+      },
+      "label": "a concept first scored after the resume is held to the resume's scoring file",
+      "run": {
+        "config.json": {
+          "notes": {
+            "sweepInputs": {
+              "batteryFile": "prompts/batteries/b.jsonl",
+              "batteryHash": "89fc0aa1121efc4f1bb5f7ba5eaeef4defab8cc59b0b05c8902c62634e47d29d",
+              "devPromptsFile": "prompts/dev/dev.jsonl",
+              "devPromptsHash": "563447d30e4ec7efa646397c7e6eef0c88f7b421ff624dee2ad34c74175def4e",
+              "scoring": {
+                "calm": {
+                  "markersFile": "prompts/concepts/calm/markers.json",
+                  "markersHash": "3333333333333333333333333333333333333333333333333333333333333333"
+                },
+                "fear": {
+                  "markersFile": "prompts/concepts/fear/markers.json",
+                  "markersHash": "1111111111111111111111111111111111111111111111111111111111111111"
+                }
+              }
+            }
+          }
+        },
+        "experiment.json": {
+          "concepts": [
+            {
+              "name": "calm",
+              "options": {
+                "method": "meanDifference",
+                "readingPosition": {
+                  "lastToken": {}
+                }
+              },
+              "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+              "validationHash": null
+            },
+            {
+              "name": "fear",
+              "options": {
+                "method": "meanDifference",
+                "readingPosition": {
+                  "lastToken": {}
+                }
+              },
+              "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+              "validationHash": null
+            }
+          ],
+          "conditions": [],
+          "createdAt": "2026-12-21T00:00:00Z",
+          "experimentDescription": "",
+          "maxTokens": 512,
+          "modelID": "org/m",
+          "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "name": "study",
+          "promptMode": "chatAssistant",
+          "reasoningEffort": "off",
+          "seeds": [
+            0
+          ],
+          "status": "draft",
+          "studyKind": "modelOutput",
+          "sweep": {
+            "alphas": [
+              0.4
+            ],
+            "batteryFile": "prompts/batteries/b.jsonl",
+            "devPromptsFile": "prompts/dev/dev.jsonl",
+            "layerFractions": [
+              0.5
+            ],
+            "maxTokens": 80
+          },
+          "temperature": 0.0,
+          "variantConditions": []
+        },
+        "sweep-progress.jsonl": [
+          {
+            "kind": "row",
+            "row": {
+              "alpha": 0.0,
+              "concept": "calm",
+              "layer": -1
+            }
+          },
+          {
+            "kind": "row",
+            "row": {
+              "alpha": 0.4,
+              "concept": "calm",
+              "layer": 2
+            }
+          },
+          {
+            "batteryFile": "prompts/batteries/b.jsonl",
+            "batteryHash": "89fc0aa1121efc4f1bb5f7ba5eaeef4defab8cc59b0b05c8902c62634e47d29d",
+            "devPromptsFile": "prompts/dev/dev.jsonl",
+            "devPromptsHash": "563447d30e4ec7efa646397c7e6eef0c88f7b421ff624dee2ad34c74175def4e",
+            "kind": "sweepInputs",
+            "scoring": {
+              "calm": {
+                "markersFile": "prompts/concepts/calm/markers.json",
+                "markersHash": "3333333333333333333333333333333333333333333333333333333333333333"
+              },
+              "fear": {
+                "markersFile": "prompts/concepts/fear/markers.json",
+                "markersHash": "2222222222222222222222222222222222222222222222222222222222222222"
+              }
+            }
+          },
+          {
+            "kind": "row",
+            "row": {
+              "alpha": 0.0,
+              "concept": "fear",
+              "layer": -1
+            }
+          },
+          {
+            "kind": "row",
+            "row": {
+              "alpha": 0.4,
+              "concept": "fear",
+              "layer": 2
+            }
+          }
+        ]
+      },
+      "scoring": {
+        "markersFile": "prompts/concepts/fear/markers.json",
+        "markersHash": "2222222222222222222222222222222222222222222222222222222222222222"
+      },
+      "study": {
+        "concepts": [
+          {
+            "name": "calm",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          },
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ]
+      }
+    },
+    {
+      "expect": {
+        "outcome": "different",
+        "refusal": "promote: what sweep run '20261222T000000000-exp-study-sweep' was scored on for 'fear' has changed since: scoring file prompts/concepts/fear/markers.json (now sha256 111111111111…, in the sweep sha256 222222222222…). An agent promoted by the criterion would carry that sweep's scores in a study that no longer holds the files they were earned on",
+        "repair": "choose one: (a) restore the original prompts/concepts/fear/markers.json (sha256 2222222222222222222222222222222222222222222222222222222222222222), then promote again: steerlab-cli experiment promote study fear; (b) sweep again, so the selection is made on the present files: steerlab-cli experiment sweep study; or (c) promote the cell by hand, with your reason, and the agent carries none of the old scores: steerlab-cli experiment promote study fear --cell 2:0.4 --reason \"<why this strength, given the files changed>\"",
+        "repairByRun": "choose one: (a) restore the original prompts/concepts/fear/markers.json (sha256 2222222222222222222222222222222222222222222222222222222222222222), then promote again: on the engine that holds the sweep's run: steerlab-server experiment promote study fear --sweep-run 20261222T000000000-exp-study-sweep; (b) sweep again, so the selection is made on the present files: steerlab-cli experiment sweep study; or (c) promote the cell by hand, with your reason, and the agent carries none of the old scores: on the engine that holds the sweep's run: steerlab-server experiment promote study fear --sweep-run 20261222T000000000-exp-study-sweep --cell 2:0.4 --reason \"<why this strength, given the files changed>\"",
+        "sentence": "what sweep run '20261222T000000000-exp-study-sweep' was scored on for 'fear' has changed since: scoring file prompts/concepts/fear/markers.json (now sha256 111111111111…, in the sweep sha256 222222222222…)"
+      },
+      "files": {
+        "prompts/batteries/b.jsonl": "{\"prompt\": \"What is 1+2?\", \"answer\": \"3\"}\n",
+        "prompts/dev/dev.jsonl": "{\"text\": \"Write about the town.\"}\n"
+      },
+      "label": "a concept first scored after the resume, and the file from before the pause put back",
+      "run": {
+        "config.json": {
+          "notes": {
+            "sweepInputs": {
+              "batteryFile": "prompts/batteries/b.jsonl",
+              "batteryHash": "89fc0aa1121efc4f1bb5f7ba5eaeef4defab8cc59b0b05c8902c62634e47d29d",
+              "devPromptsFile": "prompts/dev/dev.jsonl",
+              "devPromptsHash": "563447d30e4ec7efa646397c7e6eef0c88f7b421ff624dee2ad34c74175def4e",
+              "scoring": {
+                "calm": {
+                  "markersFile": "prompts/concepts/calm/markers.json",
+                  "markersHash": "3333333333333333333333333333333333333333333333333333333333333333"
+                },
+                "fear": {
+                  "markersFile": "prompts/concepts/fear/markers.json",
+                  "markersHash": "1111111111111111111111111111111111111111111111111111111111111111"
+                }
+              }
+            }
+          }
+        },
+        "experiment.json": {
+          "concepts": [
+            {
+              "name": "calm",
+              "options": {
+                "method": "meanDifference",
+                "readingPosition": {
+                  "lastToken": {}
+                }
+              },
+              "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+              "validationHash": null
+            },
+            {
+              "name": "fear",
+              "options": {
+                "method": "meanDifference",
+                "readingPosition": {
+                  "lastToken": {}
+                }
+              },
+              "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+              "validationHash": null
+            }
+          ],
+          "conditions": [],
+          "createdAt": "2026-12-21T00:00:00Z",
+          "experimentDescription": "",
+          "maxTokens": 512,
+          "modelID": "org/m",
+          "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "name": "study",
+          "promptMode": "chatAssistant",
+          "reasoningEffort": "off",
+          "seeds": [
+            0
+          ],
+          "status": "draft",
+          "studyKind": "modelOutput",
+          "sweep": {
+            "alphas": [
+              0.4
+            ],
+            "batteryFile": "prompts/batteries/b.jsonl",
+            "devPromptsFile": "prompts/dev/dev.jsonl",
+            "layerFractions": [
+              0.5
+            ],
+            "maxTokens": 80
+          },
+          "temperature": 0.0,
+          "variantConditions": []
+        },
+        "sweep-progress.jsonl": [
+          {
+            "kind": "row",
+            "row": {
+              "alpha": 0.0,
+              "concept": "calm",
+              "layer": -1
+            }
+          },
+          {
+            "kind": "row",
+            "row": {
+              "alpha": 0.4,
+              "concept": "calm",
+              "layer": 2
+            }
+          },
+          {
+            "batteryFile": "prompts/batteries/b.jsonl",
+            "batteryHash": "89fc0aa1121efc4f1bb5f7ba5eaeef4defab8cc59b0b05c8902c62634e47d29d",
+            "devPromptsFile": "prompts/dev/dev.jsonl",
+            "devPromptsHash": "563447d30e4ec7efa646397c7e6eef0c88f7b421ff624dee2ad34c74175def4e",
+            "kind": "sweepInputs",
+            "scoring": {
+              "calm": {
+                "markersFile": "prompts/concepts/calm/markers.json",
+                "markersHash": "3333333333333333333333333333333333333333333333333333333333333333"
+              },
+              "fear": {
+                "markersFile": "prompts/concepts/fear/markers.json",
+                "markersHash": "2222222222222222222222222222222222222222222222222222222222222222"
+              }
+            }
+          },
+          {
+            "kind": "row",
+            "row": {
+              "alpha": 0.0,
+              "concept": "fear",
+              "layer": -1
+            }
+          },
+          {
+            "kind": "row",
+            "row": {
+              "alpha": 0.4,
+              "concept": "fear",
+              "layer": 2
+            }
+          }
+        ]
+      },
+      "scoring": {
+        "markersFile": "prompts/concepts/fear/markers.json",
+        "markersHash": "1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      "study": {
+        "concepts": [
+          {
+            "name": "calm",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          },
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ]
+      }
+    },
+    {
+      "expect": {
+        "outcome": "different",
+        "refusal": "promote: what sweep run '20261222T000000000-exp-study-sweep' was scored on for 'fear' has changed since: scoring file prompts/concepts/fear/markers.json (now sha256 222222222222…, in the sweep sha256 111111111111…). An agent promoted by the criterion would carry that sweep's scores in a study that no longer holds the files they were earned on",
+        "repair": "choose one: (a) restore the original prompts/concepts/fear/markers.json (sha256 1111111111111111111111111111111111111111111111111111111111111111), then promote again: steerlab-cli experiment promote study fear; (b) sweep again, so the selection is made on the present files: steerlab-cli experiment sweep study; or (c) promote the cell by hand, with your reason, and the agent carries none of the old scores: steerlab-cli experiment promote study fear --cell 2:0.4 --reason \"<why this strength, given the files changed>\"",
+        "repairByRun": "choose one: (a) restore the original prompts/concepts/fear/markers.json (sha256 1111111111111111111111111111111111111111111111111111111111111111), then promote again: on the engine that holds the sweep's run: steerlab-server experiment promote study fear --sweep-run 20261222T000000000-exp-study-sweep; (b) sweep again, so the selection is made on the present files: steerlab-cli experiment sweep study; or (c) promote the cell by hand, with your reason, and the agent carries none of the old scores: on the engine that holds the sweep's run: steerlab-server experiment promote study fear --sweep-run 20261222T000000000-exp-study-sweep --cell 2:0.4 --reason \"<why this strength, given the files changed>\"",
+        "sentence": "what sweep run '20261222T000000000-exp-study-sweep' was scored on for 'fear' has changed since: scoring file prompts/concepts/fear/markers.json (now sha256 222222222222…, in the sweep sha256 111111111111…)"
+      },
+      "files": {
+        "prompts/batteries/b.jsonl": "{\"prompt\": \"What is 1+2?\", \"answer\": \"3\"}\n",
+        "prompts/dev/dev.jsonl": "{\"text\": \"Write about the town.\"}\n"
+      },
+      "label": "a concept whose baseline came before the resume keeps the first scoring file",
+      "run": {
+        "config.json": {
+          "notes": {
+            "sweepInputs": {
+              "batteryFile": "prompts/batteries/b.jsonl",
+              "batteryHash": "89fc0aa1121efc4f1bb5f7ba5eaeef4defab8cc59b0b05c8902c62634e47d29d",
+              "devPromptsFile": "prompts/dev/dev.jsonl",
+              "devPromptsHash": "563447d30e4ec7efa646397c7e6eef0c88f7b421ff624dee2ad34c74175def4e",
+              "scoring": {
+                "calm": {
+                  "markersFile": "prompts/concepts/calm/markers.json",
+                  "markersHash": "3333333333333333333333333333333333333333333333333333333333333333"
+                },
+                "fear": {
+                  "markersFile": "prompts/concepts/fear/markers.json",
+                  "markersHash": "1111111111111111111111111111111111111111111111111111111111111111"
+                }
+              }
+            }
+          }
+        },
+        "experiment.json": {
+          "concepts": [
+            {
+              "name": "calm",
+              "options": {
+                "method": "meanDifference",
+                "readingPosition": {
+                  "lastToken": {}
+                }
+              },
+              "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+              "validationHash": null
+            },
+            {
+              "name": "fear",
+              "options": {
+                "method": "meanDifference",
+                "readingPosition": {
+                  "lastToken": {}
+                }
+              },
+              "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+              "validationHash": null
+            }
+          ],
+          "conditions": [],
+          "createdAt": "2026-12-21T00:00:00Z",
+          "experimentDescription": "",
+          "maxTokens": 512,
+          "modelID": "org/m",
+          "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "name": "study",
+          "promptMode": "chatAssistant",
+          "reasoningEffort": "off",
+          "seeds": [
+            0
+          ],
+          "status": "draft",
+          "studyKind": "modelOutput",
+          "sweep": {
+            "alphas": [
+              0.4
+            ],
+            "batteryFile": "prompts/batteries/b.jsonl",
+            "devPromptsFile": "prompts/dev/dev.jsonl",
+            "layerFractions": [
+              0.5
+            ],
+            "maxTokens": 80
+          },
+          "temperature": 0.0,
+          "variantConditions": []
+        },
+        "sweep-progress.jsonl": [
+          {
+            "kind": "row",
+            "row": {
+              "alpha": 0.0,
+              "concept": "calm",
+              "layer": -1
+            }
+          },
+          {
+            "kind": "row",
+            "row": {
+              "alpha": 0.4,
+              "concept": "calm",
+              "layer": 2
+            }
+          },
+          {
+            "kind": "row",
+            "row": {
+              "alpha": 0.0,
+              "concept": "fear",
+              "layer": -1
+            }
+          },
+          {
+            "batteryFile": "prompts/batteries/b.jsonl",
+            "batteryHash": "89fc0aa1121efc4f1bb5f7ba5eaeef4defab8cc59b0b05c8902c62634e47d29d",
+            "devPromptsFile": "prompts/dev/dev.jsonl",
+            "devPromptsHash": "563447d30e4ec7efa646397c7e6eef0c88f7b421ff624dee2ad34c74175def4e",
+            "kind": "sweepInputs",
+            "scoring": {
+              "calm": {
+                "markersFile": "prompts/concepts/calm/markers.json",
+                "markersHash": "3333333333333333333333333333333333333333333333333333333333333333"
+              },
+              "fear": {
+                "markersFile": "prompts/concepts/fear/markers.json",
+                "markersHash": "2222222222222222222222222222222222222222222222222222222222222222"
+              }
+            }
+          },
+          {
+            "kind": "row",
+            "row": {
+              "alpha": 0.4,
+              "concept": "fear",
+              "layer": 2
+            }
+          }
+        ]
+      },
+      "scoring": {
+        "markersFile": "prompts/concepts/fear/markers.json",
+        "markersHash": "2222222222222222222222222222222222222222222222222222222222222222"
+      },
+      "study": {
+        "concepts": [
+          {
+            "name": "calm",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          },
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ]
+      }
     }
   ],
   "selection": {
