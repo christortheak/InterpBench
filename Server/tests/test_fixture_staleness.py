@@ -504,6 +504,12 @@ def test_every_committed_fixture_has_a_staleness_test():
         # comparison and every choice of a pinned copy re-made) and read by
         # RecipeSinceSweepCrossEngineTests.swift.
         "recipe-since-sweep.json",
+        # Hand-authored contract (tenth review, P3): the body of the
+        # completion route's refusal when a sweep already has an accepted
+        # judgment, which the Mac reads. Checked inline in
+        # test_an_awaiting_sweep_has_one_accepted_judgment.py and
+        # SweepAlreadyJudgedTests.swift.
+        "sweep-already-judged.json",
         # Hand-authored contract (ninth review, H1, H2, N2, and N3): a
         # condition's content hash, what is read from a sweep's record of the
         # conditions it replaced, and the sentences on what a sweep left
