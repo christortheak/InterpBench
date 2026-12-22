@@ -18,7 +18,13 @@ study ``s`` of an existing workspace is extracted. ``branch`` and ``short``:
 study ``s`` is swept with its revision given as ``main`` or as a short commit.
 ``regenerated``: ``swept``, its recommendation marked as one whose baseline was
 generated again at a resume; ``unrecorded``: the same with the mark's other
-shape (:data:`UNRECORDED`).
+shape (:data:`UNRECORDED`). ``inputsChanged``: study ``s``'s sweep is parked
+after its first strength, its battery file is edited, and it is resumed;
+``inputsNotRecorded``: the same with no edit, and the checkpoint as an earlier
+build left it, with no record of its files. ``handedOver``: study ``d``'s
+judged sweep of ``fear`` and ``calm`` is parked after ``fear`` is selected and
+one cell of ``calm`` is scored, resumed with no judge credential, and completed
+from its packets.
 """
 from __future__ import annotations
 
@@ -142,6 +148,55 @@ def sweep(root, name):
     return os.path.basename(tasks.sweep(name, root, model_provider=_model, log=quiet))
 
 
+def edit_battery(root, prompt="What is 1+2?", answer="3"):
+    with open(os.path.join(root, "prompts", "batteries", "b.jsonl"), "w",
+              encoding="utf-8") as handle:
+        handle.write(json.dumps({"prompt": prompt, "answer": answer}) + "\n")
+
+
+def forget_inputs(run_directory):
+    """Leave a parked sweep's folder as an earlier build wrote it."""
+    path = os.path.join(run_directory, "config.json")
+    with open(path, encoding="utf-8") as handle:
+        config = json.load(handle)
+    config["notes"].pop("sweepInputs")
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(config, handle)
+    path = os.path.join(run_directory, "sweep-progress.jsonl")
+    with open(path, encoding="utf-8") as handle:
+        entries = [json.loads(line) for line in handle]
+    with open(path, "w", encoding="utf-8") as handle:
+        for entry in entries:
+            entry.pop("batteryHash", None)
+            handle.write(json.dumps(entry, sort_keys=True) + "\n")
+
+
+def parked_sweep(root, name, monkeypatch, between):
+    """A sweep of three strengths parked after the first (one development
+    text and one battery item each), then ``between(run directory)``, then
+    resumed to its end."""
+    from steerlab_server.experiment import resume
+    d = es.load_raw(name, root)
+    d["sweep"]["alphas"] = [0.2, 0.4, 0.6]
+    es.save_raw(d, root)
+    flag, calls, reply = resume.CheckpointFlag(), [], _fake_generate()
+
+    def generate(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 4:
+            flag.request()
+        return reply(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(generate_module, "generate", generate)
+        with pytest.raises(resume.CheckpointRequested) as parked:
+            tasks.sweep(name, root, model_provider=_model, checkpoint=flag, log=quiet)
+    between(parked.value.run_directory)
+    return os.path.basename(tasks.sweep(
+        name, root, model_provider=_model, log=quiet,
+        run_directory=parked.value.run_directory))
+
+
 def extract(root, name):
     return os.path.basename(tasks.extract(name, root, model_provider=_model, log=quiet))
 
@@ -222,6 +277,18 @@ def build(root, case, monkeypatch) -> dict:
         if case == "changed":
             extract(root, "s")
         return {"sweepRun": run, "other": ""}
+    if case in ("inputsChanged", "inputsNotRecorded"):
+        study(root, "s")
+        return {"sweepRun": parked_sweep(
+            root, "s", monkeypatch,
+            forget_inputs if case == "inputsNotRecorded"
+            else lambda run: edit_battery(root)), "other": ""}
+    if case == "handedOver":
+        import test_a_sweep_resumed_without_its_judge_completes as handover
+        handover._study(root, monkeypatch, concepts=("fear", "calm"))
+        run, _ = handover._handed_over(root, monkeypatch, 10, baseline=handover.YES)
+        handover._complete(root, run)
+        return {"sweepRun": os.path.basename(run), "other": ""}
     if case == "extract":
         return {"sweepRun": extract(root, "s"), "other": ""}
     if case == "again":

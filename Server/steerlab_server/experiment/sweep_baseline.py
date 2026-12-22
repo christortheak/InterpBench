@@ -68,6 +68,9 @@ class Reference:
     exact: bool = True
     #: Read from an earlier engine's generation log, not from a journal line.
     from_log: bool = False
+    #: The battery ``battery_accuracy`` was scored on; None where the
+    #: checkpoint does not record it (``sweep_inputs`` says what follows).
+    battery_hash: str | None = None
 
 
 class NotRecoverable(ValueError):
@@ -85,6 +88,8 @@ def reference_entry(reference: Reference, dev_hash: str) -> dict:
         replies.append(reply)
     entry = {"kind": REFERENCE_KIND, "devPromptsHash": dev_hash,
              "replies": replies, "batteryAccuracy": reference.battery_accuracy}
+    if reference.battery_hash is not None:
+        entry["batteryHash"] = reference.battery_hash
     if reference.scored_before:
         entry["cellsScoredBefore"] = dict(reference.scored_before)
     if reference.unrecorded:
@@ -190,7 +195,8 @@ def _from_entry(entry: dict, dev_hash: str, prompt_count: int,
         raise damaged
     return Reference(pairs, float(accuracy), dict(before), dict(unrecorded),
                      exact=entry.get("cellsUnrecordedExact") is not False,
-                     from_log="readFrom" in entry)
+                     from_log="readFrom" in entry,
+                     battery_hash=entry.get("batteryHash"))
 
 
 def _from_generations(run_directory: str, rows: list, prompt_count: int,

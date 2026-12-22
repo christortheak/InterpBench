@@ -504,6 +504,10 @@ def test_every_committed_fixture_has_a_staleness_test():
         # comparison and every choice of a pinned copy re-made) and read by
         # RecipeSinceSweepCrossEngineTests.swift.
         "recipe-since-sweep.json",
+        # What promotion reads of a sweep whose files changed at a resume.
+        # Checked inline in test_a_resumed_sweep_checks_what_it_was_scored_on.py
+        # and SweepInputsChangedTests.swift.
+        "sweep-inputs-changed.json",
         # Hand-authored contract (tenth review, P3): the body of the
         # completion route's refusal when a sweep already has an accepted
         # judgment, which the Mac reads. Checked inline in

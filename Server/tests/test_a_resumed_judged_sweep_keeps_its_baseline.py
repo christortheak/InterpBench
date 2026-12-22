@@ -644,7 +644,8 @@ def _files(run_dir):
     # Names the interpreter's own surroundings, not the sweep's work.
     config = json.loads(out.pop("config.json"))
     out["notes"] = config["notes"].get("sweepGeneration")
-    out["note keys"] = sorted(config["notes"])
+    # What the sweep is scored on is recorded since the eleventh review (B2).
+    out["note keys"] = sorted(set(config["notes"]) - {"sweepInputs"})
     return out
 
 

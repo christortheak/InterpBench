@@ -672,6 +672,7 @@ def promote(name: str, concept: str, agent_name: str | None = None,
             entry, judgment_run = _settled_entry(name, concept, newest_run, entry,
                                                  root, by_hand=False)
             if not isinstance(entry, dict):
+                _refuse_changed_inputs(name, concept, newest_run, root)
                 raise PromoteError(
                     f"the sweep selected no cell for '{concept}': {entry} — a "
                     "manual override (--cell … --reason …) is the only way to "
@@ -1014,6 +1015,7 @@ def _promote_from_sweep_run(manifest, ref, name: str, concept: str,
                 "promotedBy=manualOverride")
     else:
         if cell is None:
+            _refuse_changed_inputs(name, concept, sweep_run, root)
             raise PromoteError(
                 f"the sweep '{sweep_run}' selected no cell for '{concept}': "
                 f"{entry} — a manual override (--cell … --reason …) is the "
@@ -1037,6 +1039,20 @@ def _promote_from_sweep_run(manifest, ref, name: str, concept: str,
                  selection_outcome=selection_outcome, agent_name=agent_name,
                  root=root, log=log, pins=pins, qualification=qualification,
                  request=request)
+
+
+def _refuse_changed_inputs(name: str, concept: str, sweep_run: str, root) -> None:
+    """Refuse a criterion promotion from a sweep whose development prompts or
+    battery changed at a resume (``sweep_inputs``), with the ways on. Swift
+    twin: ``SweepInputsChanged.refusal``."""
+    from . import sweep_inputs
+    found = sweep_inputs.run_mark(
+        os.path.join(paths.runs_directory(root), sweep_run), concept)
+    if found is not None:
+        raise PromoteError(
+            sweep_inputs.promotion_refusal(concept, sweep_run, found[1]),
+            gate=lifecycle_gates.PROMOTION_EVIDENCE,
+            repair=sweep_inputs.promotion_repair(name, concept, sweep_run, found[0]))
 
 
 def _mint(manifest, ref, name: str, concept: str, *, layer: int,
@@ -1075,13 +1091,24 @@ def _mint(manifest, ref, name: str, concept: str, *, layer: int,
         log(f"⚠︎ {judgments}")
     # A sweep whose baseline was generated again at a resume says so on its
     # recommendation: a mark, never a gate, and the agent carries it.
-    from . import sweep_baseline
+    from . import sweep_baseline, sweep_inputs
     regenerated = {key: selection[key] for key in (
-        sweep_baseline.REGENERATED_KEY, sweep_baseline.REGENERATED_NOTE_KEY)
+        sweep_baseline.REGENERATED_KEY, sweep_baseline.REGENERATED_NOTE_KEY,
+        sweep_inputs.NOT_RECORDED_KEY)
         if key in (selection or {})}
-    if isinstance(regenerated.get(sweep_baseline.REGENERATED_NOTE_KEY), str):
-        notes.append(regenerated[sweep_baseline.REGENERATED_NOTE_KEY])
-        log(f"⚠︎ {notes[-1]}")
+    # A sweep whose files changed at a resume chose no winner, so only a
+    # person's own cell reaches here from it: the agent carries that too.
+    inputs_changed = sweep_inputs.run_mark(
+        os.path.join(paths.runs_directory(root), rests_on), concept) \
+        if isinstance(rests_on, str) and rests_on else None
+    if inputs_changed is not None:
+        regenerated[sweep_inputs.CHANGED_KEY] = inputs_changed[0]
+        regenerated[sweep_inputs.CHANGED_NOTE_KEY] = inputs_changed[1]
+    for key in (sweep_baseline.REGENERATED_NOTE_KEY, sweep_inputs.NOT_RECORDED_KEY,
+                sweep_inputs.CHANGED_NOTE_KEY):
+        if isinstance(regenerated.get(key), str):
+            notes.append(regenerated[key])
+            log(f"⚠︎ {notes[-1]}")
     # The answer rules a fresh reasoning sweep applies, for a recommendation
     # made before them: a criterion promotion of a cell that never answered,
     # or whose answers cannot be established, is held back. Held, not raised
