@@ -21,9 +21,11 @@ commit the sweep ran on. A promoted agent carries the vector its sweep scored,
 not a later extraction. Leave the development prompts and the capability
 battery unchanged while a sweep is paused: a resumed sweep that finds either
 changed, or its model on another commit, still finishes and keeps every row,
-but names no winner (`inputsChangedAtResume`). A sweep with two accepted
-judgments that disagree is used by nothing automatically; choose the cell
-yourself, and the agent's record carries the conflict.
+but names no winner (`inputsChangedAtResume`). Where a sweep has two accepted
+judgments that disagree, nothing those judgments decided is used
+automatically; choose the cell yourself, and the agent's record carries the
+conflict. A concept the sweep decided itself, before it was handed over to
+judging, does not rest on them and stays usable.
 
 **A sweep** walks layer × α on a dev split and records a recommendation per
 concept, selecting by the manifest's declared criterion (`sweep.selection`: an

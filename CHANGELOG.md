@@ -1356,7 +1356,8 @@ migration that rewrites frozen bytes.
   minutes, so a writer stalled for longer can still publish beside the one
   that took over. Readers then took the first judgment in name order while
   the draft could name the other.
-  - Every reader of a sweep's judgments now uses one rule, on both engines.
+  - Every reader of what a sweep's judgments decided now uses one rule, on
+    both engines.
     One judgment reads as before. Several that agree on every concept count as
     the earliest, and promotion and completion say so. Several that disagree
     are used by nothing: promotion by the criterion and freeze refuse, name
@@ -1372,8 +1373,11 @@ migration that rewrites frozen bytes.
   - Limits: how a judgment is published is unchanged, so the narrow window
     remains and is now detected, not closed. An agent promoted by the
     criterion before the second judgment appeared keeps its scores. A frozen
-    study is never decided again. One concept that differs marks the whole
-    sweep.
+    study is never decided again. A disagreement on one concept holds back
+    every concept those judgments decided, the ones they agree on included.
+    A concept the sweep decided itself before a pause, in a sweep later handed
+    over to judging, does not rest on the judgments: it stays usable, and
+    promotion says that the sweep has a conflict.
 - **`experiment promote` checks or refuses every expectation** (same review,
   N1). On the engine's command line, `--expect-artifact`,
   `--expect-artifact-hash`, and `--expect-epoch` without `--sweep-run` were
