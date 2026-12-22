@@ -346,12 +346,24 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
              "blinded judging packets — judge them on the Mac, then "
              "complete-judgment computes the selection")
 
+    # What each concept's cells are scored with, read once, so that the bytes
+    # recorded are the bytes used.
+    markers = {c.name: sweep_inputs.read_markers(c.name, root) for c in manifest.concepts}
+
+    def _scoring(concept) -> dict:
+        chosen = (objective.choice_set_for(concept)
+                  if objective.metric == "logprobShift" else None)
+        return sweep_inputs.scoring(
+            concept, root, markers[concept],
+            None if chosen is None else (chosen.file, chosen.hash))
+
     # What every row of this sweep is scored on (``sweep_inputs``): a draft
     # pins neither file, and may name its model by a branch, so a resume
     # compares them with what was recorded.
     def _live_inputs(directions=None) -> dict:
         return sweep_inputs.record(dev_prompts_file, dev.hash, battery_file,
-                                   battery_hash, model, directions=directions)
+                                   battery_hash, model, directions=directions,
+                                   scoring={c: _scoring(c) for c in markers})
     inputs: sweep_inputs.History | None = None
     resumed_rows: list[dict] = []
     resumed_recommendations: dict = {}
@@ -435,7 +447,8 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
             run_directory, spec, live_inputs, len(resumed_rows),
             model_id=manifest.model_id, revision=manifest.model_revision,
             concepts=list(bundles), precision=manifest.dtype,
-            row_concepts=[r.get("concept") for r in resumed_rows])
+            row_concepts=[r.get("concept") for r in resumed_rows],
+            metric=objective.metric, markers_pinned=bool(manifest.markers_hash))
         if inputs.every_change():
             _log("⚠︎ INPUTS CHANGED SINCE THE CHECKPOINT: "
                  + ", ".join(sweep_inputs.change_words(c) for c in inputs.every_change())
@@ -684,7 +697,8 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
         if cancellation.observe_cancel(should_cancel, _log, f"concept={concept_name}"):
             cancelled = True
             break
-        rubric = scoring.MarkerRubric.from_directory(paths.concept_directory(concept_name, root))
+        rubric = (None if markers[concept_name] is None else
+                  scoring.MarkerRubric.from_bytes(markers[concept_name]))
         if rubric is None:
             _log(f"{concept_name}: no markers.json — expression scores will be 0")
         layer_count = bundle.vectors.layer_count
@@ -1281,13 +1295,12 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
     awaiting_blocks: dict = {
         c: sel.scored_before_rules_evidence(scored_before_rules)
         for c in deferred_selection} if deferred_packets else {}
-    inputs_note = sweep_inputs.not_recorded_note(inputs)
-    if inputs_note is not None:
-        for concept_name, block in recommendations.items():
-            recommendations[concept_name] = sweep_inputs.with_note(block, inputs_note)
-        for concept_name, block in awaiting_blocks.items():
-            awaiting_blocks[concept_name] = sweep_inputs.with_note(block, inputs_note)
-    sweep_inputs.stamp_notes(run_directory, inputs_changed, inputs_note)
+    for stamped in (recommendations, awaiting_blocks):
+        for concept_name, block in stamped.items():
+            stamped[concept_name] = sweep_inputs.with_note(
+                block, sweep_inputs.not_recorded_note(inputs, concept_name))
+    sweep_inputs.stamp_notes(run_directory, inputs_changed,
+                             sweep_inputs.not_recorded_note(inputs))
     # A continuation's drift record reaches every recommendation (a selection
     # block and a reason string alike), so a reader of the recommendation
     # sees what the cells actually ran under.

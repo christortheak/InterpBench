@@ -30,7 +30,7 @@ import Testing
             from: Data(
                 contentsOf: CodeResources.compiledCheckoutPath.appending(
                     components: "Tests", "Fixtures", "cross-engine", "sweep-inputs-changed.json")))
-        #expect(contract.cases.count >= 25)
+        #expect(contract.cases.count >= 33)
         for entry in contract.cases {
             try ExperimentRootOverrideLock.withTempRoot(prefix: "sweep-inputs") { _ in
                 let run = ExperimentStore.runsDirectory.appending(component: contract.sweepRun)
@@ -58,7 +58,8 @@ import Testing
     /// A direction leaves nothing to put back, so the repair is the new sweep.
     @Test func aChangedDirectionIsRepairedByANewSweepAlone() {
         let found = SweepInputsChanged.Found(
-            mark: .object([:]), note: "said", originals: [], model: nil, precision: nil)
+            mark: .object([:]), note: "said", originals: [], added: [], model: nil,
+            precision: nil)
         #expect(
             SweepInputsChanged.repair("s", "fear", sweepRun: "r", found, pinned: false)
                 == "sweep again, so every cell is scored on one version: steerlab-cli "

@@ -36,6 +36,7 @@ UNKNOWN = sweep_inputs.NOT_RECORDED_KEY
 #: steered reply 3.
 ORIGINAL, REVISED = ("What is 1+2?", "3"), ("What is 1+1?", "2")
 FILE = "prompts/batteries/b.jsonl"
+MARKERS = "prompts/concepts/fear/markers.json"
 
 
 def _digest(root, file=FILE):
@@ -110,7 +111,8 @@ def test_one_battery_gives_one_answer(tmp_path, monkeypatch, battery, accuracies
     assert notes["sweepInputs"] == {
         "devPromptsFile": "prompts/dev/dev.jsonl",
         "devPromptsHash": _digest(root, "prompts/dev/dev.jsonl"),
-        "batteryFile": FILE, "batteryHash": _digest(root)}
+        "batteryFile": FILE, "batteryHash": _digest(root),
+        "scoring": {"fear": {"markersFile": MARKERS, "markersHash": _digest(root, MARKERS)}}}
     if winner is None:
         assert isinstance(block, str) and "no winner was chosen" not in block
     else:
@@ -390,7 +392,7 @@ def test_what_promotion_reads_is_the_shared_contract(tmp_path):
     with open(os.path.join(FIXTURES, "sweep-inputs-changed.json"),
               encoding="utf-8") as handle:
         contract = json.load(handle)
-    assert len(contract["cases"]) >= 25
+    assert len(contract["cases"]) >= 33
     for case in contract["cases"]:
         marks = case["marks"]
         with open(tmp_path / "config.json", "w", encoding="utf-8") as handle:

@@ -450,10 +450,10 @@ public struct ModelVariantArtifact: Codable, Sendable, Equatable {
         public var baselineRegeneratedAtResume: ExactJSONValue? = nil
         public var baselineRegeneratedAtResumeNote: String? = nil
         /// When a person promoted a cell of a sweep whose development prompts,
-        /// battery, model, precision, or direction changed at a resume: the
-        /// sweep's mark (cross-engine key `inputsChangedAtResume`) and its
-        /// sentence (`inputsChangedAtResumeNote`). Absent everywhere else.
-        /// Server twin: `sweep_inputs.CHANGED_KEY`.
+        /// battery, model, precision, direction, or scoring files changed at a
+        /// resume: the sweep's mark (cross-engine key `inputsChangedAtResume`)
+        /// and its sentence (`inputsChangedAtResumeNote`). Absent everywhere
+        /// else. Server twin: `sweep_inputs.CHANGED_KEY`.
         public var inputsChangedAtResume: ExactJSONValue? = nil
         public var inputsChangedAtResumeNote: String? = nil
         /// When the sweep was resumed from a checkpoint that did not record
