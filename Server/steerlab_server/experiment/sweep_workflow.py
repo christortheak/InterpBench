@@ -32,6 +32,7 @@ from . import run_status
 from . import scoring
 from . import study_admission
 from . import truncation_gate
+from . import sweep_baseline
 from . import sweep_evidence
 from . import sweep_judging
 from . import vector_materialization
@@ -344,6 +345,12 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
     # Rows of this grid scored before the answer rules (by an engine that did
     # not read each reply's answer): every recommendation then says so.
     scored_before_rules = 0
+    # The baseline replies every judged cell is compared with
+    # (``sweep_baseline``): on a resume, the recorded ones wherever they can
+    # be recovered, so one grid is scored against one reference.
+    judged = objective.metric == "judgeScore"
+    reference: sweep_baseline.Reference | None = None
+    reference_journaled = False
     if resume_directory is not None:
         # Resuming a walltime-checkpointed sweep (2026-08-03): the same gate
         # every resumable verb passes — refuses complete directories
@@ -368,11 +375,24 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
         run_directory = resume_directory
         resumed_rows, resumed_recommendations = sweep_evidence.load_sweep_progress(
             run_directory)
+        if judged:
+            try:
+                reference, reference_journaled = sweep_baseline.recover(
+                    run_directory, resumed_rows, dev_hash=dev.hash,
+                    prompt_count=len(dev.texts), reasons=answers is not None)
+                _log("resume: the remaining cells are scored against the "
+                     "baseline replies recorded before the checkpoint")
+            except sweep_baseline.NotRecoverable as exc:
+                if resumed_rows:
+                    _log("⚠︎ resume: the baseline recorded before the checkpoint "
+                         f"cannot be reused ({exc}); where a concept still "
+                         "needs one it is generated again, and its "
+                         "recommendation says so")
         if continuation is not None and continuation.entry is not None:
             _log(continuation.log_line)
             _stamp_continuation(run_directory, continuation, resumed_rows,
                                 regenerates_baseline=(
-                                    objective.metric == "judgeScore"))
+                                    judged and reference is None))
         if answers is not None:
             # Rows written before a reasoning sweep counted its answers are
             # read from their retained texts, or marked unknown; a concept
@@ -413,6 +433,14 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
             handle.flush()
             os.fsync(handle.fileno())
 
+    def _keep_reference() -> None:
+        """Journal the baseline replies, once, on a judge-scored sweep that
+        parks or was resumed (one that never parks writes nothing more)."""
+        nonlocal reference_journaled
+        if judged and reference is not None and not reference_journaled:
+            _append_progress(sweep_baseline.reference_entry(reference, dev.hash))
+            reference_journaled = True
+
     def _checkpoint_if_requested(where: str) -> None:
         """Exit-85 checkpoint between units of work (deferred-judging sweeps
         excluded: their packets live in memory until the end, so parking
@@ -423,6 +451,7 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
             return
         from . import resume as resume_mod
         completed = len(rows)
+        _keep_reference()
         resume_mod.write_state(
             run_directory, run_id=os.path.basename(run_directory),
             verb="sweep", completed_records=completed, reason="signal")
@@ -548,6 +577,17 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
     # (baseline texts, baseline battery accuracy) — generated once, shared
     # by every concept (see the baseline comment inside the loop).
     shared_baseline: tuple[list[str], float] | None = None
+    if reference is not None:
+        recorded_texts = DevTexts()
+        for text, reading in reference.replies:
+            recorded_texts.add(text, reading)
+        shared_baseline = (recorded_texts, reference.battery_accuracy)
+
+    def _regenerated_mark(concept):
+        return sweep_baseline.regenerated_mark(
+            reference, rows, concept,
+            controlled=criterion.matched_norm_random_margin is not None)
+
     for concept_name, bundle in bundles.items():
         if concept_name in recommendations:
             _log(f"{concept_name}: already selected before the checkpoint — "
@@ -589,7 +629,7 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
             # Resume: this concept's baseline row is already durable, and a
             # non-judge objective never reads the baseline TEXTS — reuse the
             # recorded stats instead of regenerating (judgeScore pairs cells
-            # against baseline texts, so it regenerates them).
+            # against baseline texts, so it reuses the recorded replies).
             baseline_texts = []
             baseline_counts = resumed_answer_counts(baseline_prev)
             baseline_accuracy = float(baseline_prev["batteryAccuracy"])
@@ -603,6 +643,19 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                         _dev_texts([], "baseline",
                                    record=("baseline", None, -1, 0.0)),
                         _battery_accuracy([], "baseline"))
+                    if judged:
+                        texts, accuracy = shared_baseline
+                        reference = sweep_baseline.Reference(
+                            list(zip(texts, texts.readings or [None] * len(texts))),
+                            accuracy,
+                            # Unfinished concepts already under way at this
+                            # resume, by their cells scored against the
+                            # baseline this one replaces.
+                            {c: sweep_baseline.scored_cells(resumed_rows, c)
+                             for c in bundles if c not in recommendations
+                             and any(r.get("concept") == c for r in resumed_rows)})
+                        if resume_directory is not None:
+                            _keep_reference()
             except cancellation.TaskCancelled:
                 cancelled = True
                 break
@@ -958,6 +1011,8 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                     message = sel.control_failure_message(
                         best.metric,
                         controls_evaluated[0]["controlMetricValue"], margin)
+                message = sweep_baseline.with_mark(
+                    message, _regenerated_mark(concept_name))
                 recommendations[concept_name] = message
                 _append_progress({"kind": "recommendation",
                                   "concept": concept_name, "block": message})
@@ -1023,6 +1078,8 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
             # Which cells were controlled and how each fared — the argmax
             # being rejected by its own control is provenance, not trivia.
             selection_block["controlsEvaluated"] = controls_evaluated
+        selection_block = sweep_baseline.with_mark(
+            selection_block, _regenerated_mark(concept_name))
         recommendations[concept_name] = selection_block
         _append_progress({"kind": "recommendation", "concept": concept_name,
                           "block": selection_block})
@@ -1032,6 +1089,13 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
     # sees what the cells actually ran under.
     _stamp_recommendations(recommendations,
                            _read_notes(run_directory).get(GENERATION_DRIFT_KEY))
+    # So does a baseline that had to be generated again under a judged grid.
+    regenerated = {c: mark for c in recommendations
+                   if (mark := _regenerated_mark(c)) is not None}
+    for concept_name, mark in regenerated.items():
+        recommendations[concept_name] = sweep_baseline.with_mark(
+            recommendations[concept_name], mark)
+    sweep_baseline.stamp_notes(run_directory, regenerated)
     csv_path = os.path.join(run_directory, "sweep.csv")
     with open(csv_path, "w", newline="", encoding="utf-8") as handle:
         # A reasoning sweep's rows also carry their answered counts, which
@@ -1055,6 +1119,7 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
         # outside the checkpoint system by design; a cancel leaves them a
         # plain partial to rerun fresh.
         if not deferred_judging:
+            _keep_reference()
             resume_mod.write_state(
                 run_directory, run_id=os.path.basename(run_directory),
                 verb="sweep", completed_records=len(rows), reason="cancel")
