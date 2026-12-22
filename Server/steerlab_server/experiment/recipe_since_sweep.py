@@ -26,6 +26,11 @@ equal names settle nothing, so the commits the two vectors were built on do
 one the study's recipe builds now, which is the newest copy of it, or the copy
 the promotion names.
 
+One load can also read the model from one commit and the tokenizer from
+another, when a branch moves between the two. The sweep's vector records both,
+and that is read whatever the study's revision is: such a sweep did not run on
+the model of any one revision, so no study's recipe is the one it measured.
+
 Swift twin: ``RecipeSinceSweep``; shared cases:
 ``Tests/Fixtures/cross-engine/recipe-since-sweep.json``.
 """
@@ -46,6 +51,11 @@ CANNOT_TELL = "cannotTell"
 
 #: The certificate field (cross-engine): one plain sentence.
 CERTIFICATE_KEY = "recipeChangedSinceSweep"
+
+#: How :func:`compare` begins the difference of a sweep whose model and
+#: tokenizer were two commits. It is a statement about the sweep, not a field
+#: that changed, so the sentences built from it differ.
+SPLIT = "the sweep read the model at commit "
 
 #: What a person writes in place of the reason a promotion by hand asks for.
 REASON_PLACEHOLDER = "<why this strength, given the recipe changed>"
@@ -112,6 +122,16 @@ def _built_on(card) -> tuple[str, str] | None:
     return model, tokenizer if _commit(tokenizer, 40) else model
 
 
+def _split(card) -> str | None:
+    """The difference of a sweep whose kept vector, of sidecar ``card``,
+    records its model and its tokenizer at two commits; else None."""
+    built = _built_on(card)
+    if built is None or built[0] == built[1]:
+        return None
+    return "{}{} and the tokenizer at commit {}, which is not one snapshot".format(
+        SPLIT, *_told_apart(*built))
+
+
 def _is_a_name(now, then) -> bool:
     """Whether only the vectors can say what the study's revision ``now`` is:
     a branch or a tag, or any name but a whole commit that the sweep used
@@ -131,7 +151,9 @@ def _settle_revision(now, then, kept, current) -> tuple[str, str | None]:
     settled by the vector the sweep kept: the same when it was built on
     ``now`` (a commit may be shortened), different when it was built on
     another commit. A vector that records no commit, or no vector, settles
-    nothing, unless both spellings are whole commits."""
+    nothing, unless both spellings are whole commits. The model's commit is
+    what is compared: a sweep whose tokenizer was another is
+    :func:`_split`'s."""
     if now == then and (now is None or _commit(now, 40)):
         return SAME, None
     built = _built_on(kept)
@@ -147,9 +169,7 @@ def _settle_revision(now, then, kept, current) -> tuple[str, str | None]:
         if now is None:  # no longer pinned: the sweep ran on the commit it pinned
             return (SAME if recorded == then and _commit(then) else CANNOT_TELL), None
         if _commit(recorded) and (recorded.startswith(now) or now.startswith(recorded)):
-            # One commit for the weights and another for the tokenizer is not
-            # the commit the study names.
-            return (SAME if built is None or built[0] == built[1] else CANNOT_TELL), None
+            return SAME, None
         if _commit(recorded, 40):
             return DIFFERENT, recorded
     if _commit(now, 40) and _commit(then, 40):
@@ -170,6 +190,12 @@ def _told_apart(a: str, b: str) -> tuple[str, str]:
 def _at(name: str, commit: str) -> str:
     """A revision as it was named, and the commit it stood for."""
     return commit if _commit(name, 40) else f"{recipe_identity._display(name)} at {commit}"
+
+
+def names_a_run(sweep_run) -> bool:
+    """Whether ``sweep_run`` is the plain name of a folder in ``runs/``."""
+    return isinstance(sweep_run, str) and sweep_run not in ("", ".", "..") \
+        and os.path.basename(sweep_run) == sweep_run
 
 
 def kept_vector(run_dir: str, concept: str):
@@ -213,8 +239,7 @@ def compare(manifest, concept: str, sweep_run, root, pins=None) -> Comparison:
     the sweep's own must hold the same numbers."""
     from . import paths
     from .manifest import Manifest
-    if not isinstance(sweep_run, str) or not sweep_run \
-            or os.path.basename(sweep_run) != sweep_run or sweep_run in (".", ".."):
+    if not names_a_run(sweep_run):
         return _cannot_tell("the recommendation names no sweep run")
     run_dir = os.path.join(paths.runs_directory(root), sweep_run)
     raw = _read_object(os.path.join(run_dir, "experiment.json"))
@@ -244,8 +269,7 @@ def compare(manifest, concept: str, sweep_run, root, pins=None) -> Comparison:
     named = getattr(pins, "vector_artifact_id", None)
     by_name = _is_a_name(now_revision, then_revision)
     current = _current_vector(manifest, now, root, pins) if by_name or named else None
-    kept = None if now_revision == then_revision and not by_name \
-        else _read_object(os.path.join(run_dir, f"{concept}.json"))
+    kept = _read_object(os.path.join(run_dir, f"{concept}.json"))
     card = _read_object(current.id + ".json") if current is not None else None
     settled, measured = _settle_revision(now_revision, then_revision, kept, card)
     if settled == CANNOT_TELL:
@@ -283,6 +307,9 @@ def compare(manifest, concept: str, sweep_run, root, pins=None) -> Comparison:
     differences = [
         revisions if revisions is not None and d.startswith("revision (") else _reworded(d)
         for d in recipe_identity.diff_fields(required, swept)]
+    split = _split(kept)
+    if split is not None:
+        differences.insert(0, split)
     source_now, source_then = pinned_source(now), pinned_source(then)
     unhashed = False
     if source_now is not None and source_then is not None:
@@ -320,9 +347,10 @@ def _current_vector(manifest, ref, root, pins):
         return None
 
 
-def held_to_the_scored(same: Comparison, concept: str, sweep_run: str, artifact,
+def held_to_the_scored(since: Comparison, concept: str, sweep_run: str, artifact,
                        root) -> tuple[Comparison, str | None]:
-    """A promotion whose recipe is the sweep's (``same``) and that would carry
+    """A promotion whose recipe is not known to be another than the sweep's
+    (``since``: :data:`SAME` or :data:`CANNOT_TELL`) and that would carry
     ``artifact``: the comparison once its numbers are held to those of the
     vector the sweep kept, and a note where one of the two cannot be read."""
     from . import paths
@@ -330,20 +358,20 @@ def held_to_the_scored(same: Comparison, concept: str, sweep_run: str, artifact,
     shown = os.path.relpath(artifact.id, paths.project_root() if root is None else root)
     scored = kept_vector(run_dir, concept)
     if scored is None:
-        return same, (
+        return since, (
             f"sweep run '{sweep_run}' holds no vector of '{concept}' that can be read, so "
             "the vector it scored could not be checked against the one this agent "
             f"carries, '{shown}'")
     if os.path.normpath(artifact.runDirectory) == os.path.normpath(run_dir):
-        return same, None
+        return since, None
     carried = kept_vector(artifact.runDirectory, artifact.name)
     if carried is None:
-        return same, (
+        return since, (
             f"the vector this agent carries, '{shown}', cannot be read, so it could not be "
             f"checked against the one sweep run '{sweep_run}' scored")
     differences = _tensor_differences(scored, carried)
     return (Comparison(DIFFERENT, differences=tuple(differences)) if differences
-            else same), None
+            else since), None
 
 
 def settling_commit(manifest, concept: str, sweep_run, comparison: Comparison,
@@ -369,8 +397,18 @@ def settling_commit(manifest, concept: str, sweep_run, comparison: Comparison,
 # --- what is said ----------------------------------------------------------------
 
 
+def _is_split(comparison: Comparison) -> bool:
+    return bool(comparison.differences) and comparison.differences[0].startswith(SPLIT)
+
+
 def changed_sentence(concept: str, sweep_run: str, comparison: Comparison) -> str:
     """The certificate's sentence, and the core of every refusal."""
+    if _is_split(comparison):
+        split, *others = comparison.differences
+        return (f"the scores of sweep run '{sweep_run}' for '{concept}' were not earned on "
+                f"one revision of the model: {split}"
+                + (f"; and the recipe of '{concept}' changed after it: " + ", ".join(others)
+                   if others else ""))
     return (f"the recipe of '{concept}' changed after sweep run '{sweep_run}', whose "
             "scores were earned by a different vector: "
             + ", ".join(comparison.differences))
@@ -389,6 +427,10 @@ def _by_hand(name: str, concept: str, layer, alpha) -> str:
 
 
 def promotion_refusal(concept: str, sweep_run: str, comparison: Comparison) -> str:
+    if _is_split(comparison):
+        return (f"promote: {changed_sentence(concept, sweep_run, comparison)}. A run reads "
+                "both from the commit its study pins, so an agent promoted by the criterion "
+                "would carry scores that were not earned on the model it runs on")
     return (f"promote: {changed_sentence(concept, sweep_run, comparison)}. An agent "
             "promoted by the criterion would carry that sweep's scores with a vector "
             "the sweep never measured")
@@ -416,6 +458,27 @@ def _pin_first(name: str, commit: str) -> str:
             "scores: " + vocabulary.authoring(f"experiment pin-revision {name} {commit}"))
 
 
+def consistent_sweep(manifest, concept: str, sweep_run, comparison: Comparison,
+                     root) -> str | None:
+    """Sweeping again, for a sweep whose model and tokenizer were two commits:
+    at the whole commit the study pins, and for a draft that pins none, once
+    it is pinned to the one the sweep read the model at. None for a sweep on
+    one snapshot, which :func:`held_sweep_conditions.sweep_again` serves."""
+    from . import held_sweep_conditions as held
+    from . import paths
+    if not _is_split(comparison):
+        return None
+    first, revision = "", manifest.model_revision
+    if manifest.status == "draft" and not _commit(revision, 40):
+        built = _built_on(_read_object(os.path.join(
+            paths.runs_directory(root), sweep_run, f"{concept}.json")))
+        first = ("pin the study to one commit ("
+                 + vocabulary.authoring(
+                     f"experiment pin-revision {manifest.name} {built[0]}") + "), then ")
+    return (first + "sweep again, so the model and the tokenizer are read from the one "
+            "commit the study pins: " + held.sweep_again(manifest.name))
+
+
 def _choose(*ways: str) -> str:
     lettered = [f"({letter}) {way}" for letter, way in zip("abc", ways)]
     return "choose one: " + "; ".join(lettered[:-1]) + "; or " + lettered[-1]
@@ -423,16 +486,18 @@ def _choose(*ways: str) -> str:
 
 def named_copy_repair(name: str, concept: str, layer, alpha, sweep_run: str,
                       artifact: str, unnamed: Comparison,
-                      commit: str | None = None) -> str:
+                      commit: str | None = None, again: str | None = None) -> str:
     """The ways forward where the promotion names a copy the sweep did not
     measure. ``unnamed`` is the same comparison with no copy named: unless
     that differs too, promoting without the name takes the sweep's own.
-    ``commit``: :func:`settling_commit` of ``unnamed``."""
+    ``commit`` and ``again``: :func:`settling_commit` and
+    :func:`consistent_sweep` of ``unnamed``."""
     import shlex
     from . import held_sweep_conditions as held
     program = f"{vocabulary.ENGINE_PROGRAM} experiment promote {name} {concept}"
     pinned = f" --sweep-run {sweep_run} --expect-artifact {shlex.quote(artifact)}"
-    first = ("sweep again, so the scores are the new vector's: " + held.sweep_again(name)
+    first = (again or "sweep again, so the scores are the new vector's: "
+             + held.sweep_again(name)
              if unnamed.outcome == DIFFERENT else
              "promote without naming a copy, and the agent takes the vector the sweep "
              f"scored: {program} --sweep-run {sweep_run}")
@@ -446,11 +511,13 @@ def named_copy_repair(name: str, concept: str, layer, alpha, sweep_run: str,
 
 
 def promotion_repair(name: str, concept: str, layer, alpha,
-                     extract_first: bool = False, commit: str | None = None) -> str:
+                     extract_first: bool = False, commit: str | None = None,
+                     again: str | None = None) -> str:
     """The ways forward. ``extract_first``: :func:`needs_extraction`;
-    ``commit``: :func:`settling_commit`."""
+    ``commit``: :func:`settling_commit`; ``again``: :func:`consistent_sweep`."""
     from . import held_sweep_conditions as held
-    ways = ["sweep again, so the scores are the new vector's: " + held.sweep_again(name),
+    ways = [again or "sweep again, so the scores are the new vector's: "
+            + held.sweep_again(name),
             (_extract_first(name) if extract_first else "")
             + "promote the cell by hand, with your reason, and the agent "
             "carries none of the old scores: " + _by_hand(name, concept, layer, alpha)]
@@ -476,6 +543,8 @@ class DraftFinding:
     comparison: Comparison
     #: :func:`settling_commit`.
     commit: str | None = None
+    #: :func:`consistent_sweep`.
+    again: str | None = None
 
 
 def draft_findings(d: dict, root) -> list[DraftFinding]:
@@ -507,22 +576,24 @@ def draft_findings(d: dict, root) -> list[DraftFinding]:
             findings.append(DraftFinding(
                 condition=str(condition["name"]), concept=concept, layer=layer,
                 alpha=alpha, sweep_run=run, comparison=found,
-                commit=settling_commit(manifest, concept, run, found, root)))
+                commit=settling_commit(manifest, concept, run, found, root),
+                again=consistent_sweep(manifest, concept, run, found, root)))
     return findings
 
 
 def draft_sentence(finding: DraftFinding) -> str:
     from . import held_sweep_conditions as held
     return (f"condition '{finding.condition}' is a sweep's recommendation for "
-            f"'{finding.concept}' ({held._cell(finding.layer, finding.alpha)}), and it "
-            "was earned by a different recipe: "
+            f"'{finding.concept}' ({held._cell(finding.layer, finding.alpha)}), and "
+            + ("" if _is_split(finding.comparison)
+               else "it was earned by a different recipe: ")
             + changed_sentence(finding.concept, finding.sweep_run, finding.comparison))
 
 
 def draft_choices(name: str, finding: DraftFinding) -> str:
     """The ways forward for one condition."""
     from . import held_sweep_conditions as held
-    ways = ["sweep again, so the recommendation is the new vector's: "
+    ways = [finding.again or "sweep again, so the recommendation is the new vector's: "
             + held.sweep_again(name),
             "declare the strength as your own condition under the same name, "
             "which replaces the sweep's condition and its selection: "

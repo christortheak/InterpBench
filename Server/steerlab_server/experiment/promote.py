@@ -1076,17 +1076,21 @@ def _mint(manifest, ref, name: str, concept: str, *, layer: int,
     notes: list[str] = []
     if recipe_changed and not manual_override:
         named = pins.vector_artifact_id if pins is not None else None
-        unnamed = recipe_since_sweep.compare(manifest, concept, rests_on, root)
+        unnamed, _ = _checked_against_the_scored(
+            recipe_since_sweep.compare(manifest, concept, rests_on, root),
+            manifest, ref, root, None, rests_on)
         raise PromoteError(
             recipe_since_sweep.promotion_refusal(concept, rests_on, since),
             gate=lifecycle_gates.PROMOTION_EVIDENCE,
             repair=recipe_since_sweep.named_copy_repair(
                 name, concept, layer, alpha, rests_on, named, unnamed,
-                recipe_since_sweep.settling_commit(manifest, concept, rests_on, unnamed, root))
+                recipe_since_sweep.settling_commit(manifest, concept, rests_on, unnamed, root),
+                recipe_since_sweep.consistent_sweep(manifest, concept, rests_on, unnamed, root))
             if named is not None else recipe_since_sweep.promotion_repair(
                 name, concept, layer, alpha,
                 recipe_since_sweep.needs_extraction(manifest, concept, rests_on, root),
-                recipe_since_sweep.settling_commit(manifest, concept, rests_on, since, root)))
+                recipe_since_sweep.settling_commit(manifest, concept, rests_on, since, root),
+                recipe_since_sweep.consistent_sweep(manifest, concept, rests_on, since, root)))
     if since.outcome == recipe_since_sweep.CANNOT_TELL:
         notes.append(recipe_since_sweep.cannot_tell_note(concept, since))
         log(f"⚠︎ {notes[-1]}")
@@ -2064,16 +2068,24 @@ def _checked_against_the_scored(since, manifest, ref, root, pins, sweep_run):
     """``since``, once the vector this promotion would carry has been held to
     the one the sweep scored, and the note where it could not be.
 
-    The recipe can be the sweep's and the vector another copy: the sweep's own
-    is not usable here (another substrate extracted it, or its sidecar cannot
-    prove its identity), so the newest match is taken. Its numbers decide. A
+    The recipe can be the sweep's, or not known to be another, and the vector
+    another copy: the sweep's own is not usable here (another substrate
+    extracted it, or its sidecar cannot prove its identity), so the newest
+    match is taken. Its numbers decide: a difference between two vectors that
+    can be read outranks a model revision that cannot be told. Where it cannot
+    be told and the sweep's own vector is taken, there is nothing to add. A
     copy the promotion names is compared by ``recipe_since_sweep.compare``."""
-    if since.outcome != recipe_since_sweep.SAME or ref.options.method.is_pinned_artifact:
+    if since.outcome == recipe_since_sweep.DIFFERENT \
+            or ref.options.method.is_pinned_artifact \
+            or not recipe_since_sweep.names_a_run(sweep_run):
         return since, None
     try:
         artifact, _ = _matching_vector_artifact(
             manifest, ref, root, pins=pins, sweep_run=sweep_run, since=since.outcome)
     except PromoteError:  # raised where the promotion itself asks
+        return since, None
+    if since.outcome == recipe_since_sweep.CANNOT_TELL \
+            and os.path.basename(artifact.runDirectory) == sweep_run:
         return since, None
     return recipe_since_sweep.held_to_the_scored(
         since, ref.name, sweep_run, artifact, root)

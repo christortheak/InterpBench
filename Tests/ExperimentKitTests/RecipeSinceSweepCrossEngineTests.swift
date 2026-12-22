@@ -84,7 +84,7 @@ import Testing
 
     @Test func theComparisonAnswersAsTheContractSays() throws {
         let contract = try contract()
-        #expect(contract.recipe.count >= 37)
+        #expect(contract.recipe.count >= 45)
         for entry in contract.recipe {
             try ExperimentRootOverrideLock.withTempRoot(prefix: "recipe-since-sweep") { _ in
                 if let snapshot = entry.inTheSweep, snapshot != .null {
@@ -656,7 +656,88 @@ import Testing
             try editCard(
                 root, built.sweepRun,
                 ["resolvedTokenizerRevision": .string(String(repeating: "b2", count: 20))])
-            #expect(try !repair().contains("pin-revision"))
+            // A pin comes before another sweep, and is not said to keep the scores.
+            #expect(try !repair().contains("keeps the sweep's scores"))
+            #expect(try repair().contains("then sweep again"))
+        }
+    }
+
+    /// The branch moved while the sweep's model was loaded, and the engine
+    /// pinned the model's commit: study and sweep name one whole commit, and
+    /// the sweep read its tokenizer at another (review of 4ea86c11, R4).
+    @Test func aLoadSplitBetweenTwoCommitsIsNotTheCommitItWasPinnedTo() async throws {
+        try await withWorkspace("split") { root, built in
+            let (a, b) = (String(repeating: "a1", count: 20), String(repeating: "b2", count: 20))
+            #expect(try ExperimentStore.load(name: "s").modelRevision == b)
+            let said =
+                "the scores of sweep run '\(built.sweepRun)' for 'fear' were not earned on one "
+                + "revision of the model: the sweep read the model at commit \(b.prefix(12))… "
+                + "and the tokenizer at commit \(a.prefix(12))…, which is not one snapshot"
+            let again =
+                "sweep again, so the model and the tokenizer are read from the one commit the "
+                + "study pins: steerlab-cli experiment sweep s"
+            let error = try #require(throws: ExperimentError.self) {
+                try AgentPromotion.promote(experimentName: "s", concept: "fear", log: { _ in })
+            }
+            #expect(agents().isEmpty)
+            #expect(error.lifecycleRefusal?.gate == .promotionEvidence)
+            #expect(
+                error.reason
+                    == "promote: \(said). A run reads both from the commit its study pins, so an "
+                    + "agent promoted by the criterion would carry scores that were not earned "
+                    + "on the model it runs on")
+            #expect(
+                error.lifecycleRefusal?.repairAction.hasPrefix("choose one: (a) \(again); or (b) ")
+                    == true)
+            let named = try #require(throws: ExperimentError.self) {
+                try AgentPromotion.promote(
+                    experimentName: "s", concept: "fear",
+                    pins: .init(sweepRun: built.sweepRun, vectorArtifactID: built.other),
+                    log: { _ in })
+            }
+            #expect(named.lifecycleRefusal?.repairAction == again)
+
+            let gate = try #require(
+                RecipeSinceSweep.freezeOutcome(ExperimentStore.load(name: "s"), name: "s"))
+            #expect(
+                gate.refusal
+                    == "cannot freeze 's': condition 'fear-recommended' is a sweep's "
+                    + "recommendation for 'fear' (L2 α0.4), and \(said)")
+            #expect(gate.repairAction.contains("(a) \(again); or (b) "))
+
+            let byHand = await mac([
+                "promote", "s", "fear", "--cell", "2:0.4", "--reason",
+                RecipeSinceSweep.reasonPlaceholder,
+            ])
+            #expect(byHand.exit == 0, "\(byHand.text)")
+            let agent = try #require(agents().first)
+            #expect(agent.promotion?.metrics == nil && agent.promotion?.control == nil)
+            #expect(agent.promotion?.recipeChangedSinceSweep == said)
+
+            // A draft that names the branch is pinned first, as printed.
+            try ExperimentStore.setModelRevision("main", experimentName: "s")
+            let choice = try #require(
+                RecipeSinceSweep.freezeOutcome(ExperimentStore.load(name: "s"), name: "s")
+            ).repairAction
+            let pin = try #require(
+                choice.firstMatch(
+                    of: #/pin the study to one commit \(steerlab-cli experiment (pin-revision s [0-9a-f]+)\), then sweep again/#
+                ), "\(choice)")
+            #expect((await mac(pin.1.split(separator: " ").map(String.init))).exit == 0)
+            #expect(try ExperimentStore.load(name: "s").modelRevision == b)
+
+            // The control: the same vector with no split recorded.
+            try editCard(root, built.sweepRun, ["resolvedTokenizerRevision": nil])
+            let study = try ExperimentStore.load(name: "s")
+            #expect(RecipeSinceSweep.freezeOutcome(study, name: "s") == nil)
+            #expect(RecipeSinceSweep.verifyAdvisories(study).isEmpty)
+            var notes: [String] = []
+            let record = try AgentPromotion.promote(
+                experimentName: "s", concept: "fear", agentName: "whole",
+                note: { notes.append($0) }, log: { _ in })
+            #expect(notes.isEmpty)
+            #expect(record.artifact.promotion?.metrics != nil)
+            #expect(try injected(record.artifact) == sweptDirection(built.sweepRun))
         }
     }
 
@@ -710,6 +791,110 @@ import Testing
                         + "so it could not be checked against the one sweep run "
                         + "'\(built.sweepRun)' scored"
                 ])
+        }
+    }
+
+    /// A sweep from before commits were recorded, whose own vector is not
+    /// usable here either (review of 4ea86c11, R3): a copy with other numbers
+    /// is refused, by hand it carries none of the old scores, and one with the
+    /// same numbers keeps the note that the commit is not known.
+    @Test(arguments: ["moved", "still"], ["substrate", "identity"])
+    func aKnownDifferenceOutranksAnUnknownCommit(_ kind: String, _ why: String) async throws {
+        try await withWorkspace(kind) { root, built in
+            var changes: [String: JSONValue?] =
+                why == "substrate" ? ["substrate": .string("another-engine")]
+                : ["recipeIdentityHash": nil, "readingPosition": nil]
+            changes.updateValue(nil, forKey: "resolvedRevision")
+            try editCard(root, built.sweepRun, changes)
+            let folder = root.appending(path: built.other).deletingLastPathComponent()
+            let unknown =
+                "whether the recipe of 'fear' is still the one the sweep measured is not known: "
+                + "the study and sweep run '\(built.sweepRun)' both name model revision 'main', "
+                + "and a branch name, a tag, or a shortened commit cannot show which commit "
+                + "either vector was built on"
+            var notes: [String] = []
+            guard kind == "moved" else {
+                let record = try AgentPromotion.promote(
+                    experimentName: "s", concept: "fear", note: { notes.append($0) },
+                    log: { _ in })
+                #expect(notes == [unknown])
+                #expect(record.artifact.injections[0].vectorArtifactID == built.other)
+                #expect(record.artifact.promotion?.promotedBy == "criterion")
+                #expect(record.artifact.promotion?.metrics != nil)
+                #expect(record.artifact.promotion?.recipeChangedSinceSweep == nil)
+                #expect(try injected(record.artifact) == sweptDirection(built.sweepRun))
+                return
+            }
+            let error = try #require(throws: ExperimentError.self) {
+                try AgentPromotion.promote(experimentName: "s", concept: "fear", log: { _ in })
+            }
+            #expect(agents().isEmpty)
+            #expect(error.lifecycleRefusal?.gate == .promotionEvidence)
+            #expect(
+                error.reason.contains(
+                    "the recipe of 'fear' changed after sweep run '\(built.sweepRun)', whose "
+                        + "scores were earned by a different vector: vector tensors (now: "))
+            #expect(
+                error.lifecycleRefusal?.repairAction
+                    == RecipeSinceSweep.promotionRepair(
+                        try ExperimentStore.load(name: "s"), "fear", layer: 2, alpha: 0.4))
+
+            // Naming that copy: promoting without the name would take it too.
+            let named = try #require(throws: ExperimentError.self) {
+                try AgentPromotion.promote(
+                    experimentName: "s", concept: "fear",
+                    pins: .init(sweepRun: built.sweepRun, vectorArtifactID: built.other),
+                    log: { _ in })
+            }
+            #expect(
+                named.lifecycleRefusal?.repairAction
+                    == "sweep again, so the scores are the new vector's: "
+                    + "steerlab-cli experiment sweep s")
+
+            // By hand, as the first refusal prints it.
+            let byHand = await mac([
+                "promote", "s", "fear", "--cell", "2:0.4", "--reason",
+                RecipeSinceSweep.reasonPlaceholder,
+            ])
+            #expect(byHand.exit == 0, "\(byHand.text)")
+            let agent = try #require(agents().first)
+            #expect(agent.promotion?.promotedBy == "manualOverride")
+            #expect(agent.promotion?.metrics == nil && agent.promotion?.control == nil)
+            #expect(
+                agent.promotion?.recipeChangedSinceSweep?.contains("vector tensors (now: ")
+                    == true)
+            let (carried, _) = try SteeringVectorStore.load(from: folder, name: "fear")
+            #expect(try injected(agent) == unit(carried.perLayer[2]))
+            #expect(try injected(agent) != sweptDirection(built.sweepRun))
+
+            // Neither equal nor different: both notes.
+            try Data("not tensors".utf8).write(to: folder.appending(component: "fear.safetensors"))
+            _ = try AgentPromotion.promote(
+                experimentName: "s", concept: "fear", agentName: "unread",
+                note: { notes.append($0) }, log: { _ in })
+            #expect(
+                notes == [
+                    unknown,
+                    "the vector this agent carries, '\(built.other)', cannot be read, "
+                        + "so it could not be checked against the one sweep run "
+                        + "'\(built.sweepRun)' scored",
+                ])
+        }
+    }
+
+    /// The sweep's own vector is usable and records no commit: carried, with
+    /// the one note, whatever was extracted since.
+    @Test func theSweepsOwnVectorWithAnUnknownCommitIsCarried() async throws {
+        try await withWorkspace("moved") { root, built in
+            try editCard(root, built.sweepRun, ["resolvedRevision": nil])
+            var notes: [String] = []
+            let record = try AgentPromotion.promote(
+                experimentName: "s", concept: "fear", note: { notes.append($0) }, log: { _ in })
+            #expect(notes.count == 1 && notes[0].contains("is not known: "))
+            #expect(
+                record.artifact.injections[0].vectorArtifactID == "runs/\(built.sweepRun)/fear")
+            #expect(try injected(record.artifact) == sweptDirection(built.sweepRun))
+            #expect(record.artifact.promotion?.metrics != nil)
         }
     }
 

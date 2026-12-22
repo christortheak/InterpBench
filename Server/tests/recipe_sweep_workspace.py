@@ -29,7 +29,9 @@ from its packets; ``handedOverWaiting``: the same, not yet completed.
 revision is ``main``, is swept and then extracted, through the real loader; in
 the first the branch moved in between (``moving_branch_workspace``).
 ``movedWhileParked``: that study's sweep is parked after its first strength, the
-branch moves, and it is resumed.
+branch moves, and it is resumed. ``split``: study ``s`` names no revision; the
+branch moves while its sweep's model is loaded, and it is extracted again at
+the commit the engine then pinned.
 """
 from __future__ import annotations
 
@@ -257,7 +259,7 @@ def swept_direction(root, run, layer=2):
 
 def build(root, case, monkeypatch) -> dict:
     os.makedirs(root, exist_ok=True)
-    if case not in ("moved", "still", "movedWhileParked"):
+    if case not in ("moved", "still", "movedWhileParked", "split"):
         patched(monkeypatch)
     if case == "pinned":
         study(root, "seed")
@@ -304,6 +306,11 @@ def build(root, case, monkeypatch) -> dict:
         branch = moving.Branch(root, root + "-hub", monkeypatch)
         return {"sweepRun": branch.parked_sweep(
             monkeypatch, lambda run: branch.point(moving.B)), "other": ""}
+    if case == "split":
+        import moving_branch_workspace as moving
+        branch = moving.Branch(root, root + "-hub", monkeypatch, revision=None)
+        run = branch.split_sweep(monkeypatch)
+        return {"sweepRun": run, "other": f"runs/{branch.extract()}/fear"}
     if case in ("moved", "still"):
         import moving_branch_workspace as moving
         branch = moving.Branch(root, root + "-hub", monkeypatch)

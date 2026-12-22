@@ -138,25 +138,111 @@ def test_the_vector_records_the_commit_and_its_identity_does_not_move(study):
     assert cards[0]["recipeIdentityHash"] == cards[1]["recipeIdentityHash"]
 
 
-def test_a_branch_that_moves_during_the_load_is_recorded_as_two_commits(study, monkeypatch):
-    """The sweep completes; the vector says that no one commit describes it."""
-    branch = study()
-    real = model_loader._model_factory
+SPLIT = (f"the sweep read the model at commit {B[:12]}… and the tokenizer at commit "
+         f"{A[:12]}…, which is not one snapshot")
 
-    def moved(*args, **kwargs):
-        branch.point(B)
-        return real(*args, **kwargs)
 
-    monkeypatch.setattr(model_loader, "_model_factory", moved)
+@pytest.fixture
+def split(study, monkeypatch):
+    """A study and its sweep, whose branch moved between the two reads of the
+    sweep's load, and then what every later load of ``main`` reads."""
+    def make(revision=None):
+        branch = study(revision)
+        run = branch.split_sweep(monkeypatch)
+        assert branch.loaded == [B]
+        card = _card(branch, run)
+        assert (card["resolvedRevision"], card["resolvedTokenizerRevision"]) == (B, A)
+        return branch, run
+    return make
+
+
+def _by_hand(branch, repair, monkeypatch, capsys, run):
+    """The printed promotion by hand, as printed: none of the old scores."""
+    [printed] = re.findall(r"steerlab-server (experiment promote s fear --cell .*)$", repair)
+    monkeypatch.setenv("STEERLAB_ROOT", branch.root)
+    assert cli.main([*shlex.split(printed), "--root", branch.root]) == 0
+    capsys.readouterr()
+    [made] = _agents(branch)
+    with open(os.path.join(branch.root, "runs", made, "s-fear-agent.json"),
+              encoding="utf-8") as handle:
+        promotion = json.load(handle)["promotion"]
+    assert promotion["promotedBy"] == "manualOverride"
+    assert "metrics" not in promotion and "control" not in promotion
+    assert promotion["recipeChangedSinceSweep"] == (
+        f"the scores of sweep run '{run}' for 'fear' were not earned on one revision of the "
+        f"model: {SPLIT}")
+
+
+@pytest.mark.parametrize("extracted", [False, True])
+def test_a_load_split_between_two_commits_is_not_the_commit_it_was_pinned_to(
+        split, extracted, monkeypatch, capsys):
+    """The study was unpinned, and the engine pinned the model's commit: study
+    and sweep then name one whole commit (review of 4ea86c11, R4)."""
+    branch, run = split()
+    assert es.load_raw("s", branch.root)["modelRevision"] == B
+    if extracted:
+        new = branch.extract()
+        assert "resolvedTokenizerRevision" not in _card(branch, new)
+        named = _refused(branch, pins=_pins(run, f"runs/{new}/fear"))
+        assert SPLIT in str(named) and "without naming a copy" not in named.repair_action
+    refusal = _refused(branch)
+    assert str(refusal) == (
+        f"promote: the scores of sweep run '{run}' for 'fear' were not earned on one revision "
+        f"of the model: {SPLIT}. A run reads both from the commit its study pins, so an agent "
+        "promoted by the criterion would carry scores that were not earned on the model it "
+        "runs on")
+    again = ("sweep again, so the model and the tokenizer are read from the one commit the "
+             "study pins: steerlab-server experiment sweep s; or (b) ")
+    assert refusal.repair_action.startswith("choose one: (a) " + again)
+    gates, said = _freeze_gates(branch)
+    assert gates == ("selectionEvidence",)
+    assert ("condition 'fear-recommended' is a sweep's recommendation for 'fear' (L2 α0.4), "
+            f"and the scores of sweep run '{run}'") in said and SPLIT in said
+    [(code, note)] = recipe_since_sweep.verify_advisories(
+        "s", es.load_raw("s", branch.root), branch.root)
+    assert SPLIT in note and again in note
+    _by_hand(branch, refusal.repair_action, monkeypatch, capsys, run)
+
+    fresh = branch.sweep()  # the way printed first
+    out = _promote(branch, agent_name="again")
+    assert "notes" not in out
+    _carries_the_scored_vector(branch, out, fresh)
+    assert es.freeze("s", root=branch.root)["status"] == "frozen"
+
+
+def test_a_split_sweep_of_a_branch_is_pinned_before_it_is_swept_again(
+        split, monkeypatch, capsys):
+    branch, run = split("main")
+    refusal = _refused(branch)
+    assert SPLIT in str(refusal)
+    [printed] = re.findall(r"\(a\) pin the study to one commit \(.*?(?<![\w-])steerlab "
+                           r"(experiment pin-revision s [0-9a-f]{40}) .*?\), then sweep again",
+                           refusal.repair_action)
+    assert printed.endswith(B)
+    monkeypatch.setenv("STEERLAB_ROOT", branch.root)
+    assert client_cli.main([*printed.split(), "--root", branch.root]) == 0
+    capsys.readouterr()
+    assert SPLIT in str(_refused(branch))  # the pin alone settles nothing
+    fresh = branch.sweep()
+    _carries_the_scored_vector(branch, _promote(branch), fresh)
+
+
+def test_a_pinned_sweep_that_records_no_split_says_nothing(study):
+    """The control: whole commit throughout, recorded, named for both, or from
+    before either was recorded."""
+    branch = study(A)
     run = branch.sweep()
-    assert branch.loaded == [B]
-    card = _card(branch, run)
-    assert (card["resolvedRevision"], card["resolvedTokenizerRevision"]) == (B, A)
-    # Naming either commit afterwards does not make it the one the sweep ran on.
-    branch.pin(B)
-    monkeypatch.setattr(model_loader, "_model_factory", real)
-    branch.extract()
-    assert "is not known" in _promote(branch)["notes"][0]
+    assert "resolvedTokenizerRevision" not in _card(branch, run)
+    for number, changes in enumerate(({}, {"resolvedTokenizerRevision": A},
+                                      {"resolvedRevision": None,
+                                       "resolvedTokenizerRevision": None})):
+        _edit_card(branch, run, **changes)
+        d = es.load_raw("s", branch.root)
+        assert recipe_since_sweep.verify_advisories("s", d, branch.root) == []
+        out = _promote(branch, agent_name=f"agent{number}")
+        assert "notes" not in out
+        _carries_the_scored_vector(branch, out, run)
+    _freezes(branch)
 
 
 @pytest.mark.parametrize("asked", [None, "main"])
@@ -254,9 +340,11 @@ def test_no_pin_is_offered_where_it_would_not_settle_it(moved):
             "s", es.load_raw("s", branch.root), branch.root)[1]
 
     assert "pin-revision" in repair()
-    # No one commit describes the sweep's load.
+    # No one commit describes the sweep's load: a pin comes before another
+    # sweep, and is not said to keep the scores.
     _edit_card(branch, run, resolvedTokenizerRevision=B)
-    assert "pin-revision" not in repair()
+    assert "keeps the sweep's scores" not in repair()
+    assert "then sweep again" in repair()
     _edit_card(branch, run, resolvedTokenizerRevision=None)
     assert "pin-revision" in repair()
     # Something else changed too.
@@ -430,14 +518,16 @@ def test_a_run_that_kept_no_vector_is_said(study, revision):
     for suffix in ("json", "safetensors"):
         os.remove(os.path.join(branch.root, "runs", run, f"fear.{suffix}"))
     out = _promote(branch)
-    [note] = out["notes"]
+    *unknown, note = out["notes"]
+    assert note == (f"sweep run '{run}' holds no vector of 'fear' that can be read, so "
+                    "the vector it scored could not be checked against the one this agent carries, "
+                    f"'runs/{new}/fear'")
     if revision == A:
-        assert note == (f"sweep run '{run}' holds no vector of 'fear' that can be read, so "
-                        "the vector it scored could not be checked against the one this agent carries, "
-                        f"'runs/{new}/fear'")
+        assert not unknown
     else:
-        assert note.endswith(EITHER.format(run=run)
-                             + "; the run holds no vector of 'fear' to check")
+        [first] = unknown
+        assert first.endswith(EITHER.format(run=run)
+                              + "; the run holds no vector of 'fear' to check")
     assert _injected(branch, out) == _direction(branch, new)
 
 
@@ -565,6 +655,90 @@ def test_a_carried_copy_that_cannot_be_read_is_said_as_that(study):
     [note] = _promote(branch)["notes"]
     assert note == (f"the vector this agent carries, 'runs/{new}/fear', cannot be read, so it "
                     f"could not be checked against the one sweep run '{run}' scored")
+
+
+# --- the same, where the sweep's vector does not record its commit either --------------
+# (review of 4ea86c11, R3)
+
+
+def _unknown_commit(study, why, today):
+    """A sweep from before commits were recorded, whose own vector is not
+    usable here, and a newer copy built on ``today``."""
+    branch = study()
+    run = branch.sweep()
+    branch.point(today)
+    new = branch.extract()
+    _edit_card(branch, run, resolvedRevision=None, **UNUSABLE[why])
+    return branch, run, new
+
+
+@pytest.mark.parametrize("why", UNUSABLE)
+def test_a_known_difference_outranks_an_unknown_commit(study, why, capsys, monkeypatch):
+    branch, run, new = _unknown_commit(study, why, B)
+    assert _direction(branch, new) != _direction(branch, run)
+    refusal = _refused(branch)
+    assert (f"the recipe of 'fear' changed after sweep run '{run}', whose scores were earned "
+            "by a different vector: vector tensors (now: ") in str(refusal)
+    by_hand = ("steerlab-server experiment promote s fear --cell 2:0.4 --reason "
+               '"<why this strength, given the recipe changed>"')
+    assert refusal.repair_action == (
+        "choose one: (a) sweep again, so the scores are the new vector's: "
+        "steerlab-server experiment sweep s; or (b) promote the cell by hand, with your "
+        f"reason, and the agent carries none of the old scores: {by_hand}")
+
+    # The transfer by hand, as printed.
+    monkeypatch.setenv("STEERLAB_ROOT", branch.root)
+    assert cli.main(shlex.split(by_hand)[1:] + ["--root", branch.root]) == 0
+    capsys.readouterr()
+    [made] = _agents(branch)
+    path = os.path.join(branch.root, "runs", made, "s-fear-agent.json")
+    with open(path, encoding="utf-8") as handle:
+        promotion = json.load(handle)["promotion"]
+    assert promotion["promotedBy"] == "manualOverride"
+    assert "metrics" not in promotion and "control" not in promotion
+    assert "vector tensors (now: " in promotion["recipeChangedSinceSweep"]
+    assert w.injected(branch.root, path) == _direction(branch, new)
+
+    # Another sweep, the other way printed, earns the criterion's agent.
+    again = branch.sweep()
+    _carries_the_scored_vector(branch, _promote(branch, agent_name="again"), again)
+
+
+@pytest.mark.parametrize("why", UNUSABLE)
+def test_equal_numbers_keep_the_note_that_the_commit_is_unknown(study, why):
+    branch, run, new = _unknown_commit(study, why, A)
+    out = _promote(branch)
+    [note] = out["notes"]
+    assert note.endswith("is not known: " + EITHER.format(run=run))
+    promotion = out["variant"]["promotion"]
+    assert promotion["promotedBy"] == "criterion" and promotion["metrics"]
+    assert "recipeChangedSinceSweep" not in promotion
+    assert out["variant"]["injections"][0]["vectorArtifactID"] == f"runs/{new}/fear"
+    assert _injected(branch, out) == _direction(branch, run)
+
+
+@pytest.mark.parametrize("unread", ["scored", "carried"])
+def test_an_unknown_commit_and_numbers_that_cannot_be_compared(study, unread):
+    branch, run, new = _unknown_commit(study, "another substrate", B)
+    _damage(branch, run if unread == "scored" else new)
+    first, second = _promote(branch)["notes"]
+    assert first.endswith("is not known: " + EITHER.format(run=run))
+    assert second == {
+        "scored": f"sweep run '{run}' holds no vector of 'fear' that can be read, so the "
+                  "vector it scored could not be checked against the one this agent carries, "
+                  f"'runs/{new}/fear'",
+        "carried": f"the vector this agent carries, 'runs/{new}/fear', cannot be read, so it "
+                   f"could not be checked against the one sweep run '{run}' scored"}[unread]
+
+
+def test_a_named_copy_is_not_sent_to_another_that_would_be_refused(study):
+    """With the sweep's own vector unusable, promoting without a name would
+    take the same copy: that is not offered."""
+    branch, run, new = _unknown_commit(study, "another substrate", B)
+    refusal = _refused(branch, pins=_pins(run, f"runs/{new}/fear"))
+    assert "vector tensors (now: " in str(refusal)
+    assert refusal.repair_action.startswith("choose one: (a) sweep again")
+    assert "without naming a copy" not in refusal.repair_action
 
 
 # --- what verify and freeze say where they cannot tell --------------------------------
