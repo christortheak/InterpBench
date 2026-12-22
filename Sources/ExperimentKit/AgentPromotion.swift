@@ -354,25 +354,41 @@ public enum AgentPromotion {
         // `promote._mint`.
         let restsOn = selection?.sweepRun ?? failureSweepRun
         var recipeChanged: String?
-        let since = RecipeSinceSweep.compare(
+        var since = RecipeSinceSweep.compare(
             manifest: manifest, concept: concept, sweepRun: restsOn,
             named: pins?.vectorArtifactID)
+        // The recipe can be the sweep's and the vector another copy, where
+        // the sweep's own is not usable here: its numbers decide. No match is
+        // reported where the promotion itself asks.
+        var uncheckedVector: String?
+        if since == .same, let restsOn, ref.options.method != .pinnedArtifact,
+            let chosen = try? matchingVectorArtifact(
+                manifest: manifest, ref: ref, experimentName: experimentName,
+                pinnedArtifactID: pins?.vectorArtifactID, sweepRun: restsOn, since: since)
+        {
+            (since, uncheckedVector) = RecipeSinceSweep.heldToTheScored(
+                concept, sweepRun: restsOn, artifact: chosen.artifact)
+        }
         switch since {
         case .same: break
         case .different(let differences):
             guard cell != nil else {
+                let unnamed = RecipeSinceSweep.compare(
+                    manifest: manifest, concept: concept, sweepRun: restsOn)
                 throw ExperimentError.refusing(
                     .promotionEvidence,
                     RecipeSinceSweep.promotionRefusal(concept, restsOn ?? "", differences),
                     repair: pins?.vectorArtifactID != nil
                         ? RecipeSinceSweep.namedCopyRepair(
-                            manifest, concept,
-                            unnamed: RecipeSinceSweep.compare(
-                                manifest: manifest, concept: concept, sweepRun: restsOn))
+                            manifest, concept, unnamed: unnamed,
+                            commit: RecipeSinceSweep.settlingCommit(
+                                manifest, concept, sweepRun: restsOn, unnamed))
                         : RecipeSinceSweep.promotionRepair(
-                        manifest, concept, layer: layer, alpha: alpha,
-                        extractFirst: RecipeSinceSweep.needsExtraction(
-                            manifest, concept, sweepRun: restsOn)))
+                            manifest, concept, layer: layer, alpha: alpha,
+                            extractFirst: RecipeSinceSweep.needsExtraction(
+                                manifest, concept, sweepRun: restsOn),
+                            commit: RecipeSinceSweep.settlingCommit(
+                                manifest, concept, sweepRun: restsOn, since)))
             }
             let said = RecipeSinceSweep.changedSentence(concept, restsOn ?? "", differences)
             recipeChanged = said
@@ -418,14 +434,9 @@ public enum AgentPromotion {
             manifest: manifest, ref: ref, experimentName: experimentName,
             pinnedArtifactID: pins?.vectorArtifactID, sweepRun: restsOn, since: since)
         let artifact = match.artifact
-        if since == .same, let restsOn, ref.options.method != .pinnedArtifact,
-            RecipeSinceSweep.keptVector(
-                ExperimentStore.runsDirectory.appending(component: restsOn), concept) == nil
-        {
-            let line = RecipeSinceSweep.uncheckedVectorNote(
-                concept, restsOn, ArtifactIdentity.workspaceRelative(artifact.id))
-            log("⚠︎ \(line)")
-            note(line)
+        if let uncheckedVector {
+            log("⚠︎ \(uncheckedVector)")
+            note(uncheckedVector)
         }
         let artifactHash = artifactContentHash(artifact)
         if let pins, let expected = pins.vectorArtifactHash {

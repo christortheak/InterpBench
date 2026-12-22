@@ -1400,10 +1400,14 @@ def load(model_id: str, revision: str | None = None, *,
             f"'{actual_dtype}' — the pin cannot be honored on this device, "
             "so any artifact naming it would be a false claim. Pin the dtype "
             "the device can actually run, or leave it unset for 'auto'")
+    resolved = full_commit(getattr(model.config, "_commit_hash", None))
     steered = SteeredModel(model=model, tokenizer=tokenizer, hooked=hooked,
-                           model_id=model_id, revision=revision or cached_revision(model_id),
-                           resolved_revision=full_commit(
-                               getattr(model.config, "_commit_hash", None)),
+                           model_id=model_id,
+                           # A load that was given no revision is known by the
+                           # commit it read, not by what the branch names now:
+                           # an unpinned draft is pinned to this.
+                           revision=revision or resolved or cached_revision(model_id),
+                           resolved_revision=resolved,
                            resolved_tokenizer_revision=tokenizer_commit,
                            dtype=actual_dtype,
                            # Read back, not echoed: the truthful kernel even

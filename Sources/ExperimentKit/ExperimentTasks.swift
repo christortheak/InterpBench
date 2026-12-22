@@ -613,19 +613,7 @@ public enum ExperimentTasks {
     ) async throws -> ModelContainer {
         let container = try await SteeredContainerLoader.load(
             modelID: manifest.modelID, revision: manifest.modelRevision)
-        if manifest.modelRevision == nil,
-            let resolved = SteeredContainerLoader.cachedRevision(for: manifest.modelID)
-        {
-            if manifest.status == .draft {
-                manifest.modelRevision = resolved
-                try ExperimentStore.save(manifest)
-                print("pinned model revision \(resolved.prefix(12))… (local HF cache)")
-            } else {
-                print(
-                    "⚠︎ '\(manifest.name)' is \(manifest.status.rawValue) without a "
-                        + "pinned model revision — this run used \(resolved.prefix(12))…")
-            }
-        }
+        try await pinLoadedRevision(of: container, into: &manifest)
         // The chat-template capability record (2026-09-05): probed from the
         // cached snapshot's tokenizer at the load, written into the
         // workspace when absent (re-probed loudly when the template changed)
@@ -635,6 +623,28 @@ public enum ExperimentTasks {
         _ = await ensureModelCapabilities(
             modelID: manifest.modelID, revision: manifest.modelRevision)
         return container
+    }
+
+    /// Fills an empty pin with the commit `container` was loaded from. A
+    /// branch may have moved since the load, so the cache's current head is
+    /// asked only where the load does not say. A revision the study already
+    /// names is never replaced.
+    static func pinLoadedRevision(
+        of container: ModelContainer, into manifest: inout ExperimentManifest
+    ) async throws {
+        guard manifest.modelRevision == nil,
+            let resolved = await SteeredContainerLoader.resolvedRevision(of: container)
+                ?? SteeredContainerLoader.cachedRevision(for: manifest.modelID)
+        else { return }
+        if manifest.status == .draft {
+            manifest.modelRevision = resolved
+            try ExperimentStore.save(manifest)
+            print("pinned model revision \(resolved.prefix(12))… (local HF cache)")
+        } else {
+            print(
+                "⚠︎ '\(manifest.name)' is \(manifest.status.rawValue) without a "
+                    + "pinned model revision — this run used \(resolved.prefix(12))…")
+        }
     }
 
     /// `ModelCapabilitiesStore.ensure` with this engine's identity and the

@@ -320,11 +320,50 @@ def _current_vector(manifest, ref, root, pins):
         return None
 
 
-def unchecked_vector_note(concept: str, sweep_run: str, artifact: str) -> str:
-    """What a promotion says where the recipe is the sweep's and the sweep's
-    folder no longer holds the vector it scored."""
-    return (f"sweep run '{sweep_run}' holds no vector of '{concept}', so the vector it "
-            f"scored could not be checked against the one this agent carries, '{artifact}'")
+def held_to_the_scored(same: Comparison, concept: str, sweep_run: str, artifact,
+                       root) -> tuple[Comparison, str | None]:
+    """A promotion whose recipe is the sweep's (``same``) and that would carry
+    ``artifact``: the comparison once its numbers are held to those of the
+    vector the sweep kept, and a note where one of the two cannot be read."""
+    from . import paths
+    run_dir = os.path.join(paths.runs_directory(root), sweep_run)
+    shown = os.path.relpath(artifact.id, paths.project_root() if root is None else root)
+    scored = kept_vector(run_dir, concept)
+    if scored is None:
+        return same, (
+            f"sweep run '{sweep_run}' holds no vector of '{concept}' that can be read, so "
+            "the vector it scored could not be checked against the one this agent "
+            f"carries, '{shown}'")
+    if os.path.normpath(artifact.runDirectory) == os.path.normpath(run_dir):
+        return same, None
+    carried = kept_vector(artifact.runDirectory, artifact.name)
+    if carried is None:
+        return same, (
+            f"the vector this agent carries, '{shown}', cannot be read, so it could not be "
+            f"checked against the one sweep run '{sweep_run}' scored")
+    differences = _tensor_differences(scored, carried)
+    return (Comparison(DIFFERENT, differences=tuple(differences)) if differences
+            else same), None
+
+
+def settling_commit(manifest, concept: str, sweep_run, comparison: Comparison,
+                    root) -> str | None:
+    """The commit to pin the study to, where that alone makes its recipe the
+    sweep's again and so keeps the sweep's scores: the model revision is all
+    that differs, and the vector the sweep kept records one whole commit. None
+    otherwise, and for a study that is not a draft, whose pin cannot move."""
+    from . import paths
+    from .manifest import Manifest
+    if comparison.outcome != DIFFERENT or manifest.status != "draft" \
+            or len(comparison.differences) != 1 \
+            or not comparison.differences[0].startswith("revision ("):
+        return None
+    built = _built_on(_read_object(os.path.join(
+        paths.runs_directory(root), sweep_run, f"{concept}.json")))
+    if built is None or built[0] != built[1]:
+        return None
+    pinned = Manifest.from_dict({**manifest.raw, "modelRevision": built[0]})
+    return built[0] if compare(pinned, concept, sweep_run, root).outcome == SAME else None
 
 
 # --- what is said ----------------------------------------------------------------
@@ -372,11 +411,23 @@ def _extract_first(name: str) -> str:
             f"({vocabulary.study_verb('extract', name)}), then ")
 
 
+def _pin_first(name: str, commit: str) -> str:
+    return ("pin the study to the commit the sweep ran on, which keeps the sweep's "
+            "scores: " + vocabulary.authoring(f"experiment pin-revision {name} {commit}"))
+
+
+def _choose(*ways: str) -> str:
+    lettered = [f"({letter}) {way}" for letter, way in zip("abc", ways)]
+    return "choose one: " + "; ".join(lettered[:-1]) + "; or " + lettered[-1]
+
+
 def named_copy_repair(name: str, concept: str, layer, alpha, sweep_run: str,
-                      artifact: str, unnamed: Comparison) -> str:
+                      artifact: str, unnamed: Comparison,
+                      commit: str | None = None) -> str:
     """The ways forward where the promotion names a copy the sweep did not
     measure. ``unnamed`` is the same comparison with no copy named: unless
-    that differs too, promoting without the name takes the sweep's own."""
+    that differs too, promoting without the name takes the sweep's own.
+    ``commit``: :func:`settling_commit` of ``unnamed``."""
     import shlex
     from . import held_sweep_conditions as held
     program = f"{vocabulary.ENGINE_PROGRAM} experiment promote {name} {concept}"
@@ -385,20 +436,32 @@ def named_copy_repair(name: str, concept: str, layer, alpha, sweep_run: str,
              if unnamed.outcome == DIFFERENT else
              "promote without naming a copy, and the agent takes the vector the sweep "
              f"scored: {program} --sweep-run {sweep_run}")
-    return (f"choose one: (a) {first}; or (b) promote the named copy by hand, with your "
-            "reason, and the agent carries none of the old scores: "
-            + _by_hand(name, concept, layer, alpha) + pinned)
+    ways = [first, "promote the named copy by hand, with your reason, and the agent "
+            "carries none of the old scores: "
+            + _by_hand(name, concept, layer, alpha) + pinned]
+    if commit is not None:
+        ways.insert(0, _pin_first(name, commit)
+                    + f", then promote without naming a copy: {program}")
+    return _choose(*ways)
 
 
 def promotion_repair(name: str, concept: str, layer, alpha,
-                     extract_first: bool = False) -> str:
-    """The two ways forward. ``extract_first``: :func:`needs_extraction`."""
+                     extract_first: bool = False, commit: str | None = None) -> str:
+    """The ways forward. ``extract_first``: :func:`needs_extraction`;
+    ``commit``: :func:`settling_commit`."""
     from . import held_sweep_conditions as held
-    return ("choose one: (a) sweep again, so the scores are the new vector's: "
-            + held.sweep_again(name)
-            + "; or (b) " + (_extract_first(name) if extract_first else "")
+    ways = ["sweep again, so the scores are the new vector's: " + held.sweep_again(name),
+            (_extract_first(name) if extract_first else "")
             + "promote the cell by hand, with your reason, and the agent "
-            "carries none of the old scores: " + _by_hand(name, concept, layer, alpha))
+            "carries none of the old scores: " + _by_hand(name, concept, layer, alpha)]
+    if commit is not None:
+        # By a promotion that names no run: one that names it is refused,
+        # since the run was made before the pin.
+        program = vocabulary.MAC_PROGRAM if vocabulary.surface() == vocabulary.MAC \
+            else vocabulary.ENGINE_PROGRAM
+        ways.insert(0, _pin_first(name, commit) + ", then promote without naming the sweep "
+                    f"run: {program} experiment promote {name} {concept}")
+    return _choose(*ways)
 
 
 @dataclass(frozen=True)
@@ -411,6 +474,8 @@ class DraftFinding:
     alpha: object
     sweep_run: str
     comparison: Comparison
+    #: :func:`settling_commit`.
+    commit: str | None = None
 
 
 def draft_findings(d: dict, root) -> list[DraftFinding]:
@@ -441,7 +506,8 @@ def draft_findings(d: dict, root) -> list[DraftFinding]:
         if found.outcome != SAME:
             findings.append(DraftFinding(
                 condition=str(condition["name"]), concept=concept, layer=layer,
-                alpha=alpha, sweep_run=run, comparison=found))
+                alpha=alpha, sweep_run=run, comparison=found,
+                commit=settling_commit(manifest, concept, run, found, root)))
     return findings
 
 
@@ -454,13 +520,16 @@ def draft_sentence(finding: DraftFinding) -> str:
 
 
 def draft_choices(name: str, finding: DraftFinding) -> str:
-    """The two ways forward for one condition."""
+    """The ways forward for one condition."""
     from . import held_sweep_conditions as held
-    return (f"for condition '{finding.condition}', choose one: (a) sweep again, so the "
-            "recommendation is the new vector's: " + held.sweep_again(name)
-            + "; or (b) declare the strength as your own condition under the same name, "
+    ways = ["sweep again, so the recommendation is the new vector's: "
+            + held.sweep_again(name),
+            "declare the strength as your own condition under the same name, "
             "which replaces the sweep's condition and its selection: "
-            + held.declare_own(name, finding.concept, finding.layer, finding.alpha))
+            + held.declare_own(name, finding.concept, finding.layer, finding.alpha)]
+    if finding.commit is not None:
+        ways.insert(0, _pin_first(name, finding.commit))
+    return f"for condition '{finding.condition}', " + _choose(*ways)
 
 
 def _held_and_changed_choices(name: str, d: dict, kept, finding: DraftFinding,
@@ -503,12 +572,23 @@ def freeze_selection(name: str, d: dict, root) -> tuple[str, str] | None:
             "skipped")
 
 
-def unchecked_advisory(finding: DraftFinding) -> str:
-    """What ``verify`` and freeze say where the check could not be made."""
+def unchecked_advisory(name: str, finding: DraftFinding, root) -> str:
+    """What ``verify`` and freeze say where the check could not be made, and
+    what would settle it: the sweep's results where they are not here, and
+    another sweep where they are and do not say."""
+    from . import held_sweep_conditions as held
+    from . import paths
+    run_dir = os.path.join(paths.runs_directory(root), finding.sweep_run)
+    card = _read_object(os.path.join(run_dir, f"{finding.concept}.json"))
+    if card is None or _read_object(os.path.join(run_dir, "experiment.json")) is None:
+        settle = "To check, bring the sweep's results into runs/ and verify again"
+    else:
+        settle = ("The sweep's vector was written before loaded commits were recorded. "
+                  if _built_on(card) is None else "") \
+            + f"To settle it, sweep again: {held.sweep_again(name)}"
     return (f"condition '{finding.condition}' is a sweep's recommendation, and "
             + cannot_tell_note(finding.concept, finding.comparison)
-            + ". Freeze does not refuse it for this. To check, bring the sweep's "
-            "results into runs/ and verify again")
+            + f". Freeze does not refuse it for this. {settle}")
 
 
 def verify_advisories(name: str, d: dict, root) -> list[tuple[str, str]]:
@@ -542,7 +622,7 @@ def verify_advisories(name: str, d: dict, root) -> list[tuple[str, str]]:
             out.append((held.HELD_ADVISORY,
                         draft_sentence(found) + refuses + draft_choices(name, found)))
         else:
-            out.append((held.UNCHECKED_ADVISORY, unchecked_advisory(found)))
+            out.append((held.UNCHECKED_ADVISORY, unchecked_advisory(name, found, root)))
     return out
 
 

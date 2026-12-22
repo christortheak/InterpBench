@@ -583,6 +583,168 @@ import Testing
         }
     }
 
+    /// The first way out of a moved branch, run as printed, by each of the
+    /// refusals that print it: the scores and the scored vector are kept.
+    @Test(arguments: ["promotion", "a promotion naming a copy", "freeze"])
+    func thePrintedPinKeepsTheSweepsScores(_ askedOf: String) async throws {
+        try await withWorkspace("moved") { _, built in
+            let commit = String(repeating: "a1", count: 20)
+            let study = try ExperimentStore.load(name: "s")
+            var repair = ""
+            if askedOf == "freeze" {
+                repair = try #require(
+                    RecipeSinceSweep.freezeOutcome(study, name: "s")).repairAction
+            } else {
+                let named = askedOf == "promotion" ? nil : built.other
+                let error = try #require(throws: ExperimentError.self) {
+                    try AgentPromotion.promote(
+                        experimentName: "s", concept: "fear",
+                        pins: .init(sweepRun: built.sweepRun, vectorArtifactID: named),
+                        log: { _ in })
+                }
+                repair = try #require(error.lifecycleRefusal?.repairAction)
+            }
+            #expect(
+                repair.contains(
+                    "choose one: (a) pin the study to the commit the sweep ran on, which keeps "
+                        + "the sweep's scores: steerlab-cli experiment pin-revision s \(commit)"),
+                "\(repair)")
+            let printed = try #require(
+                repair.firstMatch(of: #/steerlab-cli experiment (pin-revision s [0-9a-f]+)/#))
+            let pinned = await mac(printed.1.split(separator: " ").map(String.init))
+            #expect(pinned.exit == 0, "\(pinned.text)")
+            #expect(try ExperimentStore.load(name: "s").modelRevision == commit)
+            if askedOf != "freeze" {
+                #expect(
+                    repair.firstMatch(
+                        of: #/then promote without naming [a-z ]+: steerlab-cli experiment promote s fear;/#
+                    ) != nil, "\(repair)")
+            }
+            let promoted = await mac(["promote", "s", "fear"])
+            #expect(promoted.exit == 0, "\(promoted.text)")
+            let agent = try #require(agents().first)
+            #expect(agent.promotion?.promotedBy == "criterion" && agent.promotion?.metrics != nil)
+            #expect(agent.promotion?.recipeChangedSinceSweep == nil)
+            #expect(agent.injections[0].vectorArtifactID == "runs/\(built.sweepRun)/fear")
+            #expect(try injected(agent) == sweptDirection(built.sweepRun))
+            #expect(
+                RecipeSinceSweep.freezeOutcome(try ExperimentStore.load(name: "s"), name: "s")
+                    == nil)
+        }
+    }
+
+    private func editCard(
+        _ root: URL, _ run: String, _ changes: [String: JSONValue?]
+    ) throws {
+        let url = root.appending(path: "runs/\(run)/fear.json")
+        guard case .object(var card) = try JSONDecoder().decode(
+            JSONValue.self, from: Data(contentsOf: url))
+        else { return }
+        for (key, value) in changes { card[key] = value }
+        try JSONEncoder().encode(JSONValue.object(card)).write(to: url)
+    }
+
+    /// Two commits in one load, and a second change: no pin settles those.
+    @Test func noPinIsOfferedWhereItWouldNotSettleIt() async throws {
+        try await withWorkspace("moved") { root, built in
+            func repair() throws -> String {
+                try #require(
+                    RecipeSinceSweep.freezeOutcome(ExperimentStore.load(name: "s"), name: "s")
+                ).repairAction
+            }
+            #expect(try repair().contains("pin-revision"))
+            try editCard(
+                root, built.sweepRun,
+                ["resolvedTokenizerRevision": .string(String(repeating: "b2", count: 20))])
+            #expect(try !repair().contains("pin-revision"))
+        }
+    }
+
+    /// The sweep's own vector is not usable here, so another copy is taken:
+    /// its numbers decide.
+    @Test(arguments: ["substrate", "identity", "stamp"])
+    func aCopyThatIsNotTheSweepsIsHeldToItsNumbers(_ why: String) async throws {
+        try await withWorkspace("still") { root, built in
+            let changes: [String: JSONValue?] =
+                switch why {
+                case "substrate": ["substrate": .string("another-engine")]
+                case "identity": ["recipeIdentityHash": nil, "readingPosition": nil]
+                default: ["recipeIdentityHash": .string(String(repeating: "0", count: 64))]
+                }
+            try editCard(root, built.sweepRun, changes)
+            var notes: [String] = []
+            let record = try AgentPromotion.promote(
+                experimentName: "s", concept: "fear", note: { notes.append($0) }, log: { _ in })
+            #expect(notes.isEmpty)
+            #expect(
+                record.artifact.injections[0].vectorArtifactID == built.other)
+            #expect(record.artifact.promotion?.metrics != nil)
+            #expect(try injected(record.artifact) == sweptDirection(built.sweepRun))
+
+            let folder = root.appending(path: built.other).deletingLastPathComponent()
+            let (vectors, sidecar) = try SteeringVectorStore.load(from: folder, name: "fear")
+            try SteeringVectorStore.save(
+                vectors: ConceptVectors(perLayer: vectors.perLayer.map { $0.map { -$0 } }),
+                sidecar: sidecar, to: folder, name: "fear")
+            let error = try #require(throws: ExperimentError.self) {
+                try AgentPromotion.promote(
+                    experimentName: "s", concept: "fear", agentName: "again", log: { _ in })
+            }
+            #expect(error.reason.contains("a different vector: vector tensors (now: "))
+            let mine = try AgentPromotion.promote(
+                experimentName: "s", concept: "fear", agentName: "mine", cell: (2, 0.4),
+                overrideReason: "a first look", log: { _ in })
+            #expect(mine.artifact.promotion?.metrics == nil)
+            #expect(
+                mine.artifact.promotion?.recipeChangedSinceSweep?.contains("vector tensors")
+                    == true)
+
+            // Neither equal nor different: said.
+            try Data("not tensors".utf8).write(to: folder.appending(component: "fear.safetensors"))
+            _ = try AgentPromotion.promote(
+                experimentName: "s", concept: "fear", agentName: "unread",
+                note: { notes.append($0) }, log: { _ in })
+            #expect(
+                notes == [
+                    "the vector this agent carries, '\(built.other)', cannot be read, "
+                        + "so it could not be checked against the one sweep run "
+                        + "'\(built.sweepRun)' scored"
+                ])
+        }
+    }
+
+    /// What verify and freeze advise where they cannot tell: another sweep
+    /// where the vector is here and records no commit, and the results where
+    /// they are not here.
+    @Test func theAdviceWhereItCannotBeToldWorks() async throws {
+        try await withWorkspace("still") { root, built in
+            func advice() throws -> String {
+                let study = try ExperimentStore.load(name: "s")
+                let notes = ExperimentStore.freezeAdvisories(for: study)
+                    .filter { $0.contains("is not known") }
+                #expect(notes.count == 1)
+                #expect(RecipeSinceSweep.verifyAdvisories(study).map(\.1) == notes)
+                return try #require(
+                    notes.first?.components(
+                        separatedBy: ". Freeze does not refuse it for this. ").last)
+            }
+            try editCard(root, built.sweepRun, ["resolvedRevision": nil])
+            #expect(
+                try advice()
+                    == "The sweep's vector was written before loaded commits were recorded. To "
+                    + "settle it, sweep again: steerlab-cli experiment sweep s")
+            for missing in ["fear.json", "experiment.json"] {
+                let url = root.appending(path: "runs/\(built.sweepRun)/\(missing)")
+                let aside = root.appending(path: "aside")
+                try FileManager.default.moveItem(at: url, to: aside)
+                #expect(
+                    try advice()
+                        == "To check, bring the sweep's results into runs/ and verify again")
+                try FileManager.default.moveItem(at: aside, to: url)
+            }
+        }
+    }
+
     /// Pinned afterwards to the commit the sweep ran on, though a newer
     /// vector of the moved branch exists; and a branch that did not move.
     @Test(arguments: ["moved", "still"])
@@ -655,8 +817,8 @@ import Testing
             #expect(promoted.exit == 0, "\(promoted.text)")
             #expect(
                 promoted.text.contains(
-                    "sweep run '\(built.sweepRun)' holds no vector of 'fear', so the vector it "
-                        + "scored could not be checked against the one this agent carries, "
+                    "sweep run '\(built.sweepRun)' holds no vector of 'fear' that can be read, so "
+                        + "the vector it scored could not be checked against the one this agent carries, "
                         + "'runs/\(copy.sweepRun)/fear'"), "\(promoted.text)")
         }
     }

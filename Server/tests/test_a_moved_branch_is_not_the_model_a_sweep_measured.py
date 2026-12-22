@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 
 import pytest
@@ -23,7 +24,8 @@ import pytest
 import moving_branch_workspace as moving
 import recipe_sweep_workspace as w
 from moving_branch_workspace import A, B, SHORT
-from steerlab_server import cli
+from steerlab_server import cli, client_cli
+from steerlab_server.experiment import command_vocabulary as vocabulary
 from steerlab_server.experiment import experiment_store as es
 from steerlab_server.experiment import paths
 from steerlab_server.experiment import promote as promote_mod
@@ -157,6 +159,25 @@ def test_a_branch_that_moves_during_the_load_is_recorded_as_two_commits(study, m
     assert "is not known" in _promote(branch)["notes"][0]
 
 
+@pytest.mark.parametrize("asked", [None, "main"])
+def test_an_unpinned_study_is_pinned_to_the_commit_that_was_loaded(study, monkeypatch, asked):
+    """The branch moves once the weights are read, before the pin is written.
+    A revision the study names is left as it is."""
+    branch = study(asked)
+    real = model_loader.HookedModel
+
+    def moved(model):
+        branch.point(B)
+        return real(model)
+
+    monkeypatch.setattr(model_loader, "HookedModel", moved)
+    run = branch.extract()
+    assert branch.loaded == [A]
+    assert es.load_raw("s", branch.root)["modelRevision"] == (asked or A)
+    assert _card(branch, run)["revision"] == (asked or A)
+    assert _card(branch, run)["resolvedRevision"] == A
+
+
 # --- the branch moved, and the study still names it -----------------------------------
 
 
@@ -178,6 +199,69 @@ def test_a_moved_branch_is_another_recipe(moved):
     said, _ = recipe_since_sweep.freeze_selection(
         "s", es.load_raw("s", branch.root), branch.root)
     assert line in said
+
+
+def _pinning(command_text):
+    """The arguments of the ``steerlab`` pin-revision command in a repair."""
+    printed = re.findall(r"(?<![\w-])steerlab experiment (pin-revision s [0-9a-f]+)",
+                         command_text)
+    assert printed == [f"pin-revision s {A}"]
+    return ["experiment", *shlex.split(printed[0])]
+
+
+@pytest.mark.parametrize("asked_of", ["promotion", "a promotion naming a copy", "freeze"])
+@pytest.mark.parametrize("speaker", vocabulary.SURFACES)
+def test_the_printed_pin_keeps_the_sweeps_scores(moved, monkeypatch, capsys, speaker,
+                                                 asked_of):
+    branch, run, new = moved
+    with vocabulary.speaking_as(speaker):
+        if asked_of == "freeze":
+            _, repair = recipe_since_sweep.freeze_selection(
+                "s", es.load_raw("s", branch.root), branch.root)
+        else:
+            repair = _refused(branch, **({} if asked_of == "promotion" else
+                              {"pins": _pins(run, f"runs/{new}/fear")})).repair_action
+    assert "choose one: (a) pin the study to the commit the sweep ran on, which keeps the " \
+        "sweep's scores: " in repair
+    mac = f"steerlab-cli experiment pin-revision s {A}"
+    client = f"steerlab experiment pin-revision s {A}"
+    assert (mac in repair, client in repair) == {
+        vocabulary.ENGINE: (True, True), vocabulary.MAC: (True, False),
+        vocabulary.CLIENT: (False, True)}[speaker]
+    if speaker == vocabulary.MAC:  # run by the Mac's own test
+        return
+    monkeypatch.setenv("STEERLAB_ROOT", branch.root)
+    assert client_cli.main([*_pinning(repair), "--root", branch.root]) == 0
+    capsys.readouterr()
+    assert es.load_raw("s", branch.root)["modelRevision"] == A
+    if asked_of != "freeze":
+        [printed] = re.findall(r"then promote without naming [a-z ]+: "
+                               r"steerlab-server (experiment promote s fear);", repair)
+        assert cli.main([*printed.split(), "--root", branch.root]) == 0
+        capsys.readouterr()
+    out = _promote(branch)  # after a printed promotion, the agent it made
+    assert "notes" not in out
+    assert len(_agents(branch)) == 1
+    _carries_the_scored_vector(branch, out, run)
+    _freezes(branch)
+
+
+def test_no_pin_is_offered_where_it_would_not_settle_it(moved):
+    branch, run, _ = moved
+
+    def repair():
+        return recipe_since_sweep.freeze_selection(
+            "s", es.load_raw("s", branch.root), branch.root)[1]
+
+    assert "pin-revision" in repair()
+    # No one commit describes the sweep's load.
+    _edit_card(branch, run, resolvedTokenizerRevision=B)
+    assert "pin-revision" not in repair()
+    _edit_card(branch, run, resolvedTokenizerRevision=None)
+    assert "pin-revision" in repair()
+    # Something else changed too.
+    es.attach("s", ["fear"], method="lat", root=branch.root)
+    assert "pin-revision" not in repair()
 
 
 def test_by_hand_the_moved_branchs_vector_carries_no_old_score(moved):
@@ -348,8 +432,8 @@ def test_a_run_that_kept_no_vector_is_said(study, revision):
     out = _promote(branch)
     [note] = out["notes"]
     if revision == A:
-        assert note == (f"sweep run '{run}' holds no vector of 'fear', so the vector it "
-                        "scored could not be checked against the one this agent carries, "
+        assert note == (f"sweep run '{run}' holds no vector of 'fear' that can be read, so "
+                        "the vector it scored could not be checked against the one this agent carries, "
                         f"'runs/{new}/fear'")
     else:
         assert note.endswith(EITHER.format(run=run)
@@ -415,3 +499,114 @@ def test_a_named_copy_of_a_moved_branch_is_refused_with_both_commits(moved):
     refusal = _refused(branch, pins=_pins(run, f"runs/{new}/fear"))
     assert NOW_B in str(refusal) and THEN_A in str(refusal)
     assert "sweep again" in refusal.repair_action
+
+
+# --- another copy than the sweep's own, which is not usable here ----------------------
+
+UNUSABLE = {"another substrate": {"substrate": "swift-mlx"},
+            "an unproved identity": {"recipeIdentityHash": None, "readingPosition": None},
+            "a stamp that contradicts its fields": {"recipeIdentityHash": "0" * 64}}
+
+
+def _turned(branch, run):
+    """The vector of ``run``, with its numbers negated and its sidecar kept."""
+    from steerlab_server.steering import vector_store
+    folder = os.path.join(branch.root, "runs", run)
+    vectors, card = vector_store.load(folder, "fear")
+    vectors.per_layer = [[-x for x in row] for row in vectors.per_layer]
+    vector_store.save(vectors, card, folder, "fear")
+
+
+@pytest.mark.parametrize("why", UNUSABLE)
+def test_a_copy_that_is_not_the_sweeps_is_held_to_its_numbers(study, why):
+    branch = study(A)
+    run = branch.sweep()
+    new = branch.extract()
+    _edit_card(branch, run, **UNUSABLE[why])
+    out = _promote(branch)
+    assert "notes" not in out and out["variant"]["promotion"]["metrics"]
+    assert out["variant"]["injections"][0]["vectorArtifactID"] == f"runs/{new}/fear"
+    assert _injected(branch, out) == _direction(branch, run)
+
+    _turned(branch, new)
+    with pytest.raises(promote_mod.PromoteError) as refused:
+        _promote(branch, agent_name="again")
+    assert refused.value.gate == "promotionEvidence"
+    assert "a different vector: vector tensors (now: " in str(refused.value)
+    assert "pin-revision" not in refused.value.repair_action
+    out = _promote(branch, agent_name="mine", cell=(2, 0.4), override_reason="a first look")
+    promotion = out["variant"]["promotion"]
+    assert "metrics" not in promotion and "control" not in promotion
+    assert "vector tensors (now: " in promotion["recipeChangedSinceSweep"]
+    assert _injected(branch, out) == _direction(branch, new)
+
+
+def _damage(branch, run):
+    with open(os.path.join(branch.root, "runs", run, "fear.safetensors"), "wb") as handle:
+        handle.write(b"not tensors")
+
+
+def test_a_scored_vector_that_cannot_be_read_is_said_as_that(study):
+    branch = study(A)
+    run = branch.sweep()
+    _damage(branch, run)
+    [note] = _promote(branch)["notes"]
+    assert note == (f"sweep run '{run}' holds no vector of 'fear' that can be read, so the "
+                    "vector it scored could not be checked against the one this agent "
+                    f"carries, 'runs/{run}/fear'")
+
+
+def test_a_carried_copy_that_cannot_be_read_is_said_as_that(study):
+    branch = study(A)
+    run = branch.sweep()
+    new = branch.extract()
+    _edit_card(branch, run, substrate="swift-mlx")
+    _damage(branch, new)
+    [note] = _promote(branch)["notes"]
+    assert note == (f"the vector this agent carries, 'runs/{new}/fear', cannot be read, so it "
+                    f"could not be checked against the one sweep run '{run}' scored")
+
+
+# --- what verify and freeze say where they cannot tell --------------------------------
+
+BRING = "To check, bring the sweep's results into runs/ and verify again"
+
+
+def _advice(branch):
+    d = es.load_raw("s", branch.root)
+    [note] = recipe_since_sweep.freeze_advisories(d, branch.root)
+    assert [n for _, n in recipe_since_sweep.verify_advisories("s", d, branch.root)] == [note]
+    return note.split(". Freeze does not refuse it for this. ")[1]
+
+
+def test_the_advice_for_a_vector_that_records_no_commit_works(study):
+    branch = study()
+    run = branch.sweep()
+    _edit_card(branch, run, resolvedRevision=None)
+    assert _advice(branch) == (
+        "The sweep's vector was written before loaded commits were recorded. To settle it, "
+        "sweep again: steerlab-server experiment sweep s")
+    branch.sweep()
+    assert recipe_since_sweep.verify_advisories(
+        "s", es.load_raw("s", branch.root), branch.root) == []
+
+
+def test_the_advice_for_a_newer_copy_that_records_no_commit(study):
+    """The sweep's own vector does record it, so nothing is said of its age."""
+    branch = study()
+    branch.sweep()
+    _edit_card(branch, branch.extract(), resolvedRevision=None)
+    assert _advice(branch) == "To settle it, sweep again: steerlab-server experiment sweep s"
+
+
+@pytest.mark.parametrize("missing", ["the vector", "the run"])
+def test_the_advice_for_results_that_are_not_here(study, missing):
+    branch = study()
+    run = os.path.join(branch.root, "runs", branch.sweep())
+    source = run if missing == "the run" else os.path.join(run, "fear.json")
+    aside = os.path.join(branch.root, "aside")
+    os.rename(source, aside)
+    assert _advice(branch) == BRING
+    os.rename(aside, source)
+    assert recipe_since_sweep.verify_advisories(
+        "s", es.load_raw("s", branch.root), branch.root) == []

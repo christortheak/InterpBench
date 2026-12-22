@@ -300,13 +300,58 @@ enum RecipeSinceSweep {
         }
     }
 
-    /// What a promotion says where the recipe is the sweep's and the sweep's
-    /// folder no longer holds the vector it scored.
-    static func uncheckedVectorNote(
-        _ concept: String, _ sweepRun: String, _ artifact: String
-    ) -> String {
-        "sweep run '\(sweepRun)' holds no vector of '\(concept)', so the vector it scored "
-            + "could not be checked against the one this agent carries, '\(artifact)'"
+    /// A promotion whose recipe is the sweep's and that would carry
+    /// `artifact`: the comparison once its numbers are held to those of the
+    /// vector the sweep kept, and a note where one of the two cannot be read.
+    /// Server twin: `recipe_since_sweep.held_to_the_scored`.
+    static func heldToTheScored(
+        _ concept: String, sweepRun: String, artifact: VectorArtifact
+    ) -> (Comparison, String?) {
+        let directory = ExperimentStore.runsDirectory.appending(component: sweepRun)
+        let shown = ArtifactIdentity.workspaceRelative(artifact.id)
+        guard let scored = keptVector(directory, concept) else {
+            return (
+                .same,
+                "sweep run '\(sweepRun)' holds no vector of '\(concept)' that can be read, so "
+                    + "the vector it scored could not be checked against the one this agent "
+                    + "carries, '\(shown)'"
+            )
+        }
+        if artifact.directory.standardizedFileURL.path == directory.standardizedFileURL.path {
+            return (.same, nil)
+        }
+        guard let carried = keptVector(artifact.directory, artifact.name) else {
+            return (
+                .same,
+                "the vector this agent carries, '\(shown)', cannot be read, so it could not be "
+                    + "checked against the one sweep run '\(sweepRun)' scored"
+            )
+        }
+        let differences = tensorDifferences(scored, carried)
+        return (differences.isEmpty ? .same : .different(differences), nil)
+    }
+
+    /// The commit to pin the study to, where that alone makes its recipe the
+    /// sweep's again and so keeps the sweep's scores: the model revision is
+    /// all that differs, and the vector the sweep kept records one whole
+    /// commit. Nil otherwise, and for a study that is not a draft, whose pin
+    /// cannot move. Server twin: `recipe_since_sweep.settling_commit`.
+    static func settlingCommit(
+        _ manifest: ExperimentManifest, _ concept: String, sweepRun: String?,
+        _ comparison: Comparison
+    ) -> String? {
+        guard case .different(let differences) = comparison, manifest.status == .draft,
+            differences.count == 1, differences[0].hasPrefix("revision ("), let sweepRun,
+            let built = builtOn(
+                object(
+                    ExperimentStore.runsDirectory.appending(
+                        components: sweepRun, "\(concept).json"))),
+            built.model == built.tokenizer
+        else { return nil }
+        var pinned = manifest
+        pinned.modelRevision = built.model
+        return compare(manifest: pinned, concept: concept, sweepRun: sweepRun) == .same
+            ? built.model : nil
     }
 
     /// A revision as it was named, and the commit it stood for.
@@ -390,27 +435,56 @@ enum RecipeSinceSweep {
     /// that differs too, promoting without the name takes the sweep's own.
     /// The server's twin also prints the promotion by hand of the named copy;
     /// this command line has no flag that names one.
+    /// `commit` is `settlingCommit` of `unnamed`.
     static func namedCopyRepair(
-        _ manifest: ExperimentManifest, _ concept: String, unnamed: Comparison
+        _ manifest: ExperimentManifest, _ concept: String, unnamed: Comparison,
+        commit: String? = nil
     ) -> String {
         let again = "sweep again, so the scores are the new vector's: \(sweepAgain(manifest))"
-        if case .different = unnamed { return again }
+        let program = "steerlab-cli experiment promote \(manifest.name) \(concept)"
+        if case .different = unnamed {
+            guard let commit else { return again }
+            return choose([
+                pinFirst(manifest.name, commit)
+                    + ", then promote without naming a copy: \(program)", again,
+            ])
+        }
         return "promote without naming a copy, and the agent takes the vector the sweep "
-            + "scored: steerlab-cli experiment promote \(manifest.name) \(concept); or \(again)"
+            + "scored: \(program); or \(again)"
     }
 
-    /// The two ways forward, `extractFirst` as `needsExtraction` answers.
+    private static func pinFirst(_ name: String, _ commit: String) -> String {
+        "pin the study to the commit the sweep ran on, which keeps the sweep's scores: "
+            + "steerlab-cli experiment pin-revision \(name) \(commit)"
+    }
+
+    private static func choose(_ ways: [String]) -> String {
+        let lettered = zip(["a", "b", "c"], ways).map { "(\($0)) \($1)" }
+        return "choose one: " + lettered.dropLast().joined(separator: "; ") + "; or "
+            + (lettered.last ?? "")
+    }
+
+    /// The ways forward, `extractFirst` as `needsExtraction` answers and
+    /// `commit` as `settlingCommit` does.
     static func promotionRepair(
         _ manifest: ExperimentManifest, _ concept: String, layer: Int, alpha: Double,
-        extractFirst: Bool = false
+        extractFirst: Bool = false, commit: String? = nil
     ) -> String {
-        "choose one: (a) sweep again, so the scores are the new vector's: "
-            + sweepAgain(manifest)
-            + "; or (b) " + (extractFirst ? Self.extractFirst(manifest) : "")
-            + "promote the cell by hand, with your reason, and the agent carries "
-            + "none of the old scores: steerlab-cli experiment promote \(manifest.name) \(concept) "
-            + "--cell \(HeldSweepConditions.commandCell(layer, alpha)) --reason "
-            + "\"\(reasonPlaceholder)\""
+        // A promotion that names the run is refused once the pin has moved,
+        // since the run was made before it.
+        let program = "steerlab-cli experiment promote \(manifest.name) \(concept)"
+        return choose(
+            (commit.map {
+                [pinFirst(manifest.name, $0)
+                    + ", then promote without naming the sweep run: \(program)"]
+            } ?? []) + [
+                "sweep again, so the scores are the new vector's: " + sweepAgain(manifest),
+                (extractFirst ? Self.extractFirst(manifest) : "")
+                    + "promote the cell by hand, with your reason, and the agent carries "
+                    + "none of the old scores: \(program) "
+                    + "--cell \(HeldSweepConditions.commandCell(layer, alpha)) --reason "
+                    + "\"\(reasonPlaceholder)\"",
+            ])
     }
 
     struct Finding: Equatable, Sendable {
@@ -420,6 +494,8 @@ enum RecipeSinceSweep {
         let alpha: Double?
         let sweepRun: String
         let comparison: Comparison
+        /// `settlingCommit`.
+        var commit: String?
     }
 
     /// Every condition of the DRAFT `manifest` that the study runs, carries a
@@ -445,7 +521,9 @@ enum RecipeSinceSweep {
             return Finding(
                 condition: condition.name, concept: concept,
                 layer: selection.winningCell.layer, alpha: selection.winningCell.alpha,
-                sweepRun: selection.sweepRun, comparison: found)
+                sweepRun: selection.sweepRun, comparison: found,
+                commit: settlingCommit(
+                    manifest, concept, sweepRun: selection.sweepRun, found))
         }
     }
 
@@ -456,16 +534,20 @@ enum RecipeSinceSweep {
             + changedSentence(finding.concept, finding.sweepRun, differences)
     }
 
-    /// The two ways forward for one condition.
+    /// The ways forward for one condition.
     static func draftChoices(_ manifest: ExperimentManifest, _ finding: Finding) -> String {
         let cell = HeldSweepConditions.Finding(
             condition: finding.condition, concept: finding.concept, layer: finding.layer,
             alpha: finding.alpha, sweepRun: finding.sweepRun, outcome: .held)
-        return "for condition '\(finding.condition)', choose one: (a) sweep again, so the "
-            + "recommendation is the new vector's: \(sweepAgain(manifest)); or "
-            + "(b) declare the strength as your own condition under the same name, which "
-            + "replaces the sweep's condition and its selection: "
-            + HeldSweepConditions.declareOwn(manifest.name, cell)
+        return "for condition '\(finding.condition)', "
+            + choose(
+                (finding.commit.map { [pinFirst(manifest.name, $0)] } ?? []) + [
+                    "sweep again, so the recommendation is the new vector's: "
+                        + sweepAgain(manifest),
+                    "declare the strength as your own condition under the same name, which "
+                        + "replaces the sweep's condition and its selection: "
+                        + HeldSweepConditions.declareOwn(manifest.name, cell),
+                ])
     }
 
     /// The ways forward for a condition the answer rules hold back whose
@@ -518,11 +600,28 @@ enum RecipeSinceSweep {
                 + "skipped")
     }
 
-    static func uncheckedAdvisory(_ finding: Finding, _ reason: String) -> String {
-        "condition '\(finding.condition)' is a sweep's recommendation, and "
+    /// What `verify` and freeze say where the check could not be made, and
+    /// what would settle it: the sweep's results where they are not here, and
+    /// another sweep where they are and do not say. Server twin:
+    /// `recipe_since_sweep.unchecked_advisory`.
+    static func uncheckedAdvisory(
+        _ manifest: ExperimentManifest, _ finding: Finding, _ reason: String
+    ) -> String {
+        let directory = ExperimentStore.runsDirectory.appending(component: finding.sweepRun)
+        let settle: String
+        if let card = object(directory.appending(component: "\(finding.concept).json")),
+            object(directory.appending(component: "experiment.json")) != nil
+        {
+            settle =
+                (builtOn(card) == nil
+                    ? "The sweep's vector was written before loaded commits were recorded. " : "")
+                + "To settle it, sweep again: \(sweepAgain(manifest))"
+        } else {
+            settle = "To check, bring the sweep's results into runs/ and verify again"
+        }
+        return "condition '\(finding.condition)' is a sweep's recommendation, and "
             + cannotTellNote(finding.concept, reason)
-            + ". Freeze does not refuse it for this. To check, bring the sweep's results into "
-            + "runs/ and verify again"
+            + ". Freeze does not refuse it for this. \(settle)"
     }
 
     /// `(advisory, note)` for each condition of a draft that rests on a sweep
@@ -567,7 +666,7 @@ enum RecipeSinceSweep {
                     draftSentence(finding, differences) + refuses
                         + draftChoices(manifest, finding)))
             case .cannotTell(let reason):
-                out.append((.sweepScoringUnchecked, uncheckedAdvisory(finding, reason)))
+                out.append((.sweepScoringUnchecked, uncheckedAdvisory(manifest, finding, reason)))
             }
         }
         return out
