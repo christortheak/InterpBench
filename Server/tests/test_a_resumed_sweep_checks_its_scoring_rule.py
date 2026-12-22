@@ -268,20 +268,6 @@ def test_a_concepts_own_file_marks_that_concept(tmp_path, monkeypatch):
     assert [c["name"] for c in es.load_raw("s", root)["conditions"]] == ["fear-recommended"]
 
 
-def test_a_concept_selected_before_its_own_file_changed_has_no_winner(tmp_path, monkeypatch):
-    """A freeze would pin markers that did not decide it."""
-    root = str(tmp_path)
-    _study(root, ("fear", "calm"))
-    attempts = Attempts(root, monkeypatch)
-    run_dir = attempts.run(park_after=10)
-    _markers(root, REVISED)
-    attempts.run(run_dir)
-    _, said, notes = _found(root, run_dir)
-    assert "All 3 of this concept's cell(s) were scored before the change" in said["fear"]
-    assert list(notes[KEY]) == ["fear"]
-    assert said["calm"]["winningCell"] == {"layer": 2, "alpha": 0.2}
-
-
 @pytest.mark.parametrize("scored", [0, 1])
 def test_restoring_the_file_undoes_only_a_change_nothing_was_scored_on(
         tmp_path, monkeypatch, scored):
@@ -391,6 +377,68 @@ def test_a_concept_first_scored_after_the_pause_is_held_to_the_file_that_scored_
     # The step as printed: the file that scored it.
     _edit(root, "calm", kind, 1)
     _promotes_and_freezes(root, "calm")
+
+
+@pytest.mark.parametrize("kind", ["markers", "choices"])
+def test_a_concept_selected_before_its_own_file_changed_keeps_its_winner(
+        tmp_path, monkeypatch, kind):
+    """Every cell of ``fear`` was scored, and its winner chosen, by one file.
+    Edited while ``calm`` was pending, that file changed no score, so the sweep
+    says nothing; promotion and freeze refuse, as they do where it is edited
+    after the sweep's end."""
+    root = str(tmp_path)
+    attempts, files = _two_concepts(root, monkeypatch, kind)
+    run_dir = attempts.run(park_after=10)  # fear is selected; calm has one cell
+    before = _lines(run_dir, "sweep-progress.jsonl")
+    assert [e["concept"] for e in before if e["kind"] == "recommendation"] == ["fear"]
+    then = _digest(root, files["fear"])
+    _edit(root, "fear", kind, 1)
+    now = _digest(root, files["fear"])
+    attempts.run(run_dir)
+    _, said, notes = _found(root, run_dir)
+    assert KEY not in notes and UNKNOWN not in notes
+    for concept in ("fear", "calm"):
+        assert said[concept]["winningCell"] == {"layer": 2, "alpha": 0.2}
+    [line] = _lines_of(root, run_dir)  # what a cell scored from here on would use
+    key = {"markers": "markersHash", "choices": "choicePromptsHash"}[kind]
+    assert line["scoring"]["fear"][key] == now
+    _validated(root, "s", concepts=("fear", "calm"))
+
+    promoting, freezing = _refusals(root, "fear")
+    for refused, ways in ((promoting, ("sweep again, so the selection is made",
+                                       "promote the cell by hand, with your reason")),
+                          (freezing, ("sweep again, so the recommendation is made",
+                                      "declare the strength as your own condition"))):
+        assert (f"scoring file {files['fear']} (now sha256 {now[:12]}…, in the sweep "
+                f"sha256 {then[:12]}…)") in str(refused)
+        assert (f"choose one: (a) restore the original {files['fear']} (sha256 {then})"
+                in refused.repair_action)
+        assert all(way in refused.repair_action for way in ways)
+    # The other concept's winner is not held back by it.
+    assert [f.concept for f in selection_inputs.draft_findings(
+        es.load_raw("s", root), root)] == ["fear"]
+    _edit(root, "fear", kind, 0)
+    _promotes_and_freezes(root, "fear")
+
+
+def test_a_concept_whose_cells_used_two_files_has_no_winner_at_a_later_resume(
+        tmp_path, monkeypatch):
+    """Its own rows say so, whatever the file holds at a later resume."""
+    root = str(tmp_path)
+    _study(root, ("fear", "calm"))
+    attempts = Attempts(root, monkeypatch)
+    run_dir = attempts.run(park_after=4)
+    _markers(root, "fell")
+    attempts.run(run_dir, park_after=6)  # fear has every cell; calm its baseline
+    before = _lines(run_dir, "sweep-progress.jsonl")
+    assert [e["row"]["concept"] for e in before if e["kind"] == "row"] == [
+        "fear"] * 4 + ["calm"]
+    _markers(root, ORIGINAL)
+    attempts.run(run_dir)
+    _, said, notes = _found(root, run_dir)
+    assert list(notes[KEY]) == ["fear"]
+    assert said["fear"].startswith("no winner was chosen: this sweep was resumed after")
+    assert said["calm"]["winningCell"] == {"layer": 2, "alpha": 0.2}
 
 
 # --- a checkpoint from before the record ----------------------------------------------------------
