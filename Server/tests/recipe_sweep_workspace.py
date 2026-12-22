@@ -12,6 +12,13 @@ workspaces for its own command line:
 ``changed``: then its concept is attached with another method and extracted.
 ``again``: study ``s`` of an existing workspace is swept again. ``released``:
 study ``s``, swept by the engine of release 0.9.26 in its own process.
+``reattached``: as ``changed``, and not extracted; ``held``: that, with the
+sweep's recommendation held back by the answer rules as well; ``extract``:
+study ``s`` of an existing workspace is extracted. ``branch`` and ``short``:
+study ``s`` is swept with its revision given as ``main`` or as a short commit.
+``regenerated``: ``swept``, its recommendation marked as one whose baseline was
+generated again at a resume; ``unrecorded``: the same with the mark's other
+shape (:data:`UNRECORDED`).
 """
 from __future__ import annotations
 
@@ -47,9 +54,15 @@ def quiet(*_):
     return None
 
 
+#: The names a loaded model reports as the commit they stand for, as the
+#: loader does.
+NAMES = (None, "main", REVISION[:12])
+
+
 @contextmanager
 def _model(model_id, revision):
-    yield SimpleNamespace(revision=revision or REVISION, model_id=model_id)
+    yield SimpleNamespace(revision=REVISION if revision in NAMES else revision,
+                          model_id=model_id)
 
 
 def _extract_all(model, manifest, root):
@@ -69,8 +82,40 @@ def patched(monkeypatch):
     monkeypatch.setattr(generate_module, "generate", _fake_generate())
 
 
-def study(root, name):
-    _sweep_workspace(root, name, revision=REVISION)
+def study(root, name, revision=REVISION):
+    _sweep_workspace(root, name, revision=revision)
+
+
+def pin_revision(root, name, revision):
+    """What the Mac app's Set Revision does to a draft."""
+    d = es.load_raw(name, root)
+    d["modelRevision"] = revision
+    es.save_raw(d, root)
+
+
+def mark_selection(root, name, run, **fields):
+    """Add ``fields`` to study ``name``'s recommendation for ``fear``, in the
+    sweep's own folder and in the draft."""
+    path = os.path.join(root, "runs", run, "recommendations.json")
+    with open(path, encoding="utf-8") as handle:
+        found = json.load(handle)
+    found["fear"].update(fields)
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(found, handle)
+    d = es.load_raw(name, root)
+    for condition in d["conditions"]:
+        condition["selection"].update(fields)
+    es.save_raw(d, root)
+
+
+#: The mark in its widest shape: every key it may hold, and a sentence.
+UNRECORDED = {
+    "baselineRegeneratedAtResume": {
+        "cellsBefore": 1, "cellsAfter": 2, "cellsWithUnrecordedBaseline": 1,
+        "cellsScored": 3, "countIsLowerBound": True},
+    "baselineRegeneratedAtResumeNote": "At least 1 of 3 cells had another baseline."}
+#: A recommendation scored before the answer rules, which holds it back.
+HELD = {"scoredBeforeAnswerRules": {"rows": 2}}
 
 
 def source(root, label, direction, *, norm=1.0):
@@ -160,13 +205,25 @@ def build(root, case, monkeypatch) -> dict:
         run = sweep(root, "a")
         other = extract(root, "b")
         return {"sweepRun": run, "other": f"runs/{other}/fear"}
-    if case in ("swept", "changed"):
-        study(root, "s")
+    if case in ("swept", "changed", "reattached", "held", "branch", "short",
+                "regenerated", "unrecorded"):
+        study(root, "s", {"branch": "main", "short": REVISION[:12]}.get(case, REVISION))
         run = sweep(root, "s")
-        if case == "changed":
+        if case == "regenerated":
+            from steerlab_server.experiment import sweep_baseline
+            mark = {"cellsBefore": 1, "cellsAfter": 2}
+            mark_selection(root, "s", run, **sweep_baseline.with_mark({}, mark))
+        if case == "unrecorded":
+            mark_selection(root, "s", run, **UNRECORDED)
+        if case == "held":
+            mark_selection(root, "s", run, **HELD)
+        if case in ("changed", "reattached", "held"):
             reattach(root, "s")
+        if case == "changed":
             extract(root, "s")
         return {"sweepRun": run, "other": ""}
+    if case == "extract":
+        return {"sweepRun": extract(root, "s"), "other": ""}
     if case == "again":
         return {"sweepRun": sweep(root, "s"), "other": ""}
     if case == "released":

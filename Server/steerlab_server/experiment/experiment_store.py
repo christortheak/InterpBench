@@ -3302,20 +3302,10 @@ def freeze_advisories(d: dict, root: str | None = None) -> list[str]:
     if single_coder:
         advisories.append(single_coder)
     # A draft condition from a sweep whose run is not in this workspace: the
-    # selection gate could not check how its grid was scored, and says so
-    # rather than guess (a held one is the gate's refusal, not an advisory).
-    from . import held_sweep_conditions
-    try:
-        unchecked = [f for f in held_sweep_conditions.draft_findings(d, root)
-                     if f.outcome == held_sweep_conditions.UNCHECKED]
-    except Exception:  # advisories must never block or sink a freeze
-        unchecked = []
-    for finding in unchecked:
-        advisories.append(held_sweep_conditions.unchecked_advisory(
-            str(d.get("name") or "?"), finding))
-    # Whether the concept's recipe is still the one its sweep measured, where
-    # the sweep's record is not here to say.
-    from . import recipe_since_sweep
+    # selection gate could not check how its grid was scored, or whether the
+    # concept's recipe is still the one it measured, and says so once rather
+    # than guess (what the gate refuses is its refusal, not an advisory).
+    from . import held_sweep_conditions, recipe_since_sweep
     try:
         advisories += recipe_since_sweep.freeze_advisories(d, root)
     except Exception:  # advisories must never block or sink a freeze

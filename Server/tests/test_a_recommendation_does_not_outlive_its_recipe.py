@@ -13,11 +13,13 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 
 import pytest
 
 import recipe_sweep_workspace as w
 from steerlab_server.experiment import experiment_store as es
+from steerlab_server.experiment import model_variant
 from steerlab_server.experiment import promote as promote_mod
 from steerlab_server.experiment.manifest_errors import ExperimentStoreError
 
@@ -249,7 +251,7 @@ def test_each_way_forward_freezes(changed, monkeypatch, capsys, way):
     assert frozen["status"] == "frozen" and "freezeForced" not in frozen
 
 
-def _verify(root, monkeypatch, capsys):
+def _verify(root, monkeypatch, capsys, name="s"):
     """What the client's and the engine's ``verify`` say of the draft's
     sweep, one list each."""
     from steerlab_server import cli, client_cli
@@ -258,7 +260,7 @@ def _verify(root, monkeypatch, capsys):
     said = []
     for main in (client_cli.main, cli.main):
         capsys.readouterr()
-        assert main(["experiment", "verify", "s", "--json"]) == 0
+        assert main(["experiment", "verify", name, "--json"]) == 0
         said.append([a for a in json.loads(
             capsys.readouterr().out).get("advisories", [])
                      if a["code"].startswith("sweep")])
@@ -288,6 +290,88 @@ def test_a_sweep_that_is_not_here_is_a_note_and_freezes(tmp_path, monkeypatch, c
         assert said == {**said, "code": "sweepScoringUnchecked", "detail": note}
     assert note in es.freeze_advisories(es.load_raw("s", root), root)
     assert "freezeForced" not in es.freeze("s", root=root)
+
+
+# --- before the new vector exists, and said once ------------------------------------------
+
+EXTRACT = "steerlab-server experiment extract s"
+FIRST = f"extract the new vector, which is not in this workspace yet ({EXTRACT}), then "
+
+
+def _run_printed(root, monkeypatch, capsys, text):
+    """Run every ``steerlab-server`` extract and promote command printed in
+    ``text``, in order, through the engine's own command line."""
+    from steerlab_server import cli
+    from steerlab_server.experiment import tasks
+    real = tasks.extract
+    monkeypatch.setattr(tasks, "extract", lambda name, root=None, *a, **k: real(
+        name, root, *a, **{**k, "model_provider": w._model}))
+    monkeypatch.setenv("STEERLAB_ROOT", root)
+    commands = re.findall(
+        r'steerlab-server (experiment (?:extract \w+|promote .*? --reason ".*?"))', text)
+    for command in commands:
+        capsys.readouterr()
+        assert cli.main([*shlex.split(command), "--root", root, "--json"]) == 0, command
+    return commands
+
+
+@pytest.mark.parametrize("held", [False, True], ids=["changed", "held and changed"])
+def test_the_printed_way_to_promote_by_hand_works(tmp_path, monkeypatch, capsys, held):
+    """Straight after the attach, there is no vector of the new recipe: what
+    is printed says to extract first, and works as printed."""
+    root, run = _swept(tmp_path, monkeypatch)
+    if held:
+        w.mark_selection(root, "s", run, **w.HELD)
+    w.reattach(root, "s")
+    _validated(root, "s")
+    refusal = _freeze_refusal(root) if held else _refused(root)
+    printed = refusal.repair_action
+    assert FIRST in printed
+    if held:
+        [note] = _verify(root, monkeypatch, capsys)[1]
+        assert FIRST in note["detail"]
+    commands = _run_printed(root, monkeypatch, capsys, printed)
+    assert commands[0] == "experiment extract s" and len(commands) == 2
+    [saved] = [v["path"] for v in model_variant.list_variants(root)]
+    with open(saved, encoding="utf-8") as handle:
+        promotion = json.load(handle)["promotion"]
+    assert w.injected(root, saved) == [0.0, 1.0]
+    assert "metrics" not in promotion and "control" not in promotion
+    assert promotion["recipeChangedSinceSweep"] == LINE.format(run=run)
+
+
+def test_a_condition_both_held_and_changed_is_said_once(tmp_path, monkeypatch, capsys):
+    root, run = _swept(tmp_path, monkeypatch)
+    w.mark_selection(root, "s", run, **w.HELD)
+    w.reattach(root, "s")
+    w.extract(root, "s")
+    for [note] in _verify(root, monkeypatch, capsys):
+        assert note["code"] == "sweepRecommendationHeld"
+        assert "was scored, in whole or in part, before the answer rules" in note["detail"]
+        assert LINE.format(run=run) in note["detail"]
+        assert note["detail"].count("choose one: ") == 1
+        assert FIRST not in note["detail"]
+    [engine] = _verify(root, monkeypatch, capsys)[1]
+    # The engine's verify offers what its freeze does.
+    _validated(root, "s")
+    repair = _freeze_refusal(root).repair_action
+    choices = engine["detail"].split("(gate 'selectionEvidence'): ")[1]
+    assert repair.startswith(choices + ". Then ")
+
+
+def test_a_folder_that_is_not_here_is_said_once(tmp_path, monkeypatch, capsys):
+    """A study that reasons asks two questions of the missing folder."""
+    from test_a_held_sweep_recommendation_is_not_used_automatically import (
+        MISSING_RUN, _draft_with_selection)
+    root = str(tmp_path)
+    _draft_with_selection(root, {"sweepRun": MISSING_RUN,
+                                 "winningCell": {"layer": 2, "alpha": 0.4}})
+    for [note] in _verify(root, monkeypatch, capsys, "rm"):
+        assert note["code"] == "sweepScoringUnchecked"
+        assert MISSING_RUN in note["detail"]
+    said = [a for a in es.freeze_advisories(es.load_raw("rm", root), root)
+            if "recommendation" in a]
+    assert len(said) == 1
 
 
 # --- what must not trigger it -------------------------------------------------------------

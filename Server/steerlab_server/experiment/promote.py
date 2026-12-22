@@ -1035,9 +1035,20 @@ def _mint(manifest, ref, name: str, concept: str, *, layer: int,
         raise PromoteError(
             recipe_since_sweep.promotion_refusal(concept, rests_on, since),
             gate=lifecycle_gates.PROMOTION_EVIDENCE,
-            repair=recipe_since_sweep.promotion_repair(name, concept, layer, alpha))
+            repair=recipe_since_sweep.promotion_repair(
+                name, concept, layer, alpha,
+                recipe_since_sweep.needs_extraction(manifest, concept, rests_on, root)))
     if since.outcome == recipe_since_sweep.CANNOT_TELL:
         notes.append(recipe_since_sweep.cannot_tell_note(concept, since))
+        log(f"⚠︎ {notes[-1]}")
+    # A sweep whose baseline was generated again at a resume says so on its
+    # recommendation: a mark, never a gate, and the agent carries it.
+    from . import sweep_baseline
+    regenerated = {key: selection[key] for key in (
+        sweep_baseline.REGENERATED_KEY, sweep_baseline.REGENERATED_NOTE_KEY)
+        if key in (selection or {})}
+    if isinstance(regenerated.get(sweep_baseline.REGENERATED_NOTE_KEY), str):
+        notes.append(regenerated[sweep_baseline.REGENERATED_NOTE_KEY])
         log(f"⚠︎ {notes[-1]}")
     # The answer rules a fresh reasoning sweep applies, for a recommendation
     # made before them: a criterion promotion of a cell that never answered,
@@ -1118,6 +1129,7 @@ def _mint(manifest, ref, name: str, concept: str, *, layer: int,
     # A person who accepted a cell whose answers could not be established
     # (``--cell … --reason …``) has it said on the certificate, plainly.
     promotion.update(answers_stamp)
+    promotion.update(regenerated)
     if failure_sweep_run is not None:
         promotion["sweepRun"] = failure_sweep_run
     if failure_judgment_run is not None:

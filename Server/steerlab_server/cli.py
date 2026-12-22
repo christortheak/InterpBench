@@ -2767,12 +2767,10 @@ def _experiment(args: list[str]):
             # A draft condition that rests on a sweep recommendation the
             # answer rules hold back, or whose sweep could not be checked
             # (the clients' and the Mac's `verify` twin).
-            from .experiment import held_sweep_conditions as _held
             # …or whose concept's recipe has changed since its sweep.
             from .experiment import recipe_since_sweep as _since
-            for code, note in (
-                    _held.verify_advisories(manifest.name, manifest.raw, root)
-                    + _since.verify_advisories(manifest.name, manifest.raw, root)):
+            for code, note in _since.verify_advisories(
+                    manifest.name, manifest.raw, root):
                 sys.stderr.write(f"ADVISORY: {note}\n")
                 verified_advisories.append(advisory(code, note))
             return CLIResult(
