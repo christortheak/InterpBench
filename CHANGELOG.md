@@ -1182,6 +1182,25 @@ migration that rewrites frozen bytes.
     resume whose two baselines gave the same row statistics leaves no sign;
     the resume log then says only that such cells may have used another
     baseline.
+- **`steerlab experiment pin-revision` sets the revision it is given.** The
+  Python client's verb did nothing when the draft already named a revision,
+  and exited 0. Freeze prints that verb as the repair for a study on `main`,
+  and the J-lens readout prints it for a lens fitted on another commit, so
+  neither repair worked. This was so in 0.9.26 as well.
+  - The verb now replaces the revision a draft names, `""` clears the pin,
+    and the answer says what the revision was (`previousModelRevision`). A
+    branch or tag is still accepted, and the answer says freeze refuses it.
+  - **Changed:** a frozen study is refused (`statusImmutable`). The verb
+    exited 0 and changed nothing.
+  - For a study that names a branch, freeze's repair no longer offers
+    validating on a runner. A runner pins the commit it resolved only into a
+    study that names none, and never replaces one the researcher chose.
+  - The engine's own pin at a model load is unchanged: it fills an empty pin
+    and replaces none.
+  - Limit: the Mac command line has no verb that changes a draft's revision
+    (the app's Model Revision row does), and the Mac's J-lens refusal still
+    prints `steerlab-cli experiment pin-revision`, which that command line
+    does not have.
 
 ## [0.9.26] — 2026-12-10
 

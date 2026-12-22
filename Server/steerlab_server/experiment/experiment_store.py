@@ -1248,6 +1248,27 @@ def pin_model_revision(name: str, revision: str, root: str | None = None) -> dic
     return d
 
 
+def set_model_revision(name: str, revision: str | None,
+                       root: str | None = None) -> dict:
+    """The researcher's own pin of the model revision (`experiment
+    pin-revision`). It sets what it is given, over a revision the draft
+    already names: a study on ``main`` is repaired by naming the commit, and a
+    study on one commit can be moved to another. Trimmed; empty clears the pin.
+    Twin of Swift ``ExperimentStore.setModelRevision``.
+
+    :func:`pin_model_revision` is the other act, the engine writing down the
+    revision a load resolved, and never replaces one the researcher chose.
+
+    Draft-only like every setter: ``save_raw`` refuses a frozen study. Nothing
+    else is edited. Evidence made at the earlier revision is told apart by the
+    revision it records: validation is scoped by it, a vector's recipe
+    includes it, and a sweep's recommendation is compared with the sweep's own
+    record (:mod:`.recipe_since_sweep`)."""
+    d = load_raw(name, root)
+    d["modelRevision"] = (revision or "").strip() or None
+    return save_raw(d, root)
+
+
 # =============================================================================
 # The sweep GRID (`set-sweep-grid`) — Swift twins throughout
 # =============================================================================

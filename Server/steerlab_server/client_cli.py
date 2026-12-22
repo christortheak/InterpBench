@@ -460,7 +460,8 @@ CLIENT_VERB_SPECS: tuple[VerbSpec, ...] = (
                      "they can. \"\" clears the declaration; summaries then "
                      "lead by the default order."),
     VerbSpec("experiment", "pin-revision", positional="<name> <revision>",
-             purpose="Pin the model revision a draft study resolves to."),
+             purpose="Pin the model revision a draft study resolves to, in "
+                     "place of any it already names. \"\" clears the pin."),
     VerbSpec("experiment", "set-style-taxonomy", positional="<name> <path>",
              purpose="Pin a reasoning-style taxonomy into a draft study."),
     VerbSpec("experiment", "pin-sae-candidates", positional="<name> <path>",
@@ -2252,13 +2253,24 @@ def _experiment(invocation: Invocation) -> CLIResult:
 
     if verb == "pin-revision":
         _require(args, 2, spec)
-        document = store.pin_model_revision(name, args[1])
-        line = f"{name!r} pins model revision {document.get('modelRevision')}"
+        from .experiment import manifest_declaration_policy
+        before = store.load_raw(name).get("modelRevision")
+        document = store.set_model_revision(name, args[1])
+        pinned = document.get("modelRevision")
+        if pinned is None:
+            line = f"{name!r} pins no model revision"
+        else:
+            line = f"{name!r} pins model revision {pinned}"
+            if not manifest_declaration_policy.is_commit_like(pinned):
+                line += ("  (a branch or tag, which freeze refuses: name the "
+                         "commit before freezing)")
+        if before and before != pinned:
+            line += f"; it was {before}"
         print(line)
         return CLIResult(
-            message=line, changed=document.get("modelRevision") == args[1],
-            payload={"experiment": name,
-                     "modelRevision": document.get("modelRevision")})
+            message=line, changed=before != pinned,
+            payload={"experiment": name, "modelRevision": pinned,
+                     "previousModelRevision": before})
 
     if verb == "set-style-taxonomy":
         _require(args, 2, spec)

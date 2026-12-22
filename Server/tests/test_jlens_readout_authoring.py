@@ -387,6 +387,27 @@ def test_a_lens_for_another_model_or_revision_is_refused(workspace, capsys):
     assert "pin-revision" in document["error"]["repairAction"]
 
 
+def test_the_revision_repair_it_prints_moves_the_study_to_the_lens(
+        workspace, capsys):
+    """Run the printed repair, then the command that refused: the study now
+    pins the commit the lens was fitted on, so that refusal is gone."""
+    fitted = "0" * 40
+    lens_store.save(_record("old-rev", revision=fitted), workspace)
+    code, document = _declare(workspace, capsys, "old-rev", "--layers", "20",
+                              "--top-k", "3")
+    assert code == 65
+    printed = document["error"]["repairAction"].split(", or ")[0]
+    assert printed == f"steerlab experiment pin-revision demo {fitted}"
+
+    assert client_cli.main([client_cli.ROOT_FLAG, workspace,
+                            *printed.split()[1:], client_cli.JSON_FLAG]) == 0
+    assert _document(capsys)["changed"] is True
+    assert store.load_raw("demo", workspace)["modelRevision"] == fitted
+    code, document = _declare(workspace, capsys, "old-rev", "--layers", "20",
+                              "--top-k", "3")
+    assert "pins revision" not in json.dumps(document)
+
+
 def test_a_frozen_study_refuses_with_the_duplicate_repair(workspace, capsys):
     document = store.load_raw("demo", workspace)
     document["status"] = "frozen"

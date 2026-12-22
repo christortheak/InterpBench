@@ -286,6 +286,15 @@ def freeze_gate_repair(gate: str, name: str, d: dict | None = None,
     if gate == "selectionEvidence" and evidence is not None \
             and evidence.selection is not None:
         return evidence.selection[1]
+    if gate == "revision" and vocabulary.is_client() and isinstance(d, dict) \
+            and d.get("modelRevision"):
+        # The study names a revision, so the gate failed on a branch or tag.
+        # A runner pins the commit it resolved only into a study that names
+        # none; it never replaces one the researcher chose.
+        return (vocabulary.authoring(f"experiment pin-revision {name} <commit>")
+                + f"  (the full commit id, in place of '{d['modelRevision']}'; "
+                "validating on a runner does not replace a revision the study "
+                "names). Then " + vocabulary.authoring(f"experiment freeze {name}"))
     repair = _gate_repair(gate, name)
     if gate == "batteryEvidence" and isinstance(d, dict) and any(
             owes_static_part_reading(vc)
