@@ -3285,6 +3285,22 @@ def _experiment(args: list[str]):
                 sys.stderr.write(f"{flag} must be <layer>:<alpha>, e.g. 17:0.4\n")
                 return None, 64
 
+        # Each of these takes one value. Two different ones are a question the
+        # command cannot answer, so neither is used: reading the first let a
+        # wrong expectation pass behind a right one.
+        for flag in ("--sweep-run", "--expect-cell", "--expect-artifact",
+                     "--expect-artifact-hash", "--expect-epoch", "--cell", "--reason",
+                     "--agent-name", "--qualification"):
+            given = list(dict.fromkeys(_repeated_flag(rest, flag)))
+            if len(given) > 1:
+                message = (f"{flag} was given {'two' if len(given) == 2 else len(given)} "
+                           "values, " + " and ".join(f"'{value}'" for value in given)
+                           + "; nothing was promoted")
+                sys.stderr.write(message + "\n")
+                return CLIResult(
+                    message=message, state="blocked", exit_code=64, code="usage",
+                    repair_action=f"give {flag} once, with the value you mean")
+
         cell, code = _parse_cell(_flag(rest, "--cell"), "--cell")
         if code:
             return code
@@ -3296,7 +3312,7 @@ def _experiment(args: list[str]):
         # variable, say), is a check that was asked for and cannot be made.
         valueless = [flag for flag in ("--sweep-run", "--expect-cell", "--expect-artifact",
                                        "--expect-artifact-hash", "--expect-epoch")
-                     if flag in rest and _flag(rest, flag) is None]
+                     if rest[-1] == flag]
         if valueless:
             message = (f"{valueless[0]} needs a value after it; nothing was promoted")
             sys.stderr.write(message + "\n")

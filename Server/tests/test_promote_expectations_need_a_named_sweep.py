@@ -125,3 +125,57 @@ def test_an_expectation_typed_with_no_value_is_refused(study, capsys, flag):
     assert envelope["state"] == "blocked" and envelope["error"]["code"] == "usage"
     assert envelope["message"] == f"{flag} needs a value after it; nothing was promoted"
     assert _files(study.root) == before
+
+
+#: Every flag of the verb that takes one value, with a second one.
+OTHER = {"--expect-cell": "9:0.9", "--expect-artifact": "runs/another/fear",
+         "--expect-artifact-hash": "0" * 64, "--expect-epoch": "0" * 64,
+         "--sweep-run": "another-run", "--cell": "2:0.2", "--reason": "another reason",
+         "--agent-name": "another", "--qualification": "another.json"}
+
+
+def _typed(study, flag):
+    """``(the flag's right value, the other flags of a command that works)``."""
+    right = {**study.right, "--sweep-run": study.run, "--cell": "3:0.4",
+             "--reason": "read the grid", "--agent-name": "mine",
+             "--qualification": "q.json"}
+    others = {"--cell": ["--reason", right["--reason"]],
+              "--reason": ["--cell", right["--cell"]],
+              "--sweep-run": [], "--agent-name": [], "--qualification": []}.get(
+                  flag, ["--sweep-run", study.run])
+    return right[flag], others
+
+
+@pytest.mark.parametrize("first", ["right", "wrong"])
+@pytest.mark.parametrize("flag", OTHER)
+def test_a_flag_given_two_values_is_refused(study, flag, first):
+    """The first was used and the second dropped without a word (review of
+    4ea86c11): a wrong value after a right one passed its check."""
+    right, others = _typed(study, flag)
+    a, b = (right, OTHER[flag]) if first == "right" else (OTHER[flag], right)
+    before = _files(study.root)
+    code, envelope = study(flag, a, *others, flag, b)
+    assert code == 64
+    assert envelope["state"] == "blocked" and envelope["error"]["code"] == "usage"
+    assert envelope["message"] == (
+        f"{flag} was given two values, '{a}' and '{b}'; nothing was promoted")
+    assert envelope["error"]["repairAction"] == f"give {flag} once, with the value you mean"
+    assert _files(study.root) == before
+
+
+@pytest.mark.parametrize("flag", [f for f in OTHER if f != "--qualification"])
+def test_a_flag_given_one_value_twice_is_accepted(study, flag):
+    right, others = _typed(study, flag)
+    code, envelope = study(flag, right, *others, flag, right)
+    assert code == 0 and envelope["state"] == "ready"
+
+
+def test_a_second_expectation_with_no_value_is_refused(study, capsys):
+    before = _files(study.root)
+    capsys.readouterr()
+    code = cli.main(["experiment", "promote", NAME, "fear", "--root", study.root, "--json",
+                     "--sweep-run", study.run, "--expect-cell", "3:0.4", "--expect-cell"])
+    envelope = json.loads(capsys.readouterr().out)
+    assert code == 64
+    assert envelope["message"] == "--expect-cell needs a value after it; nothing was promoted"
+    assert _files(study.root) == before
