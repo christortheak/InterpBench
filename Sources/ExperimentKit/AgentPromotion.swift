@@ -339,9 +339,33 @@ public enum AgentPromotion {
             }
         }
 
+        // The sweep measured one recipe's vector. Asked here, where every
+        // route to an agent ends, so the routes cannot disagree. Server twin:
+        // `promote._mint`.
+        let restsOn = selection?.sweepRun ?? failureSweepRun
+        var recipeChanged: String?
+        switch RecipeSinceSweep.compare(manifest: manifest, concept: concept, sweepRun: restsOn) {
+        case .same: break
+        case .different(let differences):
+            guard cell != nil else {
+                throw ExperimentError.refusing(
+                    .promotionEvidence,
+                    RecipeSinceSweep.promotionRefusal(concept, restsOn ?? "", differences),
+                    repair: RecipeSinceSweep.promotionRepair(
+                        manifest, concept, layer: layer, alpha: alpha))
+            }
+            let said = RecipeSinceSweep.changedSentence(concept, restsOn ?? "", differences)
+            recipeChanged = said
+            log("⚠︎ \(said); the agent carries none of them")
+        case .cannotTell(let reason):
+            let line = RecipeSinceSweep.cannotTellNote(concept, reason)
+            log("⚠︎ \(line)")
+            note(line)
+        }
+
         let match = try matchingVectorArtifact(
             manifest: manifest, ref: ref, experimentName: experimentName,
-            pinnedArtifactID: pins?.vectorArtifactID)
+            pinnedArtifactID: pins?.vectorArtifactID, sweepRun: restsOn)
         let artifact = match.artifact
         let artifactHash = artifactContentHash(artifact)
         if let pins, let expected = pins.vectorArtifactHash {
@@ -375,11 +399,12 @@ public enum AgentPromotion {
         // On a manual override the sweep's criterion/context still travel
         // (they say what the override DEVIATED from), but its metrics
         // describe the selected cell, so they only carry over when the cells
-        // coincide.
+        // coincide. Nor do they describe a vector built by another recipe.
         let sameCell =
-            cell == nil
-            || selection?.winningCell
-                == ExperimentManifest.SelectionProvenance.Cell(layer: layer, alpha: alpha)
+            recipeChanged == nil
+            && (cell == nil
+                || selection?.winningCell
+                    == ExperimentManifest.SelectionProvenance.Cell(layer: layer, alpha: alpha))
         // A reasoning sweep whose grid was scored, in whole or in part,
         // before the answer rules (its judge scores and battery accuracies
         // were earned on whole replies) is not promoted by the criterion; a
@@ -516,6 +541,7 @@ public enum AgentPromotion {
             vectorArtifactHash: artifactHash,
             promotionKey: key,
             poleProvenance: poleProvenance)
+        promotion.recipeChangedSinceSweep = recipeChanged
         // A deferred sweep's certificate names the run that judged it too.
         promotion.judgmentRun = judged?.judgmentRun
             ?? (recommended == nil ? nil : selection.flatMap {
@@ -1487,6 +1513,123 @@ public enum AgentPromotion {
         return nil
     }
 
+    /// One source's two hashes, as a refusal names them.
+    private static func sourceText(tensor: String?, sidecar: String?) -> String {
+        "tensor \(RecipeIdentity.display(tensor)), sidecar \(RecipeIdentity.display(sidecar))"
+    }
+
+    /// The `matches` made from the artifact `ref` is pinned to.
+    ///
+    /// Each run's copy of a pinned artifact records what it was copied from
+    /// (`pinnedFrom`), and two studies may pin one concept name to different
+    /// artifacts: only a copy that records BOTH hashes of this study's pin is
+    /// this study's vector. A copy that records no source is never chosen
+    /// among others; alone, or named by the caller, it passes when its
+    /// tensors are the pinned source's own (`unequalToThePinnedSource`).
+    /// Empty only when `matches` is; otherwise a refusal says why none may be
+    /// used. Server twin: `promote._of_the_pinned_source`.
+    static func ofThePinnedSource(
+        ref: ExperimentManifest.ConceptRef, matches: [VectorArtifact],
+        experimentName: String, named: String?
+    ) throws -> [VectorArtifact] {
+        let wanted = named.map { ArtifactIdentity.canonical($0) }
+        let candidates = matches
+            .filter { wanted == nil || ArtifactIdentity.canonical($0.id) == wanted }
+            .sorted { $0.directory.lastPathComponent < $1.directory.lastPathComponent }
+        guard !candidates.isEmpty else { return [] }
+        let pin = ref.vectorArtifact
+        var ours: [VectorArtifact] = []
+        var unsourced: [VectorArtifact] = []
+        var others: [(id: String, source: String)] = []
+        for artifact in candidates {
+            let url = artifact.directory.appending(component: "\(artifact.name).json")
+            var tensor: String?
+            var sidecar: String?
+            if let data = try? Data(contentsOf: url),
+                case .object(let card)? = try? JSONDecoder().decode(JSONValue.self, from: data),
+                case .object(let source)? = card["pinnedFrom"]
+            {
+                if case .string(let value)? = source["sha256TensorHash"] { tensor = value }
+                if case .string(let value)? = source["sha256SidecarHash"] { sidecar = value }
+            }
+            if (tensor ?? "").isEmpty || (sidecar ?? "").isEmpty {
+                unsourced.append(artifact)
+            } else if tensor == pin?.sha256TensorHash, sidecar == pin?.sha256SidecarHash {
+                ours.append(artifact)
+            } else {
+                others.append((
+                    ArtifactIdentity.workspaceRelative(artifact.id),
+                    sourceText(tensor: tensor, sidecar: sidecar)))
+            }
+        }
+        if !ours.isEmpty { return ours }
+        var reasons = others.suffix(5).map {
+            "vector artifact '\($0.id)' was copied from another source (\($0.source))"
+        }
+        if unsourced.count == 1 {
+            guard let problem = unequalToThePinnedSource(pin, unsourced[0]) else {
+                return unsourced
+            }
+            reasons.append(
+                "vector artifact '\(ArtifactIdentity.workspaceRelative(unsourced[0].id))' does "
+                    + "not record which vector it was copied from, and \(problem)")
+        } else if !unsourced.isEmpty {
+            reasons.append(
+                "\(unsourced.count) vector artifacts do not record which vector they were "
+                    + "copied from: "
+                    + unsourced.suffix(5).map {
+                        "'\(ArtifactIdentity.workspaceRelative($0.id))'"
+                    }.joined(separator: ", "))
+        }
+        // Only the server engine extracts a pinned concept: the repair is its.
+        throw ExperimentError.refusing(
+            .artifactPin,
+            "promote: '\(ref.name)' is pinned to one vector artifact ("
+                + sourceText(tensor: pin?.sha256TensorHash, sidecar: pin?.sha256SidecarHash)
+                + "), and "
+                + (named != nil
+                    ? "the artifact named is not a copy of it: "
+                    : "no extracted copy of it was found: ")
+                + reasons.joined(separator: "; "),
+            repair: "extract the study again on the server engine, which writes a copy that "
+                + "records its source: steerlab-server experiment extract \(experimentName). "
+                + "Then promote again" + (named != nil ? ", naming that copy" : ""))
+    }
+
+    /// nil when `artifact` holds the tensors and the residual norms of the
+    /// source `pin` names, read from disk; else what is wrong. The source
+    /// must itself still be the pinned one: its tensor file is checked
+    /// against the pin first. Server twin:
+    /// `promote._equal_to_the_pinned_source`.
+    private static func unequalToThePinnedSource(
+        _ pin: ExperimentManifest.ConceptRef.VectorArtifactPin?, _ artifact: VectorArtifact
+    ) -> String? {
+        let unchecked = "the check against the pinned source could not be made: "
+        let path = pin?.path ?? ""
+        let locator = ArtifactIdentity.resolve(path)
+        let directory = locator.deletingLastPathComponent()
+        let name = locator.lastPathComponent
+        guard !path.isEmpty,
+            let bytes = try? Data(
+                contentsOf: directory.appending(component: "\(name).safetensors"))
+        else { return unchecked + "'\(path)' is not in this workspace" }
+        guard
+            ExperimentStore.sha256Hex(bytes) == pin?.sha256TensorHash
+        else { return unchecked + "'\(path)' is no longer the tensors the study pinned" }
+        guard let source = try? SteeringVectorStore.load(from: directory, name: name),
+            let copy = try? SteeringVectorStore.load(
+                from: artifact.directory, name: artifact.name)
+        else { return unchecked + "the tensors could not be read" }
+        guard source.vectors.perLayer == copy.vectors.perLayer else {
+            return "its tensors are not the pinned source's"
+        }
+        guard
+            (source.sidecar.residualNormPerLayer ?? [])
+                == (copy.sidecar.residualNormPerLayer ?? [])
+        else { return "its residual norms are not the pinned source's" }
+        return nil
+    }
+
     /// Newest persisted vector artifact matching the experiment's FULL
     /// recipe identity (`RecipeIdentity` — the pinned cross-engine canonical
     /// form covering concept, model, revision, method, stimulus hash,
@@ -1500,10 +1643,15 @@ public enum AgentPromotion {
     /// silent fallback to a partial-field match. Substrate stays OUTSIDE the
     /// identity hash but remains its own criterion, exactly as before: a
     /// foreign-substrate artifact never matches, an unstamped-legacy one may.
+    ///
+    /// For a concept pinned to an artifact the identity says only that it is
+    /// pinned, not to what. Its candidates must also record the pin's own
+    /// source (`ofThePinnedSource`), and the copy inside `sweepRun`, the run
+    /// the promotion rests on, is preferred to a newer one.
     static func matchingVectorArtifact(
         manifest: ExperimentManifest, ref: ExperimentManifest.ConceptRef,
         experimentName: String,
-        pinnedArtifactID: String? = nil
+        pinnedArtifactID: String? = nil, sweepRun: String? = nil
     ) throws -> (artifact: VectorArtifact, recipeIdentityHash: String) {
         let required = try RecipeIdentity.required(manifest: manifest, ref: ref)
         let requiredHash = RecipeIdentity.hash(required)
@@ -1573,6 +1721,14 @@ public enum AgentPromotion {
             } else {
                 unprovable.append((artifact.id, candidate.missingFields))
             }
+        }
+
+        if ref.options.method == .pinnedArtifact {
+            matches = try Self.ofThePinnedSource(
+                ref: ref, matches: matches, experimentName: experimentName,
+                named: pinnedArtifactID)
+            let own = matches.filter { $0.directory.lastPathComponent == sweepRun }
+            if pinnedArtifactID == nil, !own.isEmpty { matches = own }
         }
 
         // A PINNED artifact is selected by identity, never by recency.

@@ -2383,8 +2383,12 @@ def _experiment(invocation: Invocation) -> CLIResult:
             # answer rules hold back (freeze refuses it), or whose sweep
             # could not be checked. Swift twin: the Mac `experiment verify`.
             from .experiment import held_sweep_conditions as _held
-            for code, note in _held.verify_advisories(
-                    manifest.name, manifest.raw, _paths.project_root()):
+            # …or whose concept's recipe has changed since its sweep.
+            from .experiment import recipe_since_sweep as _since
+            here = _paths.project_root()
+            for code, note in (
+                    _held.verify_advisories(manifest.name, manifest.raw, here)
+                    + _since.verify_advisories(manifest.name, manifest.raw, here)):
                 sys.stderr.write(f"ADVISORY: {note}\n")
                 advisories.append(_advisory(code, note))
             return CLIResult(

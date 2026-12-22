@@ -500,6 +500,10 @@ def test_every_committed_fixture_has_a_staleness_test():
         # test_deferred_sweep_promotion_cross_engine.py and
         # DeferredSweepPromotionTests.swift.
         "deferred-sweep-promotion.json",
+        # Checked inline in test_recipe_since_sweep_cross_engine.py (every
+        # comparison and every choice of a pinned copy re-made) and read by
+        # RecipeSinceSweepCrossEngineTests.swift.
+        "recipe-since-sweep.json",
         # Hand-authored contract (ninth review, H1, H2, N2, and N3): a
         # condition's content hash, what is read from a sweep's record of the
         # conditions it replaced, and the sentences on what a sweep left

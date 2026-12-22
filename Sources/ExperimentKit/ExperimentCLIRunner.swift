@@ -4545,8 +4545,11 @@ public struct ExperimentCLIRunner: Sendable {
                 }
                 // A draft condition that rests on a sweep recommendation the
                 // answer rules hold back (freeze refuses it), or whose sweep
-                // could not be checked. Server twin: the client's `verify`.
-                for (code, note) in HeldSweepConditions.verifyAdvisories(manifest) {
+                // could not be checked, or whose concept's recipe has changed
+                // since its sweep. Server twin: the client's `verify`.
+                for (code, note) in HeldSweepConditions.verifyAdvisories(manifest)
+                    + RecipeSinceSweep.verifyAdvisories(manifest)
+                {
                     sink.err("ADVISORY: \(note)\n")
                     capabilityAdvisories.append(.init(code, note))
                 }

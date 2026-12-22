@@ -1,0 +1,400 @@
+import Foundation
+import Testing
+
+@testable import ExperimentKit
+@testable import SteeringKit
+
+/// A promoted agent carries the vector its study pinned, and a sweep's
+/// recommendation does not outlive the recipe that earned it (tenth review,
+/// P1 and P2), on the Mac.
+///
+/// Two halves. The shared cases of
+/// `Tests/Fixtures/cross-engine/recipe-since-sweep.json` (server twin:
+/// `test_recipe_since_sweep_cross_engine.py`), and this command line over
+/// workspaces the Python engine wrote with its own sweeps and vector files
+/// (`Server/tests/recipe_sweep_workspace.py`, scripted replies, no model):
+/// there each saved agent is loaded and the direction it injects compared
+/// with the sweep's own vector.
+@Suite(.serialized) struct RecipeSinceSweepCrossEngineTests {
+
+    struct Source: Codable { let sha256TensorHash, sha256SidecarHash, path: String }
+    struct Contract: Decodable {
+        struct Expect: Decodable {
+            let outcome: String
+            let differences: [String]?
+            let reason: String?
+        }
+        struct Recipe: Decodable {
+            let label: String
+            let now: ExperimentManifest
+            let inTheSweep: JSONValue?
+            let runVector: JSONValue?
+            let expect: Expect
+        }
+        struct Candidate: Decodable {
+            let run: String
+            let pinnedFrom: JSONValue?
+        }
+        struct Pinned: Decodable {
+            let label: String
+            let candidates: [Candidate]
+            let named: String?
+            let chosen: String?
+            let refusal: String?
+        }
+        let sweepRun: String
+        let recipe: [Recipe]
+        let pinnedStudy: ExperimentManifest
+        let sidecar: [String: JSONValue]
+        let pinnedSource: [Pinned]
+    }
+    struct Built: Decodable { let sweepRun, other: String }
+
+    static let checkout = CodeResources.compiledCheckoutPath
+
+    private func contract() throws -> Contract {
+        try JSONDecoder().decode(
+            Contract.self,
+            from: Data(
+                contentsOf: Self.checkout.appending(
+                    components: "Tests", "Fixtures", "cross-engine", "recipe-since-sweep.json")))
+    }
+
+    private func write(_ value: JSONValue, _ run: String, _ file: String) throws {
+        let folder = ExperimentStore.runsDirectory.appending(component: run)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try JSONEncoder().encode(value).write(to: folder.appending(component: file))
+    }
+
+    // MARK: - The shared cases
+
+    @Test func theComparisonAnswersAsTheContractSays() throws {
+        let contract = try contract()
+        #expect(contract.recipe.count >= 19)
+        for entry in contract.recipe {
+            try ExperimentRootOverrideLock.withTempRoot(prefix: "recipe-since-sweep") { _ in
+                if let snapshot = entry.inTheSweep, snapshot != .null {
+                    try write(snapshot, contract.sweepRun, "experiment.json")
+                }
+                if let vector = entry.runVector, vector != .null {
+                    try write(vector, contract.sweepRun, "fear.json")
+                }
+                let expected: RecipeSinceSweep.Comparison =
+                    switch entry.expect.outcome {
+                    case "same": .same
+                    case "different": .different(entry.expect.differences ?? [])
+                    default: .cannotTell(entry.expect.reason ?? "")
+                    }
+                #expect(
+                    RecipeSinceSweep.compare(
+                        manifest: entry.now, concept: "fear", sweepRun: contract.sweepRun)
+                        == expected, "\(entry.label)")
+            }
+        }
+    }
+
+    @Test func theCopyOfAPinnedArtifactIsTheContracts() throws {
+        let contract = try contract()
+        #expect(contract.pinnedSource.count >= 10)
+        for entry in contract.pinnedSource {
+            try ExperimentRootOverrideLock.withTempRoot(prefix: "pinned-source") { root in
+                // The vector catalog reads the workspace root, not the store's.
+                WorkspaceRoot.programmaticOverride = root
+                defer { WorkspaceRoot.programmaticOverride = nil }
+                for candidate in entry.candidates {
+                    var card = contract.sidecar
+                    card["substrate"] = nil
+                    if let source = candidate.pinnedFrom, source != .null {
+                        card["pinnedFrom"] = source
+                    }
+                    try write(.object(card), candidate.run, "fear.json")
+                    try write(.string("not tensors"), candidate.run, "fear.safetensors")
+                }
+                let match = Result {
+                    try AgentPromotion.matchingVectorArtifact(
+                        manifest: contract.pinnedStudy, ref: contract.pinnedStudy.concepts[0],
+                        experimentName: "study",
+                        pinnedArtifactID: entry.named.map { "runs/\($0)/fear" },
+                        sweepRun: contract.sweepRun
+                    ).artifact.directory.lastPathComponent
+                }
+                switch match {
+                case .success(let run):
+                    #expect(run == entry.chosen, "\(entry.label)")
+                case .failure(let error):
+                    #expect(entry.chosen == nil, "\(entry.label): \(error)")
+                    #expect((error as? ExperimentError)?.reason == entry.refusal, "\(entry.label)")
+                }
+            }
+        }
+    }
+
+    // MARK: - This command line over the Python engine's workspaces
+
+    @discardableResult
+    private func python(_ root: URL, _ kind: String) throws -> Built {
+        let server = Self.checkout.appending(component: "Server")
+        let local = server.appending(path: ".venv.nosync/bin/python").path
+        let interpreter =
+            ProcessInfo.processInfo.environment["STEERLAB_TEST_PYTHON"]
+            ?? (FileManager.default.isExecutableFile(atPath: local) ? local : "python3")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.currentDirectoryURL = server
+        process.arguments = [
+            interpreter, "-B", server.appending(path: "tests/recipe_sweep_workspace.py").path,
+            root.path, kind,
+        ]
+        let log = FileManager.default.temporaryDirectory
+            .appending(component: "recipe-since-sweep-\(UUID().uuidString).log")
+        FileManager.default.createFile(atPath: log.path, contents: nil)
+        defer { try? FileManager.default.removeItem(at: log) }
+        let handle = try FileHandle(forWritingTo: log)
+        process.standardOutput = handle
+        process.standardError = handle
+        try process.run()
+        process.waitUntilExit()
+        try handle.close()
+        let text = String(decoding: try Data(contentsOf: log), as: UTF8.self)
+        guard process.terminationStatus == 0,
+            let line = text.split(separator: "\n").last(where: { $0.hasPrefix("ANSWER ") })
+        else {
+            throw ExperimentError(
+                reason: "the Python engine did not answer: \(text.suffix(3000))"
+                    + "\nSet TEST_RUNNER_STEERLAB_TEST_PYTHON=<engine python> before xcodebuild.")
+        }
+        return try JSONDecoder().decode(
+            Built.self, from: Data(line.dropFirst("ANSWER ".count).utf8))
+    }
+
+    private func withWorkspace(
+        _ kind: String, _ body: (URL, Built) async throws -> Void
+    ) async throws {
+        let base = FileManager.default.temporaryDirectory
+            .appending(component: "recipe-since-sweep-\(UUID().uuidString)")
+            .resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: base) }
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        let root = base.appending(component: "workspace")
+        let built = try python(root, kind)
+        try WorkspaceCompute.declare(.cluster, root: root)
+        ExperimentRootOverrideLock.acquire()
+        ExperimentStore.rootOverride = root
+        WorkspaceRoot.programmaticOverride = root
+        defer {
+            WorkspaceRoot.programmaticOverride = nil
+            ExperimentStore.rootOverride = nil
+            ExperimentRootOverrideLock.release()
+        }
+        try await body(root, built)
+    }
+
+    private func mac(_ arguments: [String]) async -> (exit: Int32, text: String) {
+        let recorder = ExperimentCLIRecorder()
+        let outcome = await ExperimentCLIRunner(sink: recorder.sink)
+            .run(namespace: "experiment", arguments)
+        return (
+            outcome.exitCode,
+            recorder.standardOutput + recorder.standardError
+                + (outcome.failure.map { $0.reason + ($0.repairAction ?? "") } ?? "")
+        )
+    }
+
+    private func agents() -> [ModelVariantArtifact] { ModelVariantStore.scan().map(\.artifact) }
+
+    private func unit(_ vector: [Float]) -> [Float] {
+        let norm = vector.reduce(0) { $0 + $1 * $1 }.squareRoot()
+        return vector.map { ($0 / norm * 1e4).rounded() / 1e4 }
+    }
+
+    /// The direction a saved agent injects, as a run computes it.
+    private func injected(_ agent: ModelVariantArtifact) throws -> [Float] {
+        let cells = try ExperimentTasks.injections(for: agent)
+        #expect(cells.count == 1)
+        return unit(try #require(cells.first).vector)
+    }
+
+    private func sweptDirection(_ run: String) throws -> [Float] {
+        let (vectors, _) = try SteeringVectorStore.load(
+            from: ExperimentStore.runsDirectory.appending(component: run), name: "fear")
+        return unit(vectors.perLayer[2])
+    }
+
+    @Test func theAgentInjectsTheDirectionTheSweepMeasured() async throws {
+        try await withWorkspace("pinned") { _, built in
+            let ordinary = await mac(["promote", "a", "fear"])
+            #expect(ordinary.exit == 0, "\(ordinary.text)")
+            let agent = try #require(agents().first)
+            #expect(try injected(agent) == sweptDirection(built.sweepRun))
+            #expect(agent.injections[0].vectorArtifactID == "runs/\(built.sweepRun)/fear")
+
+            // By name: the sweep alone, the right copy, and another study's.
+            for (name, artifact) in [("run", nil), ("copy", "runs/\(built.sweepRun)/fear")] {
+                let record = try AgentPromotion.promote(
+                    experimentName: "a", concept: "fear", agentName: name,
+                    pins: .init(sweepRun: built.sweepRun, vectorArtifactID: artifact),
+                    log: { _ in })
+                #expect(try injected(record.artifact) == sweptDirection(built.sweepRun))
+            }
+            #expect(throws: ExperimentError.self) {
+                try AgentPromotion.promote(
+                    experimentName: "a", concept: "fear", agentName: "wrong",
+                    pins: .init(sweepRun: built.sweepRun, vectorArtifactID: built.other),
+                    log: { _ in })
+            }
+            #expect(!agents().contains { $0.name == "wrong" })
+        }
+    }
+
+    /// A copy that records no source passes alone when its tensors are the
+    /// pinned source's, and not when they are another's.
+    @Test(arguments: [true, false])
+    func aCopyWithNoSourceIsCheckedAgainstThePin(_ equal: Bool) async throws {
+        try await withWorkspace("pinned") { root, built in
+            let files = FileManager.default
+            let own = root.appending(path: "runs/\(built.sweepRun)/fear")
+            let other = root.appending(path: built.other)
+            let sidecar = own.appendingPathExtension("json")
+            guard case .object(var card) = try JSONDecoder().decode(
+                JSONValue.self, from: Data(contentsOf: sidecar))
+            else { return }
+            card["pinnedFrom"] = nil
+            try JSONEncoder().encode(JSONValue.object(card)).write(to: sidecar)
+            if !equal {
+                let tensors = own.appendingPathExtension("safetensors")
+                try files.removeItem(at: tensors)
+                try files.copyItem(at: other.appendingPathExtension("safetensors"), to: tensors)
+            }
+            try files.removeItem(at: other.deletingLastPathComponent())
+            let promoted = await mac(["promote", "a", "fear"])
+            #expect((promoted.exit == 0) == equal, "\(promoted.text)")
+            #expect(agents().count == (equal ? 1 : 0))
+            if !equal {
+                #expect(promoted.text.contains("its tensors are not the pinned source's"))
+            }
+        }
+    }
+
+    @Test func theCriterionFreezeAndVerifyRefuseTheOldRecommendation() async throws {
+        try await withWorkspace("changed") { root, built in
+            let line =
+                "the recipe of 'fear' changed after sweep run '\(built.sweepRun)', whose scores "
+                + "were earned by a different vector: extractionMethod (now: lat, in the sweep: "
+                + "meanDifference)"
+            let ordinary = await mac(["promote", "s", "fear"])
+            #expect(ordinary.exit != 0 && ordinary.text.contains(line), "\(ordinary.text)")
+            #expect(throws: ExperimentError.self) {
+                try AgentPromotion.promote(
+                    experimentName: "s", concept: "fear",
+                    pins: .init(sweepRun: built.sweepRun), log: { _ in })
+            }
+            #expect(agents().isEmpty)
+            let study = try ExperimentStore.load(name: "s")
+            #expect(
+                RecipeSinceSweep.promotionRepair(study, "fear", layer: 2, alpha: 0.4)
+                    == "choose one: (a) sweep again, so the scores are the new vector's: "
+                    + "steerlab-cli experiment sweep s; or (b) promote the cell by hand, with "
+                    + "your reason, and the agent carries none of the old scores: steerlab-cli "
+                    + "experiment promote s fear --cell 2:0.4 --reason "
+                    + "\"<why this strength, given the recipe changed>\"")
+
+            // The by-hand command, as printed.
+            let byHand = await mac([
+                "promote", "s", "fear", "--cell", "2:0.4", "--reason",
+                RecipeSinceSweep.reasonPlaceholder,
+            ])
+            #expect(byHand.exit == 0, "\(byHand.text)")
+            let agent = try #require(agents().first)
+            let promotion = try #require(agent.promotion)
+            #expect(promotion.metrics == nil && promotion.control == nil)
+            #expect(promotion.recipeChangedSinceSweep == line)
+            #expect(promotion.sweepRun == built.sweepRun)
+            #expect(try injected(agent) == [0, 1])
+
+            // Verify says freeze refuses it; freeze does, and force records it.
+            let verified = await mac(["verify", "s"])
+            #expect(verified.exit == 0, "\(verified.text)")
+            #expect(verified.text.contains("Freeze refuses it (gate 'selectionEvidence')"))
+            let gate = try #require(RecipeSinceSweep.freezeOutcome(study, name: "s"))
+            #expect(gate.gate == .selectionEvidence)
+            #expect(
+                gate.refusal
+                    == "cannot freeze 's': condition 'fear-recommended' is a sweep's "
+                    + "recommendation for 'fear' (L2 α0.4), and it was earned by a different "
+                    + "recipe: " + line)
+            let refused = await mac(["freeze", "s"])
+            #expect(refused.exit != 0, "\(refused.text)")
+            #expect(refused.text.contains("it was earned by a different recipe"))
+            #expect(try ExperimentStore.load(name: "s").status == .draft)
+
+            // Declaring the strength, with the printed command, settles it.
+            let printed = try #require(
+                gate.repairAction.firstMatch(
+                    of: #/steerlab-cli experiment (declare-condition .*? --alpha-units norm)/#))
+            let declared = await mac(printed.1.split(separator: " ").map(String.init))
+            #expect(declared.exit == 0, "\(declared.text)")
+            #expect(
+                RecipeSinceSweep.freezeOutcome(try ExperimentStore.load(name: "s"), name: "s")
+                    == nil)
+        }
+    }
+
+    @Test func aForcedFreezeRecordsTheGate() async throws {
+        try await withWorkspace("changed") { _, _ in
+            let frozen = try ExperimentStore.freeze(name: "s", force: true)
+            #expect(frozen.forcedGatesSkipped?.contains("selectionEvidence") == true)
+            // A frozen study is never decided again.
+            #expect(RecipeSinceSweep.draftFindings(for: frozen).isEmpty)
+        }
+    }
+
+    @Test func aFreshSweepRestoresTheCriterion() async throws {
+        try await withWorkspace("changed") { root, _ in
+            let again = try python(root, "again")
+            let promoted = await mac(["promote", "s", "fear"])
+            #expect(promoted.exit == 0, "\(promoted.text)")
+            let agent = try #require(agents().first)
+            #expect(agent.promotion?.sweepRun == again.sweepRun)
+            #expect(agent.promotion?.metrics != nil)
+            #expect(agent.promotion?.recipeChangedSinceSweep == nil)
+            #expect(try injected(agent) == sweptDirection(again.sweepRun))
+        }
+    }
+
+    /// Guards: a setting outside the recipe is no change, and a sweep release
+    /// 0.9.26 wrote is read as this engine's.
+    @Test(arguments: ["swept", "released"])
+    func anUnchangedRecipePromotesAsBefore(_ kind: String) async throws {
+        try await withWorkspace(kind) { _, built in
+            let edited = await mac(["set-sampling", "s", "--max-tokens", "99"])
+            #expect(edited.exit == 0, "\(edited.text)")
+            let study = try ExperimentStore.load(name: "s")
+            #expect(RecipeSinceSweep.draftFindings(for: study).isEmpty)
+            let promoted = await mac(["promote", "s", "fear"])
+            #expect(promoted.exit == 0, "\(promoted.text)")
+            let promotion = try #require(agents().first?.promotion)
+            #expect(promotion.promotedBy == "criterion" && promotion.metrics != nil)
+            #expect(promotion.sweepRun == built.sweepRun)
+            #expect(!promoted.text.contains("is not known"))
+        }
+    }
+
+    @Test func aSweepThatIsNotHereIsANote() async throws {
+        try await withWorkspace("swept") { root, built in
+            try FileManager.default.moveItem(
+                at: root.appending(path: "runs/\(built.sweepRun)"),
+                to: root.appending(path: "elsewhere"))
+            let study = try ExperimentStore.load(name: "s")
+            #expect(RecipeSinceSweep.freezeOutcome(study, name: "s") == nil)
+            let note =
+                "condition 'fear-recommended' is a sweep's recommendation, and whether the "
+                + "recipe of 'fear' is still the one the sweep measured is not known: "
+                + "sweep run '\(built.sweepRun)' has no readable experiment.json in this "
+                + "workspace's runs/ folder. Freeze does not refuse it for this. To check, "
+                + "bring the sweep's results into runs/ and verify again"
+            #expect(ExperimentStore.freezeAdvisories(for: study).contains(note))
+            let verified = await mac(["verify", "s"])
+            #expect(verified.exit == 0 && verified.text.contains(note), "\(verified.text)")
+        }
+    }
+}

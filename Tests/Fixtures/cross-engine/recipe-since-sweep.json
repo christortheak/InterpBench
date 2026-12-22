@@ -1,0 +1,1647 @@
+{
+  "about": "Whether a concept's recipe is still the one a sweep measured (`recipe_since_sweep.compare`, Swift `RecipeSinceSweep.compare`): `now` is the study, `inTheSweep` the sweep run's experiment.json (null where the run is not in the workspace), `runVector` the sidecar of the vector the run kept. And which copy of a pinned artifact a promotion that rests on `sweepRun` uses (`promote._matching_vector_artifact`, Swift `AgentPromotion.matchingVectorArtifact`): each candidate is `sidecar`, for the reading engine's own substrate, with the source it records; `chosen` null is a refusal.",
+  "concept": "fear",
+  "pinnedSource": [
+    {
+      "candidates": [
+        {
+          "pinnedFrom": {
+            "path": "runs/source/fear",
+            "sha256SidecarHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "sha256TensorHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "run": "20260707T000001000-exp-study-sweep"
+        },
+        {
+          "pinnedFrom": {
+            "path": "runs/other/fear",
+            "sha256SidecarHash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "sha256TensorHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          },
+          "run": "20260708T000000000-exp-other-extract"
+        }
+      ],
+      "chosen": "20260707T000001000-exp-study-sweep",
+      "label": "the sweep's own copy, not another study's newer one",
+      "named": null
+    },
+    {
+      "candidates": [
+        {
+          "pinnedFrom": {
+            "path": "runs/source/fear",
+            "sha256SidecarHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "sha256TensorHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "run": "20260707T000001000-exp-study-sweep"
+        },
+        {
+          "pinnedFrom": {
+            "path": "runs/source/fear",
+            "sha256SidecarHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "sha256TensorHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "run": "20260708T000000000-exp-other-extract"
+        }
+      ],
+      "chosen": "20260707T000001000-exp-study-sweep",
+      "label": "the sweep's own copy, not a newer one of the same source",
+      "named": null
+    },
+    {
+      "candidates": [
+        {
+          "pinnedFrom": {
+            "path": "runs/source/fear",
+            "sha256SidecarHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "sha256TensorHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "run": "20260707T000000500-exp-study-extract"
+        },
+        {
+          "pinnedFrom": {
+            "path": "runs/source/fear",
+            "sha256SidecarHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "sha256TensorHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "run": "20260708T000000000-exp-other-extract"
+        }
+      ],
+      "chosen": "20260708T000000000-exp-other-extract",
+      "label": "the newest of the same source, where the sweep kept none",
+      "named": null
+    },
+    {
+      "candidates": [
+        {
+          "pinnedFrom": {
+            "path": "runs/other/fear",
+            "sha256SidecarHash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "sha256TensorHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          },
+          "run": "20260708T000000000-exp-other-extract"
+        }
+      ],
+      "chosen": null,
+      "label": "another study's copy alone",
+      "named": null,
+      "refusal": "promote: 'fear' is pinned to one vector artifact (tensor aaaaaaaaaaaa…, sidecar bbbbbbbbbbbb…), and no extracted copy of it was found: vector artifact 'runs/20260708T000000000-exp-other-extract/fear' was copied from another source (tensor cccccccccccc…, sidecar dddddddddddd…)"
+    },
+    {
+      "candidates": [
+        {
+          "pinnedFrom": {
+            "path": "runs/other/fear",
+            "sha256SidecarHash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "sha256TensorHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "run": "20260708T000000000-exp-other-extract"
+        }
+      ],
+      "chosen": null,
+      "label": "the same tensor under another sidecar",
+      "named": null,
+      "refusal": "promote: 'fear' is pinned to one vector artifact (tensor aaaaaaaaaaaa…, sidecar bbbbbbbbbbbb…), and no extracted copy of it was found: vector artifact 'runs/20260708T000000000-exp-other-extract/fear' was copied from another source (tensor aaaaaaaaaaaa…, sidecar dddddddddddd…)"
+    },
+    {
+      "candidates": [
+        {
+          "pinnedFrom": {
+            "path": "runs/source/fear",
+            "sha256SidecarHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "sha256TensorHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "run": "20260707T000001000-exp-study-sweep"
+        },
+        {
+          "pinnedFrom": {
+            "path": "runs/other/fear",
+            "sha256SidecarHash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "sha256TensorHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          },
+          "run": "20260708T000000000-exp-other-extract"
+        }
+      ],
+      "chosen": null,
+      "label": "another study's copy, named",
+      "named": "20260708T000000000-exp-other-extract",
+      "refusal": "promote: 'fear' is pinned to one vector artifact (tensor aaaaaaaaaaaa…, sidecar bbbbbbbbbbbb…), and the artifact named is not a copy of it: vector artifact 'runs/20260708T000000000-exp-other-extract/fear' was copied from another source (tensor cccccccccccc…, sidecar dddddddddddd…)"
+    },
+    {
+      "candidates": [
+        {
+          "pinnedFrom": {
+            "path": "runs/source/fear",
+            "sha256SidecarHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "sha256TensorHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "run": "20260707T000001000-exp-study-sweep"
+        },
+        {
+          "pinnedFrom": {
+            "path": "runs/source/fear",
+            "sha256SidecarHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "sha256TensorHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "run": "20260708T000000000-exp-other-extract"
+        }
+      ],
+      "chosen": "20260708T000000000-exp-other-extract",
+      "label": "the right copy, named, though the sweep holds one",
+      "named": "20260708T000000000-exp-other-extract"
+    },
+    {
+      "candidates": [
+        {
+          "pinnedFrom": {
+            "path": "runs/source/fear",
+            "sha256SidecarHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "sha256TensorHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "run": "20260707T000001000-exp-study-sweep"
+        },
+        {
+          "pinnedFrom": null,
+          "run": "20260708T000000000-exp-other-extract"
+        }
+      ],
+      "chosen": "20260707T000001000-exp-study-sweep",
+      "label": "a copy with no source, beside a right one",
+      "named": null
+    },
+    {
+      "candidates": [
+        {
+          "pinnedFrom": null,
+          "run": "20260708T000000000-exp-other-extract"
+        }
+      ],
+      "chosen": null,
+      "label": "a copy with no source, alone, and the pinned source not here",
+      "named": null,
+      "refusal": "promote: 'fear' is pinned to one vector artifact (tensor aaaaaaaaaaaa…, sidecar bbbbbbbbbbbb…), and no extracted copy of it was found: vector artifact 'runs/20260708T000000000-exp-other-extract/fear' does not record which vector it was copied from, and the check against the pinned source could not be made: 'runs/source/fear' is not in this workspace"
+    },
+    {
+      "candidates": [
+        {
+          "pinnedFrom": null,
+          "run": "20260707T000000500-exp-study-extract"
+        },
+        {
+          "pinnedFrom": null,
+          "run": "20260708T000000000-exp-other-extract"
+        }
+      ],
+      "chosen": null,
+      "label": "two copies with no source",
+      "named": null,
+      "refusal": "promote: 'fear' is pinned to one vector artifact (tensor aaaaaaaaaaaa…, sidecar bbbbbbbbbbbb…), and no extracted copy of it was found: 2 vector artifacts do not record which vector they were copied from: 'runs/20260707T000000500-exp-study-extract/fear', 'runs/20260708T000000000-exp-other-extract/fear'"
+    }
+  ],
+  "pinnedStudy": {
+    "concepts": [
+      {
+        "name": "fear",
+        "options": {
+          "method": "pinnedArtifact",
+          "readingPosition": {
+            "lastToken": {}
+          }
+        },
+        "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+        "validationHash": null,
+        "vectorArtifact": {
+          "path": "runs/source/fear",
+          "residualNormSource": "extraction-stimuli",
+          "sha256SidecarHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "sha256TensorHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "sourceConcept": "fear",
+          "sourceMethod": "meanDifference"
+        }
+      }
+    ],
+    "conditions": [],
+    "createdAt": "2026-12-21T00:00:00Z",
+    "experimentDescription": "",
+    "maxTokens": 512,
+    "modelID": "org/m",
+    "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "name": "study",
+    "promptMode": "chatAssistant",
+    "reasoningEffort": "off",
+    "seeds": [
+      0
+    ],
+    "status": "draft",
+    "studyKind": "modelOutput",
+    "temperature": 0.0,
+    "variantConditions": []
+  },
+  "recipe": [
+    {
+      "expect": {
+        "outcome": "same"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "nothing changed",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": null
+    },
+    {
+      "expect": {
+        "outcome": "same"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "sampling, prompts, and presentation changed",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 999,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "systemPrompt": "Be brief.",
+        "taskDescription": "Another task",
+        "temperature": 0.7,
+        "variantConditions": []
+      },
+      "runVector": null
+    },
+    {
+      "expect": {
+        "differences": [
+          "extractionMethod (now: lat, in the sweep: meanDifference)"
+        ],
+        "outcome": "different"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "another method",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "lat",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": null
+    },
+    {
+      "expect": {
+        "differences": [
+          "stimulusSetHash (now: cccccccccccc…, in the sweep: d611b0a2ce7e…)"
+        ],
+        "outcome": "different"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "another stimulus set",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": null
+    },
+    {
+      "expect": {
+        "differences": [
+          "readingPosition.mode (now: meanFromToken, in the sweep: lastToken)",
+          "readingPosition.parameter (now: 50, in the sweep: null)"
+        ],
+        "outcome": "different"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "another reading position",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "meanFromToken": {
+                  "_0": 50
+                }
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": null
+    },
+    {
+      "expect": {
+        "differences": [
+          "normCorpusHash (now: cccccccccccc…, in the sweep: null)",
+          "residualNormSource (now: neutral-corpus, in the sweep: extraction-s…)"
+        ],
+        "outcome": "different"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "a neutral corpus joined, which changes the denominator",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "neutralCorpusFile": "prompts/neutral/n.jsonl",
+        "neutralCorpusHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": null
+    },
+    {
+      "expect": {
+        "differences": [
+          "modelID (now: org/other, in the sweep: org/m)"
+        ],
+        "outcome": "different"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "another model",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/other",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": null
+    },
+    {
+      "expect": {
+        "differences": [
+          "revision (now: bbbbbbbbbbbb…, in the sweep: aaaaaaaaaaaa…)"
+        ],
+        "outcome": "different"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "another pinned revision",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": null
+    },
+    {
+      "expect": {
+        "outcome": "same"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "the revision was pinned after the sweep, which ran on it",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": {
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    {
+      "expect": {
+        "outcome": "cannotTell",
+        "reason": "the model revision is pinned in only one of the study and sweep run '20260707T000001000-exp-study-sweep', and the run holds no vector of 'fear' that records revision aaaaaaaaaaaa…"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "the revision was pinned after the sweep, and the run kept no vector",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": null
+    },
+    {
+      "expect": {
+        "differences": [
+          "extractionMethod (now: lat, in the sweep: meanDifference)"
+        ],
+        "outcome": "different"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "the revision was pinned after the sweep, and the method changed",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "lat",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": null
+    },
+    {
+      "expect": {
+        "outcome": "same"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "pinnedArtifact",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null,
+            "vectorArtifact": {
+              "path": "runs/source/fear",
+              "residualNormSource": "extraction-stimuli",
+              "sha256SidecarHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "sha256TensorHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "sourceConcept": "fear",
+              "sourceMethod": "meanDifference"
+            }
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "the same pinned artifact",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "pinnedArtifact",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null,
+            "vectorArtifact": {
+              "path": "runs/source/fear",
+              "residualNormSource": "extraction-stimuli",
+              "sha256SidecarHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "sha256TensorHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "sourceConcept": "fear",
+              "sourceMethod": "meanDifference"
+            }
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": null
+    },
+    {
+      "expect": {
+        "outcome": "same"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "pinnedArtifact",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null,
+            "vectorArtifact": {
+              "path": "runs/source/fear",
+              "residualNormSource": "extraction-stimuli",
+              "sha256SidecarHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "sha256TensorHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "sourceConcept": "fear",
+              "sourceMethod": "meanDifference"
+            }
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "the same pinned artifact at another path",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "pinnedArtifact",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null,
+            "vectorArtifact": {
+              "path": "runs/copy/fear",
+              "residualNormSource": "extraction-stimuli",
+              "sha256SidecarHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "sha256TensorHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "sourceConcept": "fear",
+              "sourceMethod": "meanDifference"
+            }
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": null
+    },
+    {
+      "expect": {
+        "differences": [
+          "vectorArtifact.sha256SidecarHash (now: dddddddddddd…, in the sweep: bbbbbbbbbbbb…)",
+          "vectorArtifact.sha256TensorHash (now: cccccccccccc…, in the sweep: aaaaaaaaaaaa…)"
+        ],
+        "outcome": "different"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "pinnedArtifact",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null,
+            "vectorArtifact": {
+              "path": "runs/source/fear",
+              "residualNormSource": "extraction-stimuli",
+              "sha256SidecarHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "sha256TensorHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "sourceConcept": "fear",
+              "sourceMethod": "meanDifference"
+            }
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "another pinned tensor",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "pinnedArtifact",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null,
+            "vectorArtifact": {
+              "path": "runs/source/fear",
+              "residualNormSource": "extraction-stimuli",
+              "sha256SidecarHash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "sha256TensorHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "sourceConcept": "fear",
+              "sourceMethod": "meanDifference"
+            }
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": null
+    },
+    {
+      "expect": {
+        "differences": [
+          "vectorArtifact.sha256SidecarHash (now: cccccccccccc…, in the sweep: bbbbbbbbbbbb…)"
+        ],
+        "outcome": "different"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "pinnedArtifact",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null,
+            "vectorArtifact": {
+              "path": "runs/source/fear",
+              "residualNormSource": "extraction-stimuli",
+              "sha256SidecarHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "sha256TensorHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "sourceConcept": "fear",
+              "sourceMethod": "meanDifference"
+            }
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "the same tensor under another sidecar",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "pinnedArtifact",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null,
+            "vectorArtifact": {
+              "path": "runs/source/fear",
+              "residualNormSource": "extraction-stimuli",
+              "sha256SidecarHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "sha256TensorHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "sourceConcept": "fear",
+              "sourceMethod": "meanDifference"
+            }
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": null
+    },
+    {
+      "expect": {
+        "differences": [
+          "extractionMethod (now: pinnedArtifact, in the sweep: meanDifference)"
+        ],
+        "outcome": "different"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "a recipe became a pinned artifact",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "pinnedArtifact",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null,
+            "vectorArtifact": {
+              "path": "runs/source/fear",
+              "residualNormSource": "extraction-stimuli",
+              "sha256SidecarHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "sha256TensorHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "sourceConcept": "fear",
+              "sourceMethod": "meanDifference"
+            }
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": null
+    },
+    {
+      "expect": {
+        "outcome": "cannotTell",
+        "reason": "sweep run '20260707T000001000-exp-study-sweep' has no readable experiment.json in this workspace's runs/ folder"
+      },
+      "inTheSweep": null,
+      "label": "the run is not here",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": null
+    },
+    {
+      "expect": {
+        "outcome": "cannotTell",
+        "reason": "the experiment.json of sweep run '20260707T000001000-exp-study-sweep' does not describe concept 'fear'"
+      },
+      "inTheSweep": {
+        "concepts": [],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "the snapshot does not describe the concept",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": null
+    },
+    {
+      "expect": {
+        "outcome": "cannotTell",
+        "reason": "the recipe of 'fear' cannot be read from the study and the experiment.json of sweep run '20260707T000001000-exp-study-sweep'"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear"
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "the snapshot's concept cannot be read",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": null
+    }
+  ],
+  "sidecar": {
+    "concept": "fear",
+    "extractionDate": "2026-07-07T00:00:00Z",
+    "extractionMethod": "pinnedArtifact",
+    "hiddenSize": 2,
+    "layerCount": 4,
+    "modelID": "org/m",
+    "neutralProjection": "none",
+    "normsPerLayer": [
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ],
+    "readingMinimumTokenCount": 1,
+    "readingPosition": "last token",
+    "recipeIdentityHash": "5590bc69cea21fdfe091ef35d0272ed176219cce1eca9292f3f127b104aba543",
+    "residualNormPerLayer": [
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ],
+    "residualNormSource": "extraction-stimuli",
+    "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "schemaVersion": 2,
+    "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+    "substrate": "python-hf-transformers"
+  },
+  "sweepRun": "20260707T000001000-exp-study-sweep"
+}
