@@ -1070,19 +1070,23 @@ def _mint(manifest, ref, name: str, concept: str, *, layer: int,
     # an agent ends, so the routes cannot disagree.
     rests_on = (selection or {}).get("sweepRun") or failure_sweep_run
     since = recipe_since_sweep.compare(manifest, concept, rests_on, root, pins=pins)
+    since, unchecked_vector = _checked_against_the_scored(
+        since, manifest, ref, root, pins, rests_on)
     recipe_changed = since.outcome == recipe_since_sweep.DIFFERENT
     notes: list[str] = []
     if recipe_changed and not manual_override:
         named = pins.vector_artifact_id if pins is not None else None
+        unnamed = recipe_since_sweep.compare(manifest, concept, rests_on, root)
         raise PromoteError(
             recipe_since_sweep.promotion_refusal(concept, rests_on, since),
             gate=lifecycle_gates.PROMOTION_EVIDENCE,
             repair=recipe_since_sweep.named_copy_repair(
-                name, concept, layer, alpha, rests_on, named,
-                recipe_since_sweep.compare(manifest, concept, rests_on, root))
+                name, concept, layer, alpha, rests_on, named, unnamed,
+                recipe_since_sweep.settling_commit(manifest, concept, rests_on, unnamed, root))
             if named is not None else recipe_since_sweep.promotion_repair(
                 name, concept, layer, alpha,
-                recipe_since_sweep.needs_extraction(manifest, concept, rests_on, root)))
+                recipe_since_sweep.needs_extraction(manifest, concept, rests_on, root),
+                recipe_since_sweep.settling_commit(manifest, concept, rests_on, since, root)))
     if since.outcome == recipe_since_sweep.CANNOT_TELL:
         notes.append(recipe_since_sweep.cannot_tell_note(concept, since))
         log(f"⚠︎ {notes[-1]}")
@@ -1128,14 +1132,9 @@ def _mint(manifest, ref, name: str, concept: str, *, layer: int,
         held_back, answers_stamp = refusal, {}
     artifact, recipe_identity_hash = _matching_vector_artifact(
         manifest, ref, root, pins=pins, sweep_run=rests_on, since=since.outcome)
-    if since.outcome == recipe_since_sweep.SAME and rests_on \
-            and not ref.options.method.is_pinned_artifact \
-            and recipe_since_sweep.kept_vector(os.path.join(
-                paths.runs_directory(root), rests_on), concept) is None:
-        notes.append(recipe_since_sweep.unchecked_vector_note(
-            concept, rests_on, os.path.relpath(
-                artifact.id, paths.project_root() if root is None else root)))
-        log(f"⚠︎ {notes[-1]}")
+    if unchecked_vector is not None:
+        notes.append(unchecked_vector)
+        log(f"⚠︎ {unchecked_vector}")
     artifact_hash = _artifact_content_hash(artifact)
     if pins is not None and pins.vector_artifact_hash is not None:
         # An expected hash with NO computable actual hash must refuse.
@@ -2059,6 +2058,25 @@ def _equal_to_the_pinned_source(ref, artifact, root) -> str | None:
             copy_card.residualNormPerLayer or []):
         return "its residual norms are not the pinned source's"
     return None
+
+
+def _checked_against_the_scored(since, manifest, ref, root, pins, sweep_run):
+    """``since``, once the vector this promotion would carry has been held to
+    the one the sweep scored, and the note where it could not be.
+
+    The recipe can be the sweep's and the vector another copy: the sweep's own
+    is not usable here (another substrate extracted it, or its sidecar cannot
+    prove its identity), so the newest match is taken. Its numbers decide. A
+    copy the promotion names is compared by ``recipe_since_sweep.compare``."""
+    if since.outcome != recipe_since_sweep.SAME or ref.options.method.is_pinned_artifact:
+        return since, None
+    try:
+        artifact, _ = _matching_vector_artifact(
+            manifest, ref, root, pins=pins, sweep_run=sweep_run, since=since.outcome)
+    except PromoteError:  # raised where the promotion itself asks
+        return since, None
+    return recipe_since_sweep.held_to_the_scored(
+        since, ref.name, sweep_run, artifact, root)
 
 
 def _the_sweeps_own(ref, required: dict, matches: list, considered: list,
