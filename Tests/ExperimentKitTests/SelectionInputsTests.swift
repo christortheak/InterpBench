@@ -430,7 +430,9 @@ import Testing
             let then = try digest(markers)
             func recorded(_ metric: String) throws -> ExperimentManifest {
                 var copy = study
-                copy.sweep?.selection?.objective?.metric = metric
+                var selection = copy.sweep?.selection ?? .init()
+                selection.objective = .init(metric: metric)
+                copy.sweep?.selection = selection
                 let run = try ExperimentTasks.makeRunDirectory(
                     experiment: copy, task: "sweep",
                     sweepInputs: SelectionInputs.record(
