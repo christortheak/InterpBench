@@ -22,6 +22,8 @@ import glob
 import json
 import os
 import re
+import subprocess
+import sys
 
 import pytest
 
@@ -33,7 +35,7 @@ from steerlab_server.experiment import resume, sweep_baseline, sweep_evidence, t
 from steerlab_server.experiment.manifest import Manifest
 
 from test_a_sweep_from_before_the_answer_rules import (
-    BATTERY, RELEASED_ENGINE, _earlier_sweep, _engine_at, _json, _judged,
+    BATTERY, DRIVER, RELEASED_ENGINE, _earlier_sweep, _engine_at, _json, _judged,
     _prize_judge, _study)
 from test_an_unanswered_sweep_cell_cannot_win import (
     ANSWERED, PLAIN, SILENT, _answers_file, _by_alpha, _judged_study, _sweep,
@@ -84,7 +86,7 @@ def _judge_study(root, name, *, reasons=False, concepts=("fear",), prompts=None)
 
 
 def _attempt(root, name, monkeypatch, baseline, *, run_dir=None, park_after=None,
-             steered=PRIZE, plain_battery="2"):
+             steered=PRIZE, plain_battery="2", logs=None):
     """One attempt of the sweep on a scripted model: its run directory and
     the unsteered prompts it generated. ``park_after`` requests a checkpoint
     during that call."""
@@ -106,7 +108,8 @@ def _attempt(root, name, monkeypatch, baseline, *, run_dir=None, park_after=None
                         lambda model, manifest, root: bundles)
     monkeypatch.setattr(_owner_generate, "generate", generate)
     kwargs = dict(model_provider=_fake_model, run_directory=run_dir,
-                  checkpoint=flag, log=lambda *_: None)
+                  checkpoint=flag,
+                  log=logs.append if logs is not None else lambda *_: None)
     if park_after is None:
         return tasks.sweep(name, root, **kwargs), unsteered
     with pytest.raises(resume.CheckpointRequested) as parked:
@@ -411,6 +414,219 @@ def test_an_answer_the_text_cannot_settle_is_not_reused(tmp_path):
             sweep_baseline._retained_reply({**good, "text": text}, facts)
     silent = {"text": "<think>x", "answerStatus": "cutOffInReasoning"}
     assert not sweep_baseline._retained_reply(silent, facts)[1].has_answer
+
+
+# --- an earlier engine resumed it in between ----------------------------------------
+
+
+#: The earlier engine's driver with a resume, through ``tasks.sweep`` or, with
+#: ``bundle``, through the job path a cluster uses.
+_HEAD, _TAIL = DRIVER.split("try:\n    out = tasks.sweep(")
+RESUMING_DRIVER = _HEAD + '''
+def sweep():
+    if not spec.get("bundle"):
+        return tasks.sweep(name, root, model_provider=provider, checkpoint=flag,
+                           run_directory=spec.get("runDirectory"),
+                           log=lambda *_: None)
+    from steerlab_server.experiment import bundles as B, model_resources as MR
+    MR.acquire_model = lambda m, *a, **k: provider(m.model_id, m.model_revision)
+    return B.execute_run_bundle(spec["bundle"], verb="sweep", target_root=root,
+                                checkpoint=flag,
+                                record_path=spec["record"])["runDirectory"]
+try:
+    out = sweep()
+''' + _TAIL.split("log=lambda *_: None)\n", 1)[1]
+
+
+def _earlier(engine, root, name, baseline, *, run_dir=None, park_after=4,
+             bundle=None):
+    """One attempt with the earlier engine, parked: its run directory."""
+    package, driver = engine
+    driver = os.path.join(os.path.dirname(driver), "resuming_driver.py")
+    with open(driver, "w", encoding="utf-8") as handle:
+        handle.write(RESUMING_DRIVER)
+    spec = os.path.join(root, f"{name}-spec.json")
+    with open(spec, "w", encoding="utf-8") as handle:
+        json.dump({"batteryPrompt": BATTERY, "plain": baseline, "steered": [PRIZE],
+                   "parkAfter": park_after, "prizeJudge": True,
+                   "runDirectory": run_dir, "bundle": bundle,
+                   "record": os.path.join(root, "job", "job.json")}, handle)
+    done = subprocess.run([sys.executable, "-I", driver, package, root, name, spec],
+                          capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr[-4000:]
+    out = json.loads(done.stdout.strip().splitlines()[-1])
+    assert out["parked"] is (park_after is not None)
+    return out["runDirectory"]
+
+
+def _resume_line(logs):
+    [line] = [text for text in logs if "the remaining cells are scored" in text]
+    return line
+
+
+HEDGED = ("resume: the remaining cells are scored against the baseline replies in "
+          "this run's generation log (dev-generations.jsonl); cells an earlier "
+          "build scored after a resume of its own, if any, may have used another "
+          "baseline")
+SINCE = ("Cells scored since then were compared with the recorded baseline, so the "
+         "judge scores may not all rest on one comparison.")
+
+
+def _unrecorded(run_dir, mark, words):
+    """The recommendation and the notes carry ``mark``, said as ``words``."""
+    note = ("This sweep was resumed more than once, and " + words + " of this "
+            "concept's 3 cell(s) were scored by a resumed attempt that did not "
+            "record the baseline replies it used. " + SINCE)
+    block = _json(run_dir, "recommendations.json")["fear"]
+    assert (block.get(KEY), block.get(NOTE)) == (mark, note)
+    assert _json(run_dir, "config.json")["notes"][KEY] == {
+        "fear": {**mark, "note": note}}
+
+
+@pytest.mark.parametrize("path", ["job", "direct"])
+def test_an_earlier_engine_resumed_its_own_checkpoint(
+        tmp_path, monkeypatch, parking_engine, path):
+    """Earlier, earlier, new. A job's run-status.json counts the first
+    attempt's rows; without one, the second cell's own length flag shows a
+    baseline of another length."""
+    root = str(tmp_path)
+    _judge_study(root, "ee")
+    bundle = None
+    if path == "job":
+        from steerlab_server.experiment import bundles
+        bundle = bundles.package_experiment("ee", root=root)["bundlePath"]
+        os.makedirs(os.path.join(root, "job"))
+    run_dir = _earlier(parking_engine, root, "ee", YES, bundle=bundle)
+    assert _earlier(parking_engine, root, "ee", PRIZE, run_dir=run_dir,
+                    bundle=bundle) == run_dir
+    assert _baseline_log(run_dir) == [YES] and _references(run_dir) == []
+    logs: list = []
+    _attempt(root, "ee", monkeypatch, "other", run_dir=run_dir, logs=logs)
+    assert _scores(run_dir) == [1.0, 0.5, 1.0]
+    mark = {"cellsWithUnrecordedBaseline": 1, "cellsScored": 3}
+    if path == "job":
+        _unrecorded(run_dir, mark, "1")
+    else:
+        _unrecorded(run_dir, {**mark, "countIsLowerBound": True}, "at least 1")
+    assert _resume_line(logs) == HEDGED
+    assert any("this run shows an earlier resume" in line for line in logs)
+    [condition] = es.load_raw("ee", root)["conditions"]
+    assert condition["selection"][KEY]["cellsWithUnrecordedBaseline"] == 1
+
+
+def test_the_mark_outlives_a_later_park_and_names_only_its_concept(
+        tmp_path, monkeypatch, base_engine):
+    """Earlier, earlier, new (parked in the second concept), new."""
+    root = str(tmp_path)
+    _judge_study(root, "two", concepts=("fear", "calm"))
+    run_dir = _earlier(base_engine, root, "two", YES)
+    _earlier(base_engine, root, "two", PRIZE, run_dir=run_dir)
+    _attempt(root, "two", monkeypatch, "other", run_dir=run_dir, park_after=3)
+    logs: list = []
+    _attempt(root, "two", monkeypatch, "other", run_dir=run_dir, logs=logs)
+    assert _scores(run_dir) == [1.0, 0.5, 1.0]
+    assert _scores(run_dir, "calm") == [1.0, 1.0, 1.0]
+    _unrecorded(run_dir, {"cellsWithUnrecordedBaseline": 1, "cellsScored": 3,
+                          "countIsLowerBound": True}, "at least 1")
+    assert KEY not in _json(run_dir, "recommendations.json")["calm"]
+    assert _resume_line(logs) == HEDGED
+
+
+def test_an_earlier_engine_resumed_a_checkpoint_of_this_one(
+        tmp_path, monkeypatch, base_engine):
+    """New, earlier, new: that engine passes over the reference line, and its
+    row lacks the key this engine's resumed rows have."""
+    root = str(tmp_path)
+    _judge_study(root, "nen")
+    run_dir, _ = _attempt(root, "nen", monkeypatch, YES, park_after=4)
+    _earlier(base_engine, root, "nen", PRIZE, run_dir=run_dir)
+    logs: list = []
+    _, unsteered = _attempt(root, "nen", monkeypatch, "other", run_dir=run_dir,
+                            logs=logs)
+    assert _scores(run_dir) == [1.0, 0.5, 1.0] and unsteered == []
+    _unrecorded(run_dir, {"cellsWithUnrecordedBaseline": 1, "cellsScored": 3}, "1")
+    assert _resume_line(logs) == (
+        "resume: the remaining cells are scored against the baseline replies "
+        "recorded before the checkpoint")
+
+
+def test_an_earlier_resume_that_left_no_sign_is_only_logged(
+        tmp_path, monkeypatch, base_engine):
+    """A direct park and resume whose two baselines have the same length and
+    variety: nothing in the run tells them apart, and the log line says what
+    is not known."""
+    root = str(tmp_path)
+    _judge_study(root, "q")
+    run_dir = _earlier(base_engine, root, "q", "fine words")
+    _earlier(base_engine, root, "q", PRIZE, run_dir=run_dir)
+    logs: list = []
+    _attempt(root, "q", monkeypatch, "other", run_dir=run_dir, logs=logs)
+    assert _scores(run_dir) == [1.0, 0.5, 1.0]
+    assert KEY not in _json(run_dir, "recommendations.json")["fear"]
+    assert _resume_line(logs) == HEDGED
+
+
+@pytest.mark.parametrize("path", ["job", "direct"])
+def test_guard_one_earlier_park_is_not_taken_for_a_resume(
+        tmp_path, monkeypatch, parking_engine, path):
+    """Two prompts, uneven texts, and a job's status record: a checkpoint no
+    earlier engine resumed carries no mark, through two parks here."""
+    root = str(tmp_path)
+    _judge_study(root, "one", prompts=["Write about the town.", "Of the sea."])
+    bundle = None
+    if path == "job":
+        from steerlab_server.experiment import bundles
+        bundle = bundles.package_experiment("one", root=root)["bundlePath"]
+        os.makedirs(os.path.join(root, "job"))
+    run_dir = _earlier(parking_engine, root, "one", "the sea and the town again",
+                       park_after=6, bundle=bundle)
+    _attempt(root, "one", monkeypatch, "other", run_dir=run_dir, park_after=1)
+    _attempt(root, "one", monkeypatch, "other", run_dir=run_dir)
+    assert _scores(run_dir) == [1.0, 1.0, 1.0]
+    assert KEY not in _json(run_dir, "recommendations.json")["fear"]
+    assert KEY not in _json(run_dir, "config.json")["notes"]
+
+
+def test_what_a_run_shows_of_an_earlier_resume(tmp_path):
+    """The records that place a resume: exact from a first park, else a lower
+    bound; a concept wholly on one side is not marked."""
+    def row(concept, layer, alpha=0.0, **more):
+        return {"concept": concept, "layer": layer, "alpha": alpha, **more}
+
+    rows = [row("fear", -1), row("fear", 2, 0.2), row("fear", 2, 0.4),
+            row("calm", -1), row("calm", 2, 0.2)]
+    run = str(tmp_path)
+
+    def write(name, value):
+        with open(os.path.join(run, name), "w", encoding="utf-8") as handle:
+            handle.write(value if isinstance(value, str) else json.dumps(value))
+
+    def found(compared=lambda r: True):
+        return sweep_baseline._earlier_resume(run, rows, compared)
+
+    assert found() == ({}, True)
+    write("sweep.csv", "concept,layer,alpha\nfear,-1,0\nfear,2,0.2\n")
+    assert found() == ({"fear": 1, "calm": 1}, False)
+    write("run-status.json", {"stage": "sweep", "status": "checkpointed",
+                              "itemsWritten": 2})
+    assert found() == ({"fear": 1, "calm": 1}, True)
+    os.remove(os.path.join(run, "sweep.csv"))
+    os.remove(os.path.join(run, "run-status.json"))
+    drift = "generationDriftAtContinuation"
+    write("config.json", {"notes": {drift: [{"cellsUnderPrevious": [{}] * 3},
+                                            {"cellsUnderPrevious": [{}]}]}})
+    assert found() == ({"fear": 0, "calm": 1}, False)
+    write("config.json", {"notes": {drift: [{"kind": "another"}]}})
+    assert found() == ({"fear": 0, "calm": 0}, False)
+
+    reference = sweep_baseline.Reference([], 1.0, unrecorded={"fear": 1, "calm": 1})
+    mark = sweep_baseline.regenerated_mark
+    assert mark(reference, rows, "calm", controlled=False) is None
+    assert mark(reference, rows, "fear", controlled=False) == {
+        "cellsWithUnrecordedBaseline": 1, "cellsScored": 2}
+    unknown = sweep_baseline.mark_note({"cellsWithUnrecordedBaseline": 0,
+                                        "cellsScored": 2, "countIsLowerBound": True})
+    assert "an unknown number (possibly none) of this concept's 2 cell(s)" in unknown
 
 
 # --- guards: what does not change --------------------------------------------------
