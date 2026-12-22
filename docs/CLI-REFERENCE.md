@@ -1201,6 +1201,7 @@ steerlab-cli experiment set-jlens-readout <name> <lens-id> [--dry-run] [--fitted
 steerlab-cli experiment set-prompt-reading <name> [--above-tokens <m>] [--chunk-tokens <n>] [--clear] [--dry-run] [--single-pass]
 steerlab-cli experiment set-evaluation-sampling <name> <n> <seed>
 steerlab-cli experiment set-primary-outcome <name> <outcome>
+steerlab-cli experiment pin-revision <name> <revision>
 steerlab-cli experiment set-style-taxonomy <name> <prompts/taxonomies/file.json>
 steerlab-cli experiment verify <name>
 steerlab-cli experiment freeze <name> [--force] [--run-substrate <local|server>]
@@ -1237,6 +1238,7 @@ steerlab-cli experiment delete <name> [--manifest-sha256 <sha256>] [--yes]
 | `experiment set-prompt-reading` | Declare how the Python engine reads this study's prompts: --single-pass reads every prompt in one pass; --chunk-tokens N --above-tokens M reads a prompt longer than the larger of the two in chunks of N tokens. The declaration is frozen with the study, and every job a submission starts reads its prompts this way. --clear removes it, and the engine's device default applies again. |
 | `experiment set-evaluation-sampling` | Declare the evaluate subsample this study preregistered — n records per condition and the seed that draws them — so the design travels in the manifest and lands in every run's snapshot. evaluate then needs no flags, and a flag that disagrees with the declaration refuses. "" clears the declaration. |
 | `experiment set-primary-outcome` | Declare the outcome this study is about, so every results summary leads with it and says it was declared by the researcher. An outcome the study's settings cannot produce is refused, with the list of the ones they can. "" clears the declaration; summaries then lead by the default order. |
+| `experiment pin-revision` | Pin the model revision a draft study resolves to, in place of any it already names. "" clears the pin. |
 | `experiment set-style-taxonomy` | Pin the reasoning-style taxonomy and its hash. |
 | `experiment verify` | Re-check every pinned input against the file bytes on disk. |
 | `experiment freeze` | Freeze the manifest one-way, after the evidence gates pass. |

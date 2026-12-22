@@ -35,8 +35,10 @@ destination is new or empty.
 <!-- client: mac -->
 
 `--model` is required. `--revision` pins the model commit; without it, freeze
-demands one (or auto-pins from the local model cache). The manifest starts in
-status **draft**, which is the only status any authoring verb accepts.
+demands one (or auto-pins from the local model cache). To pin or change it
+later, `steerlab-cli experiment pin-revision <name> <revision>`. The manifest
+starts in status **draft**, which is the only status any authoring verb
+accepts.
 
 <!-- client: python -->
 

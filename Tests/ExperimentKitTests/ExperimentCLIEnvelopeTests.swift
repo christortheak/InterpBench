@@ -827,6 +827,10 @@ import Testing
             // study's own settings can produce, so it is a verb and not a
             // field assignment.
             "experiment set-primary-outcome",
+            // The model commit a draft resolves to, replaceable after
+            // `create`. Two printed repairs named this verb before this
+            // command line had it.
+            "experiment pin-revision",
             "experiment set-style-taxonomy", "experiment verify",
             "experiment freeze", "experiment duplicate", "experiment extract", "experiment extract-stability",
             "experiment validate", "experiment sweep", "experiment run",
@@ -927,9 +931,10 @@ import Testing
         // records that the researcher trusts a shared study's custom code —
         // `set-jlens-readout`, the J-lens run readout no verb wrote before —
         // `set-prompt-reading`, how the Python engine reads the prompts —
-        // and `rename` and `delete`, for drafts.
+        // and `rename` and `delete`, for drafts — and `pin-revision`, which
+        // replaces the model commit a draft names.
         #expect(
-            declared.filter { $0.hasPrefix("experiment ") }.count == 42,
+            declared.filter { $0.hasPrefix("experiment ") }.count == 43,
             "the experiment lifecycle includes reviewed agent/vector attachment and prompt import")
     }
 

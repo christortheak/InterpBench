@@ -48,6 +48,24 @@ enum ManifestDeclarationPolicy {
         return optvecPinnedConcepts(manifest).count == manifest.concepts.count
     }
 
+    /// Each local judge whose revision names a moving reference. Read by
+    /// `symbolicRevisionProblem` for the reason and by the freeze repair,
+    /// which names each judge's own pin. Python twin:
+    /// `manifest_declaration_policy.symbolic_judge_pins`.
+    static func symbolicJudgePins(
+        _ manifest: ExperimentManifest
+    ) -> [(name: String, revision: String)] {
+        var found: [(name: String, revision: String)] = []
+        for judge in manifest.judges ?? [] where judge.kind == "local" {
+            let revision = (judge.revision ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !revision.isEmpty, !isCommitLike(revision) {
+                found.append((name: judge.name, revision: revision))
+            }
+        }
+        return found
+    }
+
     static func symbolicRevisionProblem(
         _ manifest: ExperimentManifest
     ) -> String? {
@@ -57,12 +75,8 @@ enum ManifestDeclarationPolicy {
         if !study.isEmpty, !isCommitLike(study) {
             offenders.append("the study model pins '\(study)'")
         }
-        for judge in manifest.judges ?? [] where judge.kind == "local" {
-            let revision = (judge.revision ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !revision.isEmpty, !isCommitLike(revision) {
-                offenders.append("judge '\(judge.name)' pins '\(revision)'")
-            }
+        for judge in symbolicJudgePins(manifest) {
+            offenders.append("judge '\(judge.name)' pins '\(judge.revision)'")
         }
         guard !offenders.isEmpty else { return nil }
         return "revision pin(s) name a moving reference rather than a commit: "

@@ -1197,10 +1197,40 @@ migration that rewrites frozen bytes.
     study that names none, and never replaces one the researcher chose.
   - The engine's own pin at a model load is unchanged: it fills an empty pin
     and replaces none.
-  - Limit: the Mac command line has no verb that changes a draft's revision
-    (the app's Model Revision row does), and the Mac's J-lens refusal still
-    prints `steerlab-cli experiment pin-revision`, which that command line
-    does not have.
+- **`steerlab-cli experiment pin-revision` is new.** The Mac command line had
+  no verb that changed the model revision of a draft; only `create
+  --revision` and the app's Model Revision row set one. Two of its printed
+  repairs therefore could not be run. The J-lens readout's refusal for a lens
+  fitted on another commit printed `steerlab-cli experiment pin-revision`,
+  which answered `unknownVerb`. Freeze's `revision` gate printed `create with
+  --revision`, and `create` refuses a study that already exists. Both were so
+  in 0.9.26.
+  - `steerlab-cli experiment pin-revision <name> <revision>` replaces the
+    revision a draft names, and `""` clears the pin. It prints the same
+    sentence and the same result keys as the Python client's verb
+    (`modelRevision`, `previousModelRevision`). A branch or tag is accepted,
+    and the answer says freeze refuses it. A frozen study is refused
+    (`statusImmutable`).
+  - **Changed wording:** the Mac's freeze refusal for an unpinned study now
+    ends `steerlab-cli experiment pin-revision <name> <commit>, load the
+    model once, or freeze --force`. For a study that names a branch or tag it
+    names the same verb with the full commit id "in place of" the name.
+  - The engine prints `pin-revision` as the Mac's spelling of that repair as
+    well, in place of `experiment create … --revision`. A Mac command line
+    from before this change answers `unknownVerb` to it.
+  - On every command line, the repair for a study that names a branch no
+    longer offers loading the model or validating, neither of which replaces
+    a revision the study names.
+  - A study that pins a commit, with a local judge that pins a branch, fails
+    the same gate. Its repair told the researcher to pin the study's revision
+    (Python) or named no command (Mac). It now names the judge's own pin,
+    `experiment pin-rubric <name> <rubric-file> --judge-pin <judge>=<commit>`,
+    and a study with both on a branch gets one step for each.
+  - `steerlab-server experiment pin-revision` answered the verb roster. It
+    now answers `macAuthorityVerb` with both clients' spellings, like the
+    other authoring verbs. The engine executes and does not author.
+  - Limit: evidence made at the earlier revision does not carry over, so
+    validate and extract again after changing it.
 
 ## [0.9.26] — 2026-12-10
 

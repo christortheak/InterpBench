@@ -739,6 +739,10 @@ MAC_AUTHORITY_VERBS: dict = {
         "duplicate": "steerlab-cli experiment duplicate <name> <new-name>",
         "freeze": "steerlab-cli experiment freeze <name> "
                   "[--run-substrate server]",
+        # The model commit a draft resolves to. Both authoring clients have
+        # the verb; this engine pins a revision only when a model load
+        # resolves one into a study that names none.
+        "pin-revision": "steerlab-cli experiment pin-revision <name> <commit>",
         "pin-prompts": "steerlab-cli experiment pin-prompts <name> "
                        "prompts/tasks/<file>.jsonl",
         # `--judge-pin` names the LOCAL-judge pins (``judges[].revision`` +

@@ -63,7 +63,11 @@ enum FreezePolicy {
         let forced =
             "model revision is not pinned and \(manifest.modelID) is not in "
             + "the local HF cache"
-        let repair = "create with --revision, load the model once, or freeze --force"
+        // `pin-revision` and not `create --revision`: the study being
+        // frozen exists, and `create` refuses a name that is taken.
+        let repair =
+            "steerlab-cli experiment pin-revision \(name) <commit>, load the "
+            + "model once, or freeze --force"
         return ExperimentStore.FreezeGateOutcome(
             gate: .revision,
             refusal: "cannot freeze '\(name)': \(forced) — \(repair)",
@@ -74,11 +78,41 @@ enum FreezePolicy {
         guard let symbolic = ManifestDeclarationPolicy.symbolicRevisionProblem(manifest) else {
             return nil
         }
+        // The gate covers the study's own revision and every local judge's,
+        // and the two are repaired by different verbs: `pin-revision` for the
+        // study, and `pin-rubric … --judge-pin` for a judge already in the
+        // panel. A study that pins a commit fails here on a judge alone, and
+        // is not told to pin its own revision again. Python twin:
+        // `freeze_policy._moving_revision_repair`.
+        let study = (manifest.modelRevision ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var steps: [String] = []
+        if !study.isEmpty, !ManifestDeclarationPolicy.isCommitLike(study) {
+            steps.append(
+                "steerlab-cli experiment pin-revision \(name) <commit>  (the "
+                    + "full commit id, in place of '\(study)')")
+        }
+        let judges = ManifestDeclarationPolicy.symbolicJudgePins(manifest)
+        if !judges.isEmpty {
+            let rubric = (manifest.judgeRubricFile ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            steps.append(
+                "steerlab-cli experiment pin-rubric \(name) "
+                    + (rubric.isEmpty ? "<rubric-file>" : rubric) + " "
+                    + judges.map { "--judge-pin \($0.name)=<commit>" }
+                        .joined(separator: " ")
+                    + "  (the full commit id of each judge's model, in place of "
+                    + judges.map { "'\($0.revision)'" }.joined(separator: ", ")
+                    + ")")
+        }
+        let repair =
+            (steps.isEmpty
+                ? "pin the immutable commit the symbolic revision resolves to"
+                : steps.joined(separator: ". "))
+            + ", or freeze --force"
         return ExperimentStore.FreezeGateOutcome(
             gate: .revision, refusal: "cannot freeze '\(name)': \(symbolic)",
-            forced: symbolic,
-            repairAction: "pin the immutable commit the symbolic revision "
-                + "resolves to, or freeze --force")
+            forced: symbolic, repairAction: repair)
     }
 
     static func dtype(_ manifest: ExperimentManifest, name: String) -> Outcome? {

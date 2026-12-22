@@ -325,6 +325,7 @@ public enum RefusalSiteRegistry {
                 "experiment set-prompt-reading",
                 "experiment set-evaluation-sampling",
                 "experiment set-primary-outcome",
+                "experiment pin-revision",
                 "experiment set-style-taxonomy", "experiment confirm",
                 // Only a draft can be renamed or deleted; the repair is the
                 // same duplicate a frozen study is iterated by.

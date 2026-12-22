@@ -5914,6 +5914,57 @@ public struct ExperimentCLIRunner: Sendable {
                         HeadlineOutcome.producible(declaredStudy).payload,
                 ])
 
+        case "pin-revision":
+            // The researcher's own pin on the model commit a draft resolves
+            // to. It replaces any revision the draft already names, and ""
+            // clears it. Until this verb, only `create --revision` and the
+            // app's Model Revision row could set it, so a repair that had to
+            // move an existing draft to another commit named a command this
+            // command line could not run.
+            //
+            // Twin of the Python client's `experiment pin-revision`: the same
+            // sentence and the same payload keys. A branch or tag is taken,
+            // with a caution, because freeze is where a moving reference is
+            // refused; evidence made at the earlier revision is matched by
+            // revision and does not carry over.
+            guard args.count >= 3 else {
+                throw ExperimentError(
+                    reason: "usage: experiment pin-revision <name> <revision>"
+                        + "  (the full commit id; \"\" clears the pin)")
+            }
+            let revisionBefore = try ExperimentStore.load(name: args[1]).modelRevision
+            let repinned = try ExperimentStore.setModelRevision(
+                args[2], experimentName: args[1])
+            var revisionLine: String
+            if let pinned = repinned.modelRevision {
+                revisionLine = "'\(repinned.name)' pins model revision \(pinned)"
+                if !ManifestDeclarationPolicy.isCommitLike(pinned) {
+                    revisionLine +=
+                        "  (a branch or tag, which freeze refuses: name the "
+                        + "commit before freezing)"
+                }
+            } else {
+                revisionLine = "'\(repinned.name)' pins no model revision"
+            }
+            if let revisionBefore, !revisionBefore.isEmpty,
+                revisionBefore != repinned.modelRevision
+            {
+                revisionLine += "; it was \(revisionBefore)"
+            }
+            sink.out(revisionLine)
+            return ExperimentCLIResult(
+                message: revisionLine,
+                changed: revisionBefore != repinned.modelRevision,
+                payload: [
+                    "experiment": .string(repinned.name),
+                    "modelRevision": repinned.modelRevision.map {
+                        JSONValue.string($0)
+                    } ?? .null,
+                    "previousModelRevision": revisionBefore.map {
+                        JSONValue.string($0)
+                    } ?? .null,
+                ])
+
         case "set-jlens-readout":
             // The J-lens run readout. The engine reads, prices, and enforces
             // the block; until now nothing wrote it. The lens pins are flags
@@ -6286,7 +6337,7 @@ public struct ExperimentCLIRunner: Sendable {
                     + "| set-system-prompt "
                     + "| set-parser | set-instrument-scope "
                     + "| set-evaluation-sampling "
-                    + "| set-primary-outcome "
+                    + "| set-primary-outcome | pin-revision "
                     + "| set-style-taxonomy | verify "
                     + "| freeze | duplicate | extract | validate | sweep | run "
                     + "| analyze | rescore-style | evaluate | promote | confirm")

@@ -340,6 +340,31 @@ import Testing
         }
     }
 
+    /// The revision refusal prints `steerlab-cli experiment pin-revision …`.
+    /// This command line had no such verb, so the printed repair answered
+    /// `unknownVerb`. Run as printed, it moves the study to the commit the
+    /// lens was fitted on, and the declaration that was refused then passes.
+    @Test func theRevisionRepairItPrintsMovesTheStudyToTheLens() async throws {
+        try await withTempRoot { _ in
+            try draft()
+            let fitted = String(repeating: "0", count: 40)
+            let declaration = declare(
+                ["--layers", "20", "--top-k", "3"], lensModel: Self.model + "@" + fitted)
+            let refused = await invoke(declaration)
+            #expect(refused.envelope.exitCode == 65)
+            let repair = try #require(refused.envelope.error?.repairAction)
+            let printed = "steerlab-cli experiment pin-revision demo \(fitted)"
+            #expect(repair.hasPrefix(printed + ", or "))
+            let words = printed.split(separator: " ").map(String.init)
+            let pinned = await invoke(Array(words.dropFirst(2)))
+            #expect(pinned.envelope.exitCode == 0)
+            #expect(try ExperimentStore.load(name: "demo").modelRevision == fitted)
+            let declared = await invoke(declaration)
+            #expect(declared.envelope.exitCode == 0)
+            #expect(try block() != nil)
+        }
+    }
+
     @Test func aFrozenStudyRefusesWithTheDuplicateRepair() async throws {
         try await withTempRoot { root in
             try draft()

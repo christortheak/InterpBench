@@ -133,12 +133,16 @@ Record-exclusion rules are the `exclusionRules` field (`failedAttentionCheck`,
 accepted shape. Exclusions apply at analysis time only and are stamped
 honestly — records never leave `generations.jsonl`.
 
+<!-- client: all -->
+
 **`pin-revision <name> <revision>`** — pins the model commit a draft resolves
 to, in place of any revision the draft already names; `""` clears the pin.
 Name a commit hash: a branch or tag is re-pointed by definition, so it cannot
 identify the weights a run used, and freeze refuses one. Evidence made at an
 earlier revision is not carried over: validate and extract again, and a
 sweep's recommendation is checked against the revision its sweep ran on.
+
+<!-- client: python -->
 
 **`pin-sae-candidates <name> <path>`** — pins an SAE candidate roster into a
 draft study (`workspace guide methods` covers the roster checks).

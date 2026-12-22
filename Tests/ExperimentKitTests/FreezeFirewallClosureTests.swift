@@ -356,15 +356,17 @@ extension ExperimentStoreTests {
                 // the gate table existed.
                 #expect(
                     error.reason == "cannot freeze 'gates': model revision is not pinned "
-                        + "and test/model is not in the local HF cache — create with "
-                        + "--revision, load the model once, or freeze --force")
+                        + "and test/model is not in the local HF cache — steerlab-cli "
+                        + "experiment pin-revision gates <commit>, load the model once, "
+                        + "or freeze --force")
                 let refusal = try #require(error.freezeRefusal)
                 #expect(refusal.reason == error.reason)
                 // The reported gate is the one the prose describes …
                 #expect(refusal.gate == .revision)
                 #expect(
                     refusal.repairAction
-                        == "create with --revision, load the model once, or freeze --force")
+                        == "steerlab-cli experiment pin-revision gates <commit>, load the model "
+                            + "once, or freeze --force")
                 // … and `gates` carries EVERY failure, in vocabulary order —
                 // the same list, in the same order, that --force stamps for
                 // the same manifest. Before this, the refusal path leaked the
@@ -404,8 +406,9 @@ extension ExperimentStoreTests {
             let revision = try outcome(.revision, manifest)
             #expect(
                 revision.refusal == "cannot freeze 'gates': model revision is not pinned "
-                    + "and test/model is not in the local HF cache — create with "
-                    + "--revision, load the model once, or freeze --force")
+                    + "and test/model is not in the local HF cache — steerlab-cli "
+                    + "experiment pin-revision gates <commit>, load the model once, "
+                    + "or freeze --force")
             #expect(
                 revision.forced == "model revision is not pinned and test/model is not in "
                     + "the local HF cache")

@@ -74,6 +74,7 @@ public enum CLIReferenceDocument {
                 "experiment set-prompt-reading",
                 "experiment set-evaluation-sampling",
                 "experiment set-primary-outcome",
+                "experiment pin-revision",
                 "experiment set-style-taxonomy",
                 "experiment verify", "experiment freeze", "experiment duplicate",
                 "experiment rename", "experiment delete",

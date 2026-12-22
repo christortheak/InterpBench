@@ -183,6 +183,22 @@ def is_commit_like(revision: str) -> bool:
     return True
 
 
+def symbolic_judge_pins(d: dict) -> list[tuple[str, str]]:
+    """``(judge name, revision)`` for each local judge whose revision names a
+    moving reference. Read by :func:`symbolic_revision_problem` for the
+    reason and by the freeze repair, which names each judge's own pin."""
+    found: list[tuple[str, str]] = []
+    for judge in (d.get("judges") or []):
+        if not (isinstance(judge, dict) and judge.get("name")):
+            continue
+        if (str(judge.get("kind") or "openrouter").strip() or "openrouter") != "local":
+            continue
+        revision = str(judge.get("revision") or "").strip()
+        if revision and not is_commit_like(revision):
+            found.append((str(judge["name"]), revision))
+    return found
+
+
 def symbolic_revision_problem(d: dict) -> str | None:
     """Revision pins that name a moving ref instead of a commit.
 
@@ -199,14 +215,8 @@ def symbolic_revision_problem(d: dict) -> str | None:
     study = str(d.get("modelRevision") or "").strip()
     if study and not is_commit_like(study):
         offenders.append(f"the study model pins '{study}'")
-    for judge in (d.get("judges") or []):
-        if not (isinstance(judge, dict) and judge.get("name")):
-            continue
-        if (str(judge.get("kind") or "openrouter").strip() or "openrouter") != "local":
-            continue
-        revision = str(judge.get("revision") or "").strip()
-        if revision and not is_commit_like(revision):
-            offenders.append(f"judge '{judge['name']}' pins '{revision}'")
+    for name, revision in symbolic_judge_pins(d):
+        offenders.append(f"judge '{name}' pins '{revision}'")
     if not offenders:
         return None
     return ("revision pin(s) name a moving reference rather than a commit: "

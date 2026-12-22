@@ -66,7 +66,7 @@ Two classes of check, and the difference matters:
 
 | Gate id | What it demands | Repair |
 |---|---|---|
-| `revision` | a pinned, immutable model commit — not absent, not symbolic | `create --revision <commit>`, load the model once so it is cached, or pin the commit the symbolic ref resolves to |
+| `revision` | a pinned, immutable model commit — not absent, not symbolic | `steerlab-cli experiment pin-revision <name> <commit>`. For a study that names no revision, loading the model once so it is cached also pins it; a branch or tag the study names is replaced only by `pin-revision` or the app's Model Revision row. A local judge on a branch or tag: `pin-rubric <name> <rubric-file> --judge-pin <judge>=<commit>` |
 | `measurementPins` | pins that determine *what is measured* are present and valid (e.g. a loadable study dtype) | repoint the invalid pin at a loadable value |
 | `validateEvidence` | a `validate` run matching the exact pins on the run substrate, **and** that evidence is not vacuous (`workspace guide lifecycle`). Not asked of a study of the baseline alone | author the named `validation.jsonl` files, **re-attach** their concepts, then `experiment validate <name>` (the refusal's own `repairAction` names this full sequence). When the matching run came from the other engine, the repair leads with `experiment freeze <name> --run-substrate server` (or `local`) instead |
 | `variantValidity` | attached variants carry hashed adapter weights and a pinnable dataset manifest | re-save the variant with hashed weights and re-attach it |
@@ -79,7 +79,7 @@ Two classes of check, and the difference matters:
 
 | Gate id | What it demands | Repair |
 |---|---|---|
-| `revision` | a pinned, immutable model commit — not absent, not symbolic | `steerlab experiment pin-revision <name> <commit>`, or validate on a runner, which pins the commit it resolved |
+| `revision` | a pinned, immutable model commit — not absent, not symbolic | `steerlab experiment pin-revision <name> <commit>`. For a study that names no revision, validating on a runner also pins the commit it resolved; a branch or tag the study names is replaced only by `pin-revision`. A local judge on a branch or tag: `pin-rubric <name> <rubric-file> --judge-pin <judge>=<commit>` |
 | `measurementPins` | pins that determine *what is measured* are present and valid (e.g. a loadable study dtype) | repoint the invalid pin at a loadable value |
 | `validateEvidence` | a validation run matching the exact pins on the run substrate, **and** that evidence is not vacuous (`workspace guide lifecycle`). Not asked of a study of the baseline alone | author the named `validation.jsonl` files, **re-attach** their concepts, then `steerlab run <name> --runner <url> --verb validate` (a draft is accepted for this step) |
 | `variantValidity` | attached variants carry hashed adapter weights and a pinnable dataset manifest | re-save the variant with hashed weights and re-attach it |

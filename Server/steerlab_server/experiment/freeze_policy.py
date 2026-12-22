@@ -286,21 +286,61 @@ def freeze_gate_repair(gate: str, name: str, d: dict | None = None,
     if gate == "selectionEvidence" and evidence is not None \
             and evidence.selection is not None:
         return evidence.selection[1]
-    if gate == "revision" and vocabulary.is_client() and isinstance(d, dict) \
-            and d.get("modelRevision"):
-        # The study names a revision, so the gate failed on a branch or tag.
-        # A runner pins the commit it resolved only into a study that names
-        # none; it never replaces one the researcher chose.
-        return (vocabulary.authoring(f"experiment pin-revision {name} <commit>")
-                + f"  (the full commit id, in place of '{d['modelRevision']}'; "
-                "validating on a runner does not replace a revision the study "
-                "names). Then " + vocabulary.authoring(f"experiment freeze {name}"))
+    if gate == "revision" and isinstance(d, dict):
+        moving = _moving_revision_repair(name, d)
+        if moving is not None:
+            return moving
     repair = _gate_repair(gate, name)
     if gate == "batteryEvidence" and isinstance(d, dict) and any(
             owes_static_part_reading(vc)
             for vc in d.get("variantConditions") or []):
         repair += f". {STATIC_PART_READING_NOTE}"
     return repair
+
+
+def _moving_revision_repair(name: str, d: dict) -> str | None:
+    """The `revision` gate's repair where a pin names a branch or tag, or
+    None where none does (the study names no revision, and the general repair
+    applies).
+
+    The gate covers the study's own revision and every local judge's, and the
+    two are repaired by different verbs. Swift twin:
+    ``FreezePolicy.symbolicRevision``.
+
+    * The study's: the researcher's own pin. Nothing else replaces a revision
+      the study names. A runner pins the commit it resolved only into a study
+      that names none, and so does loading the model.
+    * A judge's: ``pin-rubric … --judge-pin``, which pins a judge already in
+      the panel. A study that pins a commit fails this gate on a judge alone,
+      and is not told to pin its own revision again.
+    """
+    named = str(d.get("modelRevision") or "").strip()
+    study_moves = bool(named) and not declarations.is_commit_like(named)
+    judges = declarations.symbolic_judge_pins(d)
+    if not study_moves and not judges:
+        return None
+    steps: list[str] = []
+    if study_moves:
+        replaces = (f"the full commit id, in place of '{named}'"
+                    + ("; validating on a runner does not replace a revision "
+                       "the study names" if vocabulary.is_client() else ""))
+        steps.append(
+            vocabulary.authoring(f"experiment pin-revision {name} <commit>")
+            + f"  ({replaces})")
+    elif not named:
+        # No revision at all, and a judge on a branch: the general repair
+        # for the study, then the judge's.
+        steps.append(_gate_repair("revision", name).rsplit(". Then ", 1)[0])
+    if judges:
+        rubric = str(d.get("judgeRubricFile") or "").strip() or "<rubric-file>"
+        mac, client = vocabulary.pin_rubric(name, rubric)
+        pins = " ".join(f"--judge-pin {judge}=<commit>" for judge, _ in judges)
+        steps.append(
+            vocabulary.authoring((f"{mac} {pins}", f"{client} {pins}"))
+            + "  (the full commit id of each judge's model, in place of "
+            + ", ".join(f"'{revision}'" for _, revision in judges) + ")")
+    return (". ".join(steps) + ". Then "
+            + vocabulary.authoring(f"experiment freeze {name}"))
 
 
 def _gate_repair(gate: str, name: str) -> str:
@@ -361,11 +401,13 @@ def _gate_repair(gate: str, name: str) -> str:
         }
         return repairs.get(
             gate, f"satisfy the '{gate}' gate, then {freeze_again}")
-    create_pinned = vocabulary.authoring(
-        (f"experiment create {name} --model <id> --revision <commit>",
-         f"experiment pin-revision {name} <commit>"))
+    # One spelling: both authoring clients have `pin-revision`. (The Mac's
+    # was `create … --revision` until it gained the verb, and `create`
+    # refuses a study that already exists, which is the one being frozen.)
+    pin_revision = vocabulary.authoring(
+        f"experiment pin-revision {name} <commit>")
     repairs = {
-        "revision": f"{create_pinned}; or load the model once here so it is "
+        "revision": f"{pin_revision}; or load the model once here so it is "
                     f"cached. Then {freeze_again}",
         "measurementPins": "repoint the invalid measurement pin at a loadable "
                            f"value, then {freeze_again}",

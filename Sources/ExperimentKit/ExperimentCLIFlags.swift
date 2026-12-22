@@ -950,6 +950,13 @@ public enum ExperimentCLIParser {
                 + "cannot produce is refused, with the list of the ones "
                 + "they can. \"\" clears the declaration; summaries then "
                 + "lead by the default order."),
+        // The model commit a draft resolves to. Same purpose line as the
+        // Python client's verb of the same name.
+        .init(
+            namespace: "experiment", verb: "pin-revision",
+            positional: "<name> <revision>",
+            purpose: "Pin the model revision a draft study resolves to, in "
+                + "place of any it already names. \"\" clears the pin."),
         .init(
             namespace: "experiment", verb: "set-style-taxonomy",
             positional: "<name> <prompts/taxonomies/file.json>",
