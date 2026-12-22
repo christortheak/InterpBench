@@ -1074,6 +1074,114 @@ migration that rewrites frozen bytes.
   come from the bytes that were inspected. Where the stored file changes
   while a job is using it, the job completes and its report says so. A number
   too large to be a norm is read as damage and no longer stops the plan.
+- **An agent carries the vector its study pinned** (review of `5210357e`, P1).
+  For a concept pinned to a vector artifact, promotion took the newest copy
+  with the same recipe, and the recipe of a pinned concept does not say which
+  vector it is. Two studies in one workspace that pinned one concept name to
+  different vectors could each get the other's copy: the agent then named the
+  first study's sweep and score and loaded the second study's direction. This
+  was so in 0.9.26 as well.
+  - A copy now counts only where it records the study's own pin, on both the
+    tensor hash and the sidecar hash, on both engines. This is asked before
+    the newest is taken and before a copy named with `--expect-artifact`.
+    Naming another study's copy is refused, and the refusal gives both
+    sources.
+  - Among the copies that count, the one inside the sweep run the promotion
+    rests on is used, then the newest. A pinned study that was extracted again
+    after its sweep therefore gets the sweep's own copy, where it used to get
+    the later one. Promoting such a study again can save a second agent, once;
+    both inject the same direction.
+  - A copy that records no source is used only where it is the only such
+    copy, or is named, and its tensors and norms equal the pinned source's on
+    disk. Otherwise promotion is refused, and extracting the study again
+    writes a copy that records its source.
+  - A concept that builds its own direction is promoted as before.
+- **A recommendation does not outlive the recipe that earned it** (same
+  review, P2). After a concept was attached again with another method, the
+  sweep's recommended condition stayed in the draft. Promotion with no run
+  named then saved an agent marked as chosen by the criterion, with the old
+  score and the new vector, and the draft froze and ran.
+  - One comparison, on both engines, asks whether the concept's recipe, and
+    for a pinned concept its pinned source, is the one the sweep run recorded.
+    Sampling, prompts, and other fields outside the recipe do not count.
+  - A model revision is a name for the weights. A study swept on `main`, or
+    on a shortened commit, and then pinned to the commit the sweep ran on has
+    not changed: the vector the sweep kept records that commit and decides.
+    Where no vector in the run can say, the answer is that it is not known.
+  - Promotion by the criterion is refused where the recipe changed, by every
+    route. The repair offers both choices: sweep again, or promote the cell by
+    hand with a reason. Where the new vector has not been extracted yet, the
+    repair says to extract first.
+  - An agent promoted by hand after such a change carries none of the old
+    sweep's scores. Its record still names the sweep and says the recipe
+    changed since (`recipeChangedSinceSweep`).
+  - Freeze refuses a recommended condition whose recipe changed, under the
+    existing `selectionEvidence` gate, with the same two choices. `verify`
+    says that freeze will, once for a condition that is also held. A forced
+    freeze records the skipped gate.
+  - Where the sweep's own record is not in the workspace, nothing is refused:
+    promotion, `verify`, and the freeze review each say once that the check
+    could not be made. A draft whose sweep folder was never brought into the
+    workspace now gets that note where it got none.
+  - Limits: a judgment completed, or an inline sweep finished, after the
+    concept was attached again still writes its recommendation into the
+    draft. Promotion and freeze then refuse it.
+- **An awaiting sweep has one accepted judgment** (same review, P3). Two
+  completions of one sweep running at the same moment with different answers
+  could both succeed, and the draft and the readers then disagreed about the
+  winner.
+  - A completion now holds a claim on the sweep from its check for an earlier
+    judgment until the draft is written. The command line and the HTTP route
+    share it. The claim is a small file under the workspace's `.steerlab`
+    folder, never in a run folder, and it rests on exclusive file creation,
+    not on an advisory lock.
+  - A second completion waits up to 60 seconds. The same answers converge on
+    the accepted judgment. Different answers are refused, naming the judgment
+    that stands and when it was made. The route answers 409, with the
+    accepted run in the body.
+  - **Changed:** repeating a completion with different answers is refused
+    even when the first finished long before. The second set of answers was
+    ignored without a word until now.
+  - A writer that stopped holds nobody up: on the same machine its claim ends
+    with its process, and otherwise after 15 minutes.
+  - A judgments file that holds a single row is read as that row. It was
+    refused as an empty wrapper, so the command the refusal prints failed for
+    a sweep with one packet and one judge.
+  - On the Mac, an error while judging or completing reloads the list of
+    sweeps awaiting judgment, so a sweep the server did complete no longer
+    offers Judge and the judge is not paid twice. A refusal for an accepted
+    judgment names it. The completion request waits five minutes, where the
+    default gave up just before the server answered.
+  - Limits: an engine from before this change takes no claim. A workspace
+    that already holds two completed judgments of one sweep is read as
+    before, by the first in name order. A wait that ends exits 65, not 13.
+    On the Mac, a completion whose answer was lost still reads as a failure,
+    though the sweep is no longer offered.
+- **A resumed judged sweep keeps one baseline** (seventh review, R6). A sweep
+  scored by a judge compares every cell with the baseline's replies. After a
+  pause, the baseline was generated again for the cells that remained, so one
+  ranking could mix scores made against two baselines.
+  - The resumed sweep now scores the remaining cells against the baseline
+    replies, answers, and capability result recorded before the pause, and
+    generates no second baseline. A checkpoint written by 0.9.26 is recovered
+    from its generation log and its baseline row.
+  - Where the recorded baseline cannot be recovered, the sweep still finishes
+    and selects. Each affected recommendation and the run's notes say that the
+    cells before and after the resume were scored against separately
+    generated baselines, with the count on each side
+    (`baselineRegeneratedAtResume`).
+  - A sweep that an earlier build already resumed once has cells scored
+    against a baseline that build did not record. Where the run folder shows
+    it, the recommendation carries the same mark with the number of such
+    cells that is known, and says when that number is a lower bound.
+  - An agent promoted from a marked recommendation carries the mark on its
+    record, on both engines, and the promotion says so.
+  - A sweep that never pauses writes what it wrote before. The Mac's sweep
+    cannot resume and is unchanged.
+  - Limits: the freeze review does not show the mark. An earlier build's
+    resume whose two baselines gave the same row statistics leaves no sign;
+    the resume log then says only that such cells may have used another
+    baseline.
 
 ## [0.9.26] — 2026-12-10
 
