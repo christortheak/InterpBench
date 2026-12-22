@@ -362,8 +362,18 @@ import Testing
         }
     }
 
-    /// The Mac's own sweep writes the record that is read here. Its sweep
-    /// needs a model, so its folder is made and the selection is given.
+    /// Every concept's marker bytes, as the Mac's sweep reads them.
+    private func markerBytes(_ study: ExperimentManifest) -> [String: Data] {
+        study.concepts.reduce(into: [:]) {
+            $0[$1.name] = MarkerRubric.data(
+                directory: VectorCatalog.conceptsDirectory.appending(component: $1.name))
+        }
+    }
+
+    /// The Mac's own sweep writes the record that is read here. NOT exercised:
+    /// the call inside `ExperimentTasks.sweep`, which comes after a model is
+    /// loaded. The folder is made here with that call's arguments, and the
+    /// selection is given.
     @Test func theMacsSweepRecordsWhatItIsScoredOn() async throws {
         try await RecipeSinceSweepCrossEngineTests().withWorkspace("ready") { root, _ in
             try validated()
@@ -376,7 +386,7 @@ import Testing
                 experiment: study, task: "sweep",
                 sweepInputs: SelectionInputs.record(
                     study, spec, devPromptsHash: digest(spec.devPromptsFile),
-                    batteryHash: digest(spec.batteryFile)))
+                    batteryHash: digest(spec.batteryFile), markers: markerBytes(study)))
             study.conditions[0].selection?.sweepRun = run.lastPathComponent
             #expect(SelectionInputs.draftFindings(for: study).isEmpty)
             let then = try digest(spec.batteryFile)
@@ -384,6 +394,56 @@ import Testing
             let changes = SelectionInputs.draftFindings(for: study).first?.comparison.changes
             #expect(changes?.map(\.then) == [then])
             #expect(changes?.first?.fileThen == spec.batteryFile)
+        }
+    }
+
+    /// The record holds the hashes of what it is given. Nothing is read again,
+    /// so a file edited while a long sweep runs is not recorded as the one its
+    /// cells were scored with.
+    @Test func theRecordIsOfTheBytesItIsGivenNotOfTheFilesNow() async throws {
+        try await RecipeSinceSweepCrossEngineTests().withWorkspace("ready") { root, _ in
+            var study = try ExperimentStore.load(name: "s")
+            let spec = try #require(study.sweep)
+            let used = Data(#"{"words": ["used"]}"#.utf8)
+            let file = ExperimentStore.markersRelativePath(concept: "fear")
+            try Data(#"{"words": ["edited since"]}"#.utf8)
+                .write(to: root.appending(path: file))
+            let chosen = SweepSelectionRule.ChoiceSet(
+                file: "prompts/choices/used.jsonl", hash: String(repeating: "c", count: 64),
+                rows: [])
+            func scoring(_ metric: String, _ markers: [String: Data]) throws -> JSONValue? {
+                study.sweep?.selection = .init(objective: .init(metric: metric))
+                study.sweep?.selection?.objective?.choicePromptsFile = "prompts/choices/now.jsonl"
+                let record = SelectionInputs.record(
+                    study, spec, devPromptsHash: "d", batteryHash: "b", markers: markers,
+                    choices: ["fear": chosen])
+                return try record["scoring"].map {
+                    try JSONDecoder().decode(
+                        JSONValue.self, from: JSONSerialization.data(withJSONObject: $0))
+                }
+            }
+            #expect(
+                try scoring("markerDensity", ["fear": used])
+                    == .object([
+                        "fear": .object([
+                            "markersFile": .string(file),
+                            "markersHash": .string(ExperimentStore.sha256Hex(used)),
+                        ])
+                    ]))
+            #expect(
+                try scoring("markerDensity", [:])
+                    == .object([
+                        "fear": .object(["markersFile": .string(file), "markersHash": .null])
+                    ]))
+            #expect(
+                try scoring("logprobShift", ["fear": used])
+                    == .object([
+                        "fear": .object([
+                            "choicePromptsFile": .string(chosen.file),
+                            "choicePromptsHash": .string(chosen.hash),
+                        ])
+                    ]))
+            #expect(try scoring("judgeScore", ["fear": used]) == nil)
         }
     }
 
@@ -430,12 +490,13 @@ import Testing
             let then = try digest(markers)
             func recorded(_ metric: String) throws -> ExperimentManifest {
                 var copy = study
-                copy.sweep?.selection?.objective?.metric = metric
+                // The study declares no selection, so there is none to edit.
+                copy.sweep?.selection = .init(objective: .init(metric: metric))
                 let run = try ExperimentTasks.makeRunDirectory(
                     experiment: copy, task: "sweep",
                     sweepInputs: SelectionInputs.record(
                         copy, spec, devPromptsHash: digest(spec.devPromptsFile),
-                        batteryHash: digest(spec.batteryFile)))
+                        batteryHash: digest(spec.batteryFile), markers: markerBytes(copy)))
                 copy.conditions[0].selection?.sweepRun = run.lastPathComponent
                 return copy
             }

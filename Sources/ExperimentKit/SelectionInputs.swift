@@ -75,18 +75,30 @@ enum SelectionInputs {
     static let reasonPlaceholder = "<why this strength, given the files changed>"
 
     /// What this engine's sweep records when it starts: the two files every
-    /// cell is scored on and, by concept, the files that decide the objective
-    /// (`liveScoring`). Server twin: `sweep_inputs.record`, whose model commit
-    /// this engine's load cannot say.
+    /// cell is scored on and, by concept, the file that decides the objective.
+    /// `markers` (the bytes of each concept's marker file, absent where it has
+    /// none) and `choices` are what the sweep scores with, so nothing is read
+    /// again here. Server twin: `sweep_inputs.record`, whose model commit this
+    /// engine's load cannot say.
     static func record(
         _ manifest: ExperimentManifest, _ spec: ExperimentManifest.SweepSpec,
-        devPromptsHash: String, batteryHash: String
+        devPromptsHash: String, batteryHash: String, markers: [String: Data],
+        choices: [String: SweepSelectionRule.ChoiceSet] = [:]
     ) -> [String: Any] {
         var scoring: [String: Any] = [:]
-        for concept in manifest.concepts {
-            let found = liveScoring(manifest, concept.name)
-            if found.isEmpty { continue }
-            scoring[concept.name] = found.mapValues { value -> Any in
+        for concept in manifest.concepts.map(\.name) {
+            let found: [String: JSONValue]
+            switch metric(manifest) {
+            case "markerDensity":
+                found = entry(
+                    "markers", ExperimentStore.markersRelativePath(concept: concept),
+                    markers[concept].map(ExperimentStore.sha256Hex))
+            case "logprobShift":
+                guard let chosen = choices[concept] else { continue }
+                found = entry("choicePrompts", chosen.file, chosen.hash)
+            default: continue
+            }
+            scoring[concept] = found.mapValues { value -> Any in
                 if case .string(let text) = value { return text }
                 return NSNull()
             }
@@ -97,6 +109,18 @@ enum SelectionInputs {
         ]
         if !scoring.isEmpty { record["scoring"] = scoring }
         return record
+    }
+
+    private static func metric(_ manifest: ExperimentManifest) -> String {
+        manifest.sweep?.selection?.objective?.metric ?? "markerDensity"
+    }
+
+    /// One scoring file, in the shape a record holds; a null hash means no
+    /// such file.
+    private static func entry(_ key: String, _ file: String, _ hash: String?)
+        -> [String: JSONValue]
+    {
+        ["\(key)File": .string(file), "\(key)Hash": hash.map(JSONValue.string) ?? .null]
     }
 
     private static func object(_ data: Data?) -> [String: JSONValue]? {
@@ -121,24 +145,22 @@ enum SelectionInputs {
     static func liveScoring(
         _ manifest: ExperimentManifest, _ concept: String
     ) -> [String: JSONValue] {
-        func digest(_ file: String) -> JSONValue {
-            (try? Data(contentsOf: ExperimentStore.resolveProjectPath(file)))
-                .map { .string(ExperimentStore.sha256Hex($0)) } ?? .null
+        func present(_ key: String, _ file: String) -> [String: JSONValue] {
+            entry(
+                key, file,
+                (try? Data(contentsOf: ExperimentStore.resolveProjectPath(file)))
+                    .map(ExperimentStore.sha256Hex))
         }
-        switch manifest.sweep?.selection?.objective?.metric ?? "markerDensity" {
+        switch metric(manifest) {
         case "markerDensity":
-            let file = ExperimentStore.markersRelativePath(concept: concept)
-            return ["markersFile": .string(file), "markersHash": digest(file)]
+            return present("markers", ExperimentStore.markersRelativePath(concept: concept))
         case "logprobShift":
             guard let sweep = manifest.sweep,
-                let entry = ExperimentStore.sweepChoicePinEntries(sweep).last(where: {
+                let chosen = ExperimentStore.sweepChoicePinEntries(sweep).last(where: {
                     $0.concept == nil || $0.concept == concept
                 })
             else { return [:] }
-            return [
-                "choicePromptsFile": .string(entry.file),
-                "choicePromptsHash": digest(entry.file),
-            ]
+            return present("choicePrompts", chosen.file)
         default:
             return [:]
         }

@@ -26,6 +26,37 @@ import Testing
         #expect(MarkerRubric(directory: dir.appending(component: "missing")) == nil)
     }
 
+    /// A sweep scores with the bytes it recorded; every other caller reads the
+    /// folder. The two answer alike for every kind of file.
+    @Test func theRubricOfAFilesBytesIsTheRubricOfItsFolder() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(component: "rubric-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        #expect(MarkerRubric.data(directory: dir) == nil)
+        #expect(MarkerRubric(directory: dir) == nil)
+        let good = Data("{\"words\": [\"alpha\"], \"characters\": \"e\u{301}\"}".utf8)
+        for (label, bytes, loads) in [
+            ("good", good, true),
+            ("words alone", Data(#"{"words": ["alpha"]}"#.utf8), true),
+            ("neither", Data(#"{"words": [], "characters": ""}"#.utf8), false),
+            ("malformed", Data(#"{"words": ["alpha""#.utf8), false),
+            ("another shape", Data(#"["alpha"]"#.utf8), false),
+            ("empty", Data(), false),
+            // Whatever the decoder makes of a byte order mark, both do.
+            ("a byte order mark", Data([0xEF, 0xBB, 0xBF]) + good, nil),
+        ] as [(String, Data, Bool?)] {
+            try bytes.write(to: dir.appending(component: "markers.json"))
+            let (whole, given) = (MarkerRubric(directory: dir), MarkerRubric(data: bytes))
+            #expect(MarkerRubric.data(directory: dir) == bytes, "\(label)")
+            #expect(whole?.words == given?.words, "\(label)")
+            #expect(whole?.characters == given?.characters, "\(label)")
+            #expect((whole == nil) == (given == nil), "\(label)")
+            if let loads { #expect((given != nil) == loads, "\(label)") }
+        }
+        #expect(MarkerRubric(data: good)?.characters == ["é"])
+    }
+
     /// Hand-computed from the shared rules (marker words against runs of
     /// letters and marks in NFC, case-folded spelling; characters per code
     /// point in the NFC text, with case). Python twin:
