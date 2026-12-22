@@ -545,6 +545,9 @@ class DraftFinding:
     commit: str | None = None
     #: :func:`consistent_sweep`.
     again: str | None = None
+    #: :func:`selection_inputs.compare`, where ``commit`` keeps the sweep's
+    #: scores: they may have been earned on other files too.
+    files: object = None
 
 
 def draft_findings(d: dict, root) -> list[DraftFinding]:
@@ -554,6 +557,7 @@ def draft_findings(d: dict, root) -> list[DraftFinding]:
     if not isinstance(d, dict) or (d.get("status") or "draft") != "draft":
         return []
     from . import held_sweep_conditions as held
+    from . import selection_inputs
     from .manifest import Manifest
     executed = held._executed_conditions(d)
     if not executed:
@@ -573,11 +577,14 @@ def draft_findings(d: dict, root) -> list[DraftFinding]:
             continue
         found = compare(manifest, concept, run, root)
         if found.outcome != SAME:
+            commit = settling_commit(manifest, concept, run, found, root)
             findings.append(DraftFinding(
                 condition=str(condition["name"]), concept=concept, layer=layer,
                 alpha=alpha, sweep_run=run, comparison=found,
-                commit=settling_commit(manifest, concept, run, found, root),
-                again=consistent_sweep(manifest, concept, run, found, root)))
+                commit=commit,
+                again=consistent_sweep(manifest, concept, run, found, root),
+                files=None if commit is None
+                else selection_inputs.compare(d, concept, selection, root)))
     return findings
 
 
@@ -599,7 +606,9 @@ def draft_choices(name: str, finding: DraftFinding) -> str:
             "which replaces the sweep's condition and its selection: "
             + held.declare_own(name, finding.concept, finding.layer, finding.alpha)]
     if finding.commit is not None:
-        ways.insert(0, _pin_first(name, finding.commit))
+        from . import selection_inputs
+        ways.insert(0, _pin_first(name, finding.commit)
+                    + selection_inputs.also_changed(name, finding.files))
     return f"for condition '{finding.condition}', " + _choose(*ways)
 
 
@@ -622,20 +631,29 @@ def _held_and_changed_choices(name: str, d: dict, kept, finding: DraftFinding,
 def freeze_selection(name: str, d: dict, root) -> tuple[str, str] | None:
     """Freeze's ``selectionEvidence`` evidence, ``(refusal, repair)``: the
     conditions the answer rules hold back, and those whose recipe changed
-    since their sweep. A condition that is both gets one list of choices."""
+    since their sweep. A condition that is both gets one list of choices. So
+    does one whose sweep was scored on other files than the study's
+    (:mod:`selection_inputs`)."""
     from . import held_sweep_conditions as held
+    from . import selection_inputs
+    d = selection_inputs.as_saved(name, d, root)
     kept_back = [f for f in held.draft_findings(d, root) if f.outcome in held.REFUSED]
     changed = {f.condition: f for f in draft_findings(d, root)
                if f.comparison.outcome == DIFFERENT}
-    if not changed:
+    files = [f for f in selection_inputs.draft_findings(d, root)
+             if f.comparison.outcome == selection_inputs.DIFFERENT]
+    if not changed and not files:
         return (held.refusal(name, kept_back), held.repair(name, kept_back)) \
             if kept_back else None
     said = [held.held_sentence(f) for f in kept_back] + [
-        draft_sentence(f) for f in changed.values()]
+        draft_sentence(f) for f in changed.values()] + [
+        selection_inputs.draft_sentence(f) for f in files]
     both = {f.condition for f in kept_back}
     ways = [_held_and_changed_choices(name, d, f, changed[f.condition], root)
             if f.condition in changed else held.choices(name, f) for f in kept_back] + [
-        draft_choices(name, f) for f in changed.values() if f.condition not in both]
+        draft_choices(name, f) for f in changed.values() if f.condition not in both] + [
+        selection_inputs.draft_choices(name, f) for f in files
+        if f.condition not in both and f.condition not in changed]
     freeze_again = vocabulary.authoring(f"experiment freeze {name}")
     return (f"cannot freeze '{name}': " + "; ".join(said),
             "; and ".join(ways) + f". Then {freeze_again}. Freezing with --force "
@@ -669,8 +687,11 @@ def verify_advisories(name: str, d: dict, root) -> list[tuple[str, str]]:
     since or is not known not to have: never a refusal there (freeze is where
     the condition is refused). A condition that is both held and changed is
     one note, with one list of choices; and where the answer rules' check
-    already says that the sweep's folder is not here, that is said once."""
+    already says that the sweep's folder is not here, that is said once. The
+    files the sweep was scored on join those notes
+    (:func:`selection_inputs.joined`)."""
     from . import held_sweep_conditions as held
+    from . import selection_inputs
     recipe = {f.condition: f for f in draft_findings(d, root)}
     refuses = f". Freeze refuses it (gate '{held.GATE}'): "
     out: list[tuple[str, str]] = []
@@ -694,7 +715,7 @@ def verify_advisories(name: str, d: dict, root) -> list[tuple[str, str]]:
                         draft_sentence(found) + refuses + draft_choices(name, found)))
         else:
             out.append((held.UNCHECKED_ADVISORY, unchecked_advisory(name, found, root)))
-    return out
+    return selection_inputs.joined(name, d, root, out)
 
 
 def freeze_advisories(d: dict, root) -> list[str]:

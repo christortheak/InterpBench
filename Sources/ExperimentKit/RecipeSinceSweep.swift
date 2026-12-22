@@ -567,6 +567,9 @@ enum RecipeSinceSweep {
         var commit: String?
         /// `consistentSweep`.
         var again: String?
+        /// `SelectionInputs.compare`, where `commit` keeps the sweep's
+        /// scores: they may have been earned on other files too.
+        var files: SelectionInputs.Comparison = .same
     }
 
     /// Every condition of the DRAFT `manifest` that the study runs, carries a
@@ -589,14 +592,19 @@ enum RecipeSinceSweep {
             guard manifest.concepts.contains(where: { $0.name == concept }) else { return nil }
             let found = compare(manifest: manifest, concept: concept, sweepRun: selection.sweepRun)
             guard found != .same else { return nil }
+            let commit = settlingCommit(
+                manifest, concept, sweepRun: selection.sweepRun, found)
             return Finding(
                 condition: condition.name, concept: concept,
                 layer: selection.winningCell.layer, alpha: selection.winningCell.alpha,
                 sweepRun: selection.sweepRun, comparison: found,
-                commit: settlingCommit(
-                    manifest, concept, sweepRun: selection.sweepRun, found),
+                commit: commit,
                 again: consistentSweep(
-                    manifest, concept, sweepRun: selection.sweepRun, found))
+                    manifest, concept, sweepRun: selection.sweepRun, found),
+                files: commit == nil
+                    ? .same
+                    : SelectionInputs.compare(
+                        manifest: manifest, concept: concept, selection: selection))
         }
     }
 
@@ -614,7 +622,10 @@ enum RecipeSinceSweep {
             alpha: finding.alpha, sweepRun: finding.sweepRun, outcome: .held)
         return "for condition '\(finding.condition)', "
             + choose(
-                (finding.commit.map { [pinFirst(manifest.name, $0)] } ?? []) + [
+                (finding.commit.map {
+                    [pinFirst(manifest.name, $0)
+                        + SelectionInputs.alsoChanged(manifest.name, finding.files)]
+                } ?? []) + [
                     finding.again ?? "sweep again, so the recommendation is the new vector's: "
                         + sweepAgain(manifest),
                     "declare the strength as your own condition under the same name, which "
@@ -642,27 +653,35 @@ enum RecipeSinceSweep {
 
     /// Freeze's `selectionEvidence` outcome: the conditions the answer rules
     /// hold back, and those whose recipe changed since their sweep. A
-    /// condition that is both gets one list of choices. Server twin:
-    /// `recipe_since_sweep.freeze_selection`.
+    /// condition that is both gets one list of choices. So does one whose
+    /// sweep was scored on other files than the study's (`SelectionInputs`).
+    /// Server twin: `recipe_since_sweep.freeze_selection`.
     static func freezeOutcome(
         _ manifest: ExperimentManifest, name: String
     ) -> ExperimentStore.FreezeGateOutcome? {
+        let manifest = SelectionInputs.asSaved(manifest, name: name)
         let held = HeldSweepConditions.draftFindings(for: manifest).filter(\.outcome.refused)
         let changed = draftFindings(for: manifest).compactMap { finding -> (Finding, [String])? in
             guard case .different(let differences) = finding.comparison else { return nil }
             return (finding, differences)
         }
-        guard !changed.isEmpty else {
+        let files = SelectionInputs.draftFindings(for: manifest)
+            .filter { !$0.comparison.changes.isEmpty }
+        guard !changed.isEmpty || !files.isEmpty else {
             return HeldSweepConditions.freezeOutcome(manifest, name: name)
         }
         let said = held.map(HeldSweepConditions.heldSentence)
             + changed.map { draftSentence($0.0, $0.1) }
+            + files.map(SelectionInputs.draftSentence)
+        let listed = Set(held.map(\.condition) + changed.map(\.0.condition))
         let ways = held.map { kept in
             changed.first { $0.0.condition == kept.condition }
                 .map { heldAndChangedChoices(manifest, kept, $0.0) }
                 ?? HeldSweepConditions.choices(name, kept)
         } + changed.filter { found in !held.contains { $0.condition == found.0.condition } }
             .map { draftChoices(manifest, $0.0) }
+            + files.filter { !listed.contains($0.condition) }
+            .map { SelectionInputs.draftChoices(manifest, $0) }
         return ExperimentStore.FreezeGateOutcome(
             gate: .selectionEvidence,
             refusal: "cannot freeze '\(name)': " + said.joined(separator: "; "),
@@ -703,7 +722,8 @@ enum RecipeSinceSweep {
     /// or is not known not to have, as `verify` says them. A condition that is
     /// both held and changed is one note, with one list of choices; and where
     /// the answer rules' check already says that the sweep's folder is not
-    /// here, that is said once. Server twin:
+    /// here, that is said once. The files the sweep was scored on join those
+    /// notes (`SelectionInputs.joined`). Server twin:
     /// `recipe_since_sweep.verify_advisories`.
     static func verifyAdvisories(_ manifest: ExperimentManifest) -> [(CLIAdvisory, String)] {
         var recipe = draftFindings(for: manifest)
@@ -742,7 +762,7 @@ enum RecipeSinceSweep {
                 out.append((.sweepScoringUnchecked, uncheckedAdvisory(manifest, finding, reason)))
             }
         }
-        return out
+        return SelectionInputs.joined(manifest, out)
     }
 
     /// What freeze says of a condition it could not check: `verify`'s notes,

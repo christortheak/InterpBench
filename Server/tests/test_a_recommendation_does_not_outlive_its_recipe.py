@@ -284,7 +284,8 @@ def test_a_sweep_that_is_not_here_is_a_note_and_freezes(tmp_path, monkeypatch, c
     note = ("condition 'fear-recommended' is a sweep's recommendation, and whether the "
             "recipe of 'fear' is still the one the sweep measured is not known: "
             f"sweep run '{run}' has no readable experiment.json in this workspace's runs/ "
-            "folder. Freeze does not refuse it for this. To check, bring the sweep's "
+            "folder. Nor is it known whether the study still holds the capability battery "
+            "that sweep was scored on. Freeze does not refuse it for this. To check, bring the sweep's "
             "results into runs/ and verify again")
     for [said] in _verify(root, monkeypatch, capsys):
         assert said == {**said, "code": "sweepScoringUnchecked", "detail": note}

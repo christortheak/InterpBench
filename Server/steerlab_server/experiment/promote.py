@@ -1073,6 +1073,10 @@ def _mint(manifest, ref, name: str, concept: str, *, layer: int,
     since, unchecked_vector = _checked_against_the_scored(
         since, manifest, ref, root, pins, rests_on)
     recipe_changed = since.outcome == recipe_since_sweep.DIFFERENT
+    # And one set of files: the study may hold others now.
+    from . import selection_inputs
+    files = selection_inputs.compare(manifest.raw, concept, selection, root)
+    files_changed = files.outcome == selection_inputs.DIFFERENT
     notes: list[str] = []
     if recipe_changed and not manual_override:
         named = pins.vector_artifact_id if pins is not None else None
@@ -1090,7 +1094,11 @@ def _mint(manifest, ref, name: str, concept: str, *, layer: int,
                 name, concept, layer, alpha,
                 recipe_since_sweep.needs_extraction(manifest, concept, rests_on, root),
                 recipe_since_sweep.settling_commit(manifest, concept, rests_on, since, root),
-                recipe_since_sweep.consistent_sweep(manifest, concept, rests_on, since, root)))
+                recipe_since_sweep.consistent_sweep(manifest, concept, rests_on, since, root))
+            + (selection_inputs.also_changed(name, files)
+               if (named is not None and unnamed.outcome != recipe_since_sweep.DIFFERENT)
+               or recipe_since_sweep.settling_commit(
+                   manifest, concept, rests_on, unnamed, root) is not None else ""))
     if since.outcome == recipe_since_sweep.CANNOT_TELL:
         notes.append(recipe_since_sweep.cannot_tell_note(concept, since))
         log(f"⚠︎ {notes[-1]}")
@@ -1134,6 +1142,14 @@ def _mint(manifest, ref, name: str, concept: str, *, layer: int,
             agent_name=agent_name)
     except PromoteError as refusal:
         held_back, answers_stamp = refusal, {}
+    if files_changed and not manual_override and held_back is None:
+        # Held too: the draft's own hash does not move when a file does, so a
+        # retry finds the agent it already made.
+        held_back = PromoteError(
+            selection_inputs.promotion_refusal(concept, rests_on, files),
+            gate=lifecycle_gates.PROMOTION_EVIDENCE,
+            repair=selection_inputs.promotion_repair(
+                name, concept, layer, alpha, files, (request or {}).get("sweep_run")))
     artifact, recipe_identity_hash = _matching_vector_artifact(
         manifest, ref, root, pins=pins, sweep_run=rests_on, since=since.outcome)
     if unchecked_vector is not None:
@@ -1192,8 +1208,9 @@ def _mint(manifest, ref, name: str, concept: str, *, layer: int,
                     "devMaxTokens"):
             if key in selection:
                 promotion[key] = selection[key]
-        # Nor do they describe a vector built by another recipe.
-        same_cell = not recipe_changed and (
+        # Nor do they describe a vector built by another recipe, or a cell
+        # on files the sweep never read.
+        same_cell = not recipe_changed and not files_changed and (
             not manual_override or selection.get("winningCell") ==
             {"layer": layer, "alpha": alpha})
         if same_cell:
@@ -1214,6 +1231,10 @@ def _mint(manifest, ref, name: str, concept: str, *, layer: int,
         said = recipe_since_sweep.changed_sentence(concept, rests_on, since)
         promotion[recipe_since_sweep.CERTIFICATE_KEY] = said
         log(f"⚠︎ {said}; the agent carries none of them")
+    if files_changed:
+        said = selection_inputs.changed_sentence(concept, rests_on, files)
+        promotion[selection_inputs.CERTIFICATE_KEY] = said
+        log(f"⚠︎ {said}; the agent carries none of that sweep's scores")
     # WHICH bytes were injected, not merely which recipe they claim.
     if artifact_hash is not None:
         promotion["vectorArtifactHash"] = artifact_hash

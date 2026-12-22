@@ -161,7 +161,7 @@ public enum ExperimentTasks {
 
     static func makeRunDirectory(
         experiment: ExperimentManifest, task: String,
-        sampling: EvaluateSubsample.Stamp? = nil
+        sampling: EvaluateSubsample.Stamp? = nil, sweepInputs: [String: String]? = nil
     ) throws -> URL {
         let url = try VectorCatalog.makeUniqueRunDirectory(
             slug: "exp-\(experiment.name)-\(task)",
@@ -209,7 +209,8 @@ public enum ExperimentTasks {
             // command line that started it. Additive — absent means the full
             // corpus, which is every run written before this existed.
             structuredNotes: Self.runStructuredNotes(
-                experiment: experiment, task: task, sampling: sampling))
+                experiment: experiment, task: task, sampling: sampling
+            ).merging(sweepInputs.map { [SelectionInputs.recordKey: $0] } ?? [:]) { $1 })
         // The declared reasoning effort and system prompt against what the
         // probed template actually does (2026-09-05) — an ADVISORY, never a
         // refusal: a submitted run continues loudly and stamps. Server twin:
@@ -7907,7 +7908,13 @@ public enum ExperimentTasks {
                 (resolution.isCoarse ? "⚠︎ " : "") + resolution.summary)
         }
         let container = try await loadContainer(pinning: &manifest)
-        let runDirectory = try makeRunDirectory(experiment: manifest, task: "sweep")
+        // What every cell is scored on, recorded as the server's sweep records
+        // it: a draft pins neither file until freeze (`SelectionInputs`).
+        let runDirectory = try makeRunDirectory(
+            experiment: manifest, task: "sweep",
+            sweepInputs: SelectionInputs.record(
+                spec, devPromptsHash: devPromptsHash,
+                batteryHash: ExperimentStore.sha256Hex(batteryData)))
         await emit("sweep run directory: \(runDirectory.lastPathComponent)")
 
         // Objective instruments arm BEFORE any grid work: the choice

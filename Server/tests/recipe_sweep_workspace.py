@@ -286,6 +286,13 @@ def build(root, case, monkeypatch) -> dict:
         if case == "changed":
             extract(root, "s")
         return {"sweepRun": run, "other": ""}
+    if case == "ready":  # swept, with all that freeze asks for
+        import test_a_held_sweep_recommendation_is_not_used_automatically as ready
+        study(root, "s")
+        ready._pin_task_prompts(root, "s")
+        run = sweep(root, "s")
+        ready._validated(root, "s")
+        return {"sweepRun": run, "other": ""}
     if case in ("inputsChanged", "inputsNotRecorded"):
         study(root, "s")
         return {"sweepRun": parked_sweep(
