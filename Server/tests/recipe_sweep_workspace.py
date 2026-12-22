@@ -28,6 +28,8 @@ from its packets; ``handedOverWaiting``: the same, not yet completed.
 ``moved`` and ``still``: study ``s``, whose
 revision is ``main``, is swept and then extracted, through the real loader; in
 the first the branch moved in between (``moving_branch_workspace``).
+``movedWhileParked``: that study's sweep is parked after its first strength, the
+branch moves, and it is resumed.
 """
 from __future__ import annotations
 
@@ -174,11 +176,12 @@ def forget_inputs(run_directory):
             handle.write(json.dumps(entry, sort_keys=True) + "\n")
 
 
-def parked_sweep(root, name, monkeypatch, between):
+def parked_sweep(root, name, monkeypatch, between, provider=None):
     """A sweep of three strengths parked after the first (one development
     text and one battery item each), then ``between(run directory)``, then
     resumed to its end."""
     from steerlab_server.experiment import resume
+    provider = provider or _model
     d = es.load_raw(name, root)
     d["sweep"]["alphas"] = [0.2, 0.4, 0.6]
     es.save_raw(d, root)
@@ -193,10 +196,10 @@ def parked_sweep(root, name, monkeypatch, between):
     with monkeypatch.context() as patch:
         patch.setattr(generate_module, "generate", generate)
         with pytest.raises(resume.CheckpointRequested) as parked:
-            tasks.sweep(name, root, model_provider=_model, checkpoint=flag, log=quiet)
+            tasks.sweep(name, root, model_provider=provider, checkpoint=flag, log=quiet)
     between(parked.value.run_directory)
     return os.path.basename(tasks.sweep(
-        name, root, model_provider=_model, log=quiet,
+        name, root, model_provider=provider, log=quiet,
         run_directory=parked.value.run_directory))
 
 
@@ -254,7 +257,7 @@ def swept_direction(root, run, layer=2):
 
 def build(root, case, monkeypatch) -> dict:
     os.makedirs(root, exist_ok=True)
-    if case not in ("moved", "still"):
+    if case not in ("moved", "still", "movedWhileParked"):
         patched(monkeypatch)
     if case == "pinned":
         study(root, "seed")
@@ -296,6 +299,11 @@ def build(root, case, monkeypatch) -> dict:
         return {"sweepRun": os.path.basename(run), "other": ""}
     if case == "extract":
         return {"sweepRun": extract(root, "s"), "other": ""}
+    if case == "movedWhileParked":
+        import moving_branch_workspace as moving
+        branch = moving.Branch(root, root + "-hub", monkeypatch)
+        return {"sweepRun": branch.parked_sweep(
+            monkeypatch, lambda run: branch.point(moving.B)), "other": ""}
     if case in ("moved", "still"):
         import moving_branch_workspace as moving
         branch = moving.Branch(root, root + "-hub", monkeypatch)

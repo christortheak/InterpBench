@@ -5,8 +5,9 @@ small Llama snapshots, ``A`` and ``B``: one architecture and one tokenizer,
 other weights. ``point`` moves ``refs/main`` from one to the other, which is
 all that a moved branch is. Loading, extraction, the vector files, promotion,
 and freeze are this engine's own; only the sweep's replies are scripted
-(``test_sweep_promote._fake_generate``). The ``moved`` and ``still`` cases of
-``recipe_sweep_workspace.py`` are these workspaces, for the Mac's command line.
+(``test_sweep_promote._fake_generate``). The ``moved``, ``still``, and
+``movedWhileParked`` cases of ``recipe_sweep_workspace.py`` are these
+workspaces, for the Mac's command line.
 """
 from __future__ import annotations
 
@@ -123,6 +124,10 @@ class Branch:
     def sweep(self) -> str:
         return os.path.basename(tasks.sweep(
             "s", self.root, model_provider=self.provider, log=w.quiet))
+
+    def parked_sweep(self, monkeypatch, between) -> str:
+        """Parked after its first strength, ``between(run directory)``, resumed."""
+        return w.parked_sweep(self.root, "s", monkeypatch, between, self.provider)
 
     def extract(self) -> str:
         return os.path.basename(tasks.extract(

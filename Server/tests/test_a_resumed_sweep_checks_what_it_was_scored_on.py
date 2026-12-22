@@ -390,7 +390,7 @@ def test_what_promotion_reads_is_the_shared_contract(tmp_path):
     with open(os.path.join(FIXTURES, "sweep-inputs-changed.json"),
               encoding="utf-8") as handle:
         contract = json.load(handle)
-    assert len(contract["cases"]) >= 13
+    assert len(contract["cases"]) >= 18
     for case in contract["cases"]:
         marks = case["marks"]
         with open(tmp_path / "config.json", "w", encoding="utf-8") as handle:

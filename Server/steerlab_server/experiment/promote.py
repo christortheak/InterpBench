@@ -1042,9 +1042,9 @@ def _promote_from_sweep_run(manifest, ref, name: str, concept: str,
 
 
 def _refuse_changed_inputs(name: str, concept: str, sweep_run: str, root) -> None:
-    """Refuse a criterion promotion from a sweep whose development prompts or
-    battery changed at a resume (``sweep_inputs``), with the ways on. Swift
-    twin: ``SweepInputsChanged.refusal``."""
+    """Refuse a criterion promotion from a sweep whose development prompts,
+    battery, or model changed at a resume (``sweep_inputs``), with the ways
+    on. Swift twin: ``SweepInputsChanged.refusal``."""
     from . import sweep_inputs
     found = sweep_inputs.run_mark(
         os.path.join(paths.runs_directory(root), sweep_run), concept)

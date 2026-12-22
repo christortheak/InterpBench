@@ -347,9 +347,10 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
 
     bundles = vector_materialization.extract_all(model, manifest, root)
     # What every row of this sweep is scored on (``sweep_inputs``): a draft
-    # pins neither file, so a resume compares them with what was recorded.
+    # pins neither file, and may name its model by a branch, so a resume
+    # compares them with what was recorded.
     live_inputs = sweep_inputs.record(dev_prompts_file, dev.hash,
-                                      battery_file, battery_hash)
+                                      battery_file, battery_hash, model)
     inputs: sweep_inputs.History | None = None
     resumed_rows: list[dict] = []
     resumed_recommendations: dict = {}
@@ -387,11 +388,12 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
         resumed_rows, resumed_recommendations = sweep_evidence.load_sweep_progress(
             run_directory)
         inputs = sweep_inputs.history(run_directory, spec, live_inputs,
-                                      len(resumed_rows))
+                                      len(resumed_rows), model_id=manifest.model_id,
+                                      revision=manifest.model_revision,
+                                      concepts=list(bundles))
         if inputs.changed:
             _log("⚠︎ INPUTS CHANGED SINCE THE CHECKPOINT: "
-                 + ", ".join(f"{c['file']} (sha256 {c['then'][:12]}… → "
-                             f"{c['now'][:12]}…)" for c in inputs.changed)
+                 + ", ".join(sweep_inputs.change_words(c) for c in inputs.changed)
                  + ". The remaining cells are scored and every row is kept, but "
                  "the sweep will choose no winner, since its cells were not all "
                  f"scored on one version; the run is marked {sweep_inputs.CHANGED_KEY}")

@@ -3,7 +3,7 @@ import Testing
 
 @testable import ExperimentKit
 
-/// A sweep the Python engine resumed after its files changed gives no winner,
+/// A sweep the Python engine resumed after its files or model changed gives no winner,
 /// on the Mac too (eleventh review, B2): the shared cases of
 /// `Tests/Fixtures/cross-engine/sweep-inputs-changed.json`, and promotion over
 /// a workspace that engine wrote by parking a real sweep, editing its battery,
@@ -30,7 +30,7 @@ import Testing
             from: Data(
                 contentsOf: CodeResources.compiledCheckoutPath.appending(
                     components: "Tests", "Fixtures", "cross-engine", "sweep-inputs-changed.json")))
-        #expect(contract.cases.count >= 13)
+        #expect(contract.cases.count >= 18)
         for entry in contract.cases {
             try ExperimentRootOverrideLock.withTempRoot(prefix: "sweep-inputs") { _ in
                 let run = ExperimentStore.runsDirectory.appending(component: contract.sweepRun)
@@ -131,6 +131,59 @@ import Testing
             let promotion = try saved(record.url)
             #expect(promotion["promotedBy"] == .string("manualOverride"))
             #expect(promotion["sweepRun"] == .string(built.sweepRun))
+            #expect(promotion["inputsChangedAtResume"] == .object(mark))
+            #expect(promotion["inputsChangedAtResumeNote"] == .string(note))
+        }
+    }
+
+    /// The branch the study names moved while its sweep was parked, through
+    /// the real loader (second read of B2). The criterion refuses, a cell
+    /// promoted by hand carries the mark, and the printed pin is taken.
+    @Test func aModelThatChangedWhileParkedIsSaidAsACommit() async throws {
+        try await RecipeSinceSweepCrossEngineTests().withWorkspace("movedWhileParked") {
+            root, built in
+            let then = String(repeating: "a1", count: 20)
+            var mark = try config(root, built.sweepRun)
+            guard case .string(let note)? = mark.removeValue(forKey: "note") else {
+                Issue.record("the sweep carries no mark")
+                return
+            }
+            #expect(
+                note.hasPrefix(
+                    "no winner was chosen: this sweep was resumed after a change to the model "
+                        + "(org/m, commit a1a1a1a1a1a1… before, b2b2b2b2b2b2… after). "))
+            let pin = "steerlab-cli experiment pin-revision s \(then)"
+            let error = try #require(throws: ExperimentError.self) {
+                try AgentPromotion.promote(experimentName: "s", concept: "fear", log: { _ in })
+            }
+            #expect(error.lifecycleRefusal?.gate == .promotionEvidence)
+            #expect(
+                error.reason.hasPrefix(
+                    "sweep run '\(built.sweepRun)' has no winner for 'fear' that the "
+                        + "criterion could promote: \(note)"))
+            #expect(
+                error.lifecycleRefusal?.repairAction
+                    == "sweep again, so every cell is scored on one version (to score every "
+                    + "cell on the original, first pin the study to commit \(then) of org/m, "
+                    + "with \(pin)): steerlab-cli experiment sweep s && steerlab-cli "
+                    + "experiment promote s fear; or promote a cell of this sweep by hand, "
+                    + "with your reason: steerlab-cli experiment promote s fear "
+                    + "--cell <layer>:<alpha> --reason \"<why this cell>\"")
+            #expect(ModelVariantStore.scan().isEmpty)
+
+            // Both printed commands, the blanks of the second filled in.
+            for words in [
+                ["promote", "s", "fear", "--cell", "2:0.4", "--reason", "it reads best"],
+                pin.split(separator: " ").dropFirst(2).map(String.init),
+            ] {
+                let recorder = ExperimentCLIRecorder()
+                let outcome = await ExperimentCLIRunner(sink: recorder.sink).run(
+                    namespace: "experiment", words)
+                #expect(outcome.exitCode == 0, "\(recorder.standardError)")
+            }
+            #expect(try ExperimentStore.load(name: "s").modelRevision == then)
+            let promotion = try saved(#require(ModelVariantStore.scan().first).url)
+            #expect(promotion["promotedBy"] == .string("manualOverride"))
             #expect(promotion["inputsChangedAtResume"] == .object(mark))
             #expect(promotion["inputsChangedAtResumeNote"] == .string(note))
         }
