@@ -22,6 +22,8 @@ import Testing
             let study: [String: JSONValue]
             let selection: [String: JSONValue]?
             let scoring: [String: JSONValue]?
+            /// What this engine must find in `files`, where `scoring` is left out.
+            let live: [String: JSONValue]?
             let expect: Expect
         }
         let sweepRun: String
@@ -42,7 +44,7 @@ import Testing
             from: Data(
                 contentsOf: CodeResources.compiledCheckoutPath.appending(
                     components: "Tests", "Fixtures", "cross-engine", "selection-inputs.json")))
-        #expect(contract.cases.count >= 30)
+        #expect(contract.cases.count >= 33)
         for entry in contract.cases {
             try ExperimentRootOverrideLock.withTempRoot(prefix: "selection-inputs") { root in
                 func write(_ data: Data, _ path: String) throws {
@@ -64,6 +66,12 @@ import Testing
                     contract.study.merging(entry.study) { $1 })
                 let selection: ExperimentManifest.SelectionProvenance = try decoded(
                     contract.selection.merging(entry.selection ?? [:]) { $1 })
+                if let live = entry.live {
+                    #expect(entry.scoring == nil, "\(entry.label)")
+                    #expect(
+                        SelectionInputs.liveScoring(study, "fear") == live, "\(entry.label)")
+                    #expect(try recordedNow(study, root) == live, "\(entry.label)")
+                }
                 let found = SelectionInputs.compare(
                     manifest: study, concept: "fear", selection: selection,
                     scoring: entry.scoring)
@@ -92,6 +100,24 @@ import Testing
                 }
             }
         }
+    }
+
+    /// What this engine's sweep would record for `fear` from the files now.
+    private func recordedNow(_ study: ExperimentManifest, _ root: URL) throws
+        -> [String: JSONValue]
+    {
+        var choices: [String: SweepSelectionRule.ChoiceSet] = [:]
+        if let file = study.sweep?.selection?.objective?.choicePromptsFile {
+            let loaded = try SweepSelectionRule.loadChoiceRows(file: file, root: root)
+            choices["fear"] = .init(file: loaded.file, hash: loaded.hash, rows: loaded.rows)
+        }
+        let record = SelectionInputs.record(
+            study, try #require(study.sweep), devPromptsHash: "d", batteryHash: "b",
+            markers: markerBytes(study), choices: choices)
+        guard let scoring = record["scoring"] as? [String: Any], let found = scoring["fear"]
+        else { return [:] }
+        return try JSONDecoder().decode(
+            [String: JSONValue].self, from: JSONSerialization.data(withJSONObject: found))
     }
 
     // MARK: - This command line
@@ -463,7 +489,8 @@ import Testing
     private func markerBytes(_ study: ExperimentManifest) -> [String: Data] {
         study.concepts.reduce(into: [:]) {
             $0[$1.name] = MarkerRubric.data(
-                directory: VectorCatalog.conceptsDirectory.appending(component: $1.name))
+                directory: VectorCatalog.conceptsDirectory(root: ExperimentStore.workspaceRoot)
+                    .appending(component: $1.name))
         }
     }
 

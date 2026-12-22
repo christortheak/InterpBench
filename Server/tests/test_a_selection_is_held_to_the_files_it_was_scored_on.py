@@ -23,7 +23,7 @@ from steerlab_server import cli, client_cli
 from steerlab_server.experiment import choice_scoring
 from steerlab_server.experiment import command_vocabulary as vocabulary
 from steerlab_server.experiment import experiment_store as es
-from steerlab_server.experiment import model_variant, resume, selection_inputs, tasks
+from steerlab_server.experiment import model_variant, resume, selection_inputs, sweep_inputs, tasks
 from steerlab_server.experiment import promote as promote_mod
 from steerlab_server.experiment.manifest import Manifest
 from steerlab_server.experiment.manifest_errors import ExperimentStoreError
@@ -664,6 +664,11 @@ def test_both_engines_answer_alike(tmp_path, case):
     d = {**contract["study"], **case["study"]}
     Manifest.from_dict(d)
     selection = {**contract["selection"], **case.get("selection", {})}
+    if "live" in case:
+        # The present as this engine reads it, and the record it would write.
+        assert "scoring" not in case
+        assert selection_inputs.live_scoring(d, "fear", root) == case["live"]
+        assert case["live"].items() <= sweep_inputs.live_scoring(d, "fear", root).items()
     found = selection_inputs.compare(d, "fear", selection, root, case.get("scoring"))
     expect = case["expect"]
     assert found.outcome == expect["outcome"]

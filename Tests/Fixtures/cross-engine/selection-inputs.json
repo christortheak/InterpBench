@@ -1,5 +1,5 @@
 {
-  "about": "Whether the files a sweep's selection was scored on are still the ones a draft would be frozen with (twelfth review, R2): `study` with each case's own keys over it, `files` in the workspace, `run` the sweep run's files, `scoring` what the study would score the concept with today. Python: selection_inputs.compare; Swift: SelectionInputs.compare. The sentences and repairs are the Mac command line's. Checked by test_a_selection_is_held_to_the_files_it_was_scored_on.py and SelectionInputsTests.swift.",
+  "about": "Whether the files a sweep's selection was scored on are still the ones a draft would be frozen with (twelfth review, R2): `study` with each case's own keys over it, `files` in the workspace, `run` the sweep run's files, `scoring` what the study would score the concept with today; where it is left out each engine reads `files` itself, and `live` is what it must find. Python: selection_inputs.compare; Swift: SelectionInputs.compare. The sentences and repairs are the Mac command line's. Checked by test_a_selection_is_held_to_the_files_it_was_scored_on.py and SelectionInputsTests.swift.",
   "cases": [
     {
       "expect": {
@@ -2405,6 +2405,310 @@
             0.5
           ],
           "maxTokens": 80
+        }
+      }
+    },
+    {
+      "expect": {
+        "outcome": "different",
+        "refusal": "promote: what sweep run '20261222T000000000-exp-study-sweep' was scored on for 'fear' has changed since: scoring file prompts/concepts/fear/markers.json (now sha256 0efa7ddc89b4…, in the sweep sha256 342f1ebe5e41…). An agent promoted by the criterion would carry that sweep's scores in a study that no longer holds the files they were earned on",
+        "repair": "choose one: (a) restore the original prompts/concepts/fear/markers.json (sha256 342f1ebe5e4181407e37606d6c87df9957e3eb78c246c1428b921b3d54705490), then promote again: steerlab-cli experiment promote study fear; (b) sweep again, so the selection is made on the present files: steerlab-cli experiment sweep study; or (c) promote the cell by hand, with your reason, and the agent carries none of the old scores: steerlab-cli experiment promote study fear --cell 2:0.4 --reason \"<why this strength, given the files changed>\"",
+        "repairByRun": "choose one: (a) restore the original prompts/concepts/fear/markers.json (sha256 342f1ebe5e4181407e37606d6c87df9957e3eb78c246c1428b921b3d54705490), then promote again: on the engine that holds the sweep's run: steerlab-server experiment promote study fear --sweep-run 20261222T000000000-exp-study-sweep; (b) sweep again, so the selection is made on the present files: steerlab-cli experiment sweep study; or (c) promote the cell by hand, with your reason, and the agent carries none of the old scores: on the engine that holds the sweep's run: steerlab-server experiment promote study fear --sweep-run 20261222T000000000-exp-study-sweep --cell 2:0.4 --reason \"<why this strength, given the files changed>\"",
+        "sentence": "what sweep run '20261222T000000000-exp-study-sweep' was scored on for 'fear' has changed since: scoring file prompts/concepts/fear/markers.json (now sha256 0efa7ddc89b4…, in the sweep sha256 342f1ebe5e41…)"
+      },
+      "files": {
+        "prompts/batteries/b.jsonl": "{\"prompt\": \"What is 1+2?\", \"answer\": \"3\"}\n",
+        "prompts/concepts/fear/markers.json": "{\"words\": [\"fell\"]}\n",
+        "prompts/dev/dev.jsonl": "{\"text\": \"Write about the town.\"}\n"
+      },
+      "label": "the marker file on disk was edited, and decides the sweep",
+      "live": {
+        "markersFile": "prompts/concepts/fear/markers.json",
+        "markersHash": "0efa7ddc89b42606b25822cb29a01534eb406e09b2eb6e4889a1367da6f7594e"
+      },
+      "run": {
+        "config.json": {
+          "notes": {
+            "sweepInputs": {
+              "batteryFile": "prompts/batteries/b.jsonl",
+              "batteryHash": "89fc0aa1121efc4f1bb5f7ba5eaeef4defab8cc59b0b05c8902c62634e47d29d",
+              "devPromptsFile": "prompts/dev/dev.jsonl",
+              "devPromptsHash": "563447d30e4ec7efa646397c7e6eef0c88f7b421ff624dee2ad34c74175def4e",
+              "scoring": {
+                "fear": {
+                  "markersFile": "prompts/concepts/fear/markers.json",
+                  "markersHash": "342f1ebe5e4181407e37606d6c87df9957e3eb78c246c1428b921b3d54705490"
+                }
+              }
+            }
+          }
+        },
+        "experiment.json": {
+          "concepts": [
+            {
+              "name": "fear",
+              "options": {
+                "method": "meanDifference",
+                "readingPosition": {
+                  "lastToken": {}
+                }
+              },
+              "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+              "validationHash": null
+            }
+          ],
+          "conditions": [],
+          "createdAt": "2026-12-21T00:00:00Z",
+          "experimentDescription": "",
+          "maxTokens": 512,
+          "modelID": "org/m",
+          "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "name": "study",
+          "promptMode": "chatAssistant",
+          "reasoningEffort": "off",
+          "seeds": [
+            0
+          ],
+          "status": "draft",
+          "studyKind": "modelOutput",
+          "sweep": {
+            "alphas": [
+              0.4
+            ],
+            "batteryFile": "prompts/batteries/b.jsonl",
+            "devPromptsFile": "prompts/dev/dev.jsonl",
+            "layerFractions": [
+              0.5
+            ],
+            "maxTokens": 80,
+            "selection": {
+              "objective": {
+                "metric": "markerDensity"
+              }
+            }
+          },
+          "temperature": 0.0,
+          "variantConditions": []
+        }
+      },
+      "study": {
+        "sweep": {
+          "alphas": [
+            0.4
+          ],
+          "batteryFile": "prompts/batteries/b.jsonl",
+          "devPromptsFile": "prompts/dev/dev.jsonl",
+          "layerFractions": [
+            0.5
+          ],
+          "maxTokens": 80,
+          "selection": {
+            "objective": {
+              "metric": "markerDensity"
+            }
+          }
+        }
+      }
+    },
+    {
+      "expect": {
+        "outcome": "different",
+        "refusal": "promote: what sweep run '20261222T000000000-exp-study-sweep' was scored on for 'fear' has changed since: scoring file prompts/choices/fear.jsonl (now sha256 a4f557dca263…, in the sweep sha256 c2952b6808c8…). An agent promoted by the criterion would carry that sweep's scores in a study that no longer holds the files they were earned on",
+        "repair": "choose one: (a) restore the original prompts/choices/fear.jsonl (sha256 c2952b6808c83710497f72e377dd1243adc0614310d30c25d1796f18ddb177e6), then promote again: steerlab-cli experiment promote study fear; (b) sweep again, so the selection is made on the present files: steerlab-cli experiment sweep study; or (c) promote the cell by hand, with your reason, and the agent carries none of the old scores: steerlab-cli experiment promote study fear --cell 2:0.4 --reason \"<why this strength, given the files changed>\"",
+        "repairByRun": "choose one: (a) restore the original prompts/choices/fear.jsonl (sha256 c2952b6808c83710497f72e377dd1243adc0614310d30c25d1796f18ddb177e6), then promote again: on the engine that holds the sweep's run: steerlab-server experiment promote study fear --sweep-run 20261222T000000000-exp-study-sweep; (b) sweep again, so the selection is made on the present files: steerlab-cli experiment sweep study; or (c) promote the cell by hand, with your reason, and the agent carries none of the old scores: on the engine that holds the sweep's run: steerlab-server experiment promote study fear --sweep-run 20261222T000000000-exp-study-sweep --cell 2:0.4 --reason \"<why this strength, given the files changed>\"",
+        "sentence": "what sweep run '20261222T000000000-exp-study-sweep' was scored on for 'fear' has changed since: scoring file prompts/choices/fear.jsonl (now sha256 a4f557dca263…, in the sweep sha256 c2952b6808c8…)"
+      },
+      "files": {
+        "prompts/batteries/b.jsonl": "{\"prompt\": \"What is 1+2?\", \"answer\": \"3\"}\n",
+        "prompts/choices/fear.jsonl": "{\"prompt\": \"I dread\", \"options\": [\"dread\", \"calm\"], \"target\": \"dread\"}\n",
+        "prompts/concepts/fear/markers.json": "{\"words\": [\"fell\"]}\n",
+        "prompts/dev/dev.jsonl": "{\"text\": \"Write about the town.\"}\n"
+      },
+      "label": "the choice prompts on disk were edited, and decide the sweep",
+      "live": {
+        "choicePromptsFile": "prompts/choices/fear.jsonl",
+        "choicePromptsHash": "a4f557dca2636e0acfc50f8b5c1ebd388470c5da2bc78d791cf27fa79df86348"
+      },
+      "run": {
+        "config.json": {
+          "notes": {
+            "sweepInputs": {
+              "batteryFile": "prompts/batteries/b.jsonl",
+              "batteryHash": "89fc0aa1121efc4f1bb5f7ba5eaeef4defab8cc59b0b05c8902c62634e47d29d",
+              "devPromptsFile": "prompts/dev/dev.jsonl",
+              "devPromptsHash": "563447d30e4ec7efa646397c7e6eef0c88f7b421ff624dee2ad34c74175def4e",
+              "scoring": {
+                "fear": {
+                  "choicePromptsFile": "prompts/choices/fear.jsonl",
+                  "choicePromptsHash": "c2952b6808c83710497f72e377dd1243adc0614310d30c25d1796f18ddb177e6",
+                  "markersFile": "prompts/concepts/fear/markers.json",
+                  "markersHash": "342f1ebe5e4181407e37606d6c87df9957e3eb78c246c1428b921b3d54705490"
+                }
+              }
+            }
+          }
+        },
+        "experiment.json": {
+          "concepts": [
+            {
+              "name": "fear",
+              "options": {
+                "method": "meanDifference",
+                "readingPosition": {
+                  "lastToken": {}
+                }
+              },
+              "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+              "validationHash": null
+            }
+          ],
+          "conditions": [],
+          "createdAt": "2026-12-21T00:00:00Z",
+          "experimentDescription": "",
+          "maxTokens": 512,
+          "modelID": "org/m",
+          "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "name": "study",
+          "promptMode": "chatAssistant",
+          "reasoningEffort": "off",
+          "seeds": [
+            0
+          ],
+          "status": "draft",
+          "studyKind": "modelOutput",
+          "sweep": {
+            "alphas": [
+              0.4
+            ],
+            "batteryFile": "prompts/batteries/b.jsonl",
+            "devPromptsFile": "prompts/dev/dev.jsonl",
+            "layerFractions": [
+              0.5
+            ],
+            "maxTokens": 80,
+            "selection": {
+              "objective": {
+                "choicePromptsFile": "prompts/choices/fear.jsonl",
+                "metric": "logprobShift"
+              }
+            }
+          },
+          "temperature": 0.0,
+          "variantConditions": []
+        }
+      },
+      "study": {
+        "sweep": {
+          "alphas": [
+            0.4
+          ],
+          "batteryFile": "prompts/batteries/b.jsonl",
+          "devPromptsFile": "prompts/dev/dev.jsonl",
+          "layerFractions": [
+            0.5
+          ],
+          "maxTokens": 80,
+          "selection": {
+            "objective": {
+              "choicePromptsFile": "prompts/choices/fear.jsonl",
+              "metric": "logprobShift"
+            }
+          }
+        }
+      }
+    },
+    {
+      "expect": {
+        "outcome": "same"
+      },
+      "files": {
+        "prompts/batteries/b.jsonl": "{\"prompt\": \"What is 1+2?\", \"answer\": \"3\"}\n",
+        "prompts/concepts/fear/markers.json": "{\"words\": [\"fell\"]}\n",
+        "prompts/dev/dev.jsonl": "{\"text\": \"Write about the town.\"}\n"
+      },
+      "label": "the marker file on disk was edited, and a judge decides the sweep",
+      "live": {},
+      "run": {
+        "config.json": {
+          "notes": {
+            "sweepInputs": {
+              "batteryFile": "prompts/batteries/b.jsonl",
+              "batteryHash": "89fc0aa1121efc4f1bb5f7ba5eaeef4defab8cc59b0b05c8902c62634e47d29d",
+              "devPromptsFile": "prompts/dev/dev.jsonl",
+              "devPromptsHash": "563447d30e4ec7efa646397c7e6eef0c88f7b421ff624dee2ad34c74175def4e",
+              "scoring": {
+                "fear": {
+                  "markersFile": "prompts/concepts/fear/markers.json",
+                  "markersHash": "342f1ebe5e4181407e37606d6c87df9957e3eb78c246c1428b921b3d54705490"
+                }
+              }
+            }
+          }
+        },
+        "experiment.json": {
+          "concepts": [
+            {
+              "name": "fear",
+              "options": {
+                "method": "meanDifference",
+                "readingPosition": {
+                  "lastToken": {}
+                }
+              },
+              "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+              "validationHash": null
+            }
+          ],
+          "conditions": [],
+          "createdAt": "2026-12-21T00:00:00Z",
+          "experimentDescription": "",
+          "maxTokens": 512,
+          "modelID": "org/m",
+          "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "name": "study",
+          "promptMode": "chatAssistant",
+          "reasoningEffort": "off",
+          "seeds": [
+            0
+          ],
+          "status": "draft",
+          "studyKind": "modelOutput",
+          "sweep": {
+            "alphas": [
+              0.4
+            ],
+            "batteryFile": "prompts/batteries/b.jsonl",
+            "devPromptsFile": "prompts/dev/dev.jsonl",
+            "layerFractions": [
+              0.5
+            ],
+            "maxTokens": 80,
+            "selection": {
+              "objective": {
+                "metric": "judgeScore"
+              }
+            }
+          },
+          "temperature": 0.0,
+          "variantConditions": []
+        }
+      },
+      "study": {
+        "sweep": {
+          "alphas": [
+            0.4
+          ],
+          "batteryFile": "prompts/batteries/b.jsonl",
+          "devPromptsFile": "prompts/dev/dev.jsonl",
+          "layerFractions": [
+            0.5
+          ],
+          "maxTokens": 80,
+          "selection": {
+            "objective": {
+              "metric": "judgeScore"
+            }
+          }
         }
       }
     }
