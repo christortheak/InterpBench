@@ -37,6 +37,7 @@ from . import sweep_evidence
 from . import sweep_handover
 from . import sweep_inputs
 from . import sweep_judging
+from . import sweep_vectors
 from . import vector_materialization
 
 #: What a sweep's recommendation says while its packets wait for judgment.
@@ -345,12 +346,12 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
              "blinded judging packets — judge them on the Mac, then "
              "complete-judgment computes the selection")
 
-    bundles = vector_materialization.extract_all(model, manifest, root)
     # What every row of this sweep is scored on (``sweep_inputs``): a draft
     # pins neither file, and may name its model by a branch, so a resume
     # compares them with what was recorded.
-    live_inputs = sweep_inputs.record(dev_prompts_file, dev.hash,
-                                      battery_file, battery_hash, model)
+    def _live_inputs(directions=None) -> dict:
+        return sweep_inputs.record(dev_prompts_file, dev.hash, battery_file,
+                                   battery_hash, model, directions=directions)
     inputs: sweep_inputs.History | None = None
     resumed_rows: list[dict] = []
     resumed_recommendations: dict = {}
@@ -387,18 +388,6 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
         run_directory = resume_directory
         resumed_rows, resumed_recommendations = sweep_evidence.load_sweep_progress(
             run_directory)
-        inputs = sweep_inputs.history(run_directory, spec, live_inputs,
-                                      len(resumed_rows), model_id=manifest.model_id,
-                                      revision=manifest.model_revision,
-                                      concepts=list(bundles))
-        if inputs.changed:
-            _log("⚠︎ INPUTS CHANGED SINCE THE CHECKPOINT: "
-                 + ", ".join(sweep_inputs.change_words(c) for c in inputs.changed)
-                 + ". The remaining cells are scored and every row is kept, but "
-                 "the sweep will choose no winner, since its cells were not all "
-                 f"scored on one version; the run is marked {sweep_inputs.CHANGED_KEY}")
-        elif (unrecorded := sweep_inputs.not_recorded_note(inputs)) is not None:
-            _log(f"⚠︎ resume: {unrecorded}")
         if judged:
             try:
                 reference, reference_journaled = sweep_baseline.recover(
@@ -437,10 +426,32 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                 resumed_recommendations.pop(concept, None)
             scored_before_rules = sweep_evidence.rows_scored_before_rules(
                 resumed_rows)
+        # The remaining cells are steered with the vectors this run kept.
+        bundles, directions = sweep_vectors.for_resume(
+            model, manifest, root, run_directory, resumed_rows,
+            resumed_recommendations, _log)
+        live_inputs = _live_inputs(directions)
+        inputs = sweep_inputs.history(
+            run_directory, spec, live_inputs, len(resumed_rows),
+            model_id=manifest.model_id, revision=manifest.model_revision,
+            concepts=list(bundles), precision=manifest.dtype,
+            row_concepts=[r.get("concept") for r in resumed_rows])
+        if inputs.every_change():
+            _log("⚠︎ INPUTS CHANGED SINCE THE CHECKPOINT: "
+                 + ", ".join(sweep_inputs.change_words(c) for c in inputs.every_change())
+                 + ". The remaining cells are scored and every row is kept, but "
+                 + ("the sweep will choose no winner" if inputs.changed else
+                    "no winner is chosen for " + ", ".join(inputs.own))
+                 + ", since its cells were not all scored on one version; the run is "
+                 f"marked {sweep_inputs.CHANGED_KEY}")
+        elif (unrecorded := sweep_inputs.not_recorded_note(inputs)) is not None:
+            _log(f"⚠︎ resume: {unrecorded}")
         _log(f"resuming checkpointed sweep: {len(resumed_rows)} completed "
              f"cell row(s), {len(resumed_recommendations)} concept(s) "
              "already selected")
     else:
+        bundles = vector_materialization.extract_all(model, manifest, root)
+        live_inputs = _live_inputs()
         run_directory = paths.make_unique_run_directory(
             f"exp-{name}-sweep", root)
         run_artifacts.write_config_snapshot(
@@ -780,6 +791,13 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
         kept: list[sel.SweepCell] = []
         unjudgeable: list[tuple] = []
 
+        def _withdraw_packets() -> None:
+            """Take back this concept's packets before anyone is asked to
+            answer them."""
+            for packet in deferred_packets[packets_before:]:
+                deferred_map.pop(packet["packetID"], None)
+            del deferred_packets[packets_before:]
+
         def _emit_control(layer, alpha) -> None:
             """Generate one cell's matched-norm control and emit its packets."""
             control_injections = condition_execution.condition_injections(
@@ -967,10 +985,11 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
         if cancelled:
             break  # partial grid — never select from incomplete evidence
 
-        if inputs is not None and inputs.changed:
+        if inputs is not None and inputs.of(concept_name)[0]:
             # No ranking across the change, so no control and no packet: they
             # would only spend judging on a comparison nobody can use. The
-            # same is said of every concept below.
+            # same is said again below, for concepts already selected too.
+            _withdraw_packets()
             recommendations[concept_name] = _no_winner(concept_name)[1]
             continue
 
@@ -980,11 +999,8 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
             recommendations[concept_name] = sel.unanswered_baseline_reason(baseline)
             continue
         if unjudgeable:
-            # Judging the rest could not complete it: withdraw this concept's
-            # packets before anyone is asked to answer them.
-            for packet in deferred_packets[packets_before:]:
-                deferred_map.pop(packet["packetID"], None)
-            del deferred_packets[packets_before:]
+            # Judging the rest could not complete it.
+            _withdraw_packets()
             reason = sweep_handover.unjudgeable_reason(unjudgeable)
             recommendations[concept_name] = reason
             _log(f"⚠︎ {concept_name}: {reason}")
@@ -1249,16 +1265,18 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                    and sweep_baseline.REGENERATED_KEY in block}
     regenerated.update({c: mark for c in recommendations if c not in regenerated
                         and (mark := _regenerated_mark(c)) is not None})
-    # Where an input changed at a resume, no concept has a winner: one chosen
-    # before the pause was chosen on files a freeze would no longer pin.
+    # Where an input changed at a resume, no concept that uses it has a winner:
+    # one chosen before the pause was chosen on files a freeze would no longer
+    # pin.
     inputs_changed: dict = {}
-    if inputs is not None and inputs.changed and not cancelled:
+    if inputs is not None and not cancelled:
         for concept_name in bundles:
+            if not inputs.of(concept_name)[0]:
+                continue
             mark, said = _no_winner(concept_name)
             inputs_changed[concept_name] = {**mark, "note": said}
             recommendations[concept_name] = said
             _log(f"{concept_name}: {said}")
-        deferred_packets.clear()
     # What each awaiting concept's recommendation must carry once it is judged.
     awaiting_blocks: dict = {
         c: sel.scored_before_rules_evidence(scored_before_rules)

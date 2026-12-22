@@ -78,7 +78,9 @@ def point(hub: str, ref: str, commit: str) -> None:
 class Branch:
     """The study ``s`` of ``root`` and the cache its model is loaded from.
     ``loaded`` is the commit each load really read, by the model's own
-    weights, not by what it was asked for."""
+    weights, not by what it was asked for. ``precision`` is what a load runs in."""
+
+    precision = "float32"
 
     def __init__(self, root, hub, monkeypatch, revision="main"):
         self.root, self.hub, self.loaded = str(root), str(hub), []
@@ -113,8 +115,9 @@ class Branch:
 
     @contextmanager
     def provider(self, model_id, revision):
-        model = model_loader.load(model_id, revision, device="cpu", dtype="float32")
-        self.loaded.append(self._weights[self._first(model.model)])
+        model = model_loader.load(model_id, revision, device="cpu", dtype=self.precision)
+        first = self._first(model.model)
+        self.loaded.append(self._weights[min(self._weights, key=lambda w: abs(w - first))])
         try:
             yield model
         finally:
