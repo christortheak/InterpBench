@@ -19,6 +19,7 @@ import shlex
 from contextlib import contextmanager
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 import moving_branch_workspace as moving
@@ -27,8 +28,11 @@ from moving_branch_workspace import A, B, SHORT
 from steerlab_server import cli, client_cli
 from steerlab_server.experiment import command_vocabulary as vocabulary
 from steerlab_server.experiment import experiment_store as es
-from steerlab_server.experiment import lifecycle_gates, resume, sweep_inputs
+from steerlab_server.experiment import generate as generate_module
+from steerlab_server.experiment import lifecycle_gates, model_variant, paths, resume
 from steerlab_server.experiment import promote as promote_mod
+from steerlab_server.experiment import sweep_inputs
+from steerlab_server.steering import vector_store
 
 KEY, NOTE = sweep_inputs.CHANGED_KEY, sweep_inputs.CHANGED_NOTE_KEY
 UNKNOWN = sweep_inputs.NOT_RECORDED_KEY
@@ -299,3 +303,133 @@ def test_the_printed_pin_gives_one_model_and_a_winner(tmp_path, monkeypatch):
         "variant"]["promotion"]
     assert promotion["promotedBy"] == "criterion" and promotion["sweepRun"] == again
     assert KEY not in promotion and UNKNOWN not in promotion
+
+
+# --- the direction (twelfth review, R1) ------------------------------------------------------
+#
+# Each attempt used to extract the direction again, and the run folder to keep the first
+# attempt's only. A score could then be credited to a direction that never earned it.
+
+STRENGTHS = [0.2, 0.4, 0.6]
+
+
+def _injection(cell):
+    return cell.alpha * np.asarray(cell.vector, dtype=np.float64)
+
+
+def _record_injections(monkeypatch):
+    """Scripted replies, better the stronger the cell; the list returned holds what each
+    steered development reply was generated under, in the order they were asked for."""
+    steered = []
+
+    def generate(model, prompt, *, injections=None, **_):
+        if not injections:
+            return "the town woke slowly to a bright morning 2"
+        [cell] = injections
+        if not prompt.startswith("What is"):
+            steered.append((cell.layer, _injection(cell)))
+        return f"dread {'dread ' * (len(steered) - 1)}filled the quiet town before dawn broke 2"
+
+    monkeypatch.setattr(generate_module, "generate", generate)
+    monkeypatch.setattr(w, "_fake_generate", lambda: generate)
+    return steered
+
+
+def _apart(a, b):
+    return float(np.linalg.norm(a - b) / np.linalg.norm(a))
+
+
+def _kept_injections(folder, layer=2):
+    """What the run folder's own vector injects at each strength."""
+    vectors, card = vector_store.load(folder, "fear")
+    vector = np.asarray(vectors.per_layer[layer])
+    return [a * card.residualNormPerLayer[layer] * vector / np.linalg.norm(vector)
+            for a in STRENGTHS]
+
+
+def _agent_injection(branch, out):
+    [cell] = model_variant.variant_injections(
+        model_variant.ModelVariant.from_dict(out["variant"]), root=branch.root)
+    return _injection(cell)
+
+
+def _credited(branch, run, steered):
+    """The strongest cell won, every cell was steered with the vector the run keeps, and
+    the agent promoted from it injects what the winning cell was generated under."""
+    folder, block, notes = _outcome(branch, run)
+    assert block["winningCell"] == {"layer": 2, "alpha": 0.6}
+    assert KEY not in notes and UNKNOWN not in notes and UNKNOWN not in block
+    assert [layer for layer, _ in steered] == [2, 2, 2]
+    for (_, used), kept in zip(steered, _kept_injections(folder)):
+        assert _apart(used, kept) < 1e-6
+    out = promote_mod.promote("s", "fear", root=branch.root, log=w.quiet)
+    assert out["variant"]["promotion"]["promotedBy"] == "criterion"
+    assert out["variant"]["promotion"]["sweepRun"] == run
+    assert _apart(steered[2][1], _agent_injection(branch, out)) < 1e-6
+    return folder
+
+
+def _examples(branch, name):
+    return os.path.join(paths.concept_directory("fear", branch.root), name)
+
+
+def _last_word(branch, word):
+    path = _examples(branch, "positive.jsonl")
+    with open(path, encoding="utf-8") as handle:
+        lines = handle.read().splitlines()
+    row = json.loads(lines[0])
+    assert row["text"].endswith("dread")
+    row["text"] = " ".join([*row["text"].split()[:-1], word])
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write("\n".join([json.dumps(row), *lines[1:]]) + "\n")
+
+
+def _exchange(branch):
+    one, two = _examples(branch, "positive.jsonl"), _examples(branch, "negative.jsonl")
+    os.rename(one, one + ".held")
+    os.rename(two, one)
+    os.rename(one + ".held", two)
+
+
+@pytest.mark.parametrize("edit", [
+    lambda branch: None, lambda branch: _last_word(branch, "calm"), _exchange],
+    ids=["unchanged", "one word", "poles exchanged"])
+def test_every_cell_is_steered_with_the_vector_the_run_keeps(study, monkeypatch, edit):
+    branch = study(A)
+    steered = _record_injections(monkeypatch)
+    run = branch.parked_sweep(monkeypatch, lambda _: edit(branch))
+    if edit is _exchange:
+        _exchange(branch)  # restored once the sweep is over
+    folder = _credited(branch, run, steered)
+    assert not [e for e in _journal(folder) if e["kind"] == "sweepInputs"]
+
+
+def test_a_sweep_that_changed_precision_leaves_no_winner(study, monkeypatch):
+    branch = study(A)
+    steered = _record_injections(monkeypatch)
+
+    def between(run):
+        assert _json(run, "config.json")["notes"]["sweepInputs"]["precision"] == "float32"
+        branch.precision = "bfloat16"
+
+    run = branch.parked_sweep(monkeypatch, between)
+    folder, said, notes = _outcome(branch, run)
+    assert said == ("no winner was chosen: this sweep was resumed after a change to the "
+                    "precision the model ran in (org/m, float32 before, bfloat16 after). 1 "
+                    "of this concept's cell(s) were scored before the change and 2 after "
+                    "it, so they are not one comparison. Every row is kept in sweep.csv")
+    assert notes[KEY] == {"fear": {
+        "changed": [{"input": "precision", "model": "org/m", "then": "float32",
+                     "now": "bfloat16"}],
+        "cellsBefore": BEFORE, "cellsAfter": AFTER, "note": said}}
+    [line] = [e for e in _journal(folder) if e["kind"] == "sweepInputs"]
+    assert line["precision"] == "bfloat16"
+    # The direction is the kept one all the same.
+    for (_, used), kept in zip(steered, _kept_injections(folder), strict=True):
+        assert _apart(used, kept) < 1e-6
+    with pytest.raises(promote_mod.PromoteError) as refused:
+        promote_mod.promote("s", "fear", root=branch.root, log=w.quiet)
+    assert refused.value.gate == lifecycle_gates.PROMOTION_EVIDENCE
+    assert said in str(refused.value) and _agents(branch.root) == []
+    assert ("first run the sweep at float32, with --dtype float32 on the Python engine's "
+            "sweep command)") in refused.value.repair_action

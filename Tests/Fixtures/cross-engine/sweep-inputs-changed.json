@@ -1,5 +1,5 @@
 {
-  "about": "A sweep parked and resumed after its development prompts, its capability battery, or the model commit its revision names changed (eleventh review, B2): what its config.json notes hold under inputsChangedAtResume (marks; null: no such key), and what promotion reads from it for concept fear: the mark and sentence an agent promoted by hand carries, why the criterion promotes nothing, and how to restore the originals. A mark not of the shape the engine writes is read as none. Python: sweep_inputs.run_mark, promotion_refusal, restore_step; Swift: SweepInputsChanged. Checked by test_a_resumed_sweep_checks_what_it_was_scored_on.py and SweepInputsChangedTests.swift.",
+  "about": "A sweep parked and resumed after its development prompts, its capability battery, the model commit its revision names, its tokenizer's, the precision it ran in, or a concept's direction, marker file, or choice prompts changed (eleventh review, B2; twelfth review, R1 and R2): what its config.json notes hold under inputsChangedAtResume (marks; null: no such key), and what promotion reads from it for concept fear: the mark and sentence an agent promoted by hand carries, why the criterion promotes nothing, and how to restore the originals. A mark not of the shape the engine writes is read as none. Python: sweep_inputs.run_mark, promotion_refusal, restore_step; Swift: SweepInputsChanged. Checked by test_a_resumed_sweep_checks_what_it_was_scored_on.py and SweepInputsChangedTests.swift.",
   "cases": [
     {
       "expect": {
@@ -678,6 +678,842 @@
               "input": "model",
               "model": "org/m",
               "now": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            }
+          ],
+          "note": "said"
+        }
+      }
+    },
+    {
+      "expect": {
+        "mark": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "input": "precision",
+              "model": "org/m",
+              "now": "bfloat16",
+              "then": "float32"
+            }
+          ]
+        },
+        "note": "said",
+        "refusal": "sweep run '20261222T000000000-exp-s-sweep' has no winner for 'fear' that the criterion could promote: said",
+        "restore": "to score every cell on the original, first run the sweep at float32, with --dtype float32 on the Python engine's sweep command"
+      },
+      "label": "the precision changed",
+      "marks": {
+        "fear": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "input": "precision",
+              "model": "org/m",
+              "now": "bfloat16",
+              "then": "float32"
+            }
+          ],
+          "note": "said"
+        }
+      }
+    },
+    {
+      "expect": {
+        "mark": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "file": "prompts/batteries/b.jsonl",
+              "input": "battery",
+              "now": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "then": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            {
+              "input": "model",
+              "model": "org/m",
+              "now": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+              "then": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            },
+            {
+              "input": "precision",
+              "model": "org/m",
+              "now": "bfloat16",
+              "then": "float32"
+            }
+          ]
+        },
+        "note": "said",
+        "refusal": "sweep run '20261222T000000000-exp-s-sweep' has no winner for 'fear' that the criterion could promote: said",
+        "restore": "to score every cell on the original, first restore prompts/batteries/b.jsonl (sha256 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) and run the sweep at float32, with --dtype float32 on the Python engine's sweep command and pin the study to commit a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 of org/m"
+      },
+      "label": "the battery, the model, and the precision changed",
+      "marks": {
+        "fear": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "file": "prompts/batteries/b.jsonl",
+              "input": "battery",
+              "now": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "then": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            {
+              "input": "model",
+              "model": "org/m",
+              "now": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+              "then": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            },
+            {
+              "input": "precision",
+              "model": "org/m",
+              "now": "bfloat16",
+              "then": "float32"
+            }
+          ],
+          "note": "said"
+        }
+      }
+    },
+    {
+      "expect": null,
+      "label": "a precision change that names a file and no model",
+      "marks": {
+        "fear": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "file": "f",
+              "input": "precision",
+              "now": "bfloat16",
+              "then": "float32"
+            }
+          ],
+          "note": "said"
+        }
+      }
+    },
+    {
+      "expect": {
+        "mark": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "file": "runs/20261222T000000000-exp-s-sweep/fear.safetensors",
+              "input": "direction",
+              "now": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "then": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            }
+          ]
+        },
+        "note": "said",
+        "refusal": "sweep run '20261222T000000000-exp-s-sweep' has no winner for 'fear' that the criterion could promote: said",
+        "restore": ""
+      },
+      "label": "the direction is another one: nothing to restore",
+      "marks": {
+        "fear": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "file": "runs/20261222T000000000-exp-s-sweep/fear.safetensors",
+              "input": "direction",
+              "now": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "then": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            }
+          ],
+          "note": "said"
+        }
+      }
+    },
+    {
+      "expect": {
+        "mark": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "file": "runs/20261222T000000000-exp-s-sweep/fear.safetensors",
+              "input": "direction",
+              "now": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "then": "unreadable"
+            }
+          ]
+        },
+        "note": "said",
+        "refusal": "sweep run '20261222T000000000-exp-s-sweep' has no winner for 'fear' that the criterion could promote: said",
+        "restore": ""
+      },
+      "label": "the kept direction could not be read: nothing to restore",
+      "marks": {
+        "fear": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "file": "runs/20261222T000000000-exp-s-sweep/fear.safetensors",
+              "input": "direction",
+              "now": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "then": "unreadable"
+            }
+          ],
+          "note": "said"
+        }
+      }
+    },
+    {
+      "expect": {
+        "mark": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "file": "prompts/batteries/b.jsonl",
+              "input": "battery",
+              "now": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "then": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            {
+              "file": "runs/20261222T000000000-exp-s-sweep/fear.safetensors",
+              "input": "direction",
+              "now": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "then": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            }
+          ]
+        },
+        "note": "said",
+        "refusal": "sweep run '20261222T000000000-exp-s-sweep' has no winner for 'fear' that the criterion could promote: said",
+        "restore": "to score every cell on the original, first restore prompts/batteries/b.jsonl (sha256 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)"
+      },
+      "label": "the battery changed and the direction is another one",
+      "marks": {
+        "fear": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "file": "prompts/batteries/b.jsonl",
+              "input": "battery",
+              "now": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "then": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            {
+              "file": "runs/20261222T000000000-exp-s-sweep/fear.safetensors",
+              "input": "direction",
+              "now": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "then": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            }
+          ],
+          "note": "said"
+        }
+      }
+    },
+    {
+      "expect": null,
+      "label": "a direction change that names no file",
+      "marks": {
+        "fear": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "input": "direction",
+              "now": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "then": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            }
+          ],
+          "note": "said"
+        }
+      }
+    },
+    {
+      "expect": {
+        "mark": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "file": "prompts/concepts/fear/markers.json",
+              "input": "markers",
+              "now": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "then": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ]
+        },
+        "note": "said",
+        "refusal": "sweep run '20261222T000000000-exp-s-sweep' has no winner for 'fear' that the criterion could promote: said",
+        "restore": "to score every cell on the original, first restore prompts/concepts/fear/markers.json (sha256 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)"
+      },
+      "label": "the marker file changed",
+      "marks": {
+        "fear": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "file": "prompts/concepts/fear/markers.json",
+              "input": "markers",
+              "now": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "then": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ],
+          "note": "said"
+        }
+      }
+    },
+    {
+      "expect": {
+        "mark": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "file": "prompts/concepts/fear/markers.json",
+              "input": "markers",
+              "now": "absent",
+              "then": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ]
+        },
+        "note": "said",
+        "refusal": "sweep run '20261222T000000000-exp-s-sweep' has no winner for 'fear' that the criterion could promote: said",
+        "restore": "to score every cell on the original, first restore prompts/concepts/fear/markers.json (sha256 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)"
+      },
+      "label": "the marker file was removed",
+      "marks": {
+        "fear": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "file": "prompts/concepts/fear/markers.json",
+              "input": "markers",
+              "now": "absent",
+              "then": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ],
+          "note": "said"
+        }
+      }
+    },
+    {
+      "expect": {
+        "mark": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "file": "prompts/concepts/fear/markers.json",
+              "input": "markers",
+              "now": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "then": "absent"
+            }
+          ]
+        },
+        "note": "said",
+        "refusal": "sweep run '20261222T000000000-exp-s-sweep' has no winner for 'fear' that the criterion could promote: said",
+        "restore": "to score every cell on the original, first move away prompts/concepts/fear/markers.json, which did not exist when the sweep began"
+      },
+      "label": "a marker file appeared",
+      "marks": {
+        "fear": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "file": "prompts/concepts/fear/markers.json",
+              "input": "markers",
+              "now": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "then": "absent"
+            }
+          ],
+          "note": "said"
+        }
+      }
+    },
+    {
+      "expect": {
+        "mark": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "file": "prompts/batteries/b.jsonl",
+              "input": "battery",
+              "now": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "then": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            {
+              "file": "prompts/concepts/fear/markers.json",
+              "input": "markers",
+              "now": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "then": "absent"
+            }
+          ]
+        },
+        "note": "said",
+        "refusal": "sweep run '20261222T000000000-exp-s-sweep' has no winner for 'fear' that the criterion could promote: said",
+        "restore": "to score every cell on the original, first restore prompts/batteries/b.jsonl (sha256 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) and move away prompts/concepts/fear/markers.json, which did not exist when the sweep began"
+      },
+      "label": "the battery changed and a marker file appeared",
+      "marks": {
+        "fear": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "file": "prompts/batteries/b.jsonl",
+              "input": "battery",
+              "now": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "then": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            {
+              "file": "prompts/concepts/fear/markers.json",
+              "input": "markers",
+              "now": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "then": "absent"
+            }
+          ],
+          "note": "said"
+        }
+      }
+    },
+    {
+      "expect": {
+        "mark": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "file": "prompts/choices/fear.jsonl",
+              "input": "choicePrompts",
+              "now": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "then": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            }
+          ]
+        },
+        "note": "said",
+        "refusal": "sweep run '20261222T000000000-exp-s-sweep' has no winner for 'fear' that the criterion could promote: said",
+        "restore": "to score every cell on the original, first restore prompts/choices/fear.jsonl (sha256 cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc)"
+      },
+      "label": "the choice prompts changed",
+      "marks": {
+        "fear": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "file": "prompts/choices/fear.jsonl",
+              "input": "choicePrompts",
+              "now": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "then": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            }
+          ],
+          "note": "said"
+        }
+      }
+    },
+    {
+      "expect": {
+        "mark": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "input": "tokenizer",
+              "model": "org/m",
+              "modelCommit": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+              "now": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+              "then": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            }
+          ]
+        },
+        "note": "said",
+        "refusal": "sweep run '20261222T000000000-exp-s-sweep' has no winner for 'fear' that the criterion could promote: said",
+        "restore": "to score every cell on the original, first pin the study to commit b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2 of org/m"
+      },
+      "label": "the tokenizer came from another commit",
+      "marks": {
+        "fear": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "input": "tokenizer",
+              "model": "org/m",
+              "modelCommit": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+              "now": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+              "then": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            }
+          ],
+          "note": "said"
+        }
+      }
+    },
+    {
+      "expect": {
+        "mark": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "input": "tokenizer",
+              "model": "org/m",
+              "modelCommit": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+              "now": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+              "then": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            },
+            {
+              "input": "model",
+              "model": "org/m",
+              "now": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+              "then": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            }
+          ]
+        },
+        "note": "said",
+        "refusal": "sweep run '20261222T000000000-exp-s-sweep' has no winner for 'fear' that the criterion could promote: said",
+        "restore": "to score every cell on the original, first pin the study to commit a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 of org/m"
+      },
+      "label": "the model and its tokenizer changed: the model's first commit is the pin",
+      "marks": {
+        "fear": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "input": "tokenizer",
+              "model": "org/m",
+              "modelCommit": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+              "now": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+              "then": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            },
+            {
+              "input": "model",
+              "model": "org/m",
+              "now": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+              "then": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            }
+          ],
+          "note": "said"
+        }
+      }
+    },
+    {
+      "expect": {
+        "mark": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "input": "tokenizer",
+              "model": "org/m",
+              "now": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+              "then": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            }
+          ]
+        },
+        "note": "said",
+        "refusal": "sweep run '20261222T000000000-exp-s-sweep' has no winner for 'fear' that the criterion could promote: said",
+        "restore": ""
+      },
+      "label": "a tokenizer change with no commit of the model",
+      "marks": {
+        "fear": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "input": "tokenizer",
+              "model": "org/m",
+              "now": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+              "then": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
             }
           ],
           "note": "said"

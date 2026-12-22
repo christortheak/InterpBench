@@ -89,13 +89,27 @@ def _file_hash(file: str, root) -> str | None:
 
 
 def live_scoring(d: dict, concept: str, root) -> dict:
-    """SEAM. What ``concept`` would be scored with today, in the shape a sweep
-    records under ``sweepInputs.scoring[concept]``: a flat object whose
-    ``…Hash`` keys pair with ``…File`` keys, a null hash meaning no such file.
-    Empty until the function that records it is here to be asked
-    (``sweep_inputs.live_scoring(manifest, concept, root)``); a recorded key
-    that is not in this answer is not compared."""
-    return {}
+    """What ``concept`` would be scored with today, in the shape a sweep
+    records under ``sweepInputs.scoring[concept]``
+    (``sweep_inputs.live_scoring``): a flat object whose ``…Hash`` keys pair
+    with ``…File`` keys, a null hash meaning no such file. Only the files that
+    decide the study's objective are here (``sweep_inputs.SCORING``): every
+    sweep reports marker densities, and an edit to a marker file cannot change
+    the winner of a sweep that selects by a judge. A recorded key that is not
+    in this answer is not compared."""
+    from . import sweep_inputs
+    block = d.get("sweep") if isinstance(d.get("sweep"), dict) else {}
+    objective = (block.get("selection") or {}).get("objective") \
+        if isinstance(block.get("selection"), dict) else None
+    metric = (objective.get("metric") if isinstance(objective, dict) else None) \
+        or "markerDensity"
+    try:
+        found = sweep_inputs.live_scoring(d, concept, root)
+    except (OSError, ValueError):
+        return {}
+    deciding = {key for _, decides, hash_key, file_key, _ in sweep_inputs.SCORING
+                if decides == metric for key in (hash_key, file_key)}
+    return {key: value for key, value in found.items() if key in deciding}
 
 
 def _record(run_directory: str, spec: dict) -> dict:

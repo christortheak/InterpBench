@@ -377,7 +377,7 @@ import Testing
             let run = try ExperimentTasks.makeRunDirectory(
                 experiment: study, task: "sweep",
                 sweepInputs: SelectionInputs.record(
-                    spec, devPromptsHash: digest(spec.devPromptsFile),
+                    study, spec, devPromptsHash: digest(spec.devPromptsFile),
                     batteryHash: digest(spec.batteryFile)))
             study.conditions[0].selection?.sweepRun = run.lastPathComponent
             #expect(SelectionInputs.draftFindings(for: study).isEmpty)
@@ -386,6 +386,53 @@ import Testing
             let changes = SelectionInputs.draftFindings(for: study).first?.comparison.changes
             #expect(changes?.map(\.then) == [then])
             #expect(changes?.first?.fileThen == spec.batteryFile)
+        }
+    }
+
+    /// A marker file decides a sweep that selects by marker density, and no
+    /// other: the Mac's sweep records it by concept, an edit after the sweep
+    /// is found, and the same edit under a judged objective is not.
+    @Test func aMarkerFileIsHeldOnlyWhereItDecides() async throws {
+        try await RecipeSinceSweepCrossEngineTests().withWorkspace("ready") { root, _ in
+            try validated()
+            var study = try ExperimentStore.load(name: "s")
+            let spec = try #require(study.sweep)
+            func digest(_ file: String) throws -> String {
+                ExperimentStore.sha256Hex(try Data(contentsOf: root.appending(path: file)))
+            }
+            let markers = ExperimentStore.markersRelativePath(concept: "fear")
+            let url = root.appending(path: markers)
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(#"{"words": ["dread"]}"#.utf8).write(to: url)
+            let then = try digest(markers)
+            func recorded(_ metric: String) throws -> ExperimentManifest {
+                var copy = study
+                copy.sweep?.selection?.objective?.metric = metric
+                let run = try ExperimentTasks.makeRunDirectory(
+                    experiment: copy, task: "sweep",
+                    sweepInputs: SelectionInputs.record(
+                        copy, spec, devPromptsHash: digest(spec.devPromptsFile),
+                        batteryHash: digest(spec.batteryFile)))
+                copy.conditions[0].selection?.sweepRun = run.lastPathComponent
+                return copy
+            }
+            let byMarkers = try recorded("markerDensity")
+            let byJudge = try recorded("judgeScore")
+            study = byMarkers
+            #expect(SelectionInputs.draftFindings(for: byMarkers).isEmpty)
+            try Data(#"{"words": ["bright"]}"#.utf8).write(to: url)
+            let changes = SelectionInputs.draftFindings(for: byMarkers).first?.comparison.changes
+            #expect(changes?.map(\.words) == [SelectionInputs.scoringWords])
+            #expect(changes?.map(\.then) == [then])
+            #expect(changes?.first?.file == markers)
+            #expect(SelectionInputs.draftFindings(for: byJudge).isEmpty)
+            // A file the sweep did not have is a change too, and one it had
+            // that is gone.
+            try FileManager.default.removeItem(at: url)
+            #expect(
+                SelectionInputs.draftFindings(for: byMarkers).first?.comparison.changes
+                    .map(\.now) == [nil])
         }
     }
 }

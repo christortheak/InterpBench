@@ -89,11 +89,19 @@ class MarkerRubric:
 
     @classmethod
     def from_directory(cls, directory: str) -> "MarkerRubric | None":
-        path = os.path.join(directory, "markers.json")
         try:
-            with open(path, encoding="utf-8") as handle:
-                file = json.load(handle)
-        except (OSError, json.JSONDecodeError):
+            with open(os.path.join(directory, "markers.json"), "rb") as handle:
+                return cls.from_bytes(handle.read())
+        except OSError:
+            return None
+
+    @classmethod
+    def from_bytes(cls, data: bytes) -> "MarkerRubric | None":
+        """The rubric in a ``markers.json``'s bytes, for a caller that also
+        records which bytes it scored with."""
+        try:
+            file = json.loads(data.decode("utf-8"))
+        except json.JSONDecodeError:
             return None
         rubric = cls.from_markers(file.get("words"), file.get("characters"))
         if not rubric.words and not rubric.characters:

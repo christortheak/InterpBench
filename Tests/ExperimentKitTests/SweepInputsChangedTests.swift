@@ -30,7 +30,7 @@ import Testing
             from: Data(
                 contentsOf: CodeResources.compiledCheckoutPath.appending(
                     components: "Tests", "Fixtures", "cross-engine", "sweep-inputs-changed.json")))
-        #expect(contract.cases.count >= 18)
+        #expect(contract.cases.count >= 33)
         for entry in contract.cases {
             try ExperimentRootOverrideLock.withTempRoot(prefix: "sweep-inputs") { _ in
                 let run = ExperimentStore.runsDirectory.appending(component: contract.sweepRun)
@@ -53,6 +53,19 @@ import Testing
                     "\(entry.label)")
             }
         }
+    }
+
+    /// A direction leaves nothing to put back, so the repair is the new sweep.
+    @Test func aChangedDirectionIsRepairedByANewSweepAlone() {
+        let found = SweepInputsChanged.Found(
+            mark: .object([:]), note: "said", originals: [], added: [], model: nil,
+            precision: nil)
+        #expect(
+            SweepInputsChanged.repair("s", "fear", sweepRun: "r", found, pinned: false)
+                == "sweep again, so every cell is scored on one version: steerlab-cli "
+                + "experiment sweep s && steerlab-cli experiment promote s fear; or promote a "
+                + "cell of this sweep by hand, with your reason: steerlab-cli experiment "
+                + "promote s fear --cell <layer>:<alpha> --reason \"<why this cell>\"")
     }
 
     private func config(_ root: URL, _ run: String) throws -> [String: ExactJSONValue] {

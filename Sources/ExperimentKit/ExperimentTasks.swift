@@ -161,7 +161,7 @@ public enum ExperimentTasks {
 
     static func makeRunDirectory(
         experiment: ExperimentManifest, task: String,
-        sampling: EvaluateSubsample.Stamp? = nil, sweepInputs: [String: String]? = nil
+        sampling: EvaluateSubsample.Stamp? = nil, sweepInputs: [String: Any]? = nil
     ) throws -> URL {
         let url = try VectorCatalog.makeUniqueRunDirectory(
             slug: "exp-\(experiment.name)-\(task)",
@@ -7913,7 +7913,7 @@ public enum ExperimentTasks {
         let runDirectory = try makeRunDirectory(
             experiment: manifest, task: "sweep",
             sweepInputs: SelectionInputs.record(
-                spec, devPromptsHash: devPromptsHash,
+                manifest, spec, devPromptsHash: devPromptsHash,
                 batteryHash: ExperimentStore.sha256Hex(batteryData)))
         await emit("sweep run directory: \(runDirectory.lastPathComponent)")
 

@@ -74,15 +74,29 @@ enum SelectionInputs {
     /// Server twin: `selection_inputs.REASON_PLACEHOLDER`.
     static let reasonPlaceholder = "<why this strength, given the files changed>"
 
-    /// What this engine's sweep records when it starts. Server twin:
-    /// `sweep_inputs.record`, whose model commit this engine's load cannot say.
+    /// What this engine's sweep records when it starts: the two files every
+    /// cell is scored on and, by concept, the files that decide the objective
+    /// (`liveScoring`). Server twin: `sweep_inputs.record`, whose model commit
+    /// this engine's load cannot say.
     static func record(
-        _ spec: ExperimentManifest.SweepSpec, devPromptsHash: String, batteryHash: String
-    ) -> [String: String] {
-        [
+        _ manifest: ExperimentManifest, _ spec: ExperimentManifest.SweepSpec,
+        devPromptsHash: String, batteryHash: String
+    ) -> [String: Any] {
+        var scoring: [String: Any] = [:]
+        for concept in manifest.concepts {
+            let found = liveScoring(manifest, concept.name)
+            if found.isEmpty { continue }
+            scoring[concept.name] = found.mapValues { value -> Any in
+                if case .string(let text) = value { return text }
+                return NSNull()
+            }
+        }
+        var record: [String: Any] = [
             "devPromptsFile": spec.devPromptsFile, "devPromptsHash": devPromptsHash,
             "batteryFile": spec.batteryFile, "batteryHash": batteryHash,
         ]
+        if !scoring.isEmpty { record["scoring"] = scoring }
+        return record
     }
 
     private static func object(_ data: Data?) -> [String: JSONValue]? {
@@ -97,15 +111,37 @@ enum SelectionInputs {
         return nil
     }
 
-    /// SEAM. What `concept` would be scored with today, in the shape a sweep
-    /// records under `sweepInputs.scoring[concept]`: a flat object whose
-    /// `…Hash` keys pair with `…File` keys, a null hash meaning no such file.
-    /// Empty until this engine computes it; a recorded key that is not in
-    /// this answer is not compared. Server twin: `selection_inputs.live_scoring`.
+    /// What `concept` would be scored with today, in the shape a sweep records
+    /// under `sweepInputs.scoring[concept]`: a flat object whose `…Hash` keys
+    /// pair with `…File` keys, a null hash meaning no such file. Only the
+    /// files that decide the study's objective are here: every sweep reports
+    /// marker densities, and an edit to a marker file cannot change the winner
+    /// of a sweep that selects by a judge. A recorded key that is not in this
+    /// answer is not compared. Server twin: `selection_inputs.live_scoring`.
     static func liveScoring(
         _ manifest: ExperimentManifest, _ concept: String
     ) -> [String: JSONValue] {
-        [:]
+        func digest(_ file: String) -> JSONValue {
+            (try? Data(contentsOf: ExperimentStore.resolveProjectPath(file)))
+                .map { .string(ExperimentStore.sha256Hex($0)) } ?? .null
+        }
+        switch manifest.sweep?.selection?.objective?.metric ?? "markerDensity" {
+        case "markerDensity":
+            let file = ExperimentStore.markersRelativePath(concept: concept)
+            return ["markersFile": .string(file), "markersHash": digest(file)]
+        case "logprobShift":
+            guard let sweep = manifest.sweep,
+                let entry = ExperimentStore.sweepChoicePinEntries(sweep).last(where: {
+                    $0.concept == nil || $0.concept == concept
+                })
+            else { return [:] }
+            return [
+                "choicePromptsFile": .string(entry.file),
+                "choicePromptsHash": digest(entry.file),
+            ]
+        default:
+            return [:]
+        }
     }
 
     /// What the selection was scored on: the record written when the sweep

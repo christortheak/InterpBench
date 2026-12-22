@@ -492,7 +492,8 @@ def test_a_recipe_that_cannot_keep_the_scores_is_not_offered_the_file(
 
 def test_a_scoring_file_is_one_more_row_where_the_study_can_say(
         tmp_path, monkeypatch, capsys):
-    """The seam for a record of per-concept scoring files."""
+    """A record of per-concept scoring files is compared like the two files of
+    the whole sweep, whatever answers for the present."""
     root, run = _swept(tmp_path, monkeypatch)
     path = os.path.join(root, "runs", run, "config.json")
     with open(path, encoding="utf-8") as handle:
@@ -502,7 +503,6 @@ def test_a_scoring_file_is_one_more_row_where_the_study_can_say(
         "fear": {"markersFile": marker, "markersHash": "1" * 64}}
     with open(path, "w", encoding="utf-8") as handle:
         json.dump(config, handle)
-    assert _verify(root, monkeypatch, capsys) == [[], []]  # not compared until wired
     monkeypatch.setattr(selection_inputs, "live_scoring", lambda d, concept, root: {
         "markersFile": marker, "markersHash": "2" * 64})
     said = f"scoring file {marker} (now sha256 222222222222…, in the sweep sha256 111111111111…)"
@@ -553,3 +553,70 @@ def test_both_engines_answer_alike(tmp_path, case):
                 "repairByRun": selection_inputs.promotion_repair(
                     "study", "fear", 2, 0.4, found, contract["sweepRun"]),
             } == expect
+
+
+# --- the files that score one concept ---------------------------------------------------
+
+
+def _scored_by(root, run):
+    """The sweep's own record of what 'fear' was scored by."""
+    with open(os.path.join(root, "runs", run, "config.json"), encoding="utf-8") as handle:
+        return json.load(handle)["notes"]["sweepInputs"]["scoring"]["fear"]
+
+
+def test_a_marker_file_edited_after_the_sweep_is_not_frozen_with_its_winner(
+        tmp_path, monkeypatch, capsys):
+    """A sweep that selects by marker density chose its winner with one marker
+    file. Edited afterwards, the criterion does not promote and freeze does not
+    pin the new file beside the old winner; put back, both go on, with nothing
+    said."""
+    root, run = _swept(tmp_path, monkeypatch)
+    record = _scored_by(root, run)
+    path = os.path.join(root, record["markersFile"])
+    original = None
+    if record["markersHash"] is not None:
+        with open(path, "rb") as handle:
+            original = handle.read()
+        assert hashlib.sha256(original).hexdigest() == record["markersHash"]
+    assert selection_inputs.draft_findings(es.load_raw("s", root), root) == []
+
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump({"words": ["an-unrelated-word"]}, handle)
+    said = f"scoring file {record['markersFile']} (now sha256 "
+    refused = _refused(root)
+    assert said in str(refused) and _agents(root) == []
+    assert ("restore the original" if original is not None else "remove ") \
+        in refused.repair_action
+    assert said in str(_freeze_refusal(root))
+    for advisories in _verify(root, monkeypatch, capsys):
+        assert [said in a["detail"] for a in advisories] == [True]
+
+    if original is None:
+        os.remove(path)
+    else:
+        with open(path, "wb") as handle:
+            handle.write(original)
+    assert selection_inputs.draft_findings(es.load_raw("s", root), root) == []
+    assert _verify(root, monkeypatch, capsys) == [[], []]
+    _promote(root)
+    [agent] = _agents(root)
+    assert agent["promotedBy"] == "criterion" and KEY not in agent
+    es.freeze("s", root=root)
+    assert es.load_raw("s", root)["status"] == "frozen"
+
+
+@pytest.mark.parametrize("metric, keys", [
+    (None, {"markersFile", "markersHash"}),
+    ("markerDensity", {"markersFile", "markersHash"}),
+    ("judgeScore", set()),
+])
+def test_only_the_files_that_decide_the_objective_are_held(tmp_path, metric, keys):
+    """Every sweep reports marker densities, and records the marker file. An
+    edit to it cannot change the winner of a sweep that selects by a judge, so
+    such a study's selection is not held to it."""
+    sweep = {} if metric is None else {"selection": {"objective": {"metric": metric}}}
+    found = selection_inputs.live_scoring({"sweep": sweep}, "fear", str(tmp_path))
+    assert set(found) == keys
+    if keys:
+        assert found["markersHash"] is None

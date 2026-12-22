@@ -118,8 +118,6 @@ def _sweep(root, name, family, monkeypatch, choose, *, checkpoint=None,
 
     monkeypatch.setattr(_owner_vector_materialization, "extract_all",
                         lambda model, manifest, root: {"fear": _bundle()})
-    monkeypatch.setattr(_owner_vector_materialization, "persist_vectors",
-                        lambda *args, **kwargs: None)
     monkeypatch.setattr(_owner_generate, "generate", generate)
     try:
         return tasks.sweep(name, root, model_provider=provider,
