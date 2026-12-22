@@ -119,12 +119,14 @@ enum SweepDraftNotes {
     /// A sweep gave the draft nothing for `concept`, and another sweep's
     /// recommendation is still there.
     static func earlierChoiceStands(
-        concept: String, standing: ExperimentManifest.Condition, sweepRun: String, held: Bool
+        concept: String, standing: ExperimentManifest.Condition, sweepRun: String, held: Bool,
+        conflicting: Bool = false
     ) -> String {
         let other = standing.selection?.sweepRun ?? "?"
         let which = other < sweepRun ? "an earlier" : "a later"
         let why =
-            held
+            conflicting ? "its accepted judgments disagree"
+            : held
             ? "its recommendation is held back by the answer rules" : "it selected no cell"
         return "⚠︎ sweep run '\(sweepRun)' gave the draft nothing for '\(concept)' (\(why)), "
             + "so condition '\(concept)-recommended' (\(standingCell(standing, concept))) from "
@@ -148,7 +150,7 @@ enum SweepDraftNotes {
     /// `held_sweep_conditions._later_decision`.
     private static func laterDecision(
         _ experiment: String, concept: String, after sweepRun: String
-    ) -> (run: String, held: Bool)? {
+    ) -> (run: String, held: Bool, conflicting: Bool)? {
         let runs = ExperimentStore.runsDirectory
         let names =
             ((try? FileManager.default.contentsOfDirectory(
@@ -162,20 +164,22 @@ enum SweepDraftNotes {
             else { continue }
             var entry = object(directory.appending(component: "recommendations.json"))?[concept]
             if case .string(let message)? = entry, message.hasPrefix(awaiting) {
-                guard
-                    case .completed(let judged) = AgentPromotion.completedJudgment(
-                        experiment: experiment, concept: concept, sweepRun: run)
-                else { continue }
-                entry = judged.raw
+                switch AgentPromotion.completedJudgment(
+                    experiment: experiment, concept: concept, sweepRun: run)
+                {
+                case .completed(let judged): entry = judged.raw
+                case .conflicting: return (run, false, true)
+                case .none, .unusable: continue
+                }
             }
             switch entry {
-            case .string?: return (run, false)
+            case .string?: return (run, false, false)
             case .object?:
                 let held = AgentPromotion.answerRulesDecision(
                     block: entry, snapshot: .object(snapshot),
                     substrate: object(directory.appending(component: "config.json"))?["substrate"]
                 ).scoredBefore
-                return held ? (run, true) : nil
+                return held ? (run, true, false) : nil
             default: continue
             }
         }
@@ -196,7 +200,8 @@ enum SweepDraftNotes {
                 let later = laterDecision(manifest.name, concept: concept, after: run)
             else { return nil }
             return earlierChoiceStands(
-                concept: concept, standing: condition, sweepRun: later.run, held: later.held)
+                concept: concept, standing: condition, sweepRun: later.run, held: later.held,
+                conflicting: later.conflicting)
         }
     }
 

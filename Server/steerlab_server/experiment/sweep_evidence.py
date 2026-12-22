@@ -199,10 +199,12 @@ def judgment_draft_notes(name, run_dir, sweep_run, root) -> list[str]:
     """``held_sweep_conditions.draft_notes`` for a completed judgment."""
     from . import held_sweep_conditions as held_mod
     found = read_recommendations(run_dir)
+    duplicates = judgment_evidence.duplicates_note(name, sweep_run, root)
     return held_mod.draft_notes(
         name, found, sweep_run, root, judged_in=run_dir,
         unwritten=held_mod.recorded_predecessors(
-            run_dir, sweep_run, [f"{concept}-recommended" for concept in found]))
+            run_dir, sweep_run, [f"{concept}-recommended" for concept in found])) + (
+                [duplicates] if duplicates is not None else [])
 
 
 def _context_counts(info: dict) -> dict:
@@ -279,6 +281,24 @@ def _require_accepted_answers(name, sweep_run, run_directory, judgments, _log) -
     raise conflict
 
 
+def _judgments_disagree(name, sweep_run, conflict, root,
+                        sealed: str | None = None) -> SweepCompletionConflict:
+    """The refusal where a sweep's accepted judgments disagree. ``sealed`` is
+    the folder this completion itself added, when it was the second."""
+    from . import held_sweep_conditions as held_mod
+    promoting = held_mod.promotable(
+        name, os.path.join(paths.runs_directory(root), sweep_run), root)
+    return SweepCompletionConflict(
+        f"{conflict}. None of them is used automatically, and all are kept as they are. "
+        + ("Nothing was written from the answers given here" if sealed is None else
+           f"This completion was overtaken as it finished: its own judgment is '{sealed}', "
+           "and nothing was written from it into the draft"),
+        repair="Completing again cannot settle it. " + "; ".join(
+            held_mod.conflict_choices(name, concept, conflict, root,
+                                      sweep_run=sweep_run, promoting=promoting)
+            for concept in conflict.concepts()))
+
+
 def _completion_in_progress(name, sweep_run, held) -> SweepCompletionConflict:
     until = completion_claims.utc(held.since + completion_claims.STALE_SECONDS)
     return SweepCompletionConflict(
@@ -338,7 +358,10 @@ def _complete_claimed(name, sweep_run, judgments, root, _log, claim) -> str:
     # gate below is deliberately skipped here: the appends themselves
     # change the manifest hash, and the epoch was proven before the first
     # write (stamped in the marker for audit).
-    existing = judgment_evidence.find_judgment_run(name, sweep_run, root)
+    try:
+        existing = judgment_evidence.find_judgment_run(name, sweep_run, root)
+    except judgment_evidence.ConflictingJudgments as conflict:
+        raise _judgments_disagree(name, sweep_run, conflict, root) from None
     if existing is not None:
         run_directory, _marker = existing
         _require_accepted_answers(name, sweep_run, run_directory, judgments, _log)
@@ -711,6 +734,16 @@ def _complete_claimed(name, sweep_run, judgments, root, _log, claim) -> str:
                    "accepted: "
                    + _completion_command(name, sweep_run, "<reviewed-file>"))
     os.replace(tmp_marker, marker_path)  # atomic: canonical or absent
+    # A writer that was stopped between the check above and the rename can be
+    # the second to seal. Nothing is written into the draft where the two
+    # disagree; where they agree, the earliest is the one used.
+    try:
+        accepted, _ = judgment_evidence.find_judgment_run(name, sweep_run, root)
+    except judgment_evidence.ConflictingJudgments as conflict:
+        raise _judgments_disagree(name, sweep_run, conflict, root,
+                                  sealed=judgment_run) from None
+    if os.path.basename(accepted) != judgment_run:
+        run_directory = accepted
     _project_judgment_conditions(name, manifest, run_directory, sweep_run,
                                  root, _log)
     _log(f"sweep judgment completed → {run_directory}")

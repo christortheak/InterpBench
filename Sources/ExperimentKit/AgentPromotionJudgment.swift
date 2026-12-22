@@ -36,19 +36,35 @@ extension AgentPromotion {
         /// A judgment run names this sweep and cannot be relied on: refused,
         /// never read as absent.
         case unusable(String)
+        /// Several verified judgments of this sweep disagree: none is used
+        /// automatically.
+        case conflicting(JudgmentConflict)
     }
 
-    /// The completed judgment of a deferred sweep: the first run folder, in
-    /// name order, whose marker names the sweep, verified as the engine's
-    /// projection verifies it (`judgment_evidence.find_judgment_run`,
-    /// `verify_judgment_marker`).
-    static func completedJudgment(
-        experiment: String, concept: String, sweepRun: String,
+    /// One verified completion of a sweep.
+    struct AcceptedJudgment: Equatable, Sendable {
+        var run: String
+        /// Its `recommendations.json`, as written.
+        var recommendations: [String: JSONValue]
+    }
+
+    enum AcceptedJudgments {
+        case found([AcceptedJudgment])
+        case unusable(String)
+    }
+
+    /// Every verified completion of a sweep, in name order. One that fails
+    /// verification is unusable when no verified one comes before it, and is
+    /// passed over after one. Server twin:
+    /// `judgment_evidence.accepted_judgments`.
+    static func acceptedJudgments(
+        experiment: String, sweepRun: String,
         runsDirectory: URL = ExperimentStore.runsDirectory
-    ) -> Completion {
+    ) -> AcceptedJudgments {
         let entries =
             (try? FileManager.default.contentsOfDirectory(
                 atPath: runsDirectory.path(percentEncoded: false))) ?? []
+        var found: [AcceptedJudgment] = []
         for run in entries.sorted() {
             let directory = runsDirectory.appending(component: run)
             guard let marker = jsonObject(directory.appending(component: "judgment-source.json")),
@@ -59,42 +75,171 @@ extension AgentPromotion {
                 judging: jsonObject(
                     runsDirectory.appending(components: sweepRun, "judging-manifest.json")))
             {
+                if !found.isEmpty { continue }
                 return .unusable(
                     "completion record in '\(run)' failed verification (\(why)) — an "
                         + "unverified judgment run is never canonical; inspect it by hand "
                         + "(completing again does not repair it: restore the run folder "
                         + "from an intact copy if you have one)")
             }
-            let raw = jsonObject(directory.appending(component: "recommendations.json"))?[concept]
-            switch raw {
-            case .string(let reason)?:
-                return .completed(
-                    .init(judgmentRun: run, recommendation: .failure(reason), raw: .string(reason)))
+            found.append(
+                .init(
+                    run: run,
+                    recommendations: jsonObject(
+                        directory.appending(component: "recommendations.json")) ?? [:]))
+        }
+        return .found(found)
+    }
+
+    /// Accepted judgments of one sweep that disagree. Server twin:
+    /// `judgment_evidence.ConflictingJudgments`.
+    struct JudgmentConflict: Equatable, Sendable {
+        let sweepRun: String
+        let judgments: [AcceptedJudgment]
+
+        /// Nil when they agree on every concept: the same winning cell and
+        /// scores, or the same reason no cell won.
+        init?(sweepRun: String, judgments: [AcceptedJudgment]) {
+            self.sweepRun = sweepRun
+            self.judgments = judgments
+            if concepts.isEmpty { return nil }
+        }
+
+        private static func outcome(_ entry: JSONValue?) -> [JSONValue] {
+            switch entry {
+            case .string?: return [entry!]
             case .object(let fields)?:
-                let stampedRun = fields["judgmentRun"] ?? .string(run)
-                guard fields["sweepRun"] == .string(sweepRun), stampedRun == .string(run) else {
-                    return .unusable(
-                        "judgment run '\(run)' carries a recommendation stamped for sweep run "
-                            + "'\(plain(fields["sweepRun"]))' and judgment run "
-                            + "'\(plain(stampedRun))', so its evidence does not name itself "
-                            + "(copied or edited run?)")
-                }
-                guard let data = try? JSONEncoder().encode(JSONValue.object(fields)),
-                    let selection = try? JSONDecoder().decode(
-                        ExperimentManifest.SelectionProvenance.self, from: data)
-                else {
-                    return .unusable(
-                        "judgment run '\(run)' carries a recommendation for it that cannot be read")
-                }
-                return .completed(
-                    .init(
-                        judgmentRun: run, recommendation: .selected(selection),
-                        raw: .object(fields)))
-            default:
-                return .unusable("judgment run '\(run)' carries no recommendation for it")
+                return ["winningCell", "metrics", "control"].map { fields[$0] ?? .null }
+            default: return []
             }
         }
-        return .none
+
+        /// The concepts they disagree on.
+        var concepts: [String] {
+            Set(judgments.flatMap(\.recommendations.keys)).sorted().filter { concept in
+                let first = Self.outcome(judgments.first?.recommendations[concept])
+                return judgments.dropFirst().contains {
+                    Self.outcome($0.recommendations[concept]) != first
+                }
+            }
+        }
+
+        private static func number(_ value: JSONValue?) -> Double? {
+            if case .number(let number)? = value { return number }
+            return nil
+        }
+
+        private static func said(_ entry: JSONValue?) -> String {
+            switch entry {
+            case .string(let reason)?: return "no cell won (\(reason))"
+            case .object(let fields)?:
+                var cell: [String: JSONValue] = [:]
+                if case .object(let found)? = fields["winningCell"] { cell = found }
+                var metrics: [String: JSONValue] = [:]
+                if case .object(let found)? = fields["metrics"] { metrics = found }
+                func text(_ value: JSONValue?) -> String { number(value).map { "\($0)" } ?? "?" }
+                let layer = text(cell["layer"])
+                return "L\(layer.hasSuffix(".0") ? String(layer.dropLast(2)) : layer) "
+                    + "α\(text(cell["alpha"])) (judgeScore \(text(metrics["judgeScore"])))"
+            default: return "nothing is recorded"
+            }
+        }
+
+        /// Every folder, and what each says.
+        func sentence(_ subject: String? = nil) -> String {
+            let differing = concepts
+            let said = judgments.map { judgment in
+                differing.map { "for '\($0)': \(Self.said(judgment.recommendations[$0]))" }
+                    .joined(separator: ", and ")
+            }
+            return "\(subject ?? "sweep run '\(sweepRun)'") has \(judgments.count) accepted "
+                + "judgments, and they disagree: "
+                + zip(judgments, said).map { "judgment run '\($0.run)' says \($1)" }
+                .joined(separator: "; ")
+                + (Set(said).count == 1 ? " (the recorded scores differ)" : "")
+        }
+
+        /// The cell each judgment chose for `concept`, without repeats.
+        func cells(_ concept: String) -> [HeldSweepConditions.Cell] {
+            judgments.reduce(into: []) { out, judgment in
+                guard case .object(let fields)? = judgment.recommendations[concept],
+                    case .object(let cell)? = fields["winningCell"]
+                else { return }
+                let found = HeldSweepConditions.Cell(
+                    layer: Self.number(cell["layer"]).flatMap { Int(exactly: $0) },
+                    alpha: Self.number(cell["alpha"]))
+                if !out.contains(found) { out.append(found) }
+            }
+        }
+    }
+
+    /// The disagreement among a sweep's accepted judgments, or nil.
+    static func judgmentConflict(experiment: String, sweepRun: String) -> JudgmentConflict? {
+        guard case .found(let found) = acceptedJudgments(experiment: experiment, sweepRun: sweepRun)
+        else { return nil }
+        return JudgmentConflict(sweepRun: sweepRun, judgments: found)
+    }
+
+    /// What is said of a sweep with more than one accepted judgment, or nil:
+    /// which one counts where they agree, else the conflict. Server twin:
+    /// `judgment_evidence.duplicates_note`.
+    static func duplicatesNote(experiment: String, sweepRun: String?) -> String? {
+        guard let sweepRun, !sweepRun.isEmpty,
+            case .found(let found) = acceptedJudgments(experiment: experiment, sweepRun: sweepRun),
+            found.count > 1
+        else { return nil }
+        if let conflict = JudgmentConflict(sweepRun: sweepRun, judgments: found) {
+            return conflict.sentence()
+        }
+        return "sweep run '\(sweepRun)' has \(found.count) accepted judgments, and they agree: "
+            + found.map { "'\($0.run)'" }.joined(separator: ", ")
+            + ". The earliest, '\(found[0].run)', is the one used"
+    }
+
+    /// The completed judgment of a deferred sweep: the first of the verified
+    /// ones, in name order, where they agree, chosen and verified as the
+    /// engine's projection does it (`judgment_evidence.find_judgment_run`).
+    static func completedJudgment(
+        experiment: String, concept: String, sweepRun: String,
+        runsDirectory: URL = ExperimentStore.runsDirectory
+    ) -> Completion {
+        let accepted: [AcceptedJudgment]
+        switch acceptedJudgments(
+            experiment: experiment, sweepRun: sweepRun, runsDirectory: runsDirectory)
+        {
+        case .unusable(let why): return .unusable(why)
+        case .found(let found): accepted = found
+        }
+        guard let judgment = accepted.first else { return .none }
+        if let conflict = JudgmentConflict(sweepRun: sweepRun, judgments: accepted) {
+            return .conflicting(conflict)
+        }
+        let run = judgment.run
+        switch judgment.recommendations[concept] {
+        case .string(let reason)?:
+            return .completed(
+                .init(judgmentRun: run, recommendation: .failure(reason), raw: .string(reason)))
+        case .object(let fields)?:
+            let stampedRun = fields["judgmentRun"] ?? .string(run)
+            guard fields["sweepRun"] == .string(sweepRun), stampedRun == .string(run) else {
+                return .unusable(
+                    "judgment run '\(run)' carries a recommendation stamped for sweep run "
+                        + "'\(plain(fields["sweepRun"]))' and judgment run "
+                        + "'\(plain(stampedRun))', so its evidence does not name itself "
+                        + "(copied or edited run?)")
+            }
+            guard let data = try? JSONEncoder().encode(JSONValue.object(fields)),
+                let selection = try? JSONDecoder().decode(
+                    ExperimentManifest.SelectionProvenance.self, from: data)
+            else {
+                return .unusable(
+                    "judgment run '\(run)' carries a recommendation for it that cannot be read")
+            }
+            return .completed(
+                .init(judgmentRun: run, recommendation: .selected(selection), raw: .object(fields)))
+        default:
+            return .unusable("judgment run '\(run)' carries no recommendation for it")
+        }
     }
 
     /// Why a completion marker does not verify, in the engine's words, or nil.
@@ -187,9 +332,9 @@ extension AgentPromotion {
 
     /// A sweep run's entry for the concept, or, for a deferred sweep, the
     /// entry of the judgment run that completed it. A sweep still awaiting
-    /// judgment, and one whose completion does not verify, are refused; by
-    /// hand (an explicit cell) neither stops a person, and the entry says
-    /// what was there instead. Server twin: `promote._settled_entry`.
+    /// judgment, one whose completion does not verify, and one whose
+    /// completions disagree are refused; by hand (an explicit cell) none of
+    /// these stops a person, and the entry says what was there instead. Server twin: `promote._settled_entry`.
     static func settledEntry(
         experiment: String, concept: String, sweepRun: String,
         entry: SweepRunCatalog.Recommendation, byHand: Bool, pinned: Bool
@@ -210,6 +355,16 @@ extension AgentPromotion {
             return (
                 .failure("\(own) (a judgment run completed it and cannot be used: \(reason))"), nil
             )
+        case .conflicting(let conflict):
+            guard byHand else {
+                throw ExperimentError.refusing(
+                    .promotionEvidence,
+                    "promote: \(conflict.sentence()), so none of them is used automatically "
+                        + "for '\(concept)'",
+                    repair: HeldSweepConditions.conflictChoices(
+                        experiment, concept, conflict, pinned: pinned))
+            }
+            return (.failure("conflicting judgments: \(conflict.sentence())"), nil)
         case .none:
             guard byHand else {
                 let again = ["experiment", "promote", experiment, concept]
@@ -276,6 +431,7 @@ extension AgentPromotion {
             {
             case .none: why = "it is awaiting judgment"
             case .unusable: why = "the judgment that completed it could not be verified"
+            case .conflicting: why = "its accepted judgments disagree"
             case .completed(let found):
                 judged = found
                 entry = found.recommendation

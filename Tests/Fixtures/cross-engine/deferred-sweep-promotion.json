@@ -301,7 +301,170 @@
   },
   {
    "expect": {
+    "byHand": "conflicting judgments: sweep run '20261201T000000000-exp-d-sweep' has 2 accepted judgments, and they disagree: judgment run '20261202T000000000-exp-d-sweep-judgment' says for 'fear': L2 α0.4 (judgeScore 1.0); judgment run '20261203T000000000-exp-d-sweep-judgment' says for 'fear': L3 α0.2 (judgeScore 1.0)",
+    "condition": "condition 'fear-recommended' is a sweep's recommendation for 'fear' (L2 α0.4, sweep run '20261201T000000000-exp-d-sweep'), and that sweep has 2 accepted judgments, and they disagree: judgment run '20261202T000000000-exp-d-sweep-judgment' says for 'fear': L2 α0.4 (judgeScore 1.0); judgment run '20261203T000000000-exp-d-sweep-judgment' says for 'fear': L3 α0.2 (judgeScore 1.0), so its winner is not used automatically",
+    "message": "promote: sweep run '20261201T000000000-exp-d-sweep' has 2 accepted judgments, and they disagree: judgment run '20261202T000000000-exp-d-sweep-judgment' says for 'fear': L2 α0.4 (judgeScore 1.0); judgment run '20261203T000000000-exp-d-sweep-judgment' says for 'fear': L3 α0.2 (judgeScore 1.0), so none of them is used automatically for 'fear'",
+    "note": "sweep run '20261201T000000000-exp-d-sweep' has 2 accepted judgments, and they disagree: judgment run '20261202T000000000-exp-d-sweep-judgment' says for 'fear': L2 α0.4 (judgeScore 1.0); judgment run '20261203T000000000-exp-d-sweep-judgment' says for 'fear': L3 α0.2 (judgeScore 1.0)",
+    "outcome": "refused"
+   },
+   "files": {
+    "20261201T000000000-exp-d-sweep/config.json": "{\"substrate\": \"python-hf-transformers\"}",
+    "20261201T000000000-exp-d-sweep/experiment.json": "{\"modelID\": \"org/m\", \"name\": \"d\", \"reasoningEffort\": \"low\"}",
+    "20261201T000000000-exp-d-sweep/judging-manifest.json": "{\"experiment\": \"d\", \"experimentHash\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"packetsSha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"sweepRun\": \"20261201T000000000-exp-d-sweep\"}",
+    "20261201T000000000-exp-d-sweep/recommendations.json": "{\"fear\": \"awaiting judgment — blinded packets emitted; judge them on the Mac, then complete-judgment computes the selection\"}",
+    "20261201T000000000-exp-d-sweep/sweep.csv": "concept,layer,alpha,markerDensity,distinct2\nfear,-1,0,0,1\n",
+    "20261202T000000000-exp-d-sweep-judgment/judgment-source.json": "{\"experiment\": \"d\", \"experimentHashAtJudgment\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"judgmentsSha256\": \"36281b0c2c004767d1b0a380c527ab302509fb3a925dbb6b858c942caac14a9a\", \"packetsSha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"recommendationsSha256\": \"a3198b80a353beca2ef695ade7730083761a554a80b3516161fc225fed209ebd\", \"schema\": 1, \"sweepRun\": \"20261201T000000000-exp-d-sweep\"}",
+    "20261202T000000000-exp-d-sweep-judgment/judgments.jsonl": "{\"judge\": \"j\", \"packetID\": \"p\", \"winner\": \"A\"}\n",
+    "20261202T000000000-exp-d-sweep-judgment/recommendations.json": "{\"fear\": {\"baselineDevAnswers\": {\"answered\": 1, \"generations\": 1}, \"criterion\": {\"objective\": {\"metric\": \"judgeScore\"}}, \"devAnswers\": {\"answered\": 1, \"generations\": 1}, \"devPromptsHash\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\", \"judgedOn\": \"client\", \"judgmentRun\": \"20261202T000000000-exp-d-sweep-judgment\", \"metrics\": {\"judgeScore\": 1.0}, \"packetsSha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"sweepRun\": \"20261201T000000000-exp-d-sweep\", \"winningCell\": {\"alpha\": 0.4, \"layer\": 2}}}",
+    "20261203T000000000-exp-d-sweep-judgment/judgment-source.json": "{\"experiment\": \"d\", \"experimentHashAtJudgment\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"judgmentsSha256\": \"36281b0c2c004767d1b0a380c527ab302509fb3a925dbb6b858c942caac14a9a\", \"packetsSha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"recommendationsSha256\": \"3af4432ed591ee1b49e5b4490710edc50a231f378223c1398ad5411ed168c761\", \"schema\": 1, \"sweepRun\": \"20261201T000000000-exp-d-sweep\"}",
+    "20261203T000000000-exp-d-sweep-judgment/judgments.jsonl": "{\"judge\": \"j\", \"packetID\": \"p\", \"winner\": \"A\"}\n",
+    "20261203T000000000-exp-d-sweep-judgment/recommendations.json": "{\"fear\": {\"baselineDevAnswers\": {\"answered\": 1, \"generations\": 1}, \"criterion\": {\"objective\": {\"metric\": \"judgeScore\"}}, \"devAnswers\": {\"answered\": 1, \"generations\": 1}, \"devPromptsHash\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\", \"judgedOn\": \"client\", \"judgmentRun\": \"20261203T000000000-exp-d-sweep-judgment\", \"metrics\": {\"judgeScore\": 1.0}, \"packetsSha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"sweepRun\": \"20261201T000000000-exp-d-sweep\", \"winningCell\": {\"alpha\": 0.2, \"layer\": 3}}}"
+   },
+   "label": "two judgment runs chose different cells"
+  },
+  {
+   "expect": {
+    "byHand": "conflicting judgments: sweep run '20261201T000000000-exp-d-sweep' has 2 accepted judgments, and they disagree: judgment run '20261202T000000000-exp-d-sweep-judgment' says for 'fear': no cell won (no cell beat the baseline judgeScore); judgment run '20261203T000000000-exp-d-sweep-judgment' says for 'fear': L2 α0.4 (judgeScore 1.0)",
+    "condition": "condition 'fear-recommended' is a sweep's recommendation for 'fear' (L2 α0.4, sweep run '20261201T000000000-exp-d-sweep'), and that sweep has 2 accepted judgments, and they disagree: judgment run '20261202T000000000-exp-d-sweep-judgment' says for 'fear': no cell won (no cell beat the baseline judgeScore); judgment run '20261203T000000000-exp-d-sweep-judgment' says for 'fear': L2 α0.4 (judgeScore 1.0), so its winner is not used automatically",
+    "message": "promote: sweep run '20261201T000000000-exp-d-sweep' has 2 accepted judgments, and they disagree: judgment run '20261202T000000000-exp-d-sweep-judgment' says for 'fear': no cell won (no cell beat the baseline judgeScore); judgment run '20261203T000000000-exp-d-sweep-judgment' says for 'fear': L2 α0.4 (judgeScore 1.0), so none of them is used automatically for 'fear'",
+    "note": "sweep run '20261201T000000000-exp-d-sweep' has 2 accepted judgments, and they disagree: judgment run '20261202T000000000-exp-d-sweep-judgment' says for 'fear': no cell won (no cell beat the baseline judgeScore); judgment run '20261203T000000000-exp-d-sweep-judgment' says for 'fear': L2 α0.4 (judgeScore 1.0)",
+    "outcome": "refused"
+   },
+   "files": {
+    "20261201T000000000-exp-d-sweep/config.json": "{\"substrate\": \"python-hf-transformers\"}",
+    "20261201T000000000-exp-d-sweep/experiment.json": "{\"modelID\": \"org/m\", \"name\": \"d\", \"reasoningEffort\": \"low\"}",
+    "20261201T000000000-exp-d-sweep/judging-manifest.json": "{\"experiment\": \"d\", \"experimentHash\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"packetsSha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"sweepRun\": \"20261201T000000000-exp-d-sweep\"}",
+    "20261201T000000000-exp-d-sweep/recommendations.json": "{\"fear\": \"awaiting judgment — blinded packets emitted; judge them on the Mac, then complete-judgment computes the selection\"}",
+    "20261201T000000000-exp-d-sweep/sweep.csv": "concept,layer,alpha,markerDensity,distinct2\nfear,-1,0,0,1\n",
+    "20261202T000000000-exp-d-sweep-judgment/judgment-source.json": "{\"experiment\": \"d\", \"experimentHashAtJudgment\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"judgmentsSha256\": \"36281b0c2c004767d1b0a380c527ab302509fb3a925dbb6b858c942caac14a9a\", \"packetsSha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"recommendationsSha256\": \"47413fb3a484bee41032c79a02485940550dd69ab9dbec09408334f59e564549\", \"schema\": 1, \"sweepRun\": \"20261201T000000000-exp-d-sweep\"}",
+    "20261202T000000000-exp-d-sweep-judgment/judgments.jsonl": "{\"judge\": \"j\", \"packetID\": \"p\", \"winner\": \"A\"}\n",
+    "20261202T000000000-exp-d-sweep-judgment/recommendations.json": "{\"fear\": \"no cell beat the baseline judgeScore\"}",
+    "20261203T000000000-exp-d-sweep-judgment/judgment-source.json": "{\"experiment\": \"d\", \"experimentHashAtJudgment\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"judgmentsSha256\": \"36281b0c2c004767d1b0a380c527ab302509fb3a925dbb6b858c942caac14a9a\", \"packetsSha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"recommendationsSha256\": \"b7b440dd2af52f57a7b29de1556be59801b17cd0ded5d93529ef0acb294e2985\", \"schema\": 1, \"sweepRun\": \"20261201T000000000-exp-d-sweep\"}",
+    "20261203T000000000-exp-d-sweep-judgment/judgments.jsonl": "{\"judge\": \"j\", \"packetID\": \"p\", \"winner\": \"A\"}\n",
+    "20261203T000000000-exp-d-sweep-judgment/recommendations.json": "{\"fear\": {\"baselineDevAnswers\": {\"answered\": 1, \"generations\": 1}, \"criterion\": {\"objective\": {\"metric\": \"judgeScore\"}}, \"devAnswers\": {\"answered\": 1, \"generations\": 1}, \"devPromptsHash\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\", \"judgedOn\": \"client\", \"judgmentRun\": \"20261203T000000000-exp-d-sweep-judgment\", \"metrics\": {\"judgeScore\": 1.0}, \"packetsSha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"sweepRun\": \"20261201T000000000-exp-d-sweep\", \"winningCell\": {\"alpha\": 0.4, \"layer\": 2}}}"
+   },
+   "label": "two judgment runs, and only the second has a winner"
+  },
+  {
+   "expect": {
+    "byHand": "conflicting judgments: sweep run '20261201T000000000-exp-d-sweep' has 2 accepted judgments, and they disagree: judgment run '20261202T000000000-exp-d-sweep-judgment' says for 'fear': L2 α0.4 (judgeScore 1.0); judgment run '20261203T000000000-exp-d-sweep-judgment' says for 'fear': no cell won (no cell beat the baseline judgeScore)",
+    "condition": "condition 'fear-recommended' is a sweep's recommendation for 'fear' (L2 α0.4, sweep run '20261201T000000000-exp-d-sweep'), and that sweep has 2 accepted judgments, and they disagree: judgment run '20261202T000000000-exp-d-sweep-judgment' says for 'fear': L2 α0.4 (judgeScore 1.0); judgment run '20261203T000000000-exp-d-sweep-judgment' says for 'fear': no cell won (no cell beat the baseline judgeScore), so its winner is not used automatically",
+    "message": "promote: sweep run '20261201T000000000-exp-d-sweep' has 2 accepted judgments, and they disagree: judgment run '20261202T000000000-exp-d-sweep-judgment' says for 'fear': L2 α0.4 (judgeScore 1.0); judgment run '20261203T000000000-exp-d-sweep-judgment' says for 'fear': no cell won (no cell beat the baseline judgeScore), so none of them is used automatically for 'fear'",
+    "note": "sweep run '20261201T000000000-exp-d-sweep' has 2 accepted judgments, and they disagree: judgment run '20261202T000000000-exp-d-sweep-judgment' says for 'fear': L2 α0.4 (judgeScore 1.0); judgment run '20261203T000000000-exp-d-sweep-judgment' says for 'fear': no cell won (no cell beat the baseline judgeScore)",
+    "outcome": "refused"
+   },
+   "files": {
+    "20261201T000000000-exp-d-sweep/config.json": "{\"substrate\": \"python-hf-transformers\"}",
+    "20261201T000000000-exp-d-sweep/experiment.json": "{\"modelID\": \"org/m\", \"name\": \"d\", \"reasoningEffort\": \"low\"}",
+    "20261201T000000000-exp-d-sweep/judging-manifest.json": "{\"experiment\": \"d\", \"experimentHash\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"packetsSha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"sweepRun\": \"20261201T000000000-exp-d-sweep\"}",
+    "20261201T000000000-exp-d-sweep/recommendations.json": "{\"fear\": \"awaiting judgment — blinded packets emitted; judge them on the Mac, then complete-judgment computes the selection\"}",
+    "20261201T000000000-exp-d-sweep/sweep.csv": "concept,layer,alpha,markerDensity,distinct2\nfear,-1,0,0,1\n",
+    "20261202T000000000-exp-d-sweep-judgment/judgment-source.json": "{\"experiment\": \"d\", \"experimentHashAtJudgment\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"judgmentsSha256\": \"36281b0c2c004767d1b0a380c527ab302509fb3a925dbb6b858c942caac14a9a\", \"packetsSha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"recommendationsSha256\": \"a3198b80a353beca2ef695ade7730083761a554a80b3516161fc225fed209ebd\", \"schema\": 1, \"sweepRun\": \"20261201T000000000-exp-d-sweep\"}",
+    "20261202T000000000-exp-d-sweep-judgment/judgments.jsonl": "{\"judge\": \"j\", \"packetID\": \"p\", \"winner\": \"A\"}\n",
+    "20261202T000000000-exp-d-sweep-judgment/recommendations.json": "{\"fear\": {\"baselineDevAnswers\": {\"answered\": 1, \"generations\": 1}, \"criterion\": {\"objective\": {\"metric\": \"judgeScore\"}}, \"devAnswers\": {\"answered\": 1, \"generations\": 1}, \"devPromptsHash\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\", \"judgedOn\": \"client\", \"judgmentRun\": \"20261202T000000000-exp-d-sweep-judgment\", \"metrics\": {\"judgeScore\": 1.0}, \"packetsSha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"sweepRun\": \"20261201T000000000-exp-d-sweep\", \"winningCell\": {\"alpha\": 0.4, \"layer\": 2}}}",
+    "20261203T000000000-exp-d-sweep-judgment/judgment-source.json": "{\"experiment\": \"d\", \"experimentHashAtJudgment\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"judgmentsSha256\": \"36281b0c2c004767d1b0a380c527ab302509fb3a925dbb6b858c942caac14a9a\", \"packetsSha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"recommendationsSha256\": \"47413fb3a484bee41032c79a02485940550dd69ab9dbec09408334f59e564549\", \"schema\": 1, \"sweepRun\": \"20261201T000000000-exp-d-sweep\"}",
+    "20261203T000000000-exp-d-sweep-judgment/judgments.jsonl": "{\"judge\": \"j\", \"packetID\": \"p\", \"winner\": \"A\"}\n",
+    "20261203T000000000-exp-d-sweep-judgment/recommendations.json": "{\"fear\": \"no cell beat the baseline judgeScore\"}"
+   },
+   "label": "two judgment runs, and only the first has a winner"
+  },
+  {
+   "expect": {
+    "byHand": "conflicting judgments: sweep run '20261201T000000000-exp-d-sweep' has 2 accepted judgments, and they disagree: judgment run '20261202T000000000-exp-d-sweep-judgment' says for 'fear': L2 α0.4 (judgeScore 1.0); judgment run '20261203T000000000-exp-d-sweep-judgment' says for 'fear': L2 α0.4 (judgeScore 0.6666666666666666)",
+    "condition": "condition 'fear-recommended' is a sweep's recommendation for 'fear' (L2 α0.4, sweep run '20261201T000000000-exp-d-sweep'), and that sweep has 2 accepted judgments, and they disagree: judgment run '20261202T000000000-exp-d-sweep-judgment' says for 'fear': L2 α0.4 (judgeScore 1.0); judgment run '20261203T000000000-exp-d-sweep-judgment' says for 'fear': L2 α0.4 (judgeScore 0.6666666666666666), so its winner is not used automatically",
+    "message": "promote: sweep run '20261201T000000000-exp-d-sweep' has 2 accepted judgments, and they disagree: judgment run '20261202T000000000-exp-d-sweep-judgment' says for 'fear': L2 α0.4 (judgeScore 1.0); judgment run '20261203T000000000-exp-d-sweep-judgment' says for 'fear': L2 α0.4 (judgeScore 0.6666666666666666), so none of them is used automatically for 'fear'",
+    "note": "sweep run '20261201T000000000-exp-d-sweep' has 2 accepted judgments, and they disagree: judgment run '20261202T000000000-exp-d-sweep-judgment' says for 'fear': L2 α0.4 (judgeScore 1.0); judgment run '20261203T000000000-exp-d-sweep-judgment' says for 'fear': L2 α0.4 (judgeScore 0.6666666666666666)",
+    "outcome": "refused"
+   },
+   "files": {
+    "20261201T000000000-exp-d-sweep/config.json": "{\"substrate\": \"python-hf-transformers\"}",
+    "20261201T000000000-exp-d-sweep/experiment.json": "{\"modelID\": \"org/m\", \"name\": \"d\", \"reasoningEffort\": \"low\"}",
+    "20261201T000000000-exp-d-sweep/judging-manifest.json": "{\"experiment\": \"d\", \"experimentHash\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"packetsSha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"sweepRun\": \"20261201T000000000-exp-d-sweep\"}",
+    "20261201T000000000-exp-d-sweep/recommendations.json": "{\"fear\": \"awaiting judgment — blinded packets emitted; judge them on the Mac, then complete-judgment computes the selection\"}",
+    "20261201T000000000-exp-d-sweep/sweep.csv": "concept,layer,alpha,markerDensity,distinct2\nfear,-1,0,0,1\n",
+    "20261202T000000000-exp-d-sweep-judgment/judgment-source.json": "{\"experiment\": \"d\", \"experimentHashAtJudgment\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"judgmentsSha256\": \"36281b0c2c004767d1b0a380c527ab302509fb3a925dbb6b858c942caac14a9a\", \"packetsSha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"recommendationsSha256\": \"a3198b80a353beca2ef695ade7730083761a554a80b3516161fc225fed209ebd\", \"schema\": 1, \"sweepRun\": \"20261201T000000000-exp-d-sweep\"}",
+    "20261202T000000000-exp-d-sweep-judgment/judgments.jsonl": "{\"judge\": \"j\", \"packetID\": \"p\", \"winner\": \"A\"}\n",
+    "20261202T000000000-exp-d-sweep-judgment/recommendations.json": "{\"fear\": {\"baselineDevAnswers\": {\"answered\": 1, \"generations\": 1}, \"criterion\": {\"objective\": {\"metric\": \"judgeScore\"}}, \"devAnswers\": {\"answered\": 1, \"generations\": 1}, \"devPromptsHash\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\", \"judgedOn\": \"client\", \"judgmentRun\": \"20261202T000000000-exp-d-sweep-judgment\", \"metrics\": {\"judgeScore\": 1.0}, \"packetsSha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"sweepRun\": \"20261201T000000000-exp-d-sweep\", \"winningCell\": {\"alpha\": 0.4, \"layer\": 2}}}",
+    "20261203T000000000-exp-d-sweep-judgment/judgment-source.json": "{\"experiment\": \"d\", \"experimentHashAtJudgment\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"judgmentsSha256\": \"36281b0c2c004767d1b0a380c527ab302509fb3a925dbb6b858c942caac14a9a\", \"packetsSha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"recommendationsSha256\": \"3e5228cedb9c751170675e9e84a927c4906af42fd7098a30c40bca0145020b2b\", \"schema\": 1, \"sweepRun\": \"20261201T000000000-exp-d-sweep\"}",
+    "20261203T000000000-exp-d-sweep-judgment/judgments.jsonl": "{\"judge\": \"j\", \"packetID\": \"p\", \"winner\": \"A\"}\n",
+    "20261203T000000000-exp-d-sweep-judgment/recommendations.json": "{\"fear\": {\"baselineDevAnswers\": {\"answered\": 1, \"generations\": 1}, \"criterion\": {\"objective\": {\"metric\": \"judgeScore\"}}, \"devAnswers\": {\"answered\": 1, \"generations\": 1}, \"devPromptsHash\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\", \"judgedOn\": \"client\", \"judgmentRun\": \"20261203T000000000-exp-d-sweep-judgment\", \"metrics\": {\"judgeScore\": 0.6666666666666666}, \"packetsSha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"sweepRun\": \"20261201T000000000-exp-d-sweep\", \"winningCell\": {\"alpha\": 0.4, \"layer\": 2}}}"
+   },
+   "label": "two judgment runs chose one cell with different scores"
+  },
+  {
+   "expect": {
+    "byHand": "conflicting judgments: sweep run '20261201T000000000-exp-d-sweep' has 2 accepted judgments, and they disagree: judgment run '20261202T000000000-exp-d-sweep-judgment' says for 'fear': L2 α0.4 (judgeScore 1.0); judgment run '20261203T000000000-exp-d-sweep-judgment' says for 'fear': L2 α0.4 (judgeScore 1.0) (the recorded scores differ)",
+    "condition": "condition 'fear-recommended' is a sweep's recommendation for 'fear' (L2 α0.4, sweep run '20261201T000000000-exp-d-sweep'), and that sweep has 2 accepted judgments, and they disagree: judgment run '20261202T000000000-exp-d-sweep-judgment' says for 'fear': L2 α0.4 (judgeScore 1.0); judgment run '20261203T000000000-exp-d-sweep-judgment' says for 'fear': L2 α0.4 (judgeScore 1.0) (the recorded scores differ), so its winner is not used automatically",
+    "message": "promote: sweep run '20261201T000000000-exp-d-sweep' has 2 accepted judgments, and they disagree: judgment run '20261202T000000000-exp-d-sweep-judgment' says for 'fear': L2 α0.4 (judgeScore 1.0); judgment run '20261203T000000000-exp-d-sweep-judgment' says for 'fear': L2 α0.4 (judgeScore 1.0) (the recorded scores differ), so none of them is used automatically for 'fear'",
+    "note": "sweep run '20261201T000000000-exp-d-sweep' has 2 accepted judgments, and they disagree: judgment run '20261202T000000000-exp-d-sweep-judgment' says for 'fear': L2 α0.4 (judgeScore 1.0); judgment run '20261203T000000000-exp-d-sweep-judgment' says for 'fear': L2 α0.4 (judgeScore 1.0) (the recorded scores differ)",
+    "outcome": "refused"
+   },
+   "files": {
+    "20261201T000000000-exp-d-sweep/config.json": "{\"substrate\": \"python-hf-transformers\"}",
+    "20261201T000000000-exp-d-sweep/experiment.json": "{\"modelID\": \"org/m\", \"name\": \"d\", \"reasoningEffort\": \"low\"}",
+    "20261201T000000000-exp-d-sweep/judging-manifest.json": "{\"experiment\": \"d\", \"experimentHash\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"packetsSha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"sweepRun\": \"20261201T000000000-exp-d-sweep\"}",
+    "20261201T000000000-exp-d-sweep/recommendations.json": "{\"fear\": \"awaiting judgment — blinded packets emitted; judge them on the Mac, then complete-judgment computes the selection\"}",
+    "20261201T000000000-exp-d-sweep/sweep.csv": "concept,layer,alpha,markerDensity,distinct2\nfear,-1,0,0,1\n",
+    "20261202T000000000-exp-d-sweep-judgment/judgment-source.json": "{\"experiment\": \"d\", \"experimentHashAtJudgment\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"judgmentsSha256\": \"36281b0c2c004767d1b0a380c527ab302509fb3a925dbb6b858c942caac14a9a\", \"packetsSha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"recommendationsSha256\": \"a3198b80a353beca2ef695ade7730083761a554a80b3516161fc225fed209ebd\", \"schema\": 1, \"sweepRun\": \"20261201T000000000-exp-d-sweep\"}",
+    "20261202T000000000-exp-d-sweep-judgment/judgments.jsonl": "{\"judge\": \"j\", \"packetID\": \"p\", \"winner\": \"A\"}\n",
+    "20261202T000000000-exp-d-sweep-judgment/recommendations.json": "{\"fear\": {\"baselineDevAnswers\": {\"answered\": 1, \"generations\": 1}, \"criterion\": {\"objective\": {\"metric\": \"judgeScore\"}}, \"devAnswers\": {\"answered\": 1, \"generations\": 1}, \"devPromptsHash\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\", \"judgedOn\": \"client\", \"judgmentRun\": \"20261202T000000000-exp-d-sweep-judgment\", \"metrics\": {\"judgeScore\": 1.0}, \"packetsSha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"sweepRun\": \"20261201T000000000-exp-d-sweep\", \"winningCell\": {\"alpha\": 0.4, \"layer\": 2}}}",
+    "20261203T000000000-exp-d-sweep-judgment/judgment-source.json": "{\"experiment\": \"d\", \"experimentHashAtJudgment\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"judgmentsSha256\": \"36281b0c2c004767d1b0a380c527ab302509fb3a925dbb6b858c942caac14a9a\", \"packetsSha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"recommendationsSha256\": \"4820a8d55f69c28753488aea429a05537cefcc69e7ca9140abbb8c59ef70a622\", \"schema\": 1, \"sweepRun\": \"20261201T000000000-exp-d-sweep\"}",
+    "20261203T000000000-exp-d-sweep-judgment/judgments.jsonl": "{\"judge\": \"j\", \"packetID\": \"p\", \"winner\": \"A\"}\n",
+    "20261203T000000000-exp-d-sweep-judgment/recommendations.json": "{\"fear\": {\"baselineDevAnswers\": {\"answered\": 1, \"generations\": 1}, \"criterion\": {\"objective\": {\"metric\": \"judgeScore\"}}, \"devAnswers\": {\"answered\": 1, \"generations\": 1}, \"devPromptsHash\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\", \"judgedOn\": \"client\", \"judgmentRun\": \"20261203T000000000-exp-d-sweep-judgment\", \"metrics\": {\"distinct2\": 0.5, \"judgeScore\": 1.0}, \"packetsSha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"sweepRun\": \"20261201T000000000-exp-d-sweep\", \"winningCell\": {\"alpha\": 0.4, \"layer\": 2}}}"
+   },
+   "label": "two judgment runs differ in a score the sentence does not print"
+  },
+  {
+   "expect": {
     "judgmentRun": "20261202T000000000-exp-d-sweep-judgment",
+    "note": "sweep run '20261201T000000000-exp-d-sweep' has 2 accepted judgments, and they agree: '20261202T000000000-exp-d-sweep-judgment', '20261203T000000000-exp-d-sweep-judgment'. The earliest, '20261202T000000000-exp-d-sweep-judgment', is the one used",
+    "outcome": "selected",
+    "winningCell": {
+     "alpha": 0.4,
+     "layer": 2
+    }
+   },
+   "files": {
+    "20261201T000000000-exp-d-sweep/config.json": "{\"substrate\": \"python-hf-transformers\"}",
+    "20261201T000000000-exp-d-sweep/experiment.json": "{\"modelID\": \"org/m\", \"name\": \"d\", \"reasoningEffort\": \"low\"}",
+    "20261201T000000000-exp-d-sweep/judging-manifest.json": "{\"experiment\": \"d\", \"experimentHash\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"packetsSha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"sweepRun\": \"20261201T000000000-exp-d-sweep\"}",
+    "20261201T000000000-exp-d-sweep/recommendations.json": "{\"fear\": \"awaiting judgment — blinded packets emitted; judge them on the Mac, then complete-judgment computes the selection\"}",
+    "20261201T000000000-exp-d-sweep/sweep.csv": "concept,layer,alpha,markerDensity,distinct2\nfear,-1,0,0,1\n",
+    "20261202T000000000-exp-d-sweep-judgment/judgment-source.json": "{\"experiment\": \"d\", \"experimentHashAtJudgment\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"judgmentsSha256\": \"36281b0c2c004767d1b0a380c527ab302509fb3a925dbb6b858c942caac14a9a\", \"packetsSha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"recommendationsSha256\": \"a3198b80a353beca2ef695ade7730083761a554a80b3516161fc225fed209ebd\", \"schema\": 1, \"sweepRun\": \"20261201T000000000-exp-d-sweep\"}",
+    "20261202T000000000-exp-d-sweep-judgment/judgments.jsonl": "{\"judge\": \"j\", \"packetID\": \"p\", \"winner\": \"A\"}\n",
+    "20261202T000000000-exp-d-sweep-judgment/recommendations.json": "{\"fear\": {\"baselineDevAnswers\": {\"answered\": 1, \"generations\": 1}, \"criterion\": {\"objective\": {\"metric\": \"judgeScore\"}}, \"devAnswers\": {\"answered\": 1, \"generations\": 1}, \"devPromptsHash\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\", \"judgedOn\": \"client\", \"judgmentRun\": \"20261202T000000000-exp-d-sweep-judgment\", \"metrics\": {\"judgeScore\": 1.0}, \"packetsSha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"sweepRun\": \"20261201T000000000-exp-d-sweep\", \"winningCell\": {\"alpha\": 0.4, \"layer\": 2}}}",
+    "20261203T000000000-exp-d-sweep-judgment/judgment-source.json": "{\"experiment\": \"d\", \"experimentHashAtJudgment\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"judgmentsSha256\": \"36281b0c2c004767d1b0a380c527ab302509fb3a925dbb6b858c942caac14a9a\", \"packetsSha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"recommendationsSha256\": \"b7b440dd2af52f57a7b29de1556be59801b17cd0ded5d93529ef0acb294e2985\", \"schema\": 1, \"sweepRun\": \"20261201T000000000-exp-d-sweep\"}",
+    "20261203T000000000-exp-d-sweep-judgment/judgments.jsonl": "{\"judge\": \"j\", \"packetID\": \"p\", \"winner\": \"A\"}\n",
+    "20261203T000000000-exp-d-sweep-judgment/recommendations.json": "{\"fear\": {\"baselineDevAnswers\": {\"answered\": 1, \"generations\": 1}, \"criterion\": {\"objective\": {\"metric\": \"judgeScore\"}}, \"devAnswers\": {\"answered\": 1, \"generations\": 1}, \"devPromptsHash\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\", \"judgedOn\": \"client\", \"judgmentRun\": \"20261203T000000000-exp-d-sweep-judgment\", \"metrics\": {\"judgeScore\": 1.0}, \"packetsSha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"sweepRun\": \"20261201T000000000-exp-d-sweep\", \"winningCell\": {\"alpha\": 0.4, \"layer\": 2}}}"
+   },
+   "label": "two judgment runs that agree on the winner"
+  },
+  {
+   "expect": {
+    "judgmentRun": "20261202T000000000-exp-d-sweep-judgment",
+    "note": "sweep run '20261201T000000000-exp-d-sweep' has 2 accepted judgments, and they agree: '20261202T000000000-exp-d-sweep-judgment', '20261203T000000000-exp-d-sweep-judgment'. The earliest, '20261202T000000000-exp-d-sweep-judgment', is the one used",
+    "outcome": "nothing",
+    "reason": "no cell beat the baseline judgeScore"
+   },
+   "files": {
+    "20261201T000000000-exp-d-sweep/config.json": "{\"substrate\": \"python-hf-transformers\"}",
+    "20261201T000000000-exp-d-sweep/experiment.json": "{\"modelID\": \"org/m\", \"name\": \"d\", \"reasoningEffort\": \"low\"}",
+    "20261201T000000000-exp-d-sweep/judging-manifest.json": "{\"experiment\": \"d\", \"experimentHash\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"packetsSha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"sweepRun\": \"20261201T000000000-exp-d-sweep\"}",
+    "20261201T000000000-exp-d-sweep/recommendations.json": "{\"fear\": \"awaiting judgment — blinded packets emitted; judge them on the Mac, then complete-judgment computes the selection\"}",
+    "20261201T000000000-exp-d-sweep/sweep.csv": "concept,layer,alpha,markerDensity,distinct2\nfear,-1,0,0,1\n",
+    "20261202T000000000-exp-d-sweep-judgment/judgment-source.json": "{\"experiment\": \"d\", \"experimentHashAtJudgment\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"judgmentsSha256\": \"36281b0c2c004767d1b0a380c527ab302509fb3a925dbb6b858c942caac14a9a\", \"packetsSha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"recommendationsSha256\": \"47413fb3a484bee41032c79a02485940550dd69ab9dbec09408334f59e564549\", \"schema\": 1, \"sweepRun\": \"20261201T000000000-exp-d-sweep\"}",
+    "20261202T000000000-exp-d-sweep-judgment/judgments.jsonl": "{\"judge\": \"j\", \"packetID\": \"p\", \"winner\": \"A\"}\n",
+    "20261202T000000000-exp-d-sweep-judgment/recommendations.json": "{\"fear\": \"no cell beat the baseline judgeScore\"}",
+    "20261203T000000000-exp-d-sweep-judgment/judgment-source.json": "{\"experiment\": \"d\", \"experimentHashAtJudgment\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"judgmentsSha256\": \"36281b0c2c004767d1b0a380c527ab302509fb3a925dbb6b858c942caac14a9a\", \"packetsSha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"recommendationsSha256\": \"47413fb3a484bee41032c79a02485940550dd69ab9dbec09408334f59e564549\", \"schema\": 1, \"sweepRun\": \"20261201T000000000-exp-d-sweep\"}",
+    "20261203T000000000-exp-d-sweep-judgment/judgments.jsonl": "{\"judge\": \"j\", \"packetID\": \"p\", \"winner\": \"A\"}\n",
+    "20261203T000000000-exp-d-sweep-judgment/recommendations.json": "{\"fear\": \"no cell beat the baseline judgeScore\"}"
+   },
+   "label": "two judgment runs that agree that no cell won"
+  },
+  {
+   "expect": {
+    "judgmentRun": "20261202T000000000-exp-d-sweep-judgment",
+    "note": null,
     "outcome": "selected",
     "winningCell": {
      "alpha": 0.4,
@@ -318,10 +481,10 @@
     "20261202T000000000-exp-d-sweep-judgment/judgments.jsonl": "{\"judge\": \"j\", \"packetID\": \"p\", \"winner\": \"A\"}\n",
     "20261202T000000000-exp-d-sweep-judgment/recommendations.json": "{\"fear\": {\"baselineDevAnswers\": {\"answered\": 1, \"generations\": 1}, \"criterion\": {\"objective\": {\"metric\": \"judgeScore\"}}, \"devAnswers\": {\"answered\": 1, \"generations\": 1}, \"devPromptsHash\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\", \"judgedOn\": \"client\", \"judgmentRun\": \"20261202T000000000-exp-d-sweep-judgment\", \"metrics\": {\"judgeScore\": 1.0}, \"packetsSha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"sweepRun\": \"20261201T000000000-exp-d-sweep\", \"winningCell\": {\"alpha\": 0.4, \"layer\": 2}}}",
     "20261203T000000000-exp-d-sweep-judgment/judgment-source.json": "{\"experiment\": \"d\", \"experimentHashAtJudgment\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"judgmentsSha256\": \"36281b0c2c004767d1b0a380c527ab302509fb3a925dbb6b858c942caac14a9a\", \"packetsSha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"recommendationsSha256\": \"3af4432ed591ee1b49e5b4490710edc50a231f378223c1398ad5411ed168c761\", \"schema\": 1, \"sweepRun\": \"20261201T000000000-exp-d-sweep\"}",
-    "20261203T000000000-exp-d-sweep-judgment/judgments.jsonl": "{\"judge\": \"j\", \"packetID\": \"p\", \"winner\": \"A\"}\n",
+    "20261203T000000000-exp-d-sweep-judgment/judgments.jsonl": "{}\n",
     "20261203T000000000-exp-d-sweep-judgment/recommendations.json": "{\"fear\": {\"baselineDevAnswers\": {\"answered\": 1, \"generations\": 1}, \"criterion\": {\"objective\": {\"metric\": \"judgeScore\"}}, \"devAnswers\": {\"answered\": 1, \"generations\": 1}, \"devPromptsHash\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\", \"judgedOn\": \"client\", \"judgmentRun\": \"20261203T000000000-exp-d-sweep-judgment\", \"metrics\": {\"judgeScore\": 1.0}, \"packetsSha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"sweepRun\": \"20261201T000000000-exp-d-sweep\", \"winningCell\": {\"alpha\": 0.2, \"layer\": 3}}}"
    },
-   "label": "of two judgment runs the first is canonical"
+   "label": "a later judgment run that does not verify is no second judgment"
   },
   {
    "expect": {
@@ -417,6 +580,27 @@
    },
    "label": "the newer sweep was judged and selected nothing",
    "note": "this promotion of 'fear' uses sweep run '20261201T000000000-exp-d-sweep', which is not the most recent sweep of 'fear'. The newer sweep run '20261210T000000000-exp-d-sweep' was not used: it found no eligible winner (no eligible cell beat the baseline judgeScore)"
+  },
+  {
+   "files": {
+    "20261201T000000000-exp-d-sweep/config.json": "{\"substrate\": \"python-hf-transformers\"}",
+    "20261201T000000000-exp-d-sweep/experiment.json": "{\"modelID\": \"org/m\", \"name\": \"d\", \"reasoningEffort\": \"low\"}",
+    "20261201T000000000-exp-d-sweep/recommendations.json": "{\"fear\": {\"baselineDevAnswers\": {\"answered\": 1, \"generations\": 1}, \"criterion\": {\"objective\": {\"metric\": \"judgeScore\"}}, \"devAnswers\": {\"answered\": 1, \"generations\": 1}, \"devPromptsHash\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\", \"metrics\": {\"judgeScore\": 1.0}, \"sweepRun\": \"20261201T000000000-exp-d-sweep\", \"winningCell\": {\"alpha\": 0.4, \"layer\": 2}}}",
+    "20261201T000000000-exp-d-sweep/sweep.csv": "concept,layer,alpha,markerDensity,distinct2\nfear,-1,0,0,1\n",
+    "20261210T000000000-exp-d-sweep/config.json": "{\"substrate\": \"python-hf-transformers\"}",
+    "20261210T000000000-exp-d-sweep/experiment.json": "{\"modelID\": \"org/m\", \"name\": \"d\", \"reasoningEffort\": \"low\"}",
+    "20261210T000000000-exp-d-sweep/judging-manifest.json": "{\"experiment\": \"d\", \"experimentHash\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"packetsSha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"sweepRun\": \"20261210T000000000-exp-d-sweep\"}",
+    "20261210T000000000-exp-d-sweep/recommendations.json": "{\"fear\": \"awaiting judgment — blinded packets emitted; judge them on the Mac, then complete-judgment computes the selection\"}",
+    "20261210T000000000-exp-d-sweep/sweep.csv": "concept,layer,alpha,markerDensity,distinct2\nfear,-1,0,0,1\n",
+    "20261211T000000000-exp-d-sweep-judgment/judgment-source.json": "{\"experiment\": \"d\", \"experimentHashAtJudgment\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"judgmentsSha256\": \"36281b0c2c004767d1b0a380c527ab302509fb3a925dbb6b858c942caac14a9a\", \"packetsSha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"recommendationsSha256\": \"4967fdee3400818a7ba07f571e703a3971fade0972a6a2da058335ef80468bb9\", \"schema\": 1, \"sweepRun\": \"20261210T000000000-exp-d-sweep\"}",
+    "20261211T000000000-exp-d-sweep-judgment/judgments.jsonl": "{\"judge\": \"j\", \"packetID\": \"p\", \"winner\": \"A\"}\n",
+    "20261211T000000000-exp-d-sweep-judgment/recommendations.json": "{\"fear\": \"no eligible cell beat the baseline judgeScore\"}",
+    "20261212T000000000-exp-d-sweep-judgment/judgment-source.json": "{\"experiment\": \"d\", \"experimentHashAtJudgment\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\", \"judgmentsSha256\": \"36281b0c2c004767d1b0a380c527ab302509fb3a925dbb6b858c942caac14a9a\", \"packetsSha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"recommendationsSha256\": \"d579b195c82670a583873cac72a822b4547c47bc26895fdb6140d68d8643615b\", \"schema\": 1, \"sweepRun\": \"20261210T000000000-exp-d-sweep\"}",
+    "20261212T000000000-exp-d-sweep-judgment/judgments.jsonl": "{\"judge\": \"j\", \"packetID\": \"p\", \"winner\": \"A\"}\n",
+    "20261212T000000000-exp-d-sweep-judgment/recommendations.json": "{\"fear\": {\"baselineDevAnswers\": {\"answered\": 1, \"generations\": 1}, \"criterion\": {\"objective\": {\"metric\": \"judgeScore\"}}, \"devAnswers\": {\"answered\": 1, \"generations\": 1}, \"devPromptsHash\": \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\", \"judgedOn\": \"client\", \"judgmentRun\": \"20261212T000000000-exp-d-sweep-judgment\", \"metrics\": {\"judgeScore\": 1.0}, \"packetsSha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"sweepRun\": \"20261210T000000000-exp-d-sweep\", \"winningCell\": {\"alpha\": 0.4, \"layer\": 2}}}"
+   },
+   "label": "the newer sweep's accepted judgments disagree",
+   "note": "this promotion of 'fear' uses sweep run '20261201T000000000-exp-d-sweep', which is not the most recent sweep of 'fear'. The newer sweep run '20261210T000000000-exp-d-sweep' was not used: its accepted judgments disagree"
   },
   {
    "files": {

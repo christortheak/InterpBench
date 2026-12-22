@@ -3717,6 +3717,9 @@ public enum ExperimentTasks {
         progress: StudyTaskProgressHandler?
     ) async throws -> URL {
         var manifest = try loadVerified(experimentName)
+        // A condition whose sweep has accepted judgments that disagree: said,
+        // never refused here (freeze refuses it).
+        for note in HeldSweepConditions.runAdvisories(manifest) { print("⚠︎ \(note)") }
         try refuseProbeMeasurements(manifest)
         // A declared J-lens readout is the same kind of measurement: this
         // engine carries the declaration and never takes it. Refused here,

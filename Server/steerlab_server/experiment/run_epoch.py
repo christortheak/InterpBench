@@ -168,7 +168,7 @@ def replaced_conditions(run_directory: str, run_name: str, experiment: str) -> s
     """The earlier projections the SWEEP ``run_name`` replaced with its own as
     it finished (:func:`read_replaced`): from its own folder, and from the
     judgment run that completed it, where that judgment passes the completion
-    verifier (``judgment_evidence.verify_judgment_marker``). Empty for a run
+    verifier (``judgment_evidence.accepted_judgments``). Empty for a run
     that is not a sweep: no other run changes a draft's conditions. Swift
     twin: ``RunEpoch.replacedConditions``."""
     from . import judgment_evidence
@@ -176,32 +176,16 @@ def replaced_conditions(run_directory: str, run_name: str, experiment: str) -> s
         return set()
     found = read_replaced(run_directory, run_name)
     parent = os.path.dirname(os.path.abspath(run_directory))
+    # The one that completed the sweep (``judgment_evidence.find_judgment_run``);
+    # where several disagree, any of them may be the one that wrote the draft.
     try:
-        entries = sorted(os.listdir(parent))
-    except OSError:
-        entries = []
-    for entry in entries:
-        place = os.path.join(parent, entry)
-        source = os.path.join(place, "judgment-source.json")
-        if not os.path.exists(source):
-            continue
-        try:
-            with open(source, encoding="utf-8") as handle:
-                marker = json.load(handle)
-        except (OSError, ValueError):
-            continue
-        if not isinstance(marker, dict) or marker.get("sweepRun") != run_name:
-            continue
-        # The first that names the sweep is the one that completed it
-        # (``judgment_evidence.find_judgment_run``); no later one speaks for it.
-        try:
-            judgment_evidence.verify_judgment_marker(
-                place, marker, name=experiment,
-                sweep_jm=judgment_evidence.sweep_judging_manifest(parent, run_name))
-        except ValueError:
-            break
+        judged = judgment_evidence.accepted_judgments(experiment, run_name, parent)
+    except ValueError:  # one that does not verify speaks for nothing
+        judged = []
+    if judgment_evidence.conflict_among(run_name, judged) is None:
+        judged = judged[:1]
+    for place, marker in judged:
         found |= sealed_replaced(place, marker, run_name)
-        break
     return found
 
 

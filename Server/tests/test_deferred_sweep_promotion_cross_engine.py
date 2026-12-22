@@ -15,7 +15,8 @@ import re
 
 import pytest
 
-from steerlab_server.experiment import held_sweep_conditions, promote, run_epoch
+from steerlab_server.experiment import (
+    held_sweep_conditions, judgment_evidence, promote, run_epoch)
 
 from test_a_judged_deferred_sweep_is_promoted import _parses
 
@@ -49,10 +50,27 @@ def test_a_completion_is_read_as_the_contract_says(case, tmp_path):
             _settle(case, root, by_hand=False)
         assert str(refused.value) == expect["message"]
         assert refused.value.gate == "promotionEvidence"
-        # By hand, neither stops a person, and nothing is claimed.
+        # By hand, none of these stops a person, and nothing is claimed.
         own, (entry, judgment_run) = _settle(case, root, by_hand=True)
-        assert entry.startswith(own) and judgment_run is None
+        assert judgment_run is None
+        if "byHand" not in expect:
+            assert entry.startswith(own)
+            return
+        # Accepted judgments that disagree: the certificate's words, the note,
+        # and what a draft condition from this sweep is told.
+        assert entry == expect["byHand"]
+        assert judgment_evidence.duplicates_note(NAME, RUN, root) == expect["note"]
+        selection = {"sweepRun": RUN, "winningCell": {"layer": 2, "alpha": 0.4},
+                     "devAnswers": {"answered": 1, "generations": 1}}
+        assert held_sweep_conditions.condition_outcome(selection, CONCEPT, root) \
+            == held_sweep_conditions.CONFLICTING
+        assert held_sweep_conditions.held_sentence(held_sweep_conditions.DraftFinding(
+            f"{CONCEPT}-recommended", CONCEPT, 2, 0.4, RUN,
+            held_sweep_conditions.CONFLICTING,
+            held_sweep_conditions.judgment_conflict(selection, CONCEPT, root))) \
+            == expect["condition"]
         return
+    assert judgment_evidence.duplicates_note(NAME, RUN, root) == expect.get("note")
     _, (entry, judgment_run) = _settle(case, root, by_hand=False)
     assert judgment_run == expect["judgmentRun"]
     if expect["outcome"] == "nothing":

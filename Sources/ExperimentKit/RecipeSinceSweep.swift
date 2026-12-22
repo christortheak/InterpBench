@@ -325,7 +325,9 @@ enum RecipeSinceSweep {
         guard needsExtraction(manifest, finding.concept, sweepRun: finding.sweepRun) else {
             return ways
         }
-        let byHand = HeldSweepConditions.promoteByHand(manifest.name, kept)
+        // The command up to its cell: a conflict's choices name several cells.
+        let command = HeldSweepConditions.promoteByHand(manifest.name, kept)
+        let byHand = String(command[..<(command.range(of: "--cell ")?.lowerBound ?? command.endIndex)])
         return ways.replacingOccurrences(of: byHand, with: extractFirst(manifest) + byHand)
     }
 
@@ -336,7 +338,7 @@ enum RecipeSinceSweep {
     static func freezeOutcome(
         _ manifest: ExperimentManifest, name: String
     ) -> ExperimentStore.FreezeGateOutcome? {
-        let held = HeldSweepConditions.draftFindings(for: manifest).filter { $0.outcome == .held }
+        let held = HeldSweepConditions.draftFindings(for: manifest).filter(\.outcome.refused)
         let changed = draftFindings(for: manifest).compactMap { finding -> (Finding, [String])? in
             guard case .different(let differences) = finding.comparison else { return nil }
             return (finding, differences)
@@ -389,14 +391,14 @@ enum RecipeSinceSweep {
                     .sweepScoringUnchecked,
                     HeldSweepConditions.uncheckedAdvisory(manifest.name, kept)))
                 if let index, case .cannotTell? = found { recipe.remove(at: index) }
-            case (.held, .different(let differences)?):
+            case (.held, .different(let differences)?), (.conflicting, .different(let differences)?):
                 let finding = recipe.remove(at: index!)
                 out.append((
                     .sweepRecommendationHeld,
                     HeldSweepConditions.heldSentence(kept) + "; "
                         + draftSentence(finding, differences) + refuses
                         + heldAndChangedChoices(manifest, kept, finding)))
-            case (.held, _):
+            case (.held, _), (.conflicting, _):
                 out.append((
                     .sweepRecommendationHeld,
                     HeldSweepConditions.verifyAdvisory(manifest.name, kept)))

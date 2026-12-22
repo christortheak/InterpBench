@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import sys
 import time
 import traceback
@@ -3269,7 +3270,8 @@ def _experiment(args: list[str]):
                 "usage: experiment promote <name> <concept> "
                 "[--agent-name <name>] [--cell <layer>:<alpha> --reason <why>]\n"
                 "       [--sweep-run <run> [--expect-cell <layer>:<alpha>]\n"
-                "        [--expect-artifact <path>] [--expect-epoch <hash>]]\n"
+                "        [--expect-artifact <path>] [--expect-artifact-hash <hash>]\n"
+                "        [--expect-epoch <hash>]]\n"
                 "       [--qualification <sae-feature-qualification.json>]\n")
             return 64
 
@@ -3302,11 +3304,24 @@ def _experiment(args: list[str]):
                 winning_cell=expect_cell,
                 vector_artifact_id=_flag(rest, "--expect-artifact"),
                 vector_artifact_hash=_flag(rest, "--expect-artifact-hash"))
-        elif expect_cell is not None:
-            sys.stderr.write(
-                "--expect-cell requires --sweep-run (there is nothing to "
-                "check the expectation against otherwise)\n")
-            return 64
+        else:
+            # Every expectation is a check on a named sweep run's plan. With
+            # none named there is nothing to check it against, and a check
+            # that was asked for is never dropped silently.
+            typed = [flag for flag in ("--expect-cell", "--expect-artifact",
+                                       "--expect-artifact-hash", "--expect-epoch")
+                     if flag in rest]
+            if typed:
+                message = (f"{' and '.join(typed)} "
+                           f"{'requires' if len(typed) == 1 else 'require'} --sweep-run "
+                           "(there is nothing to check the expectation against "
+                           "otherwise)")
+                sys.stderr.write(message + "\n")
+                words = ["steerlab-server", "experiment", "promote", *rest]
+                return CLIResult(
+                    message=message, state="blocked", exit_code=64, code="usage",
+                    repair_action="name the sweep run the expectation is about: "
+                                  + shlex.join(words) + " --sweep-run <run>")
         try:
             record = promote_mod.promote(
                 name, rest[1],

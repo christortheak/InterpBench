@@ -474,7 +474,7 @@ public enum RunEpoch {
     /// The earlier projections the SWEEP `runName` replaced with its own as
     /// it finished: from its own record, and from that of the judgment run
     /// that completed it, where that completion verifies
-    /// (`AgentPromotion.completedJudgment`). Empty for a run that is not a
+    /// (`AgentPromotion.acceptedJudgments`). Empty for a run that is not a
     /// sweep: no other run changes a draft's conditions. Server twin:
     /// `run_epoch.replaced_conditions`.
     static func replacedConditions(
@@ -485,16 +485,18 @@ public enum RunEpoch {
         let runs = runDirectory.deletingLastPathComponent()
         let suffix = "-recommended"
         let names = Set(rawSnapshotConditions(runDirectory).compactMap(identity).map(\.condition))
-        for name in names where name.hasSuffix(suffix) {
-            guard
-                case .completed(let judged) = AgentPromotion.completedJudgment(
-                    experiment: experiment, concept: String(name.dropLast(suffix.count)),
-                    sweepRun: runName, runsDirectory: runs)
-            else { continue }
+        // The one that completed the sweep; where several disagree, any of
+        // them may be the one that wrote the draft.
+        guard
+            case .found(let accepted) = AgentPromotion.acceptedJudgments(
+                experiment: experiment, sweepRun: runName, runsDirectory: runs)
+        else { return found }
+        let disagree =
+            AgentPromotion.JudgmentConflict(sweepRun: runName, judgments: accepted) != nil
+        for judgment in disagree ? accepted : Array(accepted.prefix(1)) {
             found.formUnion(
-                sealedReplaced(
-                    runs.appending(component: judged.judgmentRun), sweepRun: runName)
-                    .filter { $0.condition == name })
+                sealedReplaced(runs.appending(component: judgment.run), sweepRun: runName)
+                    .filter { names.contains($0.condition) && $0.condition.hasSuffix(suffix) })
         }
         return found
     }

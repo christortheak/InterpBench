@@ -24,6 +24,18 @@ enum HeldSweepConditions {
         /// The sweep run's own files are not in this workspace, and the
         /// condition's block carries neither a marker nor answer counts.
         case unchecked
+        /// The sweep has more than one accepted judgment and they disagree
+        /// (`AgentPromotion.JudgmentConflict`).
+        case conflicting
+
+        /// Whether freeze refuses it. Server twin:
+        /// `held_sweep_conditions.REFUSED`.
+        var refused: Bool { self != .unchecked }
+    }
+
+    struct Cell: Equatable, Sendable {
+        let layer: Int?
+        let alpha: Double?
     }
 
     struct Finding: Equatable, Sendable {
@@ -33,6 +45,7 @@ enum HeldSweepConditions {
         let alpha: Double?
         let sweepRun: String?
         let outcome: Outcome
+        var conflict: AgentPromotion.JudgmentConflict? = nil
     }
 
     /// What a person writes in place of the reason a promotion by hand asks
@@ -43,8 +56,33 @@ enum HeldSweepConditions {
         (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(JSONValue.self, from: $0) }
     }
 
-    /// `.held`, `.unchecked`, or nil (nothing to say) for one condition's
-    /// `selection` block, as raw JSON. The decision promotion makes: a marker
+    /// The disagreement among the accepted judgments of the deferred sweep a
+    /// condition's `selection` rests on, for the study the sweep run's
+    /// snapshot names, or nil. Server twin:
+    /// `held_sweep_conditions.judgment_conflict`.
+    static func judgmentConflict(
+        selection: JSONValue, concept: String
+    ) -> AgentPromotion.JudgmentConflict? {
+        guard case .object(let fields) = selection, case .string(let run)? = fields["sweepRun"],
+            !run.isEmpty, !run.contains("/"), run != ".", run != ".."
+        else { return nil }
+        let directory = ExperimentStore.runsDirectory.appending(component: run)
+        if case .object(let all)? = decode(directory.appending(component: "recommendations.json")),
+            case .object? = all[concept]
+        {
+            return nil
+        }
+        guard
+            case .object(let study)? = decode(directory.appending(component: "experiment.json")),
+            case .string(let name)? = study["name"]
+        else { return nil }
+        return AgentPromotion.judgmentConflict(experiment: name, sweepRun: run)
+    }
+
+    /// `.conflicting`, `.held`, `.unchecked`, or nil (nothing to say) for one
+    /// condition's `selection` block, as raw JSON. A sweep whose accepted
+    /// judgments disagree has no recommendation, whatever the draft's own
+    /// block says: that is asked first. The decision promotion makes: a marker
     /// on the block itself, or on the sweep run's own entry, holds it
     /// wherever the run is; otherwise the run's own entry, snapshot, and
     /// engine decide; where the run's snapshot cannot be read here, a block
@@ -56,6 +94,7 @@ enum HeldSweepConditions {
         selection: JSONValue, concept: String, draftReasons: Bool? = nil
     ) -> Outcome? {
         guard case .object(let fields) = selection else { return nil }
+        if judgmentConflict(selection: selection, concept: concept) != nil { return .conflicting }
         var runBlock: JSONValue?
         var snapshot: JSONValue?
         var substrate: JSONValue?
@@ -180,7 +219,9 @@ enum HeldSweepConditions {
             findings.append(
                 Finding(
                     condition: condition.name, concept: concept, layer: layer, alpha: alpha,
-                    sweepRun: run, outcome: outcome))
+                    sweepRun: run, outcome: outcome,
+                    conflict: outcome == .conflicting
+                        ? judgmentConflict(selection: selection, concept: concept) : nil))
         }
         return findings
     }
@@ -209,18 +250,67 @@ enum HeldSweepConditions {
     }
 
     static func declareOwn(_ name: String, _ finding: Finding) -> String {
-        "steerlab-cli experiment declare-condition \(name) \(finding.concept)-recommended "
-            + "--slots \(finding.concept):\(commandCell(finding.layer, finding.alpha)) "
+        declareOwn(name, finding.concept, Cell(layer: finding.layer, alpha: finding.alpha))
+    }
+
+    static func declareOwn(_ name: String, _ concept: String, _ cell: Cell) -> String {
+        "steerlab-cli experiment declare-condition \(name) \(concept)-recommended "
+            + "--slots \(concept):\(commandCell(cell.layer, cell.alpha)) "
             + "--alpha-units norm"
     }
 
     static func promoteByHand(_ name: String, _ finding: Finding) -> String {
-        "steerlab-cli experiment promote \(name) \(finding.concept) --cell "
-            + "\(commandCell(finding.layer, finding.alpha)) --reason \"\(reasonPlaceholder)\""
+        promoteByHand(name, finding.concept, Cell(layer: finding.layer, alpha: finding.alpha))
+    }
+
+    /// `sweepRun` names the run, which only the engine's command takes.
+    static func promoteByHand(
+        _ name: String, _ concept: String, _ cell: Cell, sweepRun: String? = nil
+    ) -> String {
+        "\(sweepRun == nil ? "steerlab-cli" : "steerlab-server") experiment promote \(name) "
+            + "\(concept) \(sweepRun.map { "--sweep-run \($0) " } ?? "")--cell "
+            + "\(commandCell(cell.layer, cell.alpha)) --reason \"\(reasonPlaceholder)\""
+    }
+
+    /// `command` for each cell, saying which where there are several.
+    private static func forEach(_ cells: [Cell], _ command: (Cell) -> String) -> String {
+        guard cells.count != 1 else { return command(cells[0]) }
+        return cells.map { "for \(cellText($0.layer, $0.alpha)): \(command($0))" }
+            .joined(separator: ", or ")
+    }
+
+    /// The ways to settle by hand what disagreeing judgments do not. A study
+    /// that is no longer a draft takes no condition. Server twin:
+    /// `held_sweep_conditions.conflict_choices`.
+    static func conflictChoices(
+        _ name: String, _ concept: String, _ conflict: AgentPromotion.JudgmentConflict,
+        pinned: Bool
+    ) -> String {
+        var cells = conflict.cells(concept)
+        if cells.isEmpty { cells = [Cell(layer: nil, alpha: nil)] }
+        var ways = [
+            "promote it to an agent by hand, with your reason: "
+                + forEach(cells) {
+                    promoteByHand(name, concept, $0, sweepRun: pinned ? conflict.sweepRun : nil)
+                }
+        ]
+        if ((try? ExperimentStore.load(name: name))?.status ?? .draft) == .draft {
+            ways.append(
+                "declare it as your own condition: "
+                    + forEach(cells) { declareOwn(name, concept, $0) })
+        }
+        ways.append("sweep again, and judge the new run: \(sweepAgain(name))")
+        return "choose the cell for '\(concept)' yourself: "
+            + zip(["a", "b", "c"], ways).map { "(\($0)) \($1)" }.joined(separator: "; or ")
     }
 
     static func heldSentence(_ finding: Finding) -> String {
         let run = finding.sweepRun.map { ", sweep run '\($0)'" } ?? ""
+        if let conflict = finding.conflict {
+            return "condition '\(finding.condition)' is a sweep's recommendation for "
+                + "'\(finding.concept)' (\(cellText(finding.layer, finding.alpha))\(run)), and "
+                + conflict.sentence("that sweep") + ", so its winner is not used automatically"
+        }
         return "condition '\(finding.condition)' is a sweep's recommendation for "
             + "'\(finding.concept)' (\(cellText(finding.layer, finding.alpha))\(run)), and "
             + "that sweep's grid was scored, in whole or in part, before the answer "
@@ -230,7 +320,19 @@ enum HeldSweepConditions {
 
     /// The three ways forward for one held condition.
     static func choices(_ name: String, _ finding: Finding) -> String {
-        "for condition '\(finding.condition)', choose one: (a) declare the cell as your "
+        if let conflict = finding.conflict {
+            let own = Cell(layer: finding.layer, alpha: finding.alpha)
+            let cells = [own] + conflict.cells(finding.concept).filter { $0 != own }
+            return "for condition '\(finding.condition)', choose one: (a) declare the cell "
+                + "you choose as your own condition under the same name, which replaces the "
+                + "sweep's condition and its selection: "
+                + forEach(cells) { declareOwn(name, finding.concept, $0) }
+                + "; (b) promote the cell you choose to an agent by hand, with your "
+                + "reason, and run the agent: "
+                + forEach(cells) { promoteByHand(name, finding.concept, $0) }
+                + "; or (c) sweep again, and judge the new run: \(sweepAgain(name))"
+        }
+        return "for condition '\(finding.condition)', choose one: (a) declare the cell as your "
             + "own condition under the same name, which replaces the sweep's condition and "
             + "its selection: \(declareOwn(name, finding)); (b) promote the cell to an "
             + "agent by hand, with your reason, and run the agent: "
@@ -259,7 +361,7 @@ enum HeldSweepConditions {
     static func freezeOutcome(
         _ manifest: ExperimentManifest, name: String
     ) -> ExperimentStore.FreezeGateOutcome? {
-        let held = draftFindings(for: manifest).filter { $0.outcome == .held }
+        let held = draftFindings(for: manifest).filter(\.outcome.refused)
         guard !held.isEmpty else { return nil }
         return ExperimentStore.FreezeGateOutcome(
             gate: .selectionEvidence, refusal: refusal(name, held),
@@ -271,6 +373,16 @@ enum HeldSweepConditions {
     static func verifyAdvisory(_ name: String, _ finding: Finding) -> String {
         heldSentence(finding) + ". Freeze refuses it (gate 'selectionEvidence'): "
             + choices(name, finding)
+    }
+
+    /// What a run of the DRAFT `manifest` says of a condition whose sweep has
+    /// judgments that disagree. The run goes ahead: a draft's is exploratory.
+    /// Server twin: `held_sweep_conditions.run_advisories`.
+    static func runAdvisories(_ manifest: ExperimentManifest) -> [String] {
+        draftFindings(for: manifest).filter { $0.outcome == .conflicting }.map {
+            heldSentence($0) + ". This draft's run goes ahead with it, as exploration; freeze "
+                + "refuses it (gate 'selectionEvidence'): " + choices(manifest.name, $0)
+        }
     }
 
     /// What `verify` and freeze say of a condition whose sweep run is not in
@@ -293,7 +405,7 @@ enum HeldSweepConditions {
     ) -> [(CLIAdvisory, String)] {
         draftFindings(for: manifest).map { finding in
             switch finding.outcome {
-            case .held:
+            case .held, .conflicting:
                 return (.sweepRecommendationHeld, verifyAdvisory(manifest.name, finding))
             case .unchecked:
                 return (.sweepScoringUnchecked, uncheckedAdvisory(manifest.name, finding))

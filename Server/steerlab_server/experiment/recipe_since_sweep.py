@@ -326,7 +326,9 @@ def _held_and_changed_choices(name: str, d: dict, kept, finding: DraftFinding,
     from .manifest import Manifest
     ways = held.choices(name, kept)
     if needs_extraction(Manifest.from_dict(d), finding.concept, finding.sweep_run, root):
-        by_hand = held.promote_by_hand(name, kept.concept, kept.layer, kept.alpha)
+        # The command up to its cell: a conflict's choices name several cells.
+        by_hand = held.promote_by_hand(
+            name, kept.concept, kept.layer, kept.alpha).split("--cell ")[0]
         ways = ways.replace(by_hand, _extract_first(name) + by_hand)
     return ways
 
@@ -336,7 +338,7 @@ def freeze_selection(name: str, d: dict, root) -> tuple[str, str] | None:
     conditions the answer rules hold back, and those whose recipe changed
     since their sweep. A condition that is both gets one list of choices."""
     from . import held_sweep_conditions as held
-    kept_back = [f for f in held.draft_findings(d, root) if f.outcome == held.HELD]
+    kept_back = [f for f in held.draft_findings(d, root) if f.outcome in held.REFUSED]
     changed = {f.condition: f for f in draft_findings(d, root)
                if f.comparison.outcome == DIFFERENT}
     if not changed:

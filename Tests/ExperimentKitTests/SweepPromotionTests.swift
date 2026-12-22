@@ -1194,6 +1194,115 @@ extension ExperimentStoreTests {
         }
     }
 
+    /// A second sealed judgment run of the sweep: a copy of `judgment` under
+    /// `stamp`, whose entry is `reason` (no cell won), or the same winner.
+    private func secondJudgment(_ judgment: String, stamp: String, reason: String?) throws
+        -> String
+    {
+        let runs = ExperimentStore.runsDirectory
+        let second = stamp + judgment.dropFirst(stamp.count)
+        let folder = runs.appending(component: second)
+        try FileManager.default.copyItem(at: runs.appending(component: judgment), to: folder)
+        func object(_ name: String) throws -> [String: Any] {
+            try #require(
+                try JSONSerialization.jsonObject(
+                    with: Data(contentsOf: folder.appending(component: name))) as? [String: Any])
+        }
+        var entries = try object("recommendations.json")
+        if let reason {
+            entries["fear"] = reason
+        } else {
+            var block = try #require(entries["fear"] as? [String: Any])
+            block["judgmentRun"] = second
+            entries["fear"] = block
+        }
+        let data = try JSONSerialization.data(withJSONObject: entries)
+        try data.write(to: folder.appending(component: "recommendations.json"))
+        var marker = try object("judgment-source.json")
+        marker["recommendationsSha256"] =
+            SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        try JSONSerialization.data(withJSONObject: marker)
+            .write(to: folder.appending(component: "judgment-source.json"))
+        return second
+    }
+
+    /// Two accepted judgments that disagree: nothing uses either by itself
+    /// (promotion by the criterion, and freeze), a draft's run says so, and
+    /// the printed by-hand promotion works and records the conflict. Server
+    /// twin: `test_judgments_of_one_sweep_that_disagree.py`.
+    @Test(arguments: ["20260707T000000000", "20991231T000000000"])
+    func judgmentsThatDisagreeAreUsedByNothingAutomatically(stamp: String) throws {
+        try withTempWorkspace { root in
+            let provenance = try promotableExperiment(name: "cf")
+            _ = try plantVectorArtifact(in: root, substrate: "python-hf-transformers")
+            let judgment = try deferSweep(provenance, name: "cf", judged: true)
+            let second = try secondJudgment(judgment, stamp: stamp, reason: "no cell beat it")
+            let cell = provenance.winningCell
+            let command =
+                "experiment promote cf fear --cell \(cell.layer):"
+                + "\(HeldSweepConditions.commandAlpha(cell.alpha)) --reason \""
+            for pinned in [false, true] {
+                do {
+                    _ = try AgentPromotion.promote(
+                        experimentName: "cf", concept: "fear",
+                        pins: pinned ? .init(sweepRun: provenance.sweepRun) : nil, log: { _ in })
+                    Issue.record("it was promoted by the criterion")
+                } catch let error as ExperimentError {
+                    #expect(error.lifecycleRefusal?.gate == .promotionEvidence)
+                    #expect(error.reason.contains("2 accepted judgments, and they disagree"))
+                    #expect(error.reason.contains(judgment) && error.reason.contains(second))
+                    let repair = try #require(error.lifecycleRefusal?.repairAction)
+                    #expect(
+                        repair.contains(
+                            pinned
+                                ? "steerlab-server experiment promote cf fear --sweep-run "
+                                    + "\(provenance.sweepRun) --cell "
+                                : "steerlab-cli \(command)"))
+                }
+            }
+            #expect(ModelVariantStore.scan().isEmpty)
+
+            let draft = try ExperimentStore.load(name: "cf")
+            #expect(HeldSweepConditions.draftFindings(for: draft).map(\.outcome) == [.conflicting])
+            let gate = try #require(RecipeSinceSweep.freezeOutcome(draft, name: "cf"))
+            #expect(gate.refusal.contains(judgment) && gate.refusal.contains(second))
+            let said = HeldSweepConditions.runAdvisories(draft)
+            #expect(said.count == 1)
+            #expect(said.first?.contains("This draft's run goes ahead with it") == true)
+            #expect(said.first?.contains("steerlab-cli \(command)") == true)
+
+            var notes: [String] = []
+            let record = try AgentPromotion.promote(
+                experimentName: "cf", concept: "fear", cell: (cell.layer, cell.alpha),
+                overrideReason: "read the grid", note: { notes.append($0) }, log: { _ in })
+            let promotion = try #require(record.artifact.promotion)
+            #expect(promotion.promotedBy == "manualOverride")
+            #expect(promotion.judgmentRun == nil)
+            #expect(promotion.selectionOutcome?.hasPrefix("conflicting judgments: ") == true)
+            #expect(promotion.selectionOutcome?.contains(second) == true)
+            #expect(notes.contains { $0.contains("they disagree") })
+        }
+    }
+
+    /// Two that agree count as the earliest, and a note says so.
+    @Test(arguments: ["20260707T000000000", "20991231T000000000"])
+    func judgmentsThatAgreeCountAsTheEarliest(stamp: String) throws {
+        try withTempWorkspace { root in
+            let provenance = try promotableExperiment(name: "ag")
+            _ = try plantVectorArtifact(in: root, substrate: "python-hf-transformers")
+            let judgment = try deferSweep(provenance, name: "ag", judged: true)
+            let second = try secondJudgment(judgment, stamp: stamp, reason: nil)
+            var notes: [String] = []
+            let record = try AgentPromotion.promote(
+                experimentName: "ag", concept: "fear", note: { notes.append($0) }, log: { _ in })
+            #expect(record.artifact.promotion?.promotedBy == "criterion")
+            #expect(record.artifact.promotion?.judgmentRun == min(judgment, second))
+            #expect(notes.contains { $0.contains("they agree") })
+            let draft = try ExperimentStore.load(name: "ag")
+            #expect(HeldSweepConditions.draftFindings(for: draft).isEmpty)
+        }
+    }
+
     /// A sweep nobody has finished judging, and one whose judgment was
     /// altered, are refused before anything is written.
     @Test(arguments: [false, true])
