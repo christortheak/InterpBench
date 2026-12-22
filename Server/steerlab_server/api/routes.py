@@ -1441,13 +1441,16 @@ def build_router(state: ServiceState) -> APIRouter:
                 status_code=400,
                 detail="body needs sweepRun + a non-empty judgments list "
                        "([{packetID, judge, winner: A|B|tie}, …])")
+        from ..experiment import sweep_evidence
         try:
             run_dir = tasks.complete_sweep_judgment(name, sweep_run, judgments)
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
+        except sweep_evidence.SweepCompletionConflict as exc:
+            raise HTTPException(status_code=409,
+                                detail=f"{exc}. {exc.repair_action}")
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(status_code=400, detail=str(exc))
-        from ..experiment import sweep_evidence
         notes = sweep_evidence.judgment_draft_notes(name, run_dir, sweep_run, None)
         return {"ok": True, "runDirectory": run_dir,
                 **({"draftNotes": notes} if notes else {})}
